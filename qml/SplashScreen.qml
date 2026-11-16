@@ -71,6 +71,7 @@ FocusScope {
             visible: !root.crashed
             anchors.horizontalCenter: parent.horizontalCenter
             // "Стабильная 0.9.5" / "Feature-сборка · abc1234 · 20 окт. 2026".
+            textFormat: Text.PlainText
             text: Brand.buildLine()
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -82,6 +83,7 @@ FocusScope {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
             text: I18n.t("crash.title")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -94,6 +96,7 @@ FocusScope {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             lineHeight: 1.5
+            textFormat: Text.PlainText
             text: {
                 const t = AppController.lastSaveTime;
                 const when = t && !isNaN(t.getTime()) ? I18n.fmtTime(t) : "";
@@ -109,6 +112,7 @@ FocusScope {
             spacing: Theme.spSm
             Text {
                 objectName: "splash-crash-report"
+                textFormat: Text.PlainText
                 text: I18n.t("crash.view")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -127,6 +131,7 @@ FocusScope {
             Text { text: "·"; color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
             Text {
                 objectName: "splash-crash-skip"
+                textFormat: Text.PlainText
                 text: I18n.t("crash.skip")
                 color: Theme.textMuted
                 font.family: Theme.fontUi

@@ -40,6 +40,7 @@ Popup {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("standup.title")
             color: Theme.text
             font.family: Theme.fontUi
@@ -50,6 +51,7 @@ Popup {
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("standup.note")
             color: Theme.textMuted
             font.family: Theme.fontUi

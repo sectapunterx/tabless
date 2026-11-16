@@ -9,6 +9,8 @@
 #include "cli/CliQuery.h"
 #include "diag/FrameLog.h"
 #include "diag/PerfLog.h"
+#include "net/Network.h"
+#include "net/QmlNetworkFactory.h"
 #include "notify/NotificationCenter.h"
 #include "notify/NotifyPayload.h"
 #include "platform/AltGrGuard.h"
@@ -456,6 +458,11 @@ int main(int argc, char* argv[]) {
   // Late frames and GUI-thread stalls to a file, when HEAP_FRAME_LOG is set (APP-203).
   heap::frame::installFromEnvironment();
   QQmlApplicationEngine engine;
+  // Pictures in notes are fetched by the engine: through Settings → Network
+  // like every other request. The factory outlives the engine.
+  heap::net::Network::instance();  // created on the GUI thread, not a loader's
+  static heap::net::QmlNetworkFactory qmlNetworkFactory;
+  engine.setNetworkAccessManagerFactory(&qmlNetworkFactory);
   engine.rootContext()->setContextProperty("INITIAL_VIEW", cli.initialView);
   // A snooze clicked while heap was closed starts it in the tray: the click
   // asked for the reminder later, not for the window.

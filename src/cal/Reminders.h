@@ -74,7 +74,7 @@ inline QVector<DueReminder> dueMeetingReminders(const QVector<CalEvent>& occurre
     if(e.allDay || !e.date.isValid() || (e.type == QStringLiteral("focus") && e.reminderMinutes < 0)) {
       continue;
     }
-    if(e.reminderMinutes == CalEvent::kReminderOff) {
+    if(e.reminderMinutes == CalEvent::kReminderOff || e.response == QStringLiteral("declined")) {
       continue;
     }
     const int lead = qMax(0, e.reminderMinutes >= 0 ? e.reminderMinutes : defaultLead);

@@ -43,6 +43,7 @@ Rectangle {
 
         Text {
             objectName: "selection-count"
+            textFormat: Text.PlainText
             text: I18n.t("selection.bar.count").replace("%1", AppController.selectionCount)
             color: Theme.text
             font.family: Theme.fontUi
@@ -57,6 +58,7 @@ Rectangle {
             readonly property var sum: AppController.selectionCount > 0
                 ? AppController.estimateSummary(AppController.selectedTaskIds) : ({ minutes: 0, without: 0 })
             visible: estSum.sum.minutes > 0
+            textFormat: Text.PlainText
             text: "~" + I18n.fmtMinutes(estSum.sum.minutes)
                 + (estSum.sum.without > 0 ? " · " + I18n.count(estSum.sum.without, "estimate.without") : "")
             color: Theme.textMuted
@@ -135,6 +137,7 @@ Rectangle {
         spacing: Theme.spSm
         Text {
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: act.text
             color: actArea.hovered ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -145,6 +148,7 @@ Rectangle {
         Text {
             anchors.verticalCenter: parent.verticalCenter
             visible: Style.keyHints && act.keys.length > 0
+            textFormat: Text.PlainText
             text: act.keys
             color: Theme.textDim
             font.family: Theme.fontMono
@@ -227,6 +231,7 @@ Rectangle {
                 Keys.onEnterPressed: (e) => labelPopup.apply((e.modifiers & Qt.ShiftModifier) === 0)
             }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("selection.bar.labelHint")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsXs

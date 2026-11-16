@@ -93,6 +93,7 @@ Item {
         Text {
             visible: root.key.length > 0
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: root.key
             color: root._toned ? Qt.tint(Theme.textMuted, Theme.withAlpha(root.tone, 0.45)) : Theme.textDim
             font.family: Theme.fontUi
@@ -120,6 +121,7 @@ Item {
                             - (root.icon.length > 0 ? Theme.iconSize + Theme.spXs : 0)
                             - (root._inlineRemove ? Theme.iconSize + Theme.spXs : 0))
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: root.add ? "+ " + root.value : root.value
             color: root.add ? Theme.textDim : root._toned ? Qt.tint(Theme.text, Theme.withAlpha(root.tone, 0.3))
                  : root.outlined && root.valueColor === Theme.text ? Theme.textMuted : root.valueColor

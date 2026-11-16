@@ -255,6 +255,7 @@ ColumnLayout {
             id: waitsHead
             anchors.left: parent.left; anchors.leftMargin: Theme.spMd
             anchors.top: parent.top
+            textFormat: Text.PlainText
             text: I18n.t("waits.title")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -266,6 +267,7 @@ ColumnLayout {
             objectName: "sidebar-waits-count"
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.top: parent.top
+            textFormat: Text.PlainText
             text: root.liveCount
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -431,6 +433,7 @@ ColumnLayout {
                     }
                     Text {
                         visible: row.line.length > 0
+                        textFormat: Text.PlainText
                         text: " · "
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -439,6 +442,7 @@ ColumnLayout {
                     Text {
                         objectName: "sidebar-wait-ci"
                         visible: row.ciFailed && !row.leaving
+                        textFormat: Text.PlainText
                         text: "✕ "
                         color: Theme.danger
                         font.family: Theme.fontUi
@@ -469,6 +473,7 @@ ColumnLayout {
         visible: root.rows.length > root.limit
         Layout.leftMargin: Theme.spMd
         Layout.topMargin: Theme.sp2xs
+        textFormat: Text.PlainText
         text: root.showAll ? I18n.t("waits.less")
                            : I18n.t("waits.more").arg(root.rows.length - root.limit)
         color: moreCA.hovered || moreCA.keyboardFocused ? Theme.text : Theme.textDim
@@ -498,6 +503,7 @@ ColumnLayout {
             anchors.left: parent.left; anchors.leftMargin: Theme.spMd
             anchors.right: syncText.left; anchors.rightMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: I18n.t("waits.gone").arg(root.gone.length) + " · "
                   + I18n.t(root.showGone ? "waits.gone.hide" : "waits.gone.show")
             elide: Text.ElideRight
@@ -520,6 +526,7 @@ ColumnLayout {
             visible: text.length > 0
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: root.synced ? I18n.t("waits.synced").arg(I18n.fmtTime(root.syncedAt)) : ""
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -573,6 +580,7 @@ ColumnLayout {
                 objectName: "sidebar-waits-gone-back"
                 anchors.right: parent.right; anchors.rightMargin: Theme.spMd
                 anchors.top: goneCol.top
+                textFormat: Text.PlainText
                 text: I18n.t("waits.gone.back")
                 color: backCA.hovered || backCA.keyboardFocused ? Theme.text : Theme.textDim
                 font.family: Theme.fontUi

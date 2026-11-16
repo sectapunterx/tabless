@@ -97,6 +97,7 @@ ComboBox {
     indicator: Text {
         x: box.width - width - (box.compact ? Theme.spMd : Theme.spLg)
         y: (box.height - height) / 2
+        textFormat: Text.PlainText
         text: "▾"
         color: Theme.textDim
         font.pixelSize: box.compact ? Theme.fsXs : Theme.fsMd
@@ -123,6 +124,7 @@ ComboBox {
             Text {
                 width: Theme.fsMd
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: row.current ? "✓" : ""
                 color: Theme.accentStrong
                 font.family: Theme.fontUi

@@ -98,6 +98,7 @@ Popup {
     contentItem: ColumnLayout {
         spacing: Theme.spSm
         Text {
+            textFormat: Text.PlainText
             text: I18n.t("event.zone.title")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -129,6 +130,7 @@ Popup {
             objectName: "zone-none"
             visible: root.rows.length === 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("event.zone.none")
             wrapMode: Text.Wrap
             color: Theme.textMuted
@@ -172,6 +174,7 @@ Popup {
                     anchors.rightMargin: Theme.spMd
                     spacing: Theme.spMd
                     Text {
+                        textFormat: Text.PlainText
                         text: zrow.modelData.city
                         color: Theme.text
                         font.family: Theme.fontUi
@@ -182,6 +185,7 @@ Popup {
                     }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: zrow.modelData.region || ""
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -190,6 +194,7 @@ Popup {
                     }
                     Text {
                         objectName: "zone-row-hour"
+                        textFormat: Text.PlainText
                         text: root.hourIn(zrow.modelData.id)
                         color: zrow.hot ? Theme.text : Theme.textMuted
                         font.family: Theme.fontUi
@@ -197,6 +202,7 @@ Popup {
                         font.pixelSize: Theme.fsSm
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: zrow.modelData.offset || ""
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -210,6 +216,7 @@ Popup {
         }
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("event.zone.keys")
             color: Theme.textDim
             font.family: Theme.fontUi

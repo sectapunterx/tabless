@@ -1694,6 +1694,21 @@ TEST(TrackerImages, SplitsATextAtTheTicketsPictures) {
   EXPECT_TRUE(splitTrackerImages(QStringLiteral("no pictures")).size() == 1);
 }
 
+// What is left after the split is drawn as markdown, and a markdown Text
+// loads a file:// picture itself: file://host/share is an SMB call that hands
+// the Windows login hash to that host. Every other picture is a link.
+TEST(TrackerImages, LeftoverPicturesBecomeLinks) {
+  using heap::integrations::inertTrackerImages;
+  EXPECT_EQ(inertTrackerImages(QStringLiteral("a ![x](file://evil/share/p.png) b")), QStringLiteral("a \\![x](file://evil/share/p.png) b"));
+  EXPECT_EQ(inertTrackerImages(QStringLiteral("![r][ref]\n\n[ref]: file://evil/p.png")),
+            QStringLiteral("\\![r][ref]\n\n[ref]: file://evil/p.png"));
+  EXPECT_EQ(inertTrackerImages(QStringLiteral("![a](x) ![b](y)")), QStringLiteral("\\![a](x) \\![b](y)"));
+  EXPECT_EQ(inertTrackerImages(QStringLiteral("already \\![x](y)")), QStringLiteral("already \\![x](y)"));
+  EXPECT_EQ(inertTrackerImages(QStringLiteral("```\n![c](file://evil/p.png)\n```")), QStringLiteral("```\n![c](file://evil/p.png)\n```"))
+      << "code is shown as it is";
+  EXPECT_EQ(inertTrackerImages(QStringLiteral("no pictures")), QStringLiteral("no pictures"));
+}
+
 // The whole file, never the thumbnail: the viewer shows what Jira stores.
 TEST_F(JiraNetwork, FetchAttachmentTakesTheContentNotTheThumbnail) {
   const QByteArray full = QByteArray("full-") + QByteArray(64, 'x');

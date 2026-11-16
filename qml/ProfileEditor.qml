@@ -99,6 +99,7 @@ SmallDialog {
         objectName: "profile-name-error"
         Layout.fillWidth: true
         visible: root.nameError.length > 0
+        textFormat: Text.PlainText
         text: root.nameError
         color: Theme.warning
         font.family: Theme.fontUi

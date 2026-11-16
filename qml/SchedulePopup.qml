@@ -161,6 +161,7 @@ Popup {
         Text {
             visible: root.taskIds.length > 1
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.count(root.taskIds.length, "schedule.nTasks")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -168,6 +169,7 @@ Popup {
             elide: Text.ElideRight
         }
         Text {
+            textFormat: Text.PlainText
             text: root.due ? I18n.t("schedule.label.due") : I18n.t("schedule.label.when")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -200,6 +202,7 @@ Popup {
         Text {
             objectName: "schedule-result"
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.resultText()
             wrapMode: Text.Wrap
             // Bold: an overlap in the "now" orange, a date it did not read in
@@ -212,6 +215,7 @@ Popup {
         }
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.parsed.state === "unknown" ? I18n.t("schedule.keys.unknown")
                 : root._free ? I18n.t("schedule.keys.clash").arg(I18n.fmtTime(root._free))
                 : root.due ? I18n.t("schedule.keys.due") : I18n.t("schedule.keys")

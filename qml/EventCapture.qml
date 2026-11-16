@@ -258,6 +258,7 @@ Popup {
                 visible: root._clash.length > 0
                 height: Theme.chipH
                 verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
                 text: I18n.t("schedule.clash").arg(root._clash)
                 color: Style.urgency ? Theme.warning : Theme.textMuted
                 font.family: Theme.fontUi
@@ -280,6 +281,7 @@ Popup {
                 model: I18n.t("event.capture.hints").split(" · ")
                 delegate: Text {
                     required property string modelData
+                    textFormat: Text.PlainText
                     text: modelData
                     color: Theme.textDim
                     font.family: Theme.fontUi

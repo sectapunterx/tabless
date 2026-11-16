@@ -59,6 +59,7 @@ Item {
         spacing: Theme.spXl
 
         Text {
+            textFormat: Text.PlainText
             text: I18n.t("topbar.git.workingOn")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -66,6 +67,7 @@ Item {
         }
         Text {
             objectName: "git-working-line-task"
+            textFormat: Text.PlainText
             text: root.taskId
             color: taskCA.hovered ? Theme.accentStrong : Theme.text
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -84,6 +86,7 @@ Item {
             visible: root.branch.length > 0 && root.branch !== "(detached HEAD)"
             Layout.fillWidth: true
             Layout.maximumWidth: implicitWidth
+            textFormat: Text.PlainText
             text: root.branch
             elide: Text.ElideMiddle
             color: Theme.textMuted
@@ -93,6 +96,7 @@ Item {
         Text {
             objectName: "git-working-line-pr"
             visible: root.prText.length > 0
+            textFormat: Text.PlainText
             text: root.prText
             color: prCA.hovered ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -105,7 +109,7 @@ Item {
                 enabled: !!(root._hasPr && root.pr.url)
                 label: parent.text
                 tip: I18n.t("topbar.pr.openTip")
-                onActivated: Qt.openUrlExternally(root.pr.url)
+                onActivated: AppController.openExternalLink(root.pr.url)
             }
         }
         Item { Layout.fillWidth: true }

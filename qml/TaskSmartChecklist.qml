@@ -149,6 +149,7 @@ ColumnLayout {
         spacing: Theme.spSm
         Text {
             objectName: "smart-cl-heading"
+            textFormat: Text.PlainText
             text: I18n.t("taskdoc.smart.title")
             color: Theme.text
             font.family: Theme.fontUi
@@ -157,6 +158,7 @@ ColumnLayout {
         }
         Text {
             objectName: "smart-cl-count"
+            textFormat: Text.PlainText
             text: I18n.t("taskdoc.smart.count").arg(root.doneCount).arg(root.totalCount)
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -369,6 +371,7 @@ ColumnLayout {
         visible: root._long
         Layout.topMargin: Theme.spSm
         Layout.bottomMargin: Theme.spXs
+        textFormat: Text.PlainText
         text: root.expanded ? I18n.t("taskdoc.smart.less")
               : I18n.t("taskdoc.smart.more").arg(root.hiddenCount)
                 + (root.closedHidden ? " · " + I18n.t("taskdoc.smart.closedHidden") : "")

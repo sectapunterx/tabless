@@ -2,6 +2,7 @@
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
 #include "net/FeatureGate.h"
+#include "net/Network.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -164,7 +165,7 @@ QVector<ExternalComment> parseCommentsWithMap(const QByteArray& json, const Comm
 }
 
 RestIssueProvider::RestIssueProvider(ProviderDescriptor desc, QObject* parent) :
-    IntegrationProvider(parent), m_desc(std::move(desc)), m_nam(new QNetworkAccessManager(this)) {
+    IntegrationProvider(parent), m_desc(std::move(desc)), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 RestIssueProvider::~RestIssueProvider() = default;
@@ -745,26 +746,31 @@ void RestIssueProvider::nextCi() {
   });
 }
 
-void RestIssueProvider::getFollowing(const QString& url, const std::function<void(QNetworkReply*)>& done) {
-  QNetworkRequest req = buildRequest(url);
+void RestIssueProvider::getFollowing(const QString& url, const std::function<void(QNetworkReply*)>& done, int redirects) {
+  const QUrl target(url, QUrl::StrictMode);
+  if(!target.isValid() || target.host().isEmpty() || !target.userInfo().isEmpty() ||
+     (target.scheme() != QLatin1String("https") && target.scheme() != QLatin1String("http")) || redirects > 5) {
+    done(nullptr);
+    return;
+  }
+  // A signed link of its own: no token goes with any redirected request.
+  QNetworkRequest req = redirects == 0 ? buildRequest(url) : QNetworkRequest(target);
+  req.setRawHeader("User-Agent", "tabless-sync");
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   QNetworkReply* reply = m_nam->get(req);
-  connect(reply, &QNetworkReply::finished, this, [this, reply, done]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, done, redirects]() {
     reply->deleteLater();
     const QUrl to = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-    if(to.isEmpty()) {
+    if(reply->error() != QNetworkReply::NoError || to.isEmpty()) {
       done(reply);
       return;
     }
-    // A signed link of its own: no token goes with it.
-    QNetworkRequest plain{reply->url().resolved(to)};
-    plain.setRawHeader("User-Agent", "tabless-sync");
-    plain.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    QNetworkReply* next = m_nam->get(plain);
-    connect(next, &QNetworkReply::finished, this, [next, done]() {
-      next->deleteLater();
-      done(next);
-    });
+    const QUrl next = reply->url().resolved(to);
+    if(reply->url().scheme() == QLatin1String("https") && next.scheme() != QLatin1String("https")) {
+      done(nullptr);
+      return;
+    }
+    getFollowing(next.toString(QUrl::FullyEncoded), done, redirects + 1);
   });
 }
 
@@ -813,6 +819,10 @@ void RestIssueProvider::fetchCiLog(const QString& externalId, const QString& pro
           ? base + QStringLiteral("/api/v4/projects/%1/jobs/%2/trace").arg(QString::fromLatin1(QUrl::toPercentEncoding(project)), jobId)
           : base + QStringLiteral("/repos/%1/actions/jobs/%2/logs").arg(project, jobId);
   getFollowing(url, [this, externalId, jobId](QNetworkReply* reply) {
+    if(reply == nullptr) {
+      emit ciLogFetched(externalId, jobId, QString(), QStringLiteral("Unsafe or excessive log redirect"));
+      return;
+    }
     if(reply->error() != QNetworkReply::NoError) {
       emit ciLogFetched(externalId, jobId, QString(), describeReplyError(reply));
       return;

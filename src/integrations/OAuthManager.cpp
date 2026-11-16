@@ -1,5 +1,6 @@
 #include "integrations/OAuthManager.h"
 #include "integrations/OAuthRefresh.h"
+#include "net/Network.h"
 
 #include <QAbstractOAuth>
 #include <QCryptographicHash>
@@ -413,7 +414,7 @@ void OAuthManager::startAuthCode(const Params& params) {
       return;
     }
     if(m_nam == nullptr) {
-      m_nam = new QNetworkAccessManager(this);
+      m_nam = heap::net::Network::instance().createManager(this);
     }
     AuthCodeParams exchange;
     exchange.tokenUrl = params.tokenUrl;

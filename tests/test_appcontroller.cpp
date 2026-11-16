@@ -629,6 +629,92 @@ TEST_F(AppControllerTest, ABadLinkIsRefusedBeforeAnythingIsStored) {
   EXPECT_TRUE(app_->calendarSubscriptions().isEmpty());
 }
 
+// Invitation response: with my address set, a meeting I declined does not land (hidden
+// by default) and comes back when the switch is off; a maybe is kept and
+// carries its answer to the views.
+TEST_F(AppControllerTest, DeclinedMeetingsAreHiddenUntilAskedFor) {
+  QJsonObject settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  QJsonObject cal = settings.value(QStringLiteral("calendar")).toObject();
+  cal.insert(QStringLiteral("myAddresses"), QStringLiteral("me@corp.local"));
+  settings.insert(QStringLiteral("calendar"), cal);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+  const QByteArray feed =
+      "BEGIN:VCALENDAR\r\n"
+      "BEGIN:VEVENT\r\nUID:no-1\r\nDTSTART:20261116T100000\r\nDTEND:20261116T103000\r\nSUMMARY:Declined\r\n"
+      "ATTENDEE;PARTSTAT=DECLINED:mailto:me@corp.local\r\nEND:VEVENT\r\n"
+      "BEGIN:VEVENT\r\nUID:maybe-1\r\nDTSTART:20261116T110000\r\nDTEND:20261116T113000\r\nSUMMARY:Maybe\r\n"
+      "ATTENDEE;PARTSTAT=TENTATIVE:mailto:me@corp.local\r\nEND:VEVENT\r\n"
+      "END:VCALENDAR\r\n";
+  app_->applyCalendarSubscriptionFeed(QStringLiteral("r1"), feed);
+  EXPECT_LT(app_->events()->indexOfId(QStringLiteral("sub:r1:no-1")), 0);
+  const int maybe = app_->events()->indexOfId(QStringLiteral("sub:r1:maybe-1"));
+  ASSERT_GE(maybe, 0);
+  EXPECT_EQ(app_->events()->items().at(maybe).response, QStringLiteral("tentative"));
+
+  cal.insert(QStringLiteral("hideDeclined"), false);
+  settings.insert(QStringLiteral("calendar"), cal);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+  app_->applyCalendarSubscriptionFeed(QStringLiteral("r1"), feed);
+  EXPECT_GE(app_->events()->indexOfId(QStringLiteral("sub:r1:no-1")), 0);
+}
+
+// CalDAV: no address that is not http(s), no password over plain
+// http to another host, and nothing stored when refused.
+TEST_F(AppControllerTest, CalDavRefusesABadAddressAndAPasswordOverPlainHttp) {
+  EXPECT_FALSE(app_->addCalDavCalendar(QStringLiteral("Work"), QStringLiteral("http://me:pw@cloud.corp.local/dav"), {}, {}, 15)
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+  EXPECT_FALSE(app_->addCalDavCalendar(QStringLiteral("Work"), QStringLiteral("ftp://cloud.corp.local/dav"), {}, {}, 15)
+                   .value(QStringLiteral("ok"))
+                   .toBool());
+  EXPECT_FALSE(
+      app_->addCalDavCalendar(
+              QStringLiteral("Work"), QStringLiteral("http://cloud.corp.local/dav"), QStringLiteral("me"), QStringLiteral("pw"), 15)
+          .value(QStringLiteral("ok"))
+          .toBool());
+  EXPECT_TRUE(app_->calendarSubscriptions().isEmpty());
+}
+
+// A calendar collection read end to end: its meetings land as read-only
+// subscription events, and the settings keep the address but no password.
+TEST_F(AppControllerTest, CalDavCalendarIsReadIntoSubscriptionEvents) {
+  heap::testing::FakeHttpServer server;
+  server.route("PROPFIND /cal/",
+               {207,
+                R"(<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/</d:href>)"
+                R"(<d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop>)"
+                R"(<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>)",
+                {}});
+  server.route("REPORT /cal/",
+               {207,
+                "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/cal/a.ics</d:href>"
+                "<d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:standup-1\nDTSTART:20261116T094500\n"
+                "DTEND:20261116T100000\nSUMMARY:Daily standup\nEND:VEVENT\nEND:VCALENDAR\n</c:calendar-data></d:prop>"
+                "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>",
+                {}});
+  const QVariantMap r = app_->addCalDavCalendar(QStringLiteral("Team"), server.base() + QStringLiteral("/cal/"), {}, {}, 15);
+  ASSERT_TRUE(r.value(QStringLiteral("ok")).toBool());
+  const QString id = r.value(QStringLiteral("id")).toString();
+  const QString eventId = QStringLiteral("sub:%1:standup-1").arg(id);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return app_->events()->indexOfId(eventId) >= 0;
+  }));
+  const QVariantMap sub = app_->calendarSubscriptions().first().toMap();
+  EXPECT_EQ(sub.value(QStringLiteral("kind")).toString(), QStringLiteral("caldav"));
+  EXPECT_EQ(sub.value(QStringLiteral("events")).toInt(), 1);
+  EXPECT_TRUE(sub.value(QStringLiteral("error")).toString().isEmpty());
+  EXPECT_FALSE(app_->appSettingsJson().contains(QStringLiteral("password")));
+  app_->deleteEvent(eventId);
+  EXPECT_GE(app_->events()->indexOfId(eventId), 0) << "read-only, like a calendar by link";
+  // A broken next response must keep the last successfully mirrored events.
+  server.route("REPORT /cal/", {207, "<d:multistatus xmlns:d=\"DAV:\"><d:response>", {}});
+  app_->refreshCalendarSubscription(id);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->calendarSubscriptions().first().toMap().value(QStringLiteral("error")).toString().isEmpty();
+  }));
+  EXPECT_GE(app_->events()->indexOfId(eventId), 0);
+}
+
 // ─── Shortcut catalog ─────────────────────────────────────────────────
 
 TEST_F(AppControllerTest, SetShortcutSwapsConflictingOwner) {
@@ -5333,4 +5419,35 @@ TEST_F(PeoplePickerTest, AnAnswerStaysADayOrUntilRead_DoneTakesThemOff) {
   app_->undo();
   EXPECT_TRUE(has(t, "bob")) << "Undo brings the ask back";
   app_->clearMrThreadsForTest();
+}
+
+// ─── External links (one opener) ─────────────────────────────────────
+
+// A meeting link, a CI link or a tracker link is written by someone else:
+// only the web and mail leave the app. file:, smb: and handler schemes would
+// run a program or hand the Windows login hash to another host.
+TEST_F(AppControllerTest, OnlyWebAndMailLinksOpen) {
+  QStringList toasts;
+  QObject::connect(app_.get(), &AppController::toast, app_.get(), [&](const QString& msg, const QString&) {
+    toasts << msg;
+  });
+  for(const char* bad : {"file://127.0.0.1/c$/Windows/System32/calc.exe",
+                         "file:///C:/Windows/System32/calc.exe",
+                         "smb://127.0.0.1/share",
+                         "ms-settings://display",
+                         "search-ms://query=x",
+                         "javascript:alert(1)",
+                         "heap://task/X-1",
+                         "https://user:pw@example.com/",
+                         "https:///nohost",
+                         R"(\\host\share\x.exe)"}) {
+    EXPECT_FALSE(app_->openExternalLink(QString::fromLatin1(bad))) << bad;
+  }
+  EXPECT_EQ(toasts.size(), 10) << "each refusal says so";
+  EXPECT_TRUE(app_->lastOpenedExternalLinkForTest().isEmpty());
+  EXPECT_TRUE(app_->openBackupFolder());
+  EXPECT_EQ(QUrl(app_->lastOpenedExternalLinkForTest()), QUrl::fromLocalFile(app_->backupFolder()));
+  EXPECT_TRUE(app_->openExternalLink(QStringLiteral("https://meet.example.com/abc")));
+  EXPECT_EQ(app_->lastOpenedExternalLinkForTest(), QStringLiteral("https://meet.example.com/abc"));
+  EXPECT_TRUE(app_->openExternalLink(QStringLiteral("mailto:someone@example.com")));
 }

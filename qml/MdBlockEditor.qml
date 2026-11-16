@@ -675,6 +675,7 @@ Item {
                 x: view.sideMargin
                 y: Theme.spSm
                 width: view.width - 2 * view.sideMargin
+                textFormat: Text.PlainText
                 text: root.placeholder
                 wrapMode: Text.WordWrap
                 color: Theme.textDim

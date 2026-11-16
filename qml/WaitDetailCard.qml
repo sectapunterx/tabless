@@ -105,6 +105,7 @@ QQC.Popup {
                 spacing: Theme.spSm
                 Text {
                     visible: !!reason.modelData.failed
+                    textFormat: Text.PlainText
                     text: "✕"
                     color: Theme.danger
                     font.family: Theme.fontUi

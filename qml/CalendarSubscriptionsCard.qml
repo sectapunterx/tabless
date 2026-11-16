@@ -41,12 +41,20 @@ Rectangle {
     // Which of `intervals` a new calendar refreshes at; 15 minutes to start.
     property int everyIndex: 1
 
+    // What the form adds: a link (.ics) or a CalDAV server.
+    property string addKind: "link"
+
     function add() {
-        const r = AppController.addCalendarSubscription(nameField.text, linkField.text,
-                                                        root.intervals[root.everyIndex]);
+        const r = root.addKind === "caldav"
+            ? AppController.addCalDavCalendar(nameField.text, linkField.text, userField.text, passwordField.text,
+                                              root.intervals[root.everyIndex])
+            : AppController.addCalendarSubscription(nameField.text, linkField.text,
+                                                    root.intervals[root.everyIndex]);
         if (r.ok) {
             nameField.text = "";
             linkField.text = "";
+            userField.text = "";
+            passwordField.text = "";
             root.addError = "";
         } else {
             root.addError = r.error || "";
@@ -77,6 +85,7 @@ Rectangle {
         spacing: Theme.spLg
 
         Text {
+            textFormat: Text.PlainText
             text: I18n.t("calsub.title")
             color: Theme.text
             font.pixelSize: Theme.fsLg
@@ -84,6 +93,7 @@ Rectangle {
         }
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("calsub.hint")
             color: Theme.textMuted
             font.pixelSize: Theme.fsSm
@@ -99,6 +109,7 @@ Rectangle {
             spacing: Theme.spMd
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("calsub.desktopHint")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
@@ -133,6 +144,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
                         Text {
+                            textFormat: Text.PlainText
                             text: subRow.modelData.name
                             color: Theme.text
                             font.pixelSize: Theme.fsMd
@@ -142,6 +154,7 @@ Rectangle {
                         }
                         Text {
                             objectName: "calsub-status-" + subRow.modelData.id
+                            textFormat: Text.PlainText
                             text: root.statusOf(subRow.modelData)
                             color: subRow.modelData.error && subRow.modelData.error.length > 0 ? Theme.danger : Theme.textDim
                             font.pixelSize: Theme.fsXs
@@ -155,6 +168,7 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: Theme.spXs
                             Text {
+                                textFormat: Text.PlainText
                                 text: I18n.t("calsub.every")
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsXs
@@ -184,6 +198,7 @@ Rectangle {
                                 objectName: "calsub-live-hint-" + subRow.modelData.id
                                 visible: subRow.modelData.live === true
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: I18n.t("calsub.liveHint")
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsXs
@@ -215,7 +230,23 @@ Rectangle {
             }
         }
 
-        // A new one.
+        // A new one: a link, or a CalDAV server with a user and password.
+        Row {
+            objectName: "calsub-kind"
+            spacing: Theme.spXs
+            PillButton {
+                objectName: "calsub-kind-link"
+                text: I18n.t("calsub.kind.link")
+                selected: root.addKind === "link"
+                onClicked: root.addKind = "link"
+            }
+            PillButton {
+                objectName: "calsub-kind-caldav"
+                text: "CalDAV"
+                selected: root.addKind === "caldav"
+                onClicked: root.addKind = "caldav"
+            }
+        }
         GridLayout {
             Layout.fillWidth: true
             columns: 3
@@ -223,7 +254,7 @@ Rectangle {
             rowSpacing: Theme.spXs
 
             Text { text: I18n.t("calsub.name"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
-            Text { text: I18n.t("calsub.link"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
+            Text { text: root.addKind === "caldav" ? I18n.t("calsub.dav.address") : I18n.t("calsub.link"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
             Text { text: I18n.t("calsub.every"); color: Theme.textMuted; font.pixelSize: Theme.fsXs }
 
             QQC.TextField {
@@ -243,7 +274,7 @@ Rectangle {
                 QQC.ContextMenu.menu: TextEditMenu { editor: linkField }
                 objectName: "calsub-link"
                 Layout.fillWidth: true
-                placeholderText: I18n.t("calsub.linkPh")
+                placeholderText: root.addKind === "caldav" ? "https://cloud.corp.local/remote.php/dav" : I18n.t("calsub.linkPh")
                 placeholderTextColor: Theme.textDim
                 color: Theme.text
                 font.family: Theme.fontMono
@@ -269,6 +300,37 @@ Rectangle {
                 }
             }
         }
+        // CalDAV: who signs in. The password goes to the keychain.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.addKind === "caldav"
+            spacing: Theme.spLg
+            QQC.TextField {
+                id: userField
+                QQC.ContextMenu.menu: TextEditMenu { editor: userField }
+                objectName: "calsub-dav-user"
+                Layout.preferredWidth: 160
+                placeholderText: I18n.t("calsub.dav.user")
+                placeholderTextColor: Theme.textDim
+                color: Theme.text
+                font.pixelSize: Theme.fsSm
+                selectByMouse: true
+                background: FieldFrame {}
+            }
+            QQC.TextField {
+                id: passwordField
+                objectName: "calsub-dav-password"
+                Layout.fillWidth: true
+                placeholderText: I18n.t("calsub.dav.password")
+                placeholderTextColor: Theme.textDim
+                color: Theme.text
+                font.pixelSize: Theme.fsSm
+                echoMode: TextInput.Password
+                selectByMouse: true
+                background: FieldFrame {}
+                onAccepted: root.add()
+            }
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spMd
@@ -276,6 +338,7 @@ Rectangle {
                 objectName: "calsub-error"
                 Layout.fillWidth: true
                 visible: root.addError.length > 0
+                textFormat: Text.PlainText
                 text: root.addError
                 color: Theme.danger
                 font.pixelSize: Theme.fsXs

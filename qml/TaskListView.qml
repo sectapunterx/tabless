@@ -444,6 +444,7 @@ Item {
                                 color: Theme.text
                                 Text {
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: "✓"
                                     color: Theme.bg
                                     font.family: Theme.fontUi
@@ -533,6 +534,7 @@ Item {
                             visible: !root._archive
                             readonly property string pri: row.isGroup ? "" : String(row.modelData.priority || "")
                             Layout.preferredWidth: Theme.px(24)
+                            textFormat: Text.PlainText
                             text: Theme.priorityShown(pri) ? pri : ""
                             color: Theme.priorityInk(pri)
                             font.family: Theme.fontUi
@@ -565,6 +567,7 @@ Item {
                             horizontalAlignment: Text.AlignRight
                             readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)
                             readonly property int days: d ? TaskDates.daysFrom(d.date, AppController.today) : NaN
+                            textFormat: Text.PlainText
                             text: (I18n.lang, row.isGroup || !d) ? "" : root.rowDateText(row.modelData)
                             color: days < 0 && row.modelData.category !== "done" ? Theme.signalUrgent
                                  : days === 0 ? Theme.signalNow : Theme.textMuted
@@ -582,6 +585,7 @@ Item {
                             Layout.preferredWidth: restoreMetrics.advanceWidth
                             opacity: shown ? 1 : 0
                             visible: root._archive
+                            textFormat: Text.PlainText
                             text: I18n.t("list.restore")
                             color: restoreCA.hovered ? Theme.text : Theme.textMuted
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -669,6 +673,7 @@ Item {
                         required property var modelData
                         spacing: Theme.spXs
                         Text {
+                            textFormat: Text.PlainText
                             text: hint.modelData[0]
                             color: Theme.text
                             font.family: Theme.fontMono
@@ -676,6 +681,7 @@ Item {
                             font.weight: Theme.fwTitle
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.t(hint.modelData[1])
                             color: Theme.textMuted
                             font.family: Theme.fontUi

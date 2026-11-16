@@ -152,6 +152,7 @@ Row {
             Text {
                 visible: btn.text.length > 0
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: btn.text
                 color: Theme.text
                 font.family: Theme.fontUi

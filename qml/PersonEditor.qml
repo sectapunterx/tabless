@@ -116,6 +116,7 @@ SmallDialog {
         objectName: "pe-when-read"
         visible: text.length > 0
         Layout.fillWidth: true
+        textFormat: Text.PlainText
         text: {
             const w = root._when;
             if (w.unchanged || w.empty) return "";
@@ -132,6 +133,7 @@ SmallDialog {
         objectName: "pe-error"
         visible: root._error.length > 0
         Layout.fillWidth: true
+        textFormat: Text.PlainText
         text: root._error
         color: Theme.danger
         font.family: Theme.fontUi

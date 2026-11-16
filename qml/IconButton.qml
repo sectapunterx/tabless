@@ -46,6 +46,7 @@ Rectangle {
 
     Text {
         anchors.centerIn: parent
+        textFormat: Text.PlainText
         text: btn.glyph
         color: btn.hot && btn.danger ? Theme.danger : Theme.textMuted
         font.pixelSize: btn.danger ? Theme.fsMd : Theme.fsSm

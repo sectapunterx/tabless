@@ -574,6 +574,7 @@ ApplicationWindow {
         // Drawn in the theme like every other dialog title; Basic's own
         // header was an unstyled bar in the palette's window colour.
         header: Text {
+            textFormat: Text.PlainText
             text: closeAsk.title
             color: Theme.text
             font.pixelSize: Theme.fsLg
@@ -582,6 +583,7 @@ ApplicationWindow {
             wrapMode: Text.Wrap
         }
         contentItem: Text {
+            textFormat: Text.PlainText
             text: I18n.t("close.ask.body")
             color: Theme.textMuted
             font.pixelSize: Theme.fsMd
@@ -1110,7 +1112,7 @@ ApplicationWindow {
         // the drop was refused. Open the issue, or archive the card (APP-204).
         function onTrackerReadOnlyMove(taskId, msg, url) {
             toast.showWithActions(msg, [
-                { label: I18n.t("tracker.readOnly.open"), fn: function () { if (url) Qt.openUrlExternally(url) } },
+                { label: I18n.t("tracker.readOnly.open"), fn: function () { if (url) AppController.openExternalLink(url) } },
                 { label: I18n.t("tracker.readOnly.archive"), fn: function () { AppController.setArchived(taskId, true) } }
             ], 10, "warning");
         }

@@ -240,6 +240,7 @@ Rectangle {
         Text {
             objectName: "view-header-title"
             Layout.alignment: Style.fills ? Qt.AlignVCenter : Qt.AlignBaseline
+            textFormat: Text.PlainText
             text: root.title
             color: Theme.text
             font.family: Theme.fontDisplay
@@ -285,6 +286,7 @@ Rectangle {
                 anchors.centerIn: parent
                 spacing: Theme.spXs
                 Text {
+                    textFormat: Text.PlainText
                     text: root.option ? root.option.label + ":" : ""
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -292,6 +294,7 @@ Rectangle {
                 }
                 Text {
                     objectName: "view-header-option-value"
+                    textFormat: Text.PlainText
                     text: root.option ? root.option.value : ""
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -353,6 +356,7 @@ Rectangle {
                         spacing: Theme.spXs
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: seg.modelData.label
                             color: seg.on ? Theme.segmentSelectedText : Theme.textMuted
                             font.family: Theme.fontUi
@@ -415,6 +419,7 @@ Rectangle {
                 spacing: Theme.spSm
                 Rectangle { implicitWidth: 6; implicitHeight: 6; radius: 3; color: Theme.accentStrong }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("immersion.on")
                     color: Theme.accentStrong
                     font.pixelSize: Theme.fsXs
@@ -422,6 +427,7 @@ Rectangle {
                 }
                 Text {
                     objectName: "topbar-immersion-time"
+                    textFormat: Text.PlainText
                     text: immersionPill._elapsed()
                     color: Theme.accentStrong
                     font.family: Theme.fontUi
@@ -441,6 +447,7 @@ Rectangle {
         Text {
             objectName: "view-header-count"
             visible: root.queryShown && Style.counters && root.resultCount >= 0
+            textFormat: Text.PlainText
             text: I18n.count(Math.max(0, root.resultCount), "query.n.tasks")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -595,6 +602,7 @@ Rectangle {
                     Text {
                         id: qLbl
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: parent.bad ? "?" + root.searchProblems.length : I18n.t("topbar.searchQueryBadge")
                         color: parent.bad ? Theme.warning : Theme.accentStrong
                         font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
@@ -631,6 +639,7 @@ Rectangle {
                 }
                 Text {
                     objectName: "query-save-view"
+                    textFormat: Text.PlainText
                     text: I18n.t("query.saveView")
                     color: saveCA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -684,6 +693,7 @@ Rectangle {
                 height: Theme.chipH
                 verticalAlignment: Text.AlignVCenter
                 leftPadding: Theme.spXs
+                textFormat: Text.PlainText
                 text: I18n.t("query.editFilter")
                 color: editCA.hovered ? Theme.textMuted : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

@@ -60,6 +60,7 @@ CoachMark {
                 FoldChip { text: root._from + " · " + root._mr; ink: Theme.info }
             }
             Text {
+                textFormat: Text.PlainText
                 text: "→"
                 color: Theme.textDim
                 font.family: Theme.fontUi

@@ -619,6 +619,7 @@ Popup {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("capture.title")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -638,6 +639,7 @@ Popup {
                     spacing: Theme.spXs
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.t("capture.inProfile").arg(root._targetName)
                         color: profCA.hovered || !!(root._parsed && root._parsed.profileName) ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1069,6 +1071,7 @@ Popup {
             objectName: "qc-ticket-taken"
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
             visible: !!(root._parsed && root._parsed.ticketTaken)
+            textFormat: Text.PlainText
             text: visible ? I18n.t("capture.ticketTaken").arg(root._parsed.ticketKey) : ""
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -1093,6 +1096,7 @@ Popup {
             spacing: Theme.spMd
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("capture.lines.ask").arg(root._lineCount())
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -1144,6 +1148,7 @@ Popup {
                     }
                     delegate: Text {
                         required property string modelData
+                        textFormat: Text.PlainText
                         text: modelData
                         color: Theme.textDim
                         font.family: Theme.fontUi

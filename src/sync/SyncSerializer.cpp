@@ -31,7 +31,7 @@ static_assert(heap::meta::fieldCount<ExternalMeta>() == 22,
               "ExternalMeta gained or lost a field. Update externalMetaToJson/FromJson here AND "
               "in src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<CalEvent>() == 22,
+static_assert(heap::meta::fieldCount<CalEvent>() == 23,
               "CalEvent gained or lost a field. Update eventToJson/eventFromJson here AND in "
               "src/StateSerializer.cpp, extend makeFullEvent() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -394,6 +394,7 @@ QJsonObject SyncSerializer::eventToJson(const CalEvent& e) {
   o[QStringLiteral("notes")] = e.notes;
   o[QStringLiteral("url")] = e.url;
   o[QStringLiteral("reminderMinutes")] = e.reminderMinutes;
+  o[QStringLiteral("response")] = e.response;
   return o;
 }
 
@@ -425,13 +426,15 @@ CalEvent SyncSerializer::eventFromJson(const QJsonObject& o) {
   e.notes = o.value(QStringLiteral("notes")).toString();
   e.url = o.value(QStringLiteral("url")).toString();
   e.reminderMinutes = o.value(QStringLiteral("reminderMinutes")).toInt(CalEvent::kReminderDefault);
+  e.response = o.value(QStringLiteral("response")).toString();
   static const QStringList kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
                                      QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
                                      QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
                                      QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
                                      QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
                                      QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
-                                     QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes")};
+                                     QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
+                                     QStringLiteral("response")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }

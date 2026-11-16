@@ -8,7 +8,7 @@ import TodoCpp
 // Links in a note, a doc page or a task description are written by someone
 // else. A web link asks once, with its address shown in full, so a link that
 // reads "status" but points elsewhere is seen before the browser opens it;
-// mailto and heap:// open straight away. Anything else (file:, ms-settings:, a
+// mailto opens straight away (heap:// is the view's own). Anything else (file:, ms-settings:, a
 // program path) can start a program: the same dialog, with the warning and a
 // red "Open anyway". One dialog for every surface.
 QQC.Dialog {
@@ -18,21 +18,27 @@ QQC.Dialog {
     property string link: ""
     readonly property bool web: /^https?:\/\//i.test(root.link)
 
-    // Opens mailto / heap:// directly, asks about the rest.
+    // Opens mailto directly, asks about the rest.
     function openLink(url) {
         if (!url) return;
-        const isWeb = /^https?:\/\//i.test(url);
-        if (!isWeb && AppController.isSafeLink(url)) {
-            Qt.openUrlExternally(url);
+        // heap:// is followed by the view before it gets here; mail opens
+        // straight away, through the app's one external opener.
+        if (/^mailto:/i.test(url)) {
+            AppController.openExternalLink(url);
             return;
         }
+        if (/^heap:\/\//i.test(url)) return;
         root.link = url;
         root.open();
         openBtn.forceActiveFocus(Qt.TabFocusReason);
     }
+    // The one place a link opens without AppController.openExternalLink: the
+    // user has read the full address and, for anything but the web, the
+    // warning, and chose to open it.
     function go() {
         root.close();
-        Qt.openUrlExternally(root.link);
+        if (root.web) AppController.openExternalLink(root.link);
+        else Qt.openUrlExternally(root.link);
     }
 
     modal: true
@@ -52,6 +58,7 @@ QQC.Dialog {
         spacing: Theme.spXl
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.web ? I18n.t("md.link.web.body") : I18n.t("md.link.confirm.body")
             color: Theme.textMuted
             font.family: Theme.fontUi

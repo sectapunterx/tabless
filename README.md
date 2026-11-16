@@ -44,7 +44,8 @@
    Or `scoop bucket add tabless https://github.com/sectapunterx/tabless` then `scoop install tabless` on Windows,
    `brew install --cask sectapunterx/tabless/tabless` on a Mac.
 2. **Connect a tracker** — Settings → Integrations → **Connect with browser**. A token works everywhere too.
-3. **Add your calendar** — paste an `.ics` link from Outlook, Google or iCloud. Read-only.
+3. **Add your calendar** — paste an `.ics` link from Outlook, Google or iCloud, or the address of a CalDAV
+   server (Nextcloud, Radicale, SOGo, Zimbra) with your user and password. Read-only.
 4. **Press `?`** — every key on one screen.
 
 **Coming from lowkey or heap?** Same app, new name. On the first start your data folder is copied over
@@ -109,7 +110,7 @@ folder of `.md` files or an Obsidian vault — you see what comes in before anyt
 
 | | |
 | --- | --- |
-| **Write to your tracker** | Issues come in read-only. Status on card move is a per-tracker switch, off by default, and the issue is re-checked before anything is sent. Titles, descriptions and comments are never written. |
+| **Write to your tracker** | Issues come in read-only. Status on card move is a per-tracker switch, off by default; so is editing a Jira issue's title, description, due date, assignee and checklist. The issue is re-checked before anything is sent. Comments are never written. |
 | **Phone home** | No analytics. After a crash the app offers a report you read first and send yourself as a GitHub issue; it never sends one on its own. The update check on start can be turned off; updates install only on your click. |
 | **Run in the background** | Only while its window or tray icon is open. Start at login is off. |
 | **Lose your work** | Daily backups (newest 20 kept) and a time machine of snapshots you can step back through. |

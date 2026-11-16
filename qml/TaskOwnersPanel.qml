@@ -60,6 +60,7 @@ ColumnLayout {
         spacing: Theme.spSm
         Text {
             visible: root.showTitle
+            textFormat: Text.PlainText
             text: I18n.t("owners.title")
             color: Theme.text
             font.family: Theme.fontUi
@@ -68,6 +69,7 @@ ColumnLayout {
         }
         Text {
             visible: root.report.found === true
+            textFormat: Text.PlainText
             text: String(root.report.location || "")
             color: Theme.textDim
             font.family: Theme.fontMono
@@ -90,6 +92,7 @@ ColumnLayout {
     Text {
         objectName: "task-owners-empty"
         visible: root.known && (root.report.found !== true || root.requirements.length === 0)
+        textFormat: Text.PlainText
         text: root.report.found === true ? I18n.t("owners.none")
             : String(root.report.baseRef || "").length > 0 ? I18n.t("owners.notFoundIn").arg(String(root.report.baseRef))
             : I18n.t("owners.notFound")
@@ -109,6 +112,7 @@ ColumnLayout {
             // GitLab: the section, and what it asks for.
             Text {
                 visible: root.gitlab || need.modelData.optional || need.modelData.approvals > 1
+                textFormat: Text.PlainText
                 text: [String(need.modelData.section || ""),
                        need.modelData.optional ? I18n.t("owners.optional") : "",
                        need.modelData.approvals > 1 ? I18n.t("owners.approvals").arg(need.modelData.approvedCount).arg(need.modelData.approvals) : ""]
@@ -133,6 +137,7 @@ ColumnLayout {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("owners.files").arg((need.modelData.files || []).length)
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -145,6 +150,7 @@ ColumnLayout {
             }
             Text {
                 visible: need.modelData.state === "maybe"
+                textFormat: Text.PlainText
                 text: I18n.t("owners.maybe")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -159,6 +165,7 @@ ColumnLayout {
         visible: root.toPing.length > 0
         spacing: Theme.spSm
         Text {
+            textFormat: Text.PlainText
             text: I18n.t("owners.toPing") + ": "
             color: Theme.text
             font.family: Theme.fontUi
@@ -177,6 +184,7 @@ ColumnLayout {
         }
         Text {
             objectName: "task-owners-copy"
+            textFormat: Text.PlainText
             text: I18n.t("owners.copy")
             color: copyCA.hovered ? Theme.text : Theme.textDim
             font.family: Theme.fontUi
@@ -188,6 +196,7 @@ ColumnLayout {
     Text {
         objectName: "task-owners-allset"
         visible: root.report.found === true && root.requirements.length > 0 && root.toPing.length === 0
+        textFormat: Text.PlainText
         text: I18n.t("owners.allSet")
         color: Theme.textDim
         font.family: Theme.fontUi

@@ -1160,6 +1160,7 @@ Item {
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: col.statusName
                             color: Theme.text
                             font.family: Theme.fontUi
@@ -1168,6 +1169,7 @@ Item {
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: I18n.t("kanban.done.drop")
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -1177,6 +1179,7 @@ Item {
                             objectName: "column-done-drop-local-only"
                             anchors.horizontalCenter: parent.horizontalCenter
                             visible: col.dropLocalOnly
+                            textFormat: Text.PlainText
                             text: I18n.t("kanban.drop.localOnly")
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -1221,6 +1224,7 @@ Item {
                                                     - (Style.chipFill ? doneCount.implicitWidth + Theme.statusRingSize + 2 * Theme.spXs : 0))
                                     elide: Text.ElideRight
                                     // Quiet: "Done · 2"; bold: ring, name, count.
+                                    textFormat: Text.PlainText
                                     text: col.statusName + (Style.chipFill ? "" : " · " + col.shownCount)
                                     color: Style.chipFill ? Theme.text : Theme.textMuted
                                     font.family: Theme.fontUi
@@ -1231,6 +1235,7 @@ Item {
                                     id: doneCount
                                     anchors.verticalCenter: parent.verticalCenter
                                     visible: Style.chipFill
+                                    textFormat: Text.PlainText
                                     text: col.shownCount
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -1243,6 +1248,7 @@ Item {
                                 // Quiet: the header itself opens it (Q-Board).
                                 // Nothing done, nothing to show (F3-EYES-18).
                                 visible: (Style.chipFill && col.shownCount > 0) || col.dragOver
+                                textFormat: Text.PlainText
                                 text: col.dragOver ? I18n.t("kanban.done.drop") : I18n.t("kanban.done.show")
                                 color: col.dragOver ? Theme.text : Theme.textMuted
                                 font.family: Theme.fontUi
@@ -1279,12 +1285,14 @@ Item {
                             Text {
                                 objectName: "column-folded-mark"
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: Theme.statusMark(col.statusId)
                                 color: col.statusColor
                                 font.pixelSize: Theme.fsSm
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: col.visibleCount
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -1299,6 +1307,7 @@ Item {
                                     id: foldedName
                                     anchors.centerIn: parent
                                     rotation: 90
+                                    textFormat: Text.PlainText
                                     text: col.statusName
                                     color: Theme.text
                                     font.pixelSize: Theme.fsMd
@@ -1417,6 +1426,7 @@ Item {
                                         // The name as the user wrote it. Uppercase with
                                         // tracking shouted across seven columns and cut
                                         // "In progress" to "IN PROGR…" on a 1680px window.
+                                        textFormat: Text.PlainText
                                         text: col.statusName
                                         color: Style.fills ? Theme.text : Theme.textMuted
                                         font.family: Theme.fontUi
@@ -1493,6 +1503,7 @@ Item {
                                     implicitHeight: 18
                                     Text {
                                         id: cntT; anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: col.wipLimit > 0
                                             ? col.shownCount + "/" + col.wipLimit
                                             : col.shownCount
@@ -1542,6 +1553,7 @@ Item {
                                              && !localOnlyText.visible
                                     Layout.preferredWidth: Math.max(0, Math.min(colEst.implicitWidth, colEst.room))
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: colEst.room >= estFull.advanceWidth + 1 ? colEst.fullText
                                         : colEst.room >= estShort.advanceWidth + 1 ? colEst.shortText : ""
                                     color: Theme.textDim
@@ -1571,6 +1583,7 @@ Item {
                                         - 2 * headRow.spacing
                                     Layout.preferredWidth: Math.max(0, Math.min(Math.ceil(localOnlyFm.advanceWidth), room))
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: I18n.t("kanban.drop.localOnly")
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -1597,6 +1610,7 @@ Item {
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 Text {
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: "+"
                                     color: addMA.hovered || addMA.keyboardFocused ? Theme.text : Theme.textDim
                                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -2415,6 +2429,7 @@ Item {
             id: hiddenColsT
             objectName: "board-hidden-columns-text"
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: I18n.t("kanban.hiddenColumns").arg(root.hiddenColumnsRight) + " ›"
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -2610,6 +2625,7 @@ Item {
             Keys.onEnterPressed: confirmDelete.accepted()
             Text {
                 visible: confirmDelete.cardCount > 0
+                textFormat: Text.PlainText
                 text: I18n.t("kanban.confirmDelete.into")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -2628,6 +2644,7 @@ Item {
                 objectName: "confirm-delete-reopens"
                 visible: confirmDelete.reopens
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("kanban.confirmDelete.reopens").arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
                 color: Theme.warning
                 font.family: Theme.fontUi
@@ -2638,6 +2655,7 @@ Item {
                 objectName: "confirm-delete-views"
                 visible: confirmDelete.views.length > 0
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("kanban.confirmDelete.views").arg(confirmDelete.views.join(", "))
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -2810,6 +2828,7 @@ Item {
             }
             Text {
                 Layout.preferredWidth: 220
+                textFormat: Text.PlainText
                 text: I18n.t("kanban.wip.hint")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -2883,6 +2902,7 @@ Item {
             }
             Text {
                 Layout.preferredWidth: 220
+                textFormat: Text.PlainText
                 text: I18n.t("kanban.archive.hint")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm

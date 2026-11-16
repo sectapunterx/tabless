@@ -471,6 +471,7 @@ Item {
                         readonly property int n: root.waiting + (Number(card.modelData.burst) || 0)
                         visible: n > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.count(n, "toast.more")
                         color: Theme.textDim
                         font.pixelSize: Theme.fsMd
@@ -485,6 +486,7 @@ Item {
                         Text {
                             id: actionT
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: card.modelData.actionLabel
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -509,6 +511,7 @@ Item {
                         Text {
                             id: action2T
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: card.modelData.action2Label || ""
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -533,6 +536,7 @@ Item {
                         Text {
                             id: action3T
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: card.modelData.action3Label || ""
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -558,6 +562,7 @@ Item {
                         Text {
                             id: logT
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.t("eventLog.title")
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -575,6 +580,7 @@ Item {
                         objectName: "toast-log-key"
                         visible: logBox.visible && text.length > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: AppController.shortcuts.length >= 0 ? AppController.shortcutText("log.open") : ""
                         color: Theme.textDim
                         font.family: Theme.fontMono
@@ -585,6 +591,7 @@ Item {
                         objectName: "toast-key"
                         visible: !!card.modelData.key && card.modelData.key.length > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: card.modelData.key || ""
                         color: Theme.textDim
                         font.family: Theme.fontMono
@@ -598,6 +605,7 @@ Item {
                         objectName: "toast-undo-anytime"
                         visible: keyT.visible && !!card.modelData.undo && card.modelData.actionLabel.length > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.t("undo.anyTime")
                         color: Theme.textDim
                         font.family: Theme.fontUi

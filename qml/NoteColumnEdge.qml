@@ -75,6 +75,7 @@ Item {
         anchors.right: parent.horizontalCenter
         anchors.rightMargin: Theme.spXs
         y: Theme.spXs
+        textFormat: Text.PlainText
         text: edge.label + " · " + (edge._value >= 0 ? edge._value : edge.prefWidth)
         color: Theme.textDim
         font.family: Theme.fontUi

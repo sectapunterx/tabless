@@ -115,6 +115,7 @@ Dialog {
 
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("people.dialog.sub")
             color: Theme.textDim
             font.pixelSize: Theme.fsSm
@@ -187,6 +188,7 @@ Dialog {
                     Text {
                         anchors.centerIn: parent
                         visible: list.count === 0
+                        textFormat: Text.PlainText
                         text: I18n.t("people.empty")
                         color: Theme.textDim
                         font.pixelSize: Theme.fsSm
@@ -221,18 +223,21 @@ Dialog {
                                 spacing: Theme.spSm
                                 // Names in body weight (R4-040).
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: row.name
                                     color: Theme.text
                                     font.pixelSize: Theme.fsMd
                                 }
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: row.role
                                     elide: Text.ElideRight
                                     color: Theme.textDim
                                     font.pixelSize: Theme.fsXs
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: root._stateText(row.model.state, row.model.stateAt)
                                     color: Theme.textDim
                                     font.pixelSize: Theme.fsSm
@@ -241,6 +246,7 @@ Dialog {
                             Text {
                                 Layout.fillWidth: true
                                 visible: row.question.length > 0
+                                textFormat: Text.PlainText
                                 text: row.question
                                 elide: Text.ElideRight
                                 // N-Oth-Archive-People: 13 px, dim (R4-039).
@@ -261,6 +267,7 @@ Dialog {
 
                 Text {
                     objectName: "people-dialog-add"
+                    textFormat: Text.PlainText
                     text: I18n.t("people.dialog.add") + (Style.keyHints ? " · " + AppController.shortcutText("person.new") : "")
                     color: Theme.textMuted
                     font.pixelSize: Theme.fsSm
@@ -286,6 +293,7 @@ Dialog {
                 visible: !!root.current.id
 
                 Text {
+                    textFormat: Text.PlainText
                     text: root.current.name || ""
                     color: Theme.text
                     font.pixelSize: Theme.typeStep(2)
@@ -293,6 +301,7 @@ Dialog {
                 }
                 Text {
                     visible: text.length > 0
+                    textFormat: Text.PlainText
                     text: root.current.role || ""
                     color: Theme.textMuted
                     font.pixelSize: Theme.fsSm
@@ -300,6 +309,7 @@ Dialog {
                 Text {
                     objectName: "people-dialog-state"
                     visible: text.length > 0
+                    textFormat: Text.PlainText
                     text: root.currentStateText
                     color: root.current.state === "pinged" ? Theme.textMuted : Theme.text
                     font.pixelSize: Theme.fsSm
@@ -307,6 +317,7 @@ Dialog {
                 Text {
                     Layout.topMargin: Theme.spMd
                     visible: (root.current.question || "").length > 0
+                    textFormat: Text.PlainText
                     text: I18n.t("people.dialog.ask")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
@@ -314,6 +325,7 @@ Dialog {
                 Text {
                     Layout.fillWidth: true
                     visible: text.length > 0
+                    textFormat: Text.PlainText
                     text: root.current.question || ""
                     wrapMode: Text.Wrap
                     // The detail values: 13 px, muted, line-height 1.7 (R4-039).
@@ -328,6 +340,7 @@ Dialog {
                 Text {
                     Layout.topMargin: Theme.spMd
                     visible: root.linkedTasks.length > 0
+                    textFormat: Text.PlainText
                     text: I18n.t("people.dialog.tasks")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
@@ -339,6 +352,7 @@ Dialog {
                         required property var modelData
                         objectName: "people-dialog-task"
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: (lt.modelData.key ? lt.modelData.key + " · " : "") + lt.modelData.title
                         elide: Text.ElideRight
                         color: ltCA.hovered ? Theme.text : Theme.textMuted
@@ -356,6 +370,7 @@ Dialog {
                 Text {
                     Layout.topMargin: Theme.spMd
                     visible: root.meetings.length > 0
+                    textFormat: Text.PlainText
                     text: I18n.t("people.dialog.meetings")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
@@ -367,6 +382,7 @@ Dialog {
                         required property var modelData
                         objectName: "people-dialog-meeting"
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: root.meetingWhen(mt.modelData) + " · " + mt.modelData.title
                         elide: Text.ElideRight
                         color: mtCA.hovered ? Theme.text : Theme.textMuted
@@ -412,6 +428,7 @@ Dialog {
                 Text {
                     objectName: "people-dialog-keys"
                     visible: list.activeFocus && root.currentId.length > 0
+                    textFormat: Text.PlainText
                     text: root.current.state === "pinged" ? I18n.t("people.keys.waiting")
                         : root.current.state === "todo" ? I18n.t("people.keys.todo") : I18n.t("people.keys.other")
                     color: Theme.textDim
@@ -422,6 +439,7 @@ Dialog {
                     spacing: Theme.spLg
                     Text {
                         objectName: "people-dialog-edit"
+                        textFormat: Text.PlainText
                         text: I18n.t("people.menu.edit")
                         color: Theme.textMuted
                         font.pixelSize: Theme.fsSm
@@ -430,6 +448,7 @@ Dialog {
                     }
                     Text {
                         objectName: "people-dialog-dismiss"
+                        textFormat: Text.PlainText
                         text: I18n.t("people.menu.dismiss")
                         color: Theme.textMuted
                         font.pixelSize: Theme.fsSm

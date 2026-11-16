@@ -60,6 +60,7 @@ Popup {
             Text {
                 objectName: "whats-new-title"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("whatsnew.title").arg(AppController.appVersion)
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -71,6 +72,7 @@ Popup {
             Text {
                 objectName: "whats-new-released"
                 visible: text.length > 0
+                textFormat: Text.PlainText
                 text: I18n.fmtDateTime(AppController.currentReleasedAt, "dayMonthYear")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -83,6 +85,7 @@ Popup {
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.spSm
+            textFormat: Text.PlainText
             text: I18n.t("whatsnew.sub")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -122,6 +125,7 @@ Popup {
                     }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: sec.modelData.title[root.lang]
                         color: Theme.text
                         font.family: Theme.fontUi
@@ -129,6 +133,7 @@ Popup {
                     }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: sec.modelData.body[root.lang]
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -143,6 +148,7 @@ Popup {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.sp2xl
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                textFormat: Text.PlainText
                 text: I18n.t("whatsnew.moved")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -154,6 +160,7 @@ Popup {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spSm
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                textFormat: Text.PlainText
                 text: root.notes && root.notes.moved ? root.notes.moved[root.lang] : ""
                 color: Theme.textMuted
                 font.family: Theme.fontUi

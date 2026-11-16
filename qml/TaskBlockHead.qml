@@ -66,6 +66,7 @@ Item {
         Text {
             objectName: "task-block-chevron"
             Layout.preferredWidth: Theme.px(12)
+            textFormat: Text.PlainText
             text: root.open ? "▾" : "▸"
             color: headCA.hovered ? Theme.textMuted : Theme.textDim
             font.family: Theme.fontUi

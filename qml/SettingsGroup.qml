@@ -59,6 +59,7 @@ ColumnLayout {
             objectName: "settings-group-title"
             visible: group.title.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: group.title
             color: group.danger ? Theme.danger : Theme.textDim
             font.pixelSize: Theme.fsSm
@@ -68,6 +69,7 @@ ColumnLayout {
         Text {
             visible: group.description.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: group.description
             color: Theme.textDim
             font.pixelSize: Theme.fsSm

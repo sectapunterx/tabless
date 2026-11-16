@@ -10,3 +10,6 @@ third_party/** linguist-vendored
 
 # Shipped fonts (tools/gen_bundled_fonts.py): never touch line endings.
 resources/fonts/*.ttf binary
+
+# Test-only TLS fixtures: a self-signed throwaway key and certificate.
+tests/fixtures/tls/*.p12 binary

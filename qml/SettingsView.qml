@@ -464,6 +464,7 @@ Item {
                 Text {
                     objectName: "settings-title"
                     Layout.leftMargin: Theme.spMd
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.title")
                     color: Theme.text
                     // Mockup 5A: the list's own title, a step under the
@@ -593,6 +594,7 @@ Item {
                                     Text {
                                         objectName: "settings-nav-title-" + navRow.modelData.id
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: navRow.modelData.title
                                         // The section in view: the text colour
                                         // in medium weight on its fill, no bar.
@@ -606,6 +608,7 @@ Item {
                                     Text {
                                         objectName: "settings-nav-count-" + navRow.modelData.id
                                         visible: navRow.searchCount > 0
+                                        textFormat: Text.PlainText
                                         text: String(navRow.searchCount)
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -617,6 +620,7 @@ Item {
                                         objectName: "settings-nav-connected-" + navRow.modelData.id
                                         visible: navRow.modelData.id === "integrations" && root.connectedTrackers > 0
                                                  && navRow.searchCount === 0
+                                        textFormat: Text.PlainText
                                         text: I18n.count(root.connectedTrackers, "settings.nav.connected")
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -708,6 +712,7 @@ Item {
                     PageBlock { sectionId: "shortcuts" }
                     PageBlock { sectionId: "integrations" }
                     PageBlock { sectionId: "git" }
+                    PageBlock { sectionId: "network" }
                     PageBlock { sectionId: "data" }
                     PageBlock { sectionId: "language" }
                     PageBlock { sectionId: "help" }
@@ -729,6 +734,7 @@ Item {
         if (id === "shortcuts")     return sectionShortcuts;
         if (id === "integrations")  return sectionIntegrations;
         if (id === "git")           return sectionGit;
+        if (id === "network")       return sectionNetwork;
         if (id === "data")          return sectionData;
         if (id === "help")          return sectionHelp;
         if (id === "about")         return sectionAbout;
@@ -1145,6 +1151,7 @@ Item {
         Text {
             objectName: "settings-page-heading-" + block.sectionId
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: block.heading
             color: Theme.text
             // Mockups 5A / 21: the page's heading is the screen's title.
@@ -1160,6 +1167,7 @@ Item {
             // About: which build this is — "Стабильная 0.9.5" or
             // "Feature-сборка · abc1234 · 20 окт. 2026" (it said "stable" always).
             objectName: "settings-section-sub-" + block.sectionId
+            textFormat: Text.PlainText
             text: String(block.meta.sub).replace("%1", block.sectionId === "about" ? Brand.buildLine() : AppController.appVersion)
             color: Theme.textDim
             font.pixelSize: Theme.fsMd
@@ -1265,6 +1273,7 @@ Item {
                         anchors.centerIn: parent
                         width: Math.min(implicitWidth, segOpt.width - 2 * Theme.spSm)
                         elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         text: segOpt.l
                         color: segOpt.sel || segMA.hovered ? Theme.text
                              : seg.pills ? Theme.textMuted
@@ -1347,6 +1356,7 @@ Item {
             Text {
                 objectName: vm.name.length > 0 ? vm.name + "-text" : ""
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: vm.text
                 color: vmMA.containsMouse || vmMenu.visible ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1558,6 +1568,7 @@ Item {
         Text {
             Layout.preferredWidth: 56
             horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
             text: Math.round(sliderRow.value) + sliderRow.unit
             color: Theme.text
             font.family: Theme.fontUi
@@ -1656,6 +1667,7 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spXs
             Layout.bottomMargin: Theme.spSm
+            textFormat: Text.PlainText
             text: I18n.t("settings.more.title")
             color: Theme.textDim
             font.pixelSize: Theme.fsSm
@@ -1690,6 +1702,7 @@ Item {
                     id: moreText
                     objectName: "settings-more-text"
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: {
                         const n = more.foldCount > 0 ? I18n.count(more.foldCount, "settings.more.n") : "";
                         const s = more.summary.length > 0 && n.length > 0 ? more.summary + " — " + n
@@ -1764,6 +1777,7 @@ Item {
                 spacing: Theme.spMd
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: card.title
                     color: Theme.text
                     font.pixelSize: Theme.fsMd
@@ -2012,6 +2026,7 @@ Item {
                     Text {
                         objectName: "settings-general-notif-line"
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: generalRoot.notifLine
                         color: Theme.textDim
                         font.pixelSize: Theme.fsSm
@@ -2046,6 +2061,7 @@ Item {
                                 Text {
                                     id: chipText
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: chip.modelData.name + " · " + chip.modelData.state
                                     color: Theme.textMuted
                                     font.pixelSize: Theme.fsSm
@@ -2060,6 +2076,7 @@ Item {
                         }
                         Text {
                             visible: generalRoot.trackers.length === 0
+                            textFormat: Text.PlainText
                             text: I18n.t("settings.general.noTrackers")
                             color: Theme.textDim
                             font.pixelSize: Theme.fsSm
@@ -2276,6 +2293,7 @@ Item {
                     label: I18n.t("style.flag.icons")
                     hint: I18n.t("style.flag.icons.hint")
                     Text {
+                        textFormat: Text.PlainText
                         text: root.opt(I18n.t("style.flag.icons.always"))
                         color: Theme.textMuted
                         font.pixelSize: Theme.fsMd
@@ -2562,6 +2580,7 @@ Item {
                                 Text {
                                     visible: !colRow.renaming
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: colRow.modelData.name
                                     color: Theme.text
                                     font.pixelSize: Theme.fsMd
@@ -2599,6 +2618,7 @@ Item {
                                 Text {
                                     visible: !colRow.editingWip
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: Number(colRow.modelData.wip || 0) > 0 ? String(colRow.modelData.wip) : "—"
                                     color: Theme.textMuted
                                     font.pixelSize: Theme.fsSm
@@ -2628,6 +2648,7 @@ Item {
                             }
                             Text {
                                 Layout.preferredWidth: sectionTasksRoot.colCount
+                                textFormat: Text.PlainText
                                 text: I18n.count(AppController.countByStatus(colRow.sid), "settings.cols.tasks")
                                 color: Theme.textMuted
                                 font.pixelSize: Theme.fsSm
@@ -2672,6 +2693,7 @@ Item {
                         id: addColLink
                         objectName: "settings-column-add"
                         visible: !addColField.visible
+                        textFormat: Text.PlainText
                         text: "+ " + root.opt(I18n.t("settings.cols.add"))
                         color: addColMA.hovered ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -2728,6 +2750,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spSm
                     Layout.bottomMargin: Theme.spMd
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.tasks.group.columns.desc")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsSm
@@ -2843,6 +2866,7 @@ Item {
                                     // bold, "mon" quiet), as "Week starts on" has it
                                     // (F3-EYES-14).
                                     readonly property string _name: I18n.dayName(wdChip.day % 7)
+                                    textFormat: Text.PlainText
                                     text: root.opt(_name.charAt(0).toUpperCase() + _name.slice(1), false)
                                     color: wdChip.on ? Theme.text : Theme.textDim
                                     font.pixelSize: Theme.fsSm
@@ -2980,6 +3004,24 @@ Item {
                         width: Math.min(Theme.px(560), (Overlay.overlay ? Overlay.overlay.width : 560) - 2 * Theme.sp2xl)
                         CalendarSubscriptionsCard { Layout.fillWidth: true }
                     }
+                }
+                // My answer to an invitation: read from the calendar by
+                // my address; Outlook on this computer knows it by itself.
+                SettingsTextRow {
+                    objectName: "settings-cal-my-addresses"
+                    label: I18n.t("settings.cal.myAddresses")
+                    hint: I18n.t("settings.cal.myAddresses.hint")
+                    mono: true
+                    placeholder: "me@corp.local"
+                    value: (root.settings.calendar && root.settings.calendar.myAddresses) || ""
+                    onCommitted: (text) => root.set("calendar", "myAddresses", String(text).trim() || undefined)
+                }
+                SwitchRow {
+                    objectName: "settings-cal-hide-declined"
+                    label: I18n.t("settings.cal.hideDeclined")
+                    hint: I18n.t("settings.cal.hideDeclined.hint")
+                    checked: !(root.settings.calendar && root.settings.calendar.hideDeclined === false)
+                    onToggled: (checked) => root.set("calendar", "hideDeclined", checked)
                 }
             }
             MoreBlock {
@@ -3566,12 +3608,14 @@ Item {
                             label: keyRow.modelData.label
                             Text {
                                 visible: keyRow.rec
+                                textFormat: Text.PlainText
                                 text: I18n.t("settings.keys.recordHint")
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsXs
                             }
                             Text {
                                 visible: !keyRow.rec && keyRow.changed
+                                textFormat: Text.PlainText
                                 text: I18n.t("settings.keys.changed")
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsXs
@@ -3596,6 +3640,7 @@ Item {
                                 }
                                 Text {
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: keyRow.rec ? (keysRoot.candidate.length > 0 ? AppController.keyText(keysRoot.candidate) : I18n.t("settings.keys.press"))
                                          : (String(keyRow.modelData.sequence).length > 0 ? AppController.keyText(keyRow.modelData.sequence) : "—")
                                     color: keyRow.rec || keyRow.changed ? Theme.text : (keyCap.unbound ? Theme.textDim : Theme.textMuted)
@@ -3652,6 +3697,7 @@ Item {
                             Text {
                                 visible: keyRow.changed && !keyRow.rec
                                 Layout.preferredWidth: Theme.px(64)
+                                textFormat: Text.PlainText
                                 text: I18n.t("settings.keys.reset").arg(String(keyRow.modelData.defaultSequence).length > 0
                                                                          ? AppController.keyText(keyRow.modelData.defaultSequence) : "—")
                                 color: resetMA.hovered ? Theme.text : Theme.textDim
@@ -3841,6 +3887,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.bottomMargin: Theme.spLg
                 wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
                 text: I18n.t(Qt.platform.os === "windows" ? "settings.integrations.secretsFileWin"
                                                           : "settings.integrations.secretsFile")
                 color: Theme.textDim
@@ -3894,6 +3941,7 @@ Item {
                                 }
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: trk.modelData.name
                                     color: trk.sel ? Theme.text : Theme.textMuted
                                     font.pixelSize: Theme.fsMd
@@ -3908,6 +3956,7 @@ Item {
                                 }
                                 Text {
                                     visible: trk.isConn
+                                    textFormat: Text.PlainText
                                     text: AppController.disabledTrackers.indexOf(trk.tid) >= 0 ? I18n.t("settings.trk.state.off")
                                         : trk.failing ? I18n.t(trk.h.offline ? "settings.trk.state.offline" : "settings.trk.state.failing")
                                         : (trk.conf.writeStatus === true ? I18n.t("settings.trk.state.write") : I18n.t("settings.trk.state.read"))
@@ -4028,6 +4077,7 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: Theme.spLg
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: intCard.modelData.name
                                     color: Theme.text
                                     font.family: Theme.fontDisplay
@@ -4038,6 +4088,7 @@ Item {
                                     objectName: "int-card-state"
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: !intCard.isConn ? I18n.t("settings.trk.notConnected")
                                         : intCard.trackerOff ? I18n.t("settings.trk.state.off")
                                         : intCard.offline ? I18n.t("settings.integrations.offline")
@@ -4069,6 +4120,7 @@ Item {
                                 Layout.topMargin: Theme.spXs
                                 visible: intCard.isConn && intCard.trackerOff
                                 wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
                                 text: I18n.t("settings.trk.off.note")
                                 color: Theme.textMuted
                                 font.pixelSize: Theme.fsSm
@@ -4082,6 +4134,7 @@ Item {
                                 wrapMode: Text.WordWrap
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsSm
+                                textFormat: Text.PlainText
                                 text: {
                                     const parts = [];
                                     parts.push(intCard.h.lastOk ? I18n.t("settings.trk.synced").arg(intCard.h.lastOk) : I18n.t("settings.trk.neverSynced"));
@@ -4098,6 +4151,7 @@ Item {
                                 wrapMode: Text.WordWrap
                                 color: Theme.textDim
                                 font.pixelSize: Theme.fsSm
+                                textFormat: Text.PlainText
                                 text: I18n.t(intCard.modelData.descKey)
                             }
                             Rectangle { Layout.fillWidth: true; Layout.topMargin: Theme.spLg; Layout.preferredHeight: 1; color: Theme.border }
@@ -4123,6 +4177,7 @@ Item {
                                         anchors.margins: Theme.spLg
                                         spacing: Theme.spXs
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: I18n.t("settings.integrations.deviceCodePrompt")
                                             color: Theme.textMuted; font.pixelSize: Theme.fsSm
                                             Layout.fillWidth: true; wrapMode: Text.WordWrap
@@ -4134,6 +4189,7 @@ Item {
                                             font.pixelSize: Theme.fsXl; font.weight: Theme.fwTitle
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: intSection.dcUri
                                             color: Theme.textMuted; font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
                                         }
@@ -4153,6 +4209,7 @@ Item {
                                         anchors.margins: Theme.spLg
                                         wrapMode: Text.WordWrap
                                         color: Theme.text; font.pixelSize: Theme.fsSm
+                                        textFormat: Text.PlainText
                                         text: I18n.t("settings.integrations.needsFields").replace("%1", intCard.missingFields.join(", "))
                                     }
                                 }
@@ -4177,6 +4234,7 @@ Item {
                                     visible: intCard.canOneClick
                                     Layout.fillWidth: true
                                     wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                     text: I18n.t("settings.integrations.connectBrowserHint")
                                     color: Theme.textDim; font.pixelSize: Theme.fsXs
                                 }
@@ -4184,6 +4242,7 @@ Item {
                                     visible: intCard.isOAuth && !intCard.canOneClick
                                     Layout.fillWidth: true
                                     wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                     text: I18n.t("settings.integrations.oauthNeedsId")
                                     color: Theme.textDim; font.pixelSize: Theme.fsXs
                                 }
@@ -4450,6 +4509,7 @@ Item {
                                                 Text {
                                                     id: roleTxt
                                                     anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
                                                     text: root.opt(I18n.t("settings.int.review.role." + roleChip.modelData))
                                                     color: roleChip.on ? Theme.text : Theme.textDim
                                                     font.pixelSize: Theme.fsSm
@@ -4494,6 +4554,7 @@ Item {
                                 wrapMode: Text.WordWrap
                                 color: Theme.danger
                                 font.pixelSize: Theme.fsSm
+                                textFormat: Text.PlainText
                                 text: intCard.lastError.length > 0 && intCard.act.errorAt
                                       ? I18n.t("settings.integrations.lastError").replace("%1", AppController.eventHourLabel(intCard.act.errorAt.getHours() + intCard.act.errorAt.getMinutes() / 60)).replace("%2", intCard.lastError)
                                       : intCard.lastError
@@ -4550,6 +4611,7 @@ Item {
                                         }
                                         Text {
                                             Layout.fillWidth: true
+                                            textFormat: Text.PlainText
                                             text: I18n.t("settings.trk.statusMap").arg(intCard.modelData.name)
                                             color: Theme.text
                                             font.pixelSize: Theme.fsMd
@@ -4557,6 +4619,7 @@ Item {
                                             elide: Text.ElideRight
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: String(statusMapRep.count)
                                             color: Theme.textDim
                                             font.pixelSize: Theme.fsSm
@@ -4665,6 +4728,7 @@ Item {
                                                 visible: !mapRow.modelData.overridden && mapRow.modelData.known === false
                                                 // In full, wrapping if it must (R3-127).
                                                 wrapMode: Text.WordWrap
+                                                textFormat: Text.PlainText
                                                 text: I18n.t("settings.trk.unknownStatus")
                                                 color: Theme.textDim
                                                 font.pixelSize: Theme.fsSm
@@ -4710,6 +4774,7 @@ Item {
                                 spacing: Theme.spMd
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: modelData
                                     elide: Text.ElideMiddle
                                     color: Theme.text
@@ -4744,6 +4809,7 @@ Item {
                                         ? String(remoteTag.status.branch)
                                         : remoteTag.test !== null ? String(remoteTag.test.branch || "") : ""
                                     visible: AppController.isRemoteRepo(modelData)
+                                    textFormat: Text.PlainText
                                     text: remoteTag.testing && !remoteTag.polledOk
                                         ? I18n.t("settings.git.remote.tag") + " · " + I18n.t("settings.git.remote.testing")
                                         : remoteTag.error.length
@@ -4853,6 +4919,7 @@ Item {
                                 }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 text: I18n.t("settings.git.remote.title")
                                 color: Theme.text
                                 font.family: Theme.fontUi
@@ -4915,6 +4982,7 @@ Item {
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
                                 visible: remoteForm.problem.length > 0
+                                textFormat: Text.PlainText
                                 text: remoteForm.problem.length ? I18n.t("settings.git.remote.bad." + remoteForm.problem) : ""
                                 color: Theme.danger
                                 font.family: Theme.fontUi
@@ -4924,6 +4992,7 @@ Item {
                                 objectName: "settings-git-remote-hint"
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
                                 text: I18n.t("settings.git.remote.hint")
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -4947,6 +5016,7 @@ Item {
                                     Layout.fillWidth: true
                                     wrapMode: Text.WordWrap
                                     visible: remoteForm.status.length > 0
+                                    textFormat: Text.PlainText
                                     text: remoteForm.status === "testing" ? I18n.t("settings.git.remote.testing")
                                         : remoteForm.status === "ok" ? I18n.t("settings.git.remote.ok").arg(remoteForm.branch || "—")
                                         : I18n.t("settings.git.remote.err." + remoteForm.status)
@@ -5098,7 +5168,7 @@ Item {
                     }
                     actions: [ ({ value: "folder", label: I18n.t("settings.data.openFolder") }), ({ value: "restore", label: I18n.t("settings.data.restoreDots") }) ]
                     onTriggered: (v) => {
-                        if (v === "folder") Qt.openUrlExternally("file:///" + AppController.backupFolder());
+                        if (v === "folder") AppController.openBackupFolder();
                         else settingsBridge.timeMachineRequested();
                     }
                 }
@@ -5254,6 +5324,7 @@ Item {
                             contentItem: ColumnLayout {
                                 spacing: Theme.spXl
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: I18n.t("settings.data.wipe.dialogTitle")
                                     color: Theme.text
                                     font.pixelSize: Theme.fsLg
@@ -5263,6 +5334,7 @@ Item {
                                 }
                                 Text {
                                     objectName: "settings-wipe-dialog-body"
+                                    textFormat: Text.PlainText
                                     text: I18n.t("settings.data.wipe.dialogBody").arg(wipeDialog.profileNames.join(", "))
                                     color: Theme.textMuted
                                     font.pixelSize: Theme.fsMd
@@ -5334,6 +5406,179 @@ Item {
                     label: I18n.t("settings.language.parsing")
                     value: "both"
                     options: [ ({ value: "both", label: "ru + en", keepCase: true }) ]
+                }
+            }
+        }
+    }
+
+    // Сеть: the proxy, the company's certificates and the servers
+    // the user chose to trust. Every request the app makes goes through it.
+    Component {
+        id: sectionNetwork
+        ColumnLayout {
+            id: netPage
+            spacing: root.groupGap
+            readonly property var net: root.settings.network || ({})
+            readonly property string mode: netPage.net.proxyMode || "system"
+            property var status: AppController.networkStatus()
+            property var untrusted: AppController.untrustedCertificates()
+            Connections {
+                target: AppController
+                function onNetworkChanged() {
+                    netPage.status = AppController.networkStatus();
+                    netPage.untrusted = AppController.untrustedCertificates();
+                }
+            }
+            function err(key) { return key && key.length > 0 ? I18n.t("net.error." + key) : ""; }
+            function clientLine() {
+                const st = netPage.status;
+                if (st.clientError) return netPage.err(st.clientError);
+                if (!st.clientSubject) return "";
+                // The year matters for an expiry: the date as yyyy-MM-dd.
+                const until = st.clientExpires ? String(st.clientExpires).slice(0, 10) : "";
+                return I18n.t("settings.net.clientOk").arg(st.clientSubject).arg(until);
+            }
+            SettingsGroup {
+                objectName: "settings-net-proxy-group"
+                title: I18n.t("settings.net.group.proxy")
+                SegRow {
+                    objectName: "settings-net-proxy-mode"
+                    label: I18n.t("settings.net.proxyMode")
+                    hint: I18n.t("settings.net.proxyMode.hint")
+                    status: netPage.err(netPage.status.proxyProblem)
+                    value: netPage.mode
+                    options: [ ({ value: "system", label: I18n.t("settings.net.mode.system") }),
+                               ({ value: "none", label: I18n.t("settings.net.mode.none") }),
+                               ({ value: "manual", label: I18n.t("settings.net.mode.manual") }) ]
+                    onSelected: (value) => root.set("network", "proxyMode", value)
+                }
+                SegRow {
+                    objectName: "settings-net-proxy-type"
+                    visible: netPage.mode === "manual"
+                    label: I18n.t("settings.net.proxyType")
+                    value: netPage.net.proxyType === "socks5" ? "socks5" : "http"
+                    options: [ ({ value: "http", label: "HTTP", keepCase: true }),
+                               ({ value: "socks5", label: "SOCKS5", keepCase: true }) ]
+                    onSelected: (value) => root.set("network", "proxyType", value === "socks5" ? "socks5" : undefined)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-proxy-host"
+                    visible: netPage.mode === "manual"
+                    label: I18n.t("settings.net.proxyHost")
+                    mono: true
+                    placeholder: "proxy.corp.local"
+                    value: netPage.net.proxyHost || ""
+                    onCommitted: (text) => root.set("network", "proxyHost", String(text).trim() || undefined)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-proxy-port"
+                    visible: netPage.mode === "manual"
+                    label: I18n.t("settings.net.proxyPort")
+                    mono: true
+                    fieldWidth: Theme.px(90)
+                    placeholder: "3128"
+                    validator: IntValidator { bottom: 1; top: 65535 }
+                    value: netPage.net.proxyPort ? String(netPage.net.proxyPort) : ""
+                    onCommitted: (text) => root.set("network", "proxyPort", String(text).trim().length > 0 ? parseInt(text) : undefined)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-proxy-user"
+                    visible: netPage.mode !== "none"
+                    label: I18n.t("settings.net.proxyUser")
+                    hint: I18n.t("settings.net.proxyUser.hint")
+                    value: netPage.net.proxyUser || ""
+                    onCommitted: (text) => root.set("network", "proxyUser", String(text).trim() || undefined)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-proxy-password"
+                    visible: netPage.mode !== "none"
+                    label: I18n.t("settings.net.proxyPassword")
+                    hint: I18n.t("settings.net.proxyPassword.hint")
+                    alwaysMasked: true
+                    placeholder: netPage.status.hasProxyPassword ? I18n.t("settings.net.saved") : ""
+                    value: ""
+                    onCommitted: (text) => AppController.setNetworkPassword("proxyPassword", text)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-no-proxy"
+                    visible: netPage.mode === "manual"
+                    label: I18n.t("settings.net.noProxy")
+                    hint: I18n.t("settings.net.noProxy.hint")
+                    mono: true
+                    placeholder: "corp.local, 10.0.0.5"
+                    value: Array.isArray(netPage.net.noProxy) ? netPage.net.noProxy.join(", ") : (netPage.net.noProxy || "")
+                    onCommitted: (text) => root.set("network", "noProxy", String(text).trim() || undefined)
+                }
+            }
+            SettingsGroup {
+                objectName: "settings-net-tls-group"
+                title: I18n.t("settings.net.group.tls")
+                SettingsTextRow {
+                    objectName: "settings-net-ca-file"
+                    label: I18n.t("settings.net.caFile")
+                    hint: I18n.t("settings.net.caFile.hint")
+                    status: netPage.status.caError ? netPage.err(netPage.status.caError)
+                          : netPage.status.caCount > 0 ? I18n.t("settings.net.caCount").arg(netPage.status.caCount) : ""
+                    mono: true
+                    placeholder: "C:/certs/company-root.pem"
+                    value: netPage.net.caFile || ""
+                    onCommitted: (text) => root.set("network", "caFile", String(text).trim() || undefined)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-client-cert"
+                    label: I18n.t("settings.net.clientCert")
+                    hint: I18n.t("settings.net.clientCert.hint")
+                    status: netPage.clientLine()
+                    mono: true
+                    placeholder: "C:/certs/me.p12"
+                    value: netPage.net.clientCertFile || ""
+                    onCommitted: (text) => root.set("network", "clientCertFile", String(text).trim() || undefined)
+                }
+                SettingsTextRow {
+                    objectName: "settings-net-client-cert-password"
+                    visible: (netPage.net.clientCertFile || "").length > 0
+                    label: I18n.t("settings.net.clientCertPassword")
+                    alwaysMasked: true
+                    placeholder: netPage.status.hasClientCertPassword ? I18n.t("settings.net.saved") : ""
+                    value: ""
+                    onCommitted: (text) => AppController.setNetworkPassword("clientCertPassword", text)
+                }
+            }
+            SettingsGroup {
+                objectName: "settings-net-trust-group"
+                title: I18n.t("settings.net.group.trust")
+                NoteRow {
+                    objectName: "settings-net-trust-none"
+                    visible: netPage.untrusted.length === 0 && (netPage.status.trusted || []).length === 0
+                    text: I18n.t("settings.net.trust.none")
+                }
+                // Refused just now: what the server presented, and why.
+                Repeater {
+                    model: netPage.untrusted
+                    delegate: ActRow {
+                        required property var modelData
+                        objectName: "settings-net-untrusted-" + modelData.host
+                        label: modelData.host
+                        hint: [I18n.t("settings.net.trust.refused").arg(modelData.errors.join("; ")),
+                               I18n.t("settings.net.trust.issuer").arg(modelData.issuer || modelData.subject),
+                               "SHA-256 " + modelData.fingerprint].join("\n")
+                        hintColor: Theme.danger
+                        actions: [ ({ value: "trust", label: I18n.t("settings.net.trust.trust") }),
+                                   ({ value: "dismiss", label: I18n.t("settings.net.trust.dismiss") }) ]
+                        onTriggered: (v) => v === "trust" ? AppController.trustCertificate(modelData.host, modelData.sha256)
+                                                          : AppController.dismissCertificate(modelData.host, modelData.sha256)
+                    }
+                }
+                Repeater {
+                    model: netPage.status.trusted || []
+                    delegate: ActRow {
+                        required property var modelData
+                        objectName: "settings-net-trusted-" + modelData.host
+                        label: modelData.host
+                        hint: "SHA-256 " + modelData.fingerprint
+                        actions: [ ({ value: "forget", label: I18n.t("settings.net.trust.forget") }) ]
+                        onTriggered: AppController.forgetTrustedCertificate(modelData.host, modelData.sha256)
+                    }
                 }
             }
         }
@@ -5447,6 +5692,7 @@ Item {
                     objectName: "settings-about-tagline"
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spMd
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.about.tagline")
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -5457,6 +5703,7 @@ Item {
                     objectName: "settings-about-body"
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXs
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.about.body")
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -5472,13 +5719,13 @@ Item {
                     LinkText {
                         objectName: "settings-about-website"
                         text: I18n.t("settings.about.website")
-                        onActivated: Qt.openUrlExternally("https://tabless.dev/")
+                        onActivated: AppController.openExternalLink("https://tabless.dev/")
                     }
                     AboutDot {}
                     LinkText {
                         objectName: "settings-about-source"
                         text: I18n.t("settings.about.source")
-                        onActivated: Qt.openUrlExternally("https://github.com/sectapunterx/tabless")
+                        onActivated: AppController.openExternalLink("https://github.com/sectapunterx/tabless")
                     }
                     AboutDot {}
                     LinkText {
@@ -5490,7 +5737,7 @@ Item {
                     LinkText {
                         objectName: "settings-about-licences"
                         text: I18n.t("settings.about.licences")
-                        onActivated: Qt.openUrlExternally(aboutRoot.licensesUrl)
+                        onActivated: AppController.openExternalLink(aboutRoot.licensesUrl)
                     }
                 }
             }
@@ -5631,7 +5878,7 @@ Item {
                     // history stays on GitHub.
                     onTriggered: {
                         if (typeof settingsBus !== "undefined" && settingsBus.openWhatsNew && settingsBus.openWhatsNew()) return;
-                        Qt.openUrlExternally("https://github.com/sectapunterx/tabless/releases");
+                        AppController.openExternalLink("https://github.com/sectapunterx/tabless/releases");
                     }
                 }
             }
@@ -5668,7 +5915,7 @@ Item {
                     objectName: "settings-licenses"
                     label: I18n.t("settings.about.licenses")
                     actions: [ ({ value: "open", label: I18n.t("settings.help.open") }) ]
-                    onTriggered: Qt.openUrlExternally(aboutRoot.licensesUrl)
+                    onTriggered: AppController.openExternalLink(aboutRoot.licensesUrl)
                 }
             }
         }
@@ -5686,6 +5933,7 @@ Item {
         Text {
             objectName: "settings-nav-" + navLink.sectionId
             visible: navLink.visible
+            textFormat: Text.PlainText
             text: navLink.meta.title
             color: navLink.current || linkClick.hovered ? Theme.text : Theme.textDim
             font.pixelSize: Theme.fsSm
@@ -5714,6 +5962,7 @@ Item {
         Text {
             objectName: "settings-nav-count-" + navLink.sectionId
             visible: root.searching && (root.searchCounts[navLink.sectionId] || 0) > 0
+            textFormat: Text.PlainText
             text: String(root.searchCounts[navLink.sectionId] || 0)
             color: Theme.textDim
             font.features: Theme.tabularNums
@@ -5734,6 +5983,7 @@ Item {
         labelWidth: 160
         fillControl: true
         Text {
+            textFormat: Text.PlainText
             text: aboutRow.value
             color: Theme.textMuted
             font.family: Theme.fontUi

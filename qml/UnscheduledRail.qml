@@ -115,6 +115,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spSm
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("rail.unscheduled")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -124,6 +125,7 @@ Rectangle {
             Text {
                 objectName: "unscheduled-sum"
                 visible: root._estMinutes > 0
+                textFormat: Text.PlainText
                 text: "~" + I18n.fmtMinutes(root._estMinutes)
                     + (root._noEstimate > 0 ? " · " + I18n.count(root._noEstimate, "estimate.without") : "")
                 color: Theme.textDim
@@ -132,6 +134,7 @@ Rectangle {
                 font.pixelSize: Theme.fsXs
             }
             Text {
+                textFormat: Text.PlainText
                 text: root.items.length
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -145,6 +148,7 @@ Rectangle {
         Text {
             visible: root.items.length === 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("rail.allBlocked")
             color: Theme.textDim
             font.pixelSize: Theme.fsSm
@@ -201,6 +205,7 @@ Rectangle {
                     anchors.topMargin: Theme.spXs; anchors.bottomMargin: Theme.spXs
                     spacing: 1
                     Text {
+                        textFormat: Text.PlainText
                         text: chip.modelData.title
                         color: Theme.text
                         font.pixelSize: Theme.fsSm
@@ -217,6 +222,7 @@ Rectangle {
                         // says it only in colour (APP-185).
                         Text {
                             objectName: "unscheduled-priority"
+                            textFormat: Text.PlainText
                             text: chip.modelData.priority
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -225,6 +231,7 @@ Rectangle {
                         Text {
                             objectName: "unscheduled-estimate"
                             visible: chip.modelData.estimate > 0
+                            textFormat: Text.PlainText
                             text: "~" + I18n.fmtMinutes(chip.modelData.estimate)
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -233,6 +240,7 @@ Rectangle {
                         }
                         Text {
                             objectName: "unscheduled-key"
+                            textFormat: Text.PlainText
                             text: chip.modelData.id
                             color: Theme.textDim
                             font.family: Theme.fontMono
@@ -240,6 +248,7 @@ Rectangle {
                         }
                         Text {
                             objectName: "unscheduled-date"
+                            textFormat: Text.PlainText
                             text: I18n.fmtDate(chip.modelData.deadline, "weekdayDay")
                             color: Theme.textDim
                             font.family: Theme.fontUi

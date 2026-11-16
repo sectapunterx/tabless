@@ -86,6 +86,10 @@ class AsyncSaver;
 struct SaveOutcome;
 }  // namespace heap::storage
 
+namespace heap::net {
+struct NetworkConfig;
+}  // namespace heap::net
+
 namespace heap::integrations {
 class IntegrationProvider;
 class MattermostClient;
@@ -1089,6 +1093,22 @@ class AppController : public QObject {
   // Whether a link from user or tracker content may open without asking. See
   // heap::md::isSafeLink.
   Q_INVOKABLE bool isSafeLink(const QString& url) const;
+  // The one way a link leaves the app for the system: https/http with a host
+  // (no user:password@) or mailto; anything else (file:, smb:, ms-settings:,
+  // a handler's own scheme) is refused with a toast. See net/ExternalLink.h.
+  // False when refused.
+  Q_INVOKABLE bool openExternalLink(const QString& url);
+
+  // For text put into StyledText/RichText: & < > " escaped, so a title,
+  // name or place from a tracker or an invitation stays text (no <img> that
+  // calls a server, no <a> under other words).
+  Q_INVOKABLE QString escapeHtml(const QString& text) const {
+    return text.toHtmlEscaped();
+  }
+
+  Q_INVOKABLE QString lastOpenedExternalLinkForTest() const {
+    return m_lastOpenedExternalLink;
+  }
   // False when tokens live in secrets.json in the data folder rather than the
   // OS keychain (portable --data-dir run, or a build without QtKeychain).
   Q_INVOKABLE bool secretsInKeychain() const;
@@ -1813,11 +1833,38 @@ class AppController : public QObject {
   QVariantList calendarSubscriptions() const;
   // { ok, id } or { ok: false, error }. Fetches straight away.
   Q_INVOKABLE QVariantMap addCalendarSubscription(const QString& name, const QString& link, int minutes);
+  // ── Settings → Network ──
+  // Every request the app makes goes through heap::net::Network: the proxy,
+  // a company CA, a client certificate and the servers the user chose to
+  // trust. The settings live under `network` in the settings blob; the two
+  // passwords in the keychain (provider "network").
+  // { proxyProblem, caCount, caError, clientSubject, clientExpires,
+  //   clientError, hasProxyPassword, hasClientCertPassword,
+  //   trusted: [{host, sha256, fingerprint}] }. Errors are I18n key suffixes
+  // ("net.error.<key>").
+  Q_INVOKABLE QVariantMap networkStatus() const;
+  // field "proxyPassword" | "clientCertPassword"; "" removes it.
+  Q_INVOKABLE void setNetworkPassword(const QString& field, const QString& value);
+  // Certificates the system refused, newest last: [{host, sha256,
+  // fingerprint, subject, issuer, expires, errors}].
+  Q_INVOKABLE QVariantList untrustedCertificates() const;
+  // Trust that very certificate for that host from now on.
+  Q_INVOKABLE void trustCertificate(const QString& host, const QString& sha256);
+  // Not now: off the list until the server presents it again after a restart.
+  Q_INVOKABLE void dismissCertificate(const QString& host, const QString& sha256);
+  Q_INVOKABLE void forgetTrustedCertificate(const QString& host, const QString& sha256);
+
   // The Outlook installed on this computer, read over COM (Windows): the way
   // in when an Exchange server will not publish a calendar as a link. Same
   // read-only subscription, kind "outlook", no link.
   Q_INVOKABLE bool outlookDesktopAvailable() const;
   Q_INVOKABLE QVariantMap addOutlookDesktopCalendar(int minutes);
+  // A CalDAV server: Nextcloud, Radicale, SOGo, Zimbra… `address`
+  // is a calendar, a calendar home, a principal or the server's DAV root;
+  // every calendar with events under it is read. Same read-only
+  // subscription, kind "caldav"; the password goes to the keychain.
+  Q_INVOKABLE QVariantMap
+  addCalDavCalendar(const QString& name, const QString& address, const QString& user, const QString& password, int minutes);
   // Drops the subscription, its link and the events it brought.
   Q_INVOKABLE void removeCalendarSubscription(const QString& id);
   Q_INVOKABLE void refreshCalendarSubscription(const QString& id);
@@ -1833,7 +1880,7 @@ class AppController : public QObject {
   int applyCalendarSubscriptionFeed(const QString& id, const QByteArray& body, QString* error = nullptr);
   // Replaces subscription `id`'s events with `incoming` (already prefixed).
   // Returns how many single events and series it now holds.
-  int replaceSubscriptionEvents(const QString& id, const QVector<CalEvent>& incoming);
+  int replaceSubscriptionEvents(const QString& id, const QVector<CalEvent>& all);
   Q_INVOKABLE void scheduleTask(const QString& taskId, double startHour, const QDate& date);
   // First hour on `date` where a block of `durationHours` does not land on top
   // of an existing event, starting from the workday (or from now, for today).
@@ -2253,6 +2300,8 @@ class AppController : public QObject {
   Q_INVOKABLE QString backupFolder() const {
     return backupDirPath();
   }
+
+  Q_INVOKABLE bool openBackupFolder();
 
   Q_INVOKABLE int backupRetention() const;
   Q_INVOKABLE bool restoreFromBackup(const QString& fileName);
@@ -2742,6 +2791,8 @@ class AppController : public QObject {
   // `routeId` ("meeting:<event id>") makes it a reminder with buttons
   // (APP-155); empty for a plain heads-up.
   void notification(const QString& title, const QString& body, const QString& kind, const QString& routeId = QString());
+  // Settings → Network changed, or a certificate was refused / trusted.
+  void networkChanged();
   // `kind` tints the toast: "info" (default when empty), "success", "warning"
   // or "error". Every C++ toast used to arrive as info, failures included.
   void toast(const QString& message, const QString& kind = QString());
@@ -3768,8 +3819,17 @@ class AppController : public QObject {
     QDateTime lastSync;
     QString error;
     bool busy = false;
+    // CalDAV: the calendars found under the address, so a refresh skips
+    // discovery. Empty until the first read, and after a failed one.
+    QList<QUrl> davCalendars;
   };
 
+  void fetchCalDavSubscription(const QString& id, const QVariantMap& settings);
+  // Settings → Calendar: my addresses, and whether declined
+  // meetings are dropped. A change reads every calendar again.
+  QStringList calendarSelfAddresses(const QString& davUser = QString()) const;
+  bool hideDeclinedMeetings() const;
+  QString m_calReadKey;
   QNetworkAccessManager* m_calNam = nullptr;
   QTimer* m_calTimer = nullptr;
   // The worker reading the desktop Outlook; waited for on exit.
@@ -3789,6 +3849,11 @@ class AppController : public QObject {
   void onOutlookChanged();
   QVariantList calendarSubscriptionSettings() const;
   void writeCalendarSubscriptionSettings(const QVariantList& list);
+  // Settings → Network onto heap::net::Network, with the passwords from the keychain.
+  void applyNetworkSettings();
+  heap::net::NetworkConfig networkConfig() const;
+  void onCertificatesRejected();
+  int m_rejectedCertsSeen = 0;
   void applyCalendarSubscriptions();
   void fetchCalendarSubscription(const QString& id);
   // True (and says so) when `id` or `masterId` is a subscription's event.
@@ -4019,6 +4084,7 @@ class AppController : public QObject {
   QHash<QString, QString> m_threadLogins;  // provider → my login there (last sync)
   int m_mrThreadsRev = 0;
   QString m_lastOpenedThreadUrl;
+  QString m_lastOpenedExternalLink;
   // Threads set aside: threadIgnoreKey(mrUrl, id) -> {note, at}. A root key
   // of the state with no schema rung, as taskHistory: absent means none.
   QJsonObject m_threadIgnores;

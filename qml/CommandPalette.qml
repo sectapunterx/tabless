@@ -1124,6 +1124,7 @@ Popup {
                         visible: rowItem.modelData.header === true
                         anchors.left: parent.left; anchors.leftMargin: Theme.sp2xl
                         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.spXs
+                        textFormat: Text.PlainText
                         text: rowItem.modelData.header ? rowItem.modelData.label : ""
                         color: root._quiet ? Theme.textDim : Theme.textMuted
                         font.family: Theme.fontUi
@@ -1164,6 +1165,7 @@ Popup {
                             Text {
                                 visible: text.length > 0
                                 Layout.maximumWidth: Theme.px(260)
+                                textFormat: Text.PlainText
                                 text: rowItem.modelData.note || (rowItem.modelData._snippet ? "" : (rowItem.modelData.sub || ""))
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
@@ -1174,6 +1176,7 @@ Popup {
                                 visible: !!rowItem.modelData.kind && rowItem.modelData.kind !== "task"
                                          && rowItem.modelData.kind !== "action" && rowItem.modelData.kind !== "command"
                                          && rowItem.modelData.kind !== "more" && rowItem.modelData.kind !== "create"
+                                textFormat: Text.PlainText
                                 text: rowItem.modelData.kind ? root._kindLabel(rowItem.modelData.kind) : ""
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -1183,6 +1186,7 @@ Popup {
                             Text {
                                 Layout.minimumWidth: root._quiet ? 0 : Theme.px(56)
                                 horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
                                 text: root._k(rowItem.modelData.keys
                                               || (rowItem.modelData.kind === "task" && (rowItem.selected || !root._quiet)
                                                   ? AppController.keyText("Return") : ""))
@@ -1275,6 +1279,7 @@ Popup {
                 anchors.margins: Theme.sp2xl
                 spacing: 0
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("cmd.syntax.title")
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -1285,6 +1290,7 @@ Popup {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXs
                     Layout.bottomMargin: Theme.spLg
+                    textFormat: Text.PlainText
                     text: I18n.t("cmd.syntax.intro")
                     wrapMode: Text.WordWrap
                     color: Theme.textMuted
@@ -1305,6 +1311,7 @@ Popup {
                             spacing: Theme.spLg
                             Text {
                                 Layout.preferredWidth: Theme.px(120)
+                                textFormat: Text.PlainText
                                 text: I18n.t("cmd.syntax." + syn.modelData + ".example")
                                 color: Theme.text
                                 font.family: Theme.fontMono
@@ -1312,6 +1319,7 @@ Popup {
                             }
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: I18n.t("cmd.syntax." + syn.modelData)
                                 wrapMode: Text.WordWrap
                                 color: Theme.textMuted

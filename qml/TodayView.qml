@@ -217,6 +217,9 @@ FocusScope {
             if (meeting) { if (root._typeWord(b, false)) parts.push(root._typeWord(b, false)); }
             else parts.push(b.id, I18n.t("today.plannedByYou"));
         }
+        // My answer, when it is not yes: "под вопросом", "без ответа".
+        if (meeting && (b.response === "tentative" || b.response === "needsAction" || b.response === "declined"))
+            parts.push(I18n.t("event.response." + b.response));
         // A meeting going on says when it ends: "Синк · до 13:00".
         if (root._onUntil(b)) parts.push(I18n.t("today.untilNext").arg(root._hm(b.end)));
         // A repeating task is marked as one (A2-25).
@@ -572,6 +575,7 @@ FocusScope {
                         readonly property int _offset: Math.round((new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate())
                             - new Date(AppController.today.getFullYear(), AppController.today.getMonth(), AppController.today.getDate())) / 86400000)
                         visible: text.length > 0
+                        textFormat: Text.PlainText
                         text: root.isToday ? I18n.t("sidebar.today")
                              : root.dayData.workday === false ? I18n.t("today.dayOff")
                              : _offset === 1 ? I18n.t("common.tomorrow") : _offset === -1 ? I18n.t("common.yesterday") : ""
@@ -582,6 +586,7 @@ FocusScope {
                     Text {
                         objectName: "today-dayoff"
                         visible: root.isToday && root.dayData.workday === false
+                        textFormat: Text.PlainText
                         text: "· " + I18n.t("today.dayOff")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -590,6 +595,7 @@ FocusScope {
                 }
                 Text {
                     objectName: "today-date"
+                    textFormat: Text.PlainText
                     text: {
                         const s = I18n.fmtDate(root.day, "longWeekday");
                         return s.charAt(0).toUpperCase() + s.slice(1);
@@ -608,6 +614,7 @@ FocusScope {
                     visible: !root.firstRun || root.plain
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXs
+                    textFormat: Text.PlainText
                     text: root.firstRun ? I18n.t("first.emptySub")
                         : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
                     color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
@@ -689,6 +696,7 @@ FocusScope {
                     visible: root.dayEmpty && (root.dayData.undated || 0) > 0
                     Layout.topMargin: root.plain ? 0 : Theme.spMd
                     Layout.bottomMargin: root.plain ? Theme.spSm : 0
+                    textFormat: Text.PlainText
                     text: I18n.t("today.emptyUndated").arg(root.dayData.undated || 0)
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -714,6 +722,7 @@ FocusScope {
                     Text {
                         id: aboveT
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: "↑ " + I18n.t("today.moreAbove").arg(root.hiddenAbove)
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -808,6 +817,7 @@ FocusScope {
                                     ProfileDot { block: leadCard.t }
                                     Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: leadCard.t.title || ""
                                         elide: Text.ElideRight
                                         color: Theme.text
@@ -824,6 +834,7 @@ FocusScope {
                                     Text {
                                         objectName: "today-lead-profile"
                                         visible: root._isOther(leadCard.t)
+                                        textFormat: Text.PlainText
                                         text: leadCard.t.profileName || ""
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
@@ -841,6 +852,7 @@ FocusScope {
                                     // for the dots, the number at least.
                                     Text {
                                         visible: !leadDots.visible && !!leadCard.pr && leadCard.pr.number > 0
+                                        textFormat: Text.PlainText
                                         text: leadCard.pr ? "#" + leadCard.pr.number : ""
                                         color: Theme.textDim
                                         font.family: Theme.fontMono
@@ -869,6 +881,7 @@ FocusScope {
                                 ProfileDot { block: ipRow.modelData }
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: ipRow.modelData.title
                                     elide: Text.ElideRight
                                     color: Theme.text
@@ -885,6 +898,7 @@ FocusScope {
                                     objectName: "today-inprogress-profile"
                                     visible: root._isOther(ipRow.modelData)
                                     Layout.maximumWidth: Theme.px(120)
+                                    textFormat: Text.PlainText
                                     text: ipRow.modelData.profileName || ""
                                     elide: Text.ElideRight
                                     color: Theme.textMuted
@@ -899,6 +913,7 @@ FocusScope {
                         Text {
                             objectName: "today-inprogress-more"
                             visible: !root._ipAll && root._ipLines.length > root._ipCap
+                            textFormat: Text.PlainText
                             text: I18n.t("week.more").arg(root._ipLines.length - root._ipCap)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -970,6 +985,7 @@ FocusScope {
                                     id: horizonRow
                                     spacing: Theme.sp2xs
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: root.horizonLabel(root.dlHorizon)
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -1013,6 +1029,7 @@ FocusScope {
                             objectName: "today-overdue"
                             Layout.bottomMargin: root.cards ? Theme.spXs : 0
                             visible: (root.dayData.overdue || []).length > 0
+                            textFormat: Text.PlainText
                             text: Style.urgency ? I18n.count((root.dayData.overdue || []).length, "today.n.overdue")
                                                 : I18n.t("today.overdueQuiet").arg((root.dayData.overdue || []).length)
                             color: Theme.textDim
@@ -1024,6 +1041,7 @@ FocusScope {
                         Text {
                             objectName: "today-deadlines-empty"
                             visible: root.deadlines.length === 0
+                            textFormat: Text.PlainText
                             text: I18n.t(root.dlTab === "upcoming" ? "today.dl.noneUpcoming" : "today.dl.noneToday")
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -1050,6 +1068,7 @@ FocusScope {
                                     Accessible.name: dayTitle.text + " " + daySub.text
                                     Text {
                                         id: dayTitle
+                                        textFormat: Text.PlainText
                                         text: dlRow.isDay ? root.dueDayTitle(dlRow.modelData.day) : ""
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
@@ -1058,6 +1077,7 @@ FocusScope {
                                     }
                                     Text {
                                         id: daySub
+                                        textFormat: Text.PlainText
                                         text: dlRow.isDay ? root.dueDaySub(dlRow.modelData.day) : ""
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -1093,6 +1113,7 @@ FocusScope {
                         Text {
                             objectName: "today-deadlines-more"
                             visible: root.dlHidden > 0
+                            textFormat: Text.PlainText
                             text: I18n.t("week.more").arg(root.dlHidden)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -1143,6 +1164,7 @@ FocusScope {
                                     color: Theme.textDim
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: I18n.t("today.people") + " · " + root.people.length
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -1159,6 +1181,7 @@ FocusScope {
                         }
                         Text {
                             visible: root.stacked && !peopleBox.open && root.people.length > 0
+                            textFormat: Text.PlainText
                             text: I18n.t("today.collapsed")
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -1185,6 +1208,7 @@ FocusScope {
                                     color: Theme.panel3
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: String(pr.modelData.name).split(/\s+/).map(w => w.charAt(0)).join("").slice(0, 2).toUpperCase()
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
@@ -1219,6 +1243,7 @@ FocusScope {
                                 Text {
                                     objectName: "today-wrote-link"
                                     visible: !root.cards
+                                    textFormat: Text.PlainText
                                     text: I18n.t("today.q.wrote")
                                     color: wroteCA.hovered ? Theme.text : Theme.textDim
                                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1233,6 +1258,7 @@ FocusScope {
                             objectName: "today-person-add"
                             visible: peopleBox.shown
                             Layout.topMargin: root.cards && root.people.length > 0 ? Theme.spSm : 0
+                            textFormat: Text.PlainText
                             text: I18n.t("people.add")
                             color: addCA.hovered ? Theme.text : Theme.textDim
                             font.family: Theme.fontUi
@@ -1378,6 +1404,7 @@ FocusScope {
         }
         Text {
             objectName: "today-timer"
+            textFormat: Text.PlainText
             text: root._timer(tm.taskId, tm._tick + root._rev)
             color: Style.urgency ? Theme.signalNow : Theme.textDim
             font.family: Theme.fontMono
@@ -1409,6 +1436,7 @@ FocusScope {
             spacing: Theme.spSm
             Text {
                 Layout.fillWidth: root.cards
+                textFormat: Text.PlainText
                 text: fl.text
                 color: flCA.hovered ? Theme.text : (root.cards ? Theme.textMuted : Theme.textDim)
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1458,6 +1486,7 @@ FocusScope {
                     ProfileDot { block: tl.task }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: tl.task.title || ""
                         elide: Text.ElideRight
                         color: Theme.text
@@ -1470,6 +1499,7 @@ FocusScope {
                 Text {
                     visible: tl.sub.length > 0
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: tl.sub
                     elide: Text.ElideRight
                     color: Theme.textDim
@@ -1480,6 +1510,7 @@ FocusScope {
             Text {
                 visible: tl.when.length > 0
                 Layout.alignment: Qt.AlignTop
+                textFormat: Text.PlainText
                 text: tl.when
                 color: tl.whenSignal ? Theme.signalUrgent : Theme.signalNow
                 font.family: Theme.fontUi
@@ -1555,6 +1586,7 @@ FocusScope {
             anchors.top: dr.item && !root.stacked ? parent.top : undefined
             anchors.topMargin: dr.item ? (root.stacked ? 0 : root.plain ? Theme.spMd + Theme.spXs / 2 : Theme.spMd + Theme.spXs) : 0
             anchors.verticalCenter: dr.item && !root.stacked ? undefined : parent.verticalCenter
+            textFormat: Text.PlainText
             text: dr.modelData.kind === "allday" ? I18n.t("today.allDay")
                 : dr.ongoing ? root._hm(root.nowHour)
                 : dr.b.someday ? root._somedayWord(dr.b)
@@ -1575,6 +1607,7 @@ FocusScope {
             visible: dr.ongoing && !root.stacked
             anchors.top: timeT.bottom
             anchors.right: timeT.right
+            textFormat: Text.PlainText
             text: I18n.t("today.ongoingSince").arg(root._hm(dr.b.fromPrevDay ? dr.b.realStart : dr.b.start))
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -1642,6 +1675,7 @@ FocusScope {
                         ProfileDot { block: dr.b }
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: dr.b.title || ""
                             elide: Text.ElideRight
                             color: dr.b.past ? Theme.textMuted : Theme.text
@@ -1653,6 +1687,7 @@ FocusScope {
                     }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: root._sub(dr.modelData.kind, dr.b)
                         elide: Text.ElideRight
                         color: Theme.textDim
@@ -1664,6 +1699,7 @@ FocusScope {
                     objectName: dr.ongoing ? "today-ongoing-left" : ""
                     Layout.alignment: Qt.AlignTop
                     visible: dr.modelData.kind !== "allday" && !dr.b.dayOnly && !dr.b.reminder
+                    textFormat: Text.PlainText
                     text: dr.ongoing ? root._onLeft(dr.b) : root._rowLen(dr.b)
                     color: dr.ongoing ? Theme.signalNowText : Theme.textDim
                     font.family: Theme.fontUi
@@ -1703,6 +1739,7 @@ FocusScope {
                     ProfileDot { block: dr.b }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: dr.b.title || ""
                         elide: Text.ElideRight
                         color: dr.b.past ? Theme.textMuted : Theme.text
@@ -1712,6 +1749,7 @@ FocusScope {
                 }
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: root._sub(dr.modelData.kind, dr.b)
                     elide: Text.ElideRight
                     color: Theme.textDim
@@ -1722,7 +1760,7 @@ FocusScope {
             Text {
                 visible: root.stacked
                 Layout.fillWidth: true
-                text: (dr.b.title || "") + "<font color=\"" + Theme.textDim + "\"> · " + root._sub(dr.modelData.kind, dr.b) + "</font>"
+                text: AppController.escapeHtml(dr.b.title || "") + "<font color=\"" + Theme.textDim + "\"> · " + AppController.escapeHtml(root._sub(dr.modelData.kind, dr.b)) + "</font>"
                 textFormat: Text.StyledText
                 elide: Text.ElideRight
                 color: Theme.text
@@ -1734,6 +1772,7 @@ FocusScope {
             Text {
                 visible: dr.ongoing && !root.stacked
                 Layout.alignment: Qt.AlignTop
+                textFormat: Text.PlainText
                 text: root._onLeft(dr.b)
                 color: Theme.signalNowText
                 font.family: Theme.fontUi
@@ -1794,6 +1833,7 @@ FocusScope {
             anchors.left: timeT.right
             anchors.leftMargin: Theme.spLg + Theme.spLg
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: dr.modelData.kind === "free"
                   ? I18n.t("today.free").arg(root._len(dr.modelData.start, dr.modelData.end || dr.modelData.start))
                   : I18n.t("today.endOfDay").arg(root._hm(dr.modelData.start))
@@ -1825,6 +1865,7 @@ FocusScope {
             visible: dr.modelData.kind === "now" && root.plain
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: root._hm(dr.modelData.start)
             color: Theme.textDim
             font.family: Theme.fontUi

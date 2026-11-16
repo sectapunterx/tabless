@@ -1,6 +1,7 @@
 #include "integrations/ReplyError.h"
 #include "integrations/TrackerFields.h"
 #include "integrations/TrelloProvider.h"
+#include "net/Network.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -107,7 +108,7 @@ QVector<ExternalTask> parseTrelloCards(const QByteArray& json, const QHash<QStri
   return out;
 }
 
-TrelloProvider::TrelloProvider(QObject* parent) : IntegrationProvider(parent), m_nam(new QNetworkAccessManager(this)) {
+TrelloProvider::TrelloProvider(QObject* parent) : IntegrationProvider(parent), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 TrelloProvider::~TrelloProvider() = default;

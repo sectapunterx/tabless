@@ -65,6 +65,7 @@ ColumnLayout {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: I18n.count(root.sessions.length, "local.sessions.count")
                 color: togCA.hovered ? Theme.text : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -87,6 +88,7 @@ ColumnLayout {
             Text {
                 visible: root._editId !== ses.modelData.id
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root._span(ses.modelData)
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -114,6 +116,7 @@ ColumnLayout {
                 Keys.onEscapePressed: root._editId = ""
             }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.fmtMinutes(Math.round(ses.modelData.seconds / 60))
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -121,6 +124,7 @@ ColumnLayout {
                 font.pixelSize: Theme.fsXs
             }
             Text {
+                textFormat: Text.PlainText
                 text: "×"
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -135,6 +139,7 @@ ColumnLayout {
     Text {
         objectName: "task-doc-session-add"
         visible: root._open && root._editId !== "new"
+        textFormat: Text.PlainText
         text: "+ " + I18n.t("local.sessions.add")
         color: addCA.hovered ? Theme.text : Theme.textDim
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

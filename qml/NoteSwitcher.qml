@@ -135,6 +135,7 @@ Popup {
             leftPadding: Theme.spSm
             topPadding: Theme.spXs
             bottomPadding: Theme.spXs
+            textFormat: Text.PlainText
             text: I18n.t("notes.switcher.title")
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -167,6 +168,7 @@ Popup {
                     anchors.right: folder.left
                     anchors.rightMargin: Theme.spSm
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: row.modelData.title
                     elide: Text.ElideRight
                     color: Theme.text
@@ -178,6 +180,7 @@ Popup {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.spSm
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: row.modelData.folder
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs

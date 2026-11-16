@@ -369,6 +369,7 @@ Popup {
         Layout.fillWidth: true
         spacing: Theme.spSm
         Text {
+            textFormat: Text.PlainText
             text: sh.text
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -376,6 +377,7 @@ Popup {
         }
         Text {
             visible: sh.count.length > 0
+            textFormat: Text.PlainText
             text: sh.count
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -425,6 +427,7 @@ Popup {
                 }
                 Text {
                     visible: tl.meta.length > 0
+                    textFormat: Text.PlainText
                     text: tl.meta
                     color: tl.metaColor
                     font.family: Theme.fontUi
@@ -485,6 +488,7 @@ Popup {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("recap.title").arg(root.rangeText())
             color: Theme.text
             font.family: Theme.fontUi
@@ -496,6 +500,7 @@ Popup {
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.factsLine()
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -508,6 +513,7 @@ Popup {
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("recap.stepKeys")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -546,6 +552,7 @@ Popup {
                         spacing: Theme.spMd
                         Text {
                             Layout.preferredWidth: Theme.px(24)
+                            textFormat: Text.PlainText
                             text: I18n.dayName(dayRow.modelData.dow)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -561,6 +568,7 @@ Popup {
                             color: Style.fills ? Theme.info : Theme.borderStrong
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.t("recap.dayClosed").arg(dayRow.modelData.n)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -628,12 +636,14 @@ Popup {
                     spacing: Theme.spMd
                     Text {
                         Layout.preferredWidth: Theme.px(24)
+                        textFormat: Text.PlainText
                         text: meetRow.modelData.day
                         color: Theme.textMuted
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: Theme.fmtHour(meetRow.modelData.start)
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -650,6 +660,7 @@ Popup {
                         font.pixelSize: Theme.fsMd
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: I18n.fmtMinutes(meetRow.modelData.minutes)
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -673,6 +684,7 @@ Popup {
                     Text {
                         Layout.topMargin: Theme.spLg
                         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                        textFormat: Text.PlainText
                         text: secCol.modelData.title
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -711,6 +723,7 @@ Popup {
                         visible: secCol.modelData.rows.length > 3
                         Layout.topMargin: Theme.spXs
                         Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                        textFormat: Text.PlainText
                         text: I18n.t("recap.more").arg(secCol.modelData.rows.length - 3)
                         color: Theme.textMuted
                         font.family: Theme.fontUi

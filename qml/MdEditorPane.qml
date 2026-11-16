@@ -172,6 +172,7 @@ Item {
                     // Reads `_titleRev` so a rename re-evaluates it: m.data()
                     // is a call, not a binding QML can watch, and the head
                     // kept the old title after every rename.
+                    textFormat: Text.PlainText
                     text: {
                         const _r = root._titleRev;
                         const m = AppController.docPages;
@@ -188,6 +189,7 @@ Item {
                 Text {
                     // Words, not characters: the number anybody writing a
                     // document actually wants.
+                    textFormat: Text.PlainText
                     text: I18n.t("docs.words").arg(area.text.trim().length === 0
                                                    ? 0
                                                    : area.text.trim().split(/\s+/).length)
@@ -210,6 +212,7 @@ Item {
                         border.width: 1
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.t("docs.mode." + modelData)
                             color: root.mode === modelData ? Theme.text : Theme.textDim
                             font.pixelSize: Theme.fsXs

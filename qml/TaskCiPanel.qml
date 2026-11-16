@@ -112,17 +112,19 @@ ColumnLayout {
         Text {
             objectName: "task-ci-open"
             visible: String(root.ci.url || "").length > 0
+            textFormat: Text.PlainText
             text: I18n.t("ci.pop.open")
             color: openCA.hovered ? Theme.text : Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             font.underline: true
-            ClickArea { id: openCA; label: parent.text; onActivated: Qt.openUrlExternally(root.ci.url) }
+            ClickArea { id: openCA; label: parent.text; onActivated: AppController.openExternalLink(root.ci.url) }
         }
     }
 
     Text {
         visible: root.jobsLoading
+        textFormat: Text.PlainText
         text: I18n.t("ci.loading")
         color: Theme.textDim
         font.family: Theme.fontUi
@@ -132,6 +134,7 @@ ColumnLayout {
         objectName: "task-ci-jobs-error"
         visible: root.jobsError.length > 0
         Layout.fillWidth: true
+        textFormat: Text.PlainText
         text: I18n.t("ci.jobsUnavailable")
         wrapMode: Text.WordWrap
         color: Theme.textDim
@@ -155,6 +158,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spXs
                 Text {
+                    textFormat: Text.PlainText
                     text: "✕"
                     color: Theme.danger
                     font.family: Theme.fontUi
@@ -172,6 +176,7 @@ ColumnLayout {
                 }
                 Text {
                     visible: Number(jobRow.modelData.seconds || 0) > 0
+                    textFormat: Text.PlainText
                     text: I18n.fmtMinutes(Math.max(1, Math.round(Number(jobRow.modelData.seconds) / 60)))
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -184,16 +189,18 @@ ColumnLayout {
                     objectName: "task-ci-job-link"
                     readonly property string url: String(jobRow.modelData.url || "")
                     visible: !jobRow.readable && url.length > 0
+                    textFormat: Text.PlainText
                     text: I18n.t("ci.pop.open")
                     color: linkCA.hovered ? Theme.text : Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                     font.underline: true
-                    ClickArea { id: linkCA; label: jobRow.modelData.name; onActivated: Qt.openUrlExternally(parent.url) }
+                    ClickArea { id: linkCA; label: jobRow.modelData.name; onActivated: AppController.openExternalLink(parent.url) }
                 }
                 // "лог ▸": the end of this job's log, here.
                 Text {
                     visible: jobRow.readable
+                    textFormat: Text.PlainText
                     text: I18n.t(jobRow.open ? "ci.panel.logOpen" : "ci.panel.log")
                     color: jobCA.hovered || jobRow.open ? Theme.text : Theme.textMuted
                     font.family: Theme.fontUi
@@ -227,6 +234,7 @@ ColumnLayout {
         objectName: "task-ci-passed-hidden"
         readonly property int passed: Math.max(0, Number(root.ci.total || 0) - Number(root.ci.failed || 0))
         visible: root.ciState === "failed" && root.jobs.length > 0 && passed > 0
+        textFormat: Text.PlainText
         text: I18n.count(passed, "ci.panel.passedHidden")
         color: Theme.textMuted
         font.family: Theme.fontUi
@@ -241,6 +249,7 @@ ColumnLayout {
         spacing: Theme.spXs
         Text {
             visible: root.logLoading
+            textFormat: Text.PlainText
             text: I18n.t("ci.loadingLog")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -251,6 +260,7 @@ ColumnLayout {
             visible: !root.logLoading && root.logText.length === 0
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
             text: root._openJob.hasLog === false ? I18n.t("ci.logElsewhere") : root.logError.length > 0 ? I18n.t("ci.logUnavailable") : I18n.t("ci.logEmpty")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -293,6 +303,7 @@ ColumnLayout {
             Text {
                 objectName: "task-ci-log-copy"
                 visible: root.logText.length > 0
+                textFormat: Text.PlainText
                 text: I18n.t("ci.copyLog")
                 color: copyCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
@@ -310,12 +321,13 @@ ColumnLayout {
             Text {
                 objectName: "task-ci-log-browser"
                 visible: String(root._openJob.url || "").length > 0
+                textFormat: Text.PlainText
                 text: I18n.t("ci.openJob")
                 color: browserCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 font.underline: true
-                ClickArea { id: browserCA; label: parent.text; onActivated: Qt.openUrlExternally(root._openJob.url) }
+                ClickArea { id: browserCA; label: parent.text; onActivated: AppController.openExternalLink(root._openJob.url) }
             }
         }
     }

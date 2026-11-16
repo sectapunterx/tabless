@@ -20,6 +20,7 @@ RowLayout {
     spacing: Theme.spMd
 
     Text {
+        textFormat: Text.PlainText
         text: root.title
         color: root.titleColor
         font.family: Theme.fontDisplay
@@ -30,6 +31,7 @@ RowLayout {
     }
     Text {
         visible: root.note.length > 0
+        textFormat: Text.PlainText
         text: root.note
         color: Theme.textDim
         font.family: Theme.fontUi
@@ -37,6 +39,7 @@ RowLayout {
     }
     Text {
         visible: root.count >= 0 && Style.counters
+        textFormat: Text.PlainText
         text: String(root.count)
         color: Theme.textDim
         font.family: Theme.fontUi

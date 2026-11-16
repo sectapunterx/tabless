@@ -156,6 +156,7 @@ Popup {
                         id: signInT
                         visible: src.modelData.action.length > 0
                         Layout.alignment: Qt.AlignVCenter
+                        textFormat: Text.PlainText
                         text: src.modelData.action === "signIn" ? I18n.t("sync.src.signIn") : I18n.t("sync.src.retry")
                         color: Theme.text
                         font.family: Theme.fontUi

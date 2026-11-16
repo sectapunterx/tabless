@@ -33,7 +33,27 @@ struct OutlookItem {
   bool allDay = false;
   QString location;
   QString body;
+  // AppointmentItem.ResponseStatus (OlResponseStatus): 0 none, 1 organized,
+  // 2 tentative, 3 accepted, 4 declined, 5 not responded.
+  int responseStatus = 0;
 };
+
+// OlResponseStatus as CalEvent::response.
+inline QString outlookResponse(int status) {
+  switch(status) {
+    case 1:
+    case 3:
+      return QStringLiteral("accepted");
+    case 2:
+      return QStringLiteral("tentative");
+    case 4:
+      return QStringLiteral("declined");
+    case 5:
+      return QStringLiteral("needsAction");
+    default:
+      return {};
+  }
+}
 
 struct OutlookRead {
   bool ok = false;
@@ -132,6 +152,7 @@ inline QVector<CalEvent> outlookEvents(const QVector<OutlookItem>& items, const 
     e.location = it.location.trimmed();
     e.notes = it.body.trimmed().left(4000);
     e.url = firstMeetingUrl(it.location, it.body);
+    e.response = outlookResponse(it.responseStatus);
     QDate endDate = it.end.date();
     double end = hourOf(it.end);
     if(it.allDay && endDate > it.start.date() && it.end.time() == QTime(0, 0)) {

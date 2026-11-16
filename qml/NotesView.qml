@@ -1387,6 +1387,7 @@ Item {
                 Layout.topMargin: Style.quiet ? Theme.px(40) : Theme.px(26)
                 // 18px down to the title (sheets H2/Q-Knowledge, R4-067).
                 Layout.bottomMargin: Theme.spXs + Theme.sp2xl
+                textFormat: Text.PlainText
                 text: root._metaLine
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -1689,6 +1690,7 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         visible: preview.count === 0
+                        textFormat: Text.PlainText
                         text: I18n.t("notes.preview.empty")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -1771,6 +1773,7 @@ Item {
                         Text {
                             objectName: "docs-item-title"
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: docItemView.d ? (docItemView.d.title || docItemView.d.lang) : ""
                             color: Theme.text
                             font.family: Theme.fontUi
@@ -1780,6 +1783,7 @@ Item {
                         }
                         Text {
                             visible: docItemView.tag.length > 0
+                            textFormat: Text.PlainText
                             text: docItemView.tag
                             color: Theme.textDim
                             font.family: Theme.fontMono
@@ -2234,6 +2238,7 @@ Item {
                         color: modelData.color || Theme.accent
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: {
                                 const parts = (modelData.label || "").split(/\s+/);
                                 return (parts[0] ? parts[0][0] : "") + (parts[1] ? parts[1][0] : "");
@@ -2256,6 +2261,7 @@ Item {
                         border.color: Theme.accent; border.width: 1
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: modelData.id
                             color: Theme.accentStrong
                             font.family: Theme.fontMono
@@ -2272,6 +2278,7 @@ Item {
                         border.color: Theme.heading; border.width: 1
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: "⌗"
                             color: Theme.heading
                             font.pixelSize: Theme.fsSm
@@ -2283,6 +2290,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 0
                         Text {
+                            textFormat: Text.PlainText
                             text: modelData.label
                             color: Theme.text
                             font.pixelSize: Theme.fsMd
@@ -2291,6 +2299,7 @@ Item {
                         }
                         Text {
                             visible: (modelData.sub || "").length > 0
+                            textFormat: Text.PlainText
                             text: modelData.sub || ""
                             color: Theme.textMuted
                             font.family: Theme.fontMono
@@ -2540,6 +2549,7 @@ Item {
             focus: true
             Keys.onReturnPressed: missingLinkPopup.create()
             Keys.onEnterPressed: missingLinkPopup.create()
+            textFormat: Text.PlainText
             text: I18n.t("notes.link.missingBody").arg(missingLinkPopup.wanted)
             color: Theme.textMuted
             font.pixelSize: Theme.fsMd

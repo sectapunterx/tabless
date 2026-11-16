@@ -896,6 +896,7 @@ Popup {
             Layout.topMargin: Theme.inset; Layout.bottomMargin: Theme.spXl
             spacing: Theme.spMd
             Text {
+                textFormat: Text.PlainText
                 text: root.isNew ? I18n.t("editor.new.task") : I18n.t("editor.edit.task")
                 color: Theme.text
                 font.pixelSize: Theme.fsLg
@@ -934,6 +935,7 @@ Popup {
                     Text {
                         objectName: "te-profile-name"
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.t("capture.inProfile").arg(root._targetProfileName)
                         color: teProfCA.hovered ? Theme.text : Theme.textMuted
                         font.family: Theme.fontUi
@@ -1351,6 +1353,7 @@ Popup {
                         font.features: Theme.tabularNums
                         font.pixelSize: Theme.fsXs
                         color: Theme.textMuted
+                        textFormat: Text.PlainText
                         text: {
                             if (!root._deadlinePreview || !root._deadlinePreview.ok ||
                                 !root._deadlinePreview.start) return "";
@@ -1474,6 +1477,7 @@ Popup {
                         Text {
                             Layout.fillWidth: true
                             visible: root._attachments.length === 0
+                            textFormat: Text.PlainText
                             text: I18n.t("att.hint.task")
                             color: Theme.textDim
                             font.pixelSize: Theme.fsXs
@@ -1576,6 +1580,7 @@ Popup {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.spMd
                         Text {
+                            textFormat: Text.PlainText
                             text: (root.detailsOpen ? "▾  " : "▸  ") + I18n.t("editor.details")
                             color: detailsMA.containsMouse ? Theme.text : Theme.textMuted
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1587,6 +1592,7 @@ Popup {
                         Text {
                             visible: !root.detailsOpen
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: root._detailsSummary
                             color: Theme.textDim
                             font.pixelSize: Theme.fsSm
@@ -1882,6 +1888,7 @@ Popup {
                                 Text {
                                     objectName: "te-comment-link"
                                     visible: String(modelData.url || "").length > 0
+                                    textFormat: Text.PlainText
                                     text: "↗ " + I18n.t("ticket.openComment")
                                     // Hover underlines rather than turning
                                     // to `accent`, which is 3.7:1 on heap.
@@ -1895,7 +1902,7 @@ Popup {
                                         label: I18n.t("ticket.a11y.openComment").arg(String(commentRow.modelData.author || ""))
                                         onActivated: {
                                             const url = String(commentRow.modelData.url || "");
-                                            if (AppController.isSafeLink(url)) Qt.openUrlExternally(url);
+                                            if (AppController.isSafeLink(url)) AppController.openExternalLink(url);
                                         }
                                     }
                                 }
@@ -1946,6 +1953,7 @@ Popup {
                         objectName: "te-history-head"
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: (root.historyOpen ? "▾  " : "▸  ") + I18n.t("editor.history").arg(root._history.length)
                         color: historyMA.containsMouse ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1974,6 +1982,7 @@ Popup {
                             Layout.fillWidth: true
                             spacing: Theme.spMd
                             Text {
+                                textFormat: Text.PlainText
                                 text: histRow.modelData.when
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -2053,6 +2062,7 @@ Popup {
             }
             Item { Layout.fillWidth: true }
             Text {
+                textFormat: Text.PlainText
                 text: "Ctrl+Enter"
                 color: Theme.textDim
                 font.family: Theme.fontMono
@@ -2108,6 +2118,7 @@ Popup {
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("editor.dirty.title")
                 color: Theme.text
                 font.pixelSize: Theme.fsLg
@@ -2116,6 +2127,7 @@ Popup {
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("editor.dirty.body")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsMd
@@ -2167,6 +2179,7 @@ Popup {
         Text {
             id: segT
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: seg.text
             color: seg.active ? Theme.accentStrong : (segMA.containsMouse ? Theme.text : Theme.textMuted)
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

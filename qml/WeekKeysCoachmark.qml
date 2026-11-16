@@ -43,6 +43,7 @@ CoachMark {
         spacing: Theme.spSm
         KeyHint { keys: ks.keys; always: true; anchors.verticalCenter: parent.verticalCenter }
         Text {
+            textFormat: Text.PlainText
             text: ks.word
             color: Theme.textMuted
             font.family: Theme.fontUi

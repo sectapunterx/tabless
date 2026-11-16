@@ -158,6 +158,7 @@ CalEvent makeFullEvent() {
   e.notes = QStringLiteral("agenda:\n- one");
   e.url = QStringLiteral("https://meet.example/abc");
   e.reminderMinutes = 15;
+  e.response = QStringLiteral("tentative");
   e.extra = QJsonObject{{QStringLiteral("futureEventField"), QStringLiteral("keep")}};
   return e;
 }
@@ -358,7 +359,7 @@ TEST(FieldCountGuard, TaskAndEventArityIsPinned) {
   EXPECT_EQ(heap::meta::fieldCount<TaskLocal>(), 16u);
   EXPECT_EQ(heap::meta::fieldCount<TimerSession>(), 4u);
   EXPECT_EQ(heap::meta::fieldCount<Attachment>(), 4u);
-  EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 22u);
+  EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 23u);
 }
 
 // ExternalMeta is nested inside Task, so Task's own count stays 1 for the whole

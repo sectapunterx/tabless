@@ -563,6 +563,7 @@ Rectangle {
             Layout.topMargin: Style.quiet ? Theme.px(18) : Theme.spXs
             Text {
                 objectName: "knowledge-title"
+                textFormat: Text.PlainText
                 text: I18n.t(root.docs ? "siderail.docs" : "siderail.notes")
                 color: Theme.text
                 font.family: Theme.fontDisplay
@@ -584,6 +585,7 @@ Rectangle {
                 Text {
                     id: importMenuLabel
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: I18n.t("notes.import") + " ▾"
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -736,6 +738,7 @@ Rectangle {
                     Text {
                         id: chipText
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: "#" + chip.modelData.id
                         color: chip.active ? Theme.accentStrong : Theme.textMuted
                         font.family: Theme.fontUi
@@ -770,6 +773,7 @@ Rectangle {
                 objectName: "notes-empty-import"
                 visible: !root.docs && root.filter.length === 0
                 anchors.horizontalCenter: parent.horizontalCenter
+                textFormat: Text.PlainText
                 text: I18n.t("notes.empty.import")
                 color: importCA.hovered ? Theme.text : Theme.textDim
                 font.family: Theme.fontUi
@@ -870,6 +874,7 @@ Rectangle {
                         anchors.bottom: parent.bottom
                         anchors.leftMargin: Theme.spMd
                         anchors.bottomMargin: Theme.spSm
+                        textFormat: Text.PlainText
                         text: headerItem.rowData.label || ""
                         color: Theme.textDim
                         font.pixelSize: Theme.fsXs
@@ -938,6 +943,7 @@ Rectangle {
                             Text {
                                 id: tagTxt
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: String(drow.rowData.tag || "")
                                 color: Theme.textDim
                                 font.family: Theme.fontMono
@@ -947,6 +953,7 @@ Rectangle {
                         Text {
                             id: drowTitle
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: drow.shownTitle
                             color: Theme.text
                             font.pixelSize: Theme.fsSm
@@ -1094,6 +1101,7 @@ Rectangle {
                             spacing: Theme.spXs
                             Text {
                                 id: noteTitleTxt
+                                textFormat: Text.PlainText
                                 text: row.note.title || ""
                                 color: Theme.text
                                 font.pixelSize: Theme.fsSm
@@ -1117,12 +1125,14 @@ Rectangle {
                             // already implied by the section it is under.
                             Text {
                                 visible: row.note.pinned && row.rowData.inPinnedSection !== true
+                                textFormat: Text.PlainText
                                 text: "•"
                                 color: Theme.accent
                                 font.pixelSize: Theme.fsMd
                             }
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: row.note.excerpt || ""
                             // textMuted on the selected row: textDim on the 14%
                             // accent tint fell to 3.3:1 (design audit DES-21).
@@ -1280,6 +1290,7 @@ Rectangle {
             anchors.leftMargin: Theme.spXl; anchors.rightMargin: Theme.spMd
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: dragGhost.overTitle.length > 0 ? I18n.t("notes.dropToMerge").arg(dragGhost.overTitle) : dragGhost.title
             color: Theme.text
             font.pixelSize: Theme.fsSm
@@ -1595,6 +1606,7 @@ Rectangle {
                 visible: renamePopup.error.length > 0
                 Layout.fillWidth: true
                 Layout.preferredWidth: 320
+                textFormat: Text.PlainText
                 text: renamePopup.error
                 color: Theme.danger
                 font.family: Theme.fontUi
@@ -1606,6 +1618,7 @@ Rectangle {
                 visible: renamePopup.elsewhere.length > 0
                 Layout.fillWidth: true
                 Layout.preferredWidth: 320
+                textFormat: Text.PlainText
                 text: I18n.t("notes.rename.warn.elsewhere").arg(titleField.text.trim()).arg(renamePopup.elsewhere)
                 color: Theme.warning
                 font.family: Theme.fontUi

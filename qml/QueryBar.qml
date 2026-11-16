@@ -86,6 +86,7 @@ Item {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
                     visible: input.text.length === 0
+                    textFormat: Text.PlainText
                     text: root.placeholder
                     color: Theme.textDim
                     font: input.font
@@ -97,6 +98,7 @@ Item {
         Text {
             visible: root.canSave
             Layout.alignment: Qt.AlignVCenter
+            textFormat: Text.PlainText
             text: I18n.t("query.saveView")
             color: saveArea.hovered ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

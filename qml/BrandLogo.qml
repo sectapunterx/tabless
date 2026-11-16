@@ -83,6 +83,7 @@ Item {
         anchors.left: mark.visible ? mark.right : parent.left
         anchors.leftMargin: mark.visible ? Math.round(root.height * 0.4) : 0
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: "Tabless"
         color: root._ink
         font.family: Brand.fontDisplay

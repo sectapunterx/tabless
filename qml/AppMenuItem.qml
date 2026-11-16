@@ -116,6 +116,7 @@ MenuItem {
         visible: item._arrow
         x: item.width - width - item.rightPadding
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: "›"
         color: Theme.textDim
         font.pixelSize: Theme.fsLg
@@ -135,6 +136,7 @@ MenuItem {
                 id: glyphText
                 anchors.fill: parent
                 visible: item.ring.length === 0
+                textFormat: Text.PlainText
                 text: item._check ? "✓" : item.glyph
                 color: item._check ? Theme.accentStrong : item.danger ? Theme.dangerInk : Theme.textDim
                 font.family: Theme.fontUi

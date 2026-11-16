@@ -297,6 +297,7 @@ Rectangle {
                 anchors.left: parent.left; anchors.leftMargin: Theme.spMd
                 anchors.right: newTaskKey.left; anchors.rightMargin: Theme.spSm
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: I18n.t("sidebar.newTask")
                 elide: Text.ElideRight
                 // A prompt, not a label (H2-Today: #8f99a6).
@@ -398,6 +399,7 @@ Rectangle {
                 Text {
                     objectName: "sidebar-timer-clock"
                     Layout.alignment: Qt.AlignVCenter
+                    textFormat: Text.PlainText
                     text: timerLine.clock
                     color: Theme.signalNow
                     font.family: Theme.fontMono
@@ -514,6 +516,7 @@ Rectangle {
             Text {
                 Layout.leftMargin: Theme.spMd
                 Layout.bottomMargin: Theme.spXs
+                textFormat: Text.PlainText
                 text: I18n.t("calendar.layers")
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -544,6 +547,7 @@ Rectangle {
                 objectName: "sidebar-views-head"
                 anchors.left: parent.left; anchors.leftMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: I18n.t("sidebar.myViews")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -559,6 +563,7 @@ Rectangle {
             visible: root._savedViews.length === 0 && root.wide && !Style.plainRows && AppController.welcomeSeen
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spMd
+            textFormat: Text.PlainText
             text: I18n.t("sidebar.myViews.empty")
             wrapMode: Text.WordWrap
             color: Theme.textDim
@@ -636,6 +641,7 @@ Rectangle {
             Layout.leftMargin: Theme.spMd
             Layout.rightMargin: Theme.spMd
             Layout.topMargin: Theme.spLg
+            textFormat: Text.PlainText
             text: I18n.t("waits.empty")
             wrapMode: Text.WordWrap
             color: Theme.textDim
@@ -677,6 +683,7 @@ Rectangle {
                 Text {
                     id: railCount
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: waitsRail.count
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -721,6 +728,7 @@ Rectangle {
                         visible: !railWaits.hasAny && !railPings.hasAny
                         Layout.fillWidth: true
                         Layout.margins: Theme.spSm
+                        textFormat: Text.PlainText
                         text: I18n.t("waits.empty")
                         wrapMode: Text.WordWrap
                         color: Theme.textDim
@@ -795,6 +803,7 @@ Rectangle {
                     objectName: "sidebar-update-text"
                     Layout.fillWidth: true
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: updateLine.phase === "ready" ? I18n.t("update.line.ready").arg(root.updateVersion)
                         : updateLine.phase === "downloading" ? I18n.t("update.line.downloading").arg(root.updateVersion)
                                                                   .arg(Math.round(AppController.updateProgress * 100))
@@ -816,6 +825,7 @@ Rectangle {
                     id: updateAct
                     objectName: "sidebar-update-action"
                     visible: !updateLine.busy
+                    textFormat: Text.PlainText
                     text: updateLine.phase === "ready" ? I18n.t("update.line.restart")
                         : updateLine.can ? I18n.t("update.line.install") : I18n.t("update.line.download")
                     color: updActCA.hovered ? Theme.textMuted : Theme.text
@@ -854,6 +864,7 @@ Rectangle {
                 color: Theme.textMuted
             }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("sidebar.everythingElse")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -873,6 +884,7 @@ Rectangle {
             Text {
                 id: channelChip
                 objectName: "sidebar-channel-chip"
+                textFormat: Text.PlainText
                 text: root.wide ? Brand.channel : Brand.channel.charAt(0)
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -901,6 +913,7 @@ Rectangle {
                 objectName: "sidebar-channel-sha"
                 visible: root.wide && AppController.buildSha.length > 0
                 anchors.verticalCenter: channelChip.verticalCenter
+                textFormat: Text.PlainText
                 text: AppController.buildSha
                 color: Theme.textDim
                 font.family: Theme.fontMono
@@ -1159,6 +1172,7 @@ Rectangle {
             anchors.left: lrBox.right; anchors.leftMargin: Theme.spSm
             anchors.right: parent.right; anchors.rightMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: lr.label
             elide: Text.ElideRight
             color: lr.on || lrCA.hovered ? Theme.text : Theme.textMuted
@@ -1226,6 +1240,7 @@ Rectangle {
             anchors.right: navKey.visible ? navKey.left : parent.right
             anchors.rightMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: nav.label
             elide: Text.ElideRight
             color: nav.active || navCA.hovered ? Theme.text : Theme.textMuted
@@ -1347,6 +1362,7 @@ Rectangle {
                 visible: vr.index < 9
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: -1
+                textFormat: Text.PlainText
                 text: String(vr.index + 1)
                 color: vr.active ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
@@ -1363,6 +1379,7 @@ Rectangle {
             anchors.right: vrCount.visible ? vrCount.left : parent.right
             anchors.rightMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: vr.modified ? vr.modelData.name + " •" : vr.modelData.name
             elide: Text.ElideRight
             font.italic: vr.modified
@@ -1384,6 +1401,7 @@ Rectangle {
             visible: root.wide && (vr._problems.length > 0 || (Style.counters && vr._count.length > 0))
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: vr._problems.length > 0 ? "?" : vr._count
             color: vr._problems.length > 0 ? Theme.warning : Theme.textDim
             font.family: Theme.fontUi

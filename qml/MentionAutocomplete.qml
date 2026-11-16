@@ -273,6 +273,7 @@ Popup {
                 anchors.right: acRole.left
                 anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: acRow.modelData.add ? I18n.t("mention.addPerson").arg(acRow.modelData.name)
                     : ac._trigger === "#" ? acRow.modelData.id + " · " + acRow.modelData.name
                     : acRow.modelData.name
@@ -286,6 +287,7 @@ Popup {
                 anchors.right: parent.right
                 anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: acRow.modelData.role || ""
                 color: Theme.textDim
                 font.family: Theme.fontUi

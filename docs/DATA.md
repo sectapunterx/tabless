@@ -147,6 +147,66 @@ from).
 shown in the last three days, so a restart does not show them again. Deleting
 it is harmless.
 
+### Calendars from a CalDAV server
+
+Settings → Integrations → Calendars → **CalDAV** reads a CalDAV server the way
+a calendar link is read: read-only, on the same timer, its events kept apart
+from yours. The address may be a calendar, a calendar home, a principal or the
+server's DAV root (`https://cloud.corp.local/remote.php/dav`); every calendar
+under it that holds events is read, task lists are left out. The window is two
+weeks back and three months ahead. The entry in `calendars.subscriptions` is
+`{ "kind": "caldav", "url": …, "user": … }`; the password is in the keychain
+(`calsub/<id>`) and is sent only when the server asks, only over https or
+to this computer, and only to the scheme, host and port of the address
+entered: a principal, calendar home or calendar the server names on another
+host is not followed, and the read stops with "the server pointed to another
+address".
+
+### My answer to a meeting
+
+An event read from a calendar may carry `response`: `accepted`, `tentative`,
+`declined` or `needsAction` — my answer to the invitation, as that calendar
+says it. Outlook on this computer gives it by itself; a calendar link or a
+CalDAV server gives it when one of **Settings → Calendar → My addresses** (or
+the CalDAV user, when it is an address) is among the meeting's attendees, and
+a meeting I organize counts as accepted. Meetings I declined are left out on
+import while **Hide meetings I declined** is on (the default): they do not
+show, ring or take a slot. A declined meeting shown anyway never rings. A
+"maybe" or an unanswered one is drawn fainter in the week and says so on
+Today. Tabless never answers an invitation. An older build keeps the key as
+an unknown one.
+
+### Network settings
+
+**Settings → Network** applies to every request the app makes — trackers,
+forges, calendar links, browser sign-in, the update check and pictures in
+notes — and takes effect without a restart. It is stored under `network` in the
+settings blob:
+
+```json
+"network": {
+  "proxyMode": "manual", "proxyType": "socks5",
+  "proxyHost": "proxy.corp.local", "proxyPort": 1080, "proxyUser": "me",
+  "noProxy": ["corp.local"],
+  "caFile": "C:/certs/company-root.pem", "clientCertFile": "C:/certs/me.p12",
+  "trusted": [{ "host": "jira.corp.local", "sha256": "3fa94c…" }]
+}
+```
+
+- `proxyMode` is `system` (the default: what the OS is set to, as before this
+  setting existed), `none` or `manual`. Requests to this computer never go
+  through a proxy; `noProxy` hosts cover their subdomains. An incomplete manual
+  proxy blocks other network requests until corrected; it never falls back to a direct connection.
+- `caFile` is a PEM file whose certificates are **added** to the system's
+  roots. `clientCertFile` is a PKCS#12 bundle sent to servers that ask for one.
+- The proxy password and the certificate password are in the keychain
+  (`network/proxyPassword`, `network/clientCertPassword`), never in
+  `state.json`.
+- A server whose certificate the system does not accept gets nothing: the
+  request fails, and the server is listed in Settings → Network with the
+  certificate's SHA-256, issuer and the reason. **Trust** adds it to `trusted`
+  for that host; a different certificate on the same host is asked about again.
+
 ### Using a different directory
 
 `--data-dir <dir>` puts `state.json`, `backups/`, `logs/` and the keychain-less

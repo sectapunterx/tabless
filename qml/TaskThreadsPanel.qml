@@ -380,6 +380,7 @@ ColumnLayout {
                 Text {
                     id: backText
                     objectName: "task-thread-unignore"
+                    textFormat: Text.PlainText
                     text: I18n.t("threads.unignore")
                     color: backCA.hovered || backCA.keyboardFocused ? Theme.text : Theme.textMuted
                     font.family: Theme.fontUi

@@ -83,6 +83,7 @@ ColumnLayout {
         }
         Text {
             objectName: "task-doc-tags-manage"
+            textFormat: Text.PlainText
             text: root._manage ? I18n.t("local.tags.manageDone") : I18n.t("local.tags.manage")
             color: manCA.hovered ? Theme.text : Theme.textDim
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -104,6 +105,7 @@ ColumnLayout {
                 required property var modelData
                 required property int index
                 objectName: "task-doc-tags-match-" + m.index
+                textFormat: Text.PlainText
                 text: "#" + m.modelData.id + "  " + m.modelData.count
                 color: root._pick === m.index || mCA.hovered ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -150,12 +152,14 @@ ColumnLayout {
                 onAccepted: AppController.renameLocalTag(tagRow.modelData.id, text)
             }
             Text {
+                textFormat: Text.PlainText
                 text: String(tagRow.modelData.count)
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
             }
             Text {
+                textFormat: Text.PlainText
                 text: "×"
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm

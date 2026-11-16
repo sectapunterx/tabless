@@ -100,6 +100,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.maximumWidth: implicitWidth
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: I18n.t("tray.title") + (root.plain ? " · " + root.count : "")
                 color: root.plain ? Theme.textDim : Theme.text
                 font.pixelSize: Theme.fsMd
@@ -109,6 +110,7 @@ Rectangle {
             Text {
                 objectName: "undated-tray-count"
                 visible: !root.plain
+                textFormat: Text.PlainText
                 text: root.count
                 color: Theme.textDim
                 font.pixelSize: Theme.fsMd
@@ -118,6 +120,7 @@ Rectangle {
         Text {
             visible: !root.plain && !root.compact
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("tray.hint")
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -294,6 +297,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             x: Theme.spMd
             width: ghost.width - 2 * Theme.spMd
+            textFormat: Text.PlainText
             text: ghost.title
             color: Theme.text
             font.pixelSize: Theme.fsSm

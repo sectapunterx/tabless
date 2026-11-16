@@ -89,6 +89,7 @@ FocusScope {
         objectName: "immersion-head"
         anchors.left: parent.left; anchors.top: parent.top
         anchors.leftMargin: Theme.sp3xl; anchors.topMargin: Theme.sp3xl
+        textFormat: Text.PlainText
         text: AppController.immersionHeldCount > 0
               ? I18n.t("immersion.head") + " · " + I18n.count(AppController.immersionHeldCount, "immersion.heldN")
               : I18n.t("immersion.head")
@@ -101,6 +102,7 @@ FocusScope {
         objectName: "immersion-exit"
         anchors.right: parent.right; anchors.top: parent.top
         anchors.rightMargin: Theme.sp3xl; anchors.topMargin: Theme.sp3xl
+        textFormat: Text.PlainText
         text: I18n.t("immersion.escExit")
         color: exitCA.hovered ? Theme.text : Theme.textMuted
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -122,6 +124,7 @@ FocusScope {
                 subject: root.hasTask ? root.task.id : ""
             }
             Text {
+                textFormat: Text.PlainText
                 text: root.taskId
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -216,6 +219,7 @@ FocusScope {
             }
             Text {
                 objectName: "immersion-timer"
+                textFormat: Text.PlainText
                 text: root.elapsedText()
                 color: Style.urgency && !!root.task.isTiming ? Theme.signalNow : Theme.text
                 font.family: Theme.fontMono
@@ -263,6 +267,7 @@ FocusScope {
         Item { Layout.fillWidth: true }
         Text {
             objectName: "immersion-next"
+            textFormat: Text.PlainText
             text: root.nextMeetingText()
             color: Style.urgency ? Theme.info : Theme.textMuted
             font.family: Theme.fontUi
@@ -278,6 +283,7 @@ FocusScope {
             id: doneBtn
             spacing: Theme.spXs
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("taskmenu.done")
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -287,6 +293,7 @@ FocusScope {
             // "Готово D": the key in the body font, the same size (R4-015).
             Text {
                 // The keymap's Done key, as the scheme writes it.
+                textFormat: Text.PlainText
                 text: AppController.shortcutText("task.done")
                 color: Theme.textMuted
                 font.family: Theme.fontUi

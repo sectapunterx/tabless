@@ -60,6 +60,7 @@ Item {
                     Text {
                         id: label
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: tab.modelData.label
                         color: tab.on ? Theme.text : (Style.chipFill ? Theme.textMuted : Theme.textDim)
                         font.family: Theme.fontUi

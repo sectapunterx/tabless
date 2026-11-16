@@ -59,6 +59,7 @@ Rectangle {
     Text {
         id: label
         anchors.centerIn: parent
+        textFormat: Text.PlainText
         text: btn.shownText
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsMd

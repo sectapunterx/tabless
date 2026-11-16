@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QSaveFile>
 #include <QString>
+#include <QUrl>
 
 #include <functional>
 #include <memory>
@@ -84,6 +85,25 @@ QString sha256FromSums(const QByteArray& sums, const QString& fileName);
 
 // SHA-256 of a file as lower-case hex; empty if it cannot be read.
 QString sha256OfFile(const QString& path);
+
+// What a release answer may point the updater at. The JSON names the files to
+// download and the tag their names are built from; whoever could change it
+// (or a proxy in between) must not be able to send the download elsewhere or
+// write a file outside the update folder.
+//
+// An https address on GitHub's own hosts (or, for tests, any address on this
+// computer). Redirects are held to the same list.
+bool isTrustedReleaseUrl(const QUrl& url);
+// A release tag as release.yml makes them: v1.2.3 or v1.2.3-rc.1.
+bool isReleaseTag(const QString& tag);
+// An asset name that is a plain file name: letters, digits, ".", "_", "-",
+// "+", no "..", at most 200 characters.
+bool isPlainAssetName(const QString& name);
+
+// Limits on what the updater reads.
+inline constexpr qint64 kMaxReleaseJsonBytes = 8LL * 1024 * 1024;
+inline constexpr qint64 kMaxSumsBytes = 64LL * 1024;
+inline constexpr qint64 kMaxPackageBytes = 400LL * 1024 * 1024;
 
 // Why a download did not end in a verified package.
 enum class DownloadFailure : int {

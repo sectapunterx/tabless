@@ -89,6 +89,7 @@ SmallDialog {
                         id: optText
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
+                        textFormat: Text.PlainText
                         text: opt.label
                         color: Theme.text
                         font.family: Theme.fontUi

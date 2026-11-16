@@ -230,6 +230,18 @@ qt_add_library(heap_core STATIC
     src/net/Backoff.h
     src/net/FeatureGate.cpp
     src/net/FeatureGate.h
+    # Every request goes through one place: proxy, CA, client cert, trust.
+    src/net/NetworkConfig.cpp
+    src/net/NetworkConfig.h
+    src/net/Network.cpp
+    src/net/Network.h
+    src/net/QmlNetworkFactory.cpp
+    src/net/QmlNetworkFactory.h
+    # CalDAV calendars, read-only.
+    src/cal/CalDav.cpp
+    src/cal/CalDav.h
+    src/cal/CalDavClient.cpp
+    src/cal/CalDavClient.h
     src/AppControllerPause.cpp
     src/AppControllerTrackerEdit.cpp
     src/git/GitRunner.cpp
@@ -300,6 +312,7 @@ qt_add_library(heap_core STATIC
     src/storage/Attachments.cpp
     src/AppControllerAttachments.cpp
     src/AppControllerPresence.cpp
+    src/AppControllerNetwork.cpp
     src/AppControllerCalendar.cpp
     # ── audit-know: end ──
     # ── audit-ux: begin ──
@@ -699,6 +712,12 @@ qt_add_qml_module(heap_core
 # each QML-exposed header by its bare name.
 target_include_directories(heap_core PUBLIC src src/markdown src/capture src/keys)
 target_compile_options(heap_core PRIVATE "${HEAP_WARNING_OPTIONS}")
+if (MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # The controller and generated QML can exceed COFF's 32768-section limit
+    # in Debug builds; ordinary objects then lose symbols during linking.
+    target_compile_options(heap_core PRIVATE -Wa,-mbig-obj)
+endif ()
+
 target_link_libraries(heap_core PUBLIC
     heap_markdown
     Qt6::Core

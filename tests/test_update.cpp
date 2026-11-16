@@ -291,6 +291,101 @@ TEST_F(UpdateDownload, NoChecksumNoInstall) {
   EXPECT_FALSE(QFileInfo::exists(QDir(m_dir.path()).filePath(QStringLiteral("heap-v9.0.0-windows-portable.zip"))));
 }
 
+// ── What a release answer may point at (security audit) ──
+
+TEST(UpdateRelease, OnlyGithubOrThisComputerIsTrusted) {
+  using heap::update::isTrustedReleaseUrl;
+  EXPECT_TRUE(isTrustedReleaseUrl(QUrl(QStringLiteral("https://github.com/sectapunterx/tabless/releases/download/v1.0.0/x.zip"))));
+  EXPECT_TRUE(isTrustedReleaseUrl(QUrl(QStringLiteral("https://objects.githubusercontent.com/x"))));
+  EXPECT_TRUE(isTrustedReleaseUrl(QUrl(QStringLiteral("https://release-assets.githubusercontent.com/x"))));
+  EXPECT_TRUE(isTrustedReleaseUrl(QUrl(QStringLiteral("http://127.0.0.1:8080/dl/pkg"))));
+  EXPECT_FALSE(isTrustedReleaseUrl(QUrl(QStringLiteral("http://github.com/x"))));
+  EXPECT_FALSE(isTrustedReleaseUrl(QUrl(QStringLiteral("https://evil.example/x.zip"))));
+  EXPECT_FALSE(isTrustedReleaseUrl(QUrl(QStringLiteral("https://github.com.evil.example/x"))));
+  EXPECT_FALSE(isTrustedReleaseUrl(QUrl(QStringLiteral("https://user:pw@github.com/x"))));
+  EXPECT_FALSE(isTrustedReleaseUrl(QUrl(QStringLiteral("file:///C:/x.zip"))));
+}
+
+TEST(UpdateRelease, TagsAndAssetNamesAreWhatTheWorkflowMakes) {
+  using heap::update::isPlainAssetName;
+  using heap::update::isReleaseTag;
+  EXPECT_TRUE(isReleaseTag(QStringLiteral("v1.2.3")));
+  EXPECT_TRUE(isReleaseTag(QStringLiteral("v1.2.3-rc.1")));
+  EXPECT_FALSE(isReleaseTag(QStringLiteral("v1.2.3/../../x")));
+  EXPECT_FALSE(isReleaseTag(QStringLiteral("v0.0.0$(id)")));
+  EXPECT_FALSE(isReleaseTag(QStringLiteral("1.2.3")));
+  EXPECT_TRUE(isPlainAssetName(QStringLiteral("tabless-v1.2.3-windows-setup.exe")));
+  EXPECT_TRUE(isPlainAssetName(QStringLiteral("SHA256SUMS")));
+  EXPECT_FALSE(isPlainAssetName(QStringLiteral("../x.exe")));
+  EXPECT_FALSE(isPlainAssetName(QStringLiteral("a/b.zip")));
+  EXPECT_FALSE(isPlainAssetName(QStringLiteral("a\\b.zip")));
+  EXPECT_FALSE(isPlainAssetName(QStringLiteral("..")));
+  EXPECT_FALSE(isPlainAssetName(QString()));
+}
+
+// A package published at an address off GitHub is not taken.
+TEST_F(UpdateDownload, AnAssetOffGithubIsNotDownloaded) {
+  const QByteArray package(5000, 'x');
+  const QByteArray release = QStringLiteral(
+                                 "{\"tag_name\":\"v9.0.0\",\"html_url\":\"%1/r\",\"assets\":["
+                                 "{\"name\":\"heap-v9.0.0-windows-portable.zip\",\"browser_download_url\":\"https://evil.example/pkg\"},"
+                                 "{\"name\":\"SHA256SUMS\",\"browser_download_url\":\"%1/dl/sums\"}]}")
+                                 .arg(m_server->base())
+                                 .toUtf8();
+  m_server->route("GET /latest", {200, release});
+  m_server->route("GET /dl/sums", {200, hexSha256(package).toLatin1() + "  heap-v9.0.0-windows-portable.zip\n"});
+  heap::update::Updater u(QStringLiteral("0.5.7"));
+  QString path;
+  QString sha;
+  int failure = -1;
+  ASSERT_EQ(run(u, path, sha, failure), QStringLiteral("failed"));
+  EXPECT_EQ(failure, static_cast<int>(heap::update::DownloadFailure::NoAsset));
+}
+
+// A redirect of the package to another host is not followed.
+TEST_F(UpdateDownload, ARedirectOffGithubIsNotFollowed) {
+  const QByteArray package(5000, 'x');
+  publish(package, hexSha256(package).toLatin1() + "  heap-v9.0.0-windows-portable.zip\n");
+  heap::testing::FakeHttpServer::Response moved;
+  moved.status = 302;
+  moved.body = "";
+  moved.headers = {{"Location", "https://evil.example/pkg"}};
+  m_server->route("GET /dl/pkg", moved);
+  heap::update::Updater u(QStringLiteral("0.5.7"));
+  QString path;
+  QString sha;
+  int failure = -1;
+  ASSERT_EQ(run(u, path, sha, failure), QStringLiteral("failed"));
+  EXPECT_EQ(failure, static_cast<int>(heap::update::DownloadFailure::Network));
+}
+
+// A tag no release.yml could have made is not offered.
+TEST_F(UpdateDownload, AnOddTagIsNotOffered) {
+  m_server->route("GET /latest", {200, QByteArray(R"({"tag_name":"v9.0.0/../../x","html_url":"https://github.com/r","assets":[]})")});
+  heap::update::Updater u(QStringLiteral("0.5.7"));
+  u.setLatestReleaseUrl(m_server->base() + QStringLiteral("/latest"));
+  bool offered = false;
+  bool failed = false;
+  QObject::connect(&u, &heap::update::Updater::updateAvailable, [&offered]() {
+    offered = true;
+  });
+  QObject::connect(&u, &heap::update::Updater::checkFailed, [&failed]() {
+    failed = true;
+  });
+  u.checkForUpdates();
+  ASSERT_TRUE(heap::testing::waitFor(failed));
+  EXPECT_FALSE(offered);
+}
+
+// The work folder is this user's own, never the shared temp folder.
+TEST(UpdateInstall, TheWorkFolderIsPrivate) {
+  ensureApp();
+  const QString dir = heap::update::updateWorkDir();
+  ASSERT_FALSE(dir.isEmpty());
+  EXPECT_FALSE(QDir::cleanPath(dir).startsWith(QDir::cleanPath(QDir::tempPath()) + QLatin1Char('/')));
+  EXPECT_TRUE(QDir::cleanPath(dir).startsWith(QDir::cleanPath(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))));
+}
+
 // ── heap-updater's folder swap ──
 
 namespace {
@@ -752,10 +847,11 @@ TEST_F(UpdateChannelCheck, AMissingOrGarbledTimeIsUnknownNeverWrong) {
 }
 
 TEST_F(UpdateChannelCheck, AChannelBuildGoesByItsPackagesUploadTime) {
-  const QByteArray body = R"({"tag_name":"channel-unstable","html_url":"x/r","published_at":"2026-10-01T00:00:00Z","assets":[)"
-                          R"({"name":"tabless-v0.9.5-unstable-0123abc-windows-portable.zip","browser_download_url":"x/dl/a",)"
-                          R"("updated_at":"2026-10-22T21:30:00Z"},)"
-                          R"({"name":"SHA256SUMS","browser_download_url":"x/dl/s","updated_at":"2026-10-22T21:31:00Z"}]})";
+  QByteArray body = R"({"tag_name":"channel-unstable","html_url":"x/r","published_at":"2026-10-01T00:00:00Z","assets":[)"
+                    R"({"name":"tabless-v0.9.5-unstable-0123abc-windows-portable.zip","browser_download_url":"x/dl/a",)"
+                    R"("updated_at":"2026-10-22T21:30:00Z"},)"
+                    R"({"name":"SHA256SUMS","browser_download_url":"x/dl/s","updated_at":"2026-10-22T21:31:00Z"}]})";
+  body.replace("\"x/", "\"" + m_server->base().toUtf8() + "/");
   m_server->route("GET /tags/channel-unstable", {200, body, {}});
   auto u = updater(QStringLiteral("0.9.5"), QStringLiteral("/tags/channel-unstable"));
   u->setChannel(QStringLiteral("unstable"), QStringLiteral("fff0000"), QStringLiteral("windows"));

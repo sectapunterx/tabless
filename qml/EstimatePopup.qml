@@ -139,6 +139,7 @@ Popup {
             spacing: Theme.spMd
             Text {
                 Layout.preferredWidth: Theme.px(84)
+                textFormat: Text.PlainText
                 text: I18n.t("estimate.label")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -169,6 +170,7 @@ Popup {
             objectName: "estimate-error"
             Layout.fillWidth: true
             visible: root._bad
+            textFormat: Text.PlainText
             text: I18n.t("estimate.bad")
             wrapMode: Text.Wrap
             color: Style.urgency ? Theme.danger : Theme.text
@@ -180,6 +182,7 @@ Popup {
             spacing: Theme.spMd
             Text {
                 Layout.preferredWidth: Theme.px(84)
+                textFormat: Text.PlainText
                 text: I18n.t("estimate.spent")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -187,6 +190,7 @@ Popup {
             }
             Text {
                 objectName: "estimate-spent"
+                textFormat: Text.PlainText
                 text: root.fmt(root.spent)
                 color: Theme.text
                 font.family: Theme.fontMono
@@ -197,6 +201,7 @@ Popup {
                 objectName: "estimate-spent-from"
                 Layout.fillWidth: true
                 visible: text.length > 0
+                textFormat: Text.PlainText
                 text: {
                     const bits = [];
                     if (root.trackerSpent > 0) bits.push((root.providerName || root.provider) + " " + root.fmt(root.trackerSpent));
@@ -215,6 +220,7 @@ Popup {
             spacing: Theme.spMd
             Text {
                 Layout.preferredWidth: Theme.px(84)
+                textFormat: Text.PlainText
                 text: I18n.t("estimate.left")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -222,6 +228,7 @@ Popup {
             }
             Text {
                 objectName: "estimate-left"
+                textFormat: Text.PlainText
                 text: root._over ? I18n.t("estimate.over").arg(root.fmt(root.spent - root._shownEstimate))
                                  : root.fmt(Math.max(0, root._left))
                 color: root._over ? Theme.warning : Theme.text
@@ -248,6 +255,7 @@ Popup {
             objectName: "estimate-units"
             Layout.fillWidth: true
             wrapMode: Text.Wrap
+            textFormat: Text.PlainText
             text: {
                 const u = root.units;
                 const w = I18n.t("estimate.units").arg(String(u.daysPerWeek)).arg(String(u.hoursPerDay));
@@ -263,6 +271,7 @@ Popup {
             Text {
                 objectName: "estimate-local-only"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.provider.length > 0 ? I18n.t("estimate.localOnly").arg(root.providerName || root.provider)
                                                : I18n.t("estimate.examples")
                 wrapMode: Text.Wrap

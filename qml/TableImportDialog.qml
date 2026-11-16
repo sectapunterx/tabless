@@ -113,6 +113,7 @@ QQC.Dialog {
                 }
             }
             Text {
+                textFormat: Text.PlainText
                 text: check.text
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -139,6 +140,7 @@ QQC.Dialog {
         Text {
             id: chipText
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: chip.text
             color: chip.on ? Theme.text : Theme.textMuted
             font.family: Theme.fontUi
@@ -159,6 +161,7 @@ QQC.Dialog {
         Text {
             objectName: "table-import-source"
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: [root.preview.name || I18n.t("tableImport.clipboardName"),
                    root.isText ? I18n.count(root.preview.lines || 0, "tableImport.linesN") : ""]
                   .filter((s) => s.length > 0).join(" · ")
@@ -170,6 +173,7 @@ QQC.Dialog {
         Text {
             visible: String(root.preview.error || "").length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.preview.error || ""
             color: Theme.danger
             font.family: Theme.fontUi
@@ -201,6 +205,7 @@ QQC.Dialog {
             Layout.fillWidth: true
             spacing: Theme.spXs
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("tableImport.separator")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -238,6 +243,7 @@ QQC.Dialog {
             Text {
                 objectName: "table-import-found"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.isTable
                       ? I18n.t("tableImport.found")
                             .arg(I18n.t("tableImport.sepShort." + (root.preview.separator || "tab")))
@@ -312,6 +318,7 @@ QQC.Dialog {
                                     rightPadding: Theme.spMd
                                     topPadding: Theme.spXs
                                     bottomPadding: Theme.spXs
+                                    textFormat: Text.PlainText
                                     text: String(modelData)
                                     elide: Text.ElideRight
                                     color: prow.index === 0 ? Theme.textMuted : Theme.text
@@ -333,6 +340,7 @@ QQC.Dialog {
             Text {
                 objectName: "table-import-rest"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: {
                     const parts = [I18n.count(root.preview.total || 0, "tableImport.rowsOneTable")];
                     if ((root.preview.skipped || 0) > 0)
@@ -347,6 +355,7 @@ QQC.Dialog {
             Text {
                 id: showSkippedLink
                 visible: (root.preview.skipped || 0) > 0
+                textFormat: Text.PlainText
                 text: root.showSkipped ? I18n.t("tableImport.hideSkipped") : I18n.t("tableImport.showSkipped")
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -367,6 +376,7 @@ QQC.Dialog {
             Text {
                 id: skippedText
                 objectName: "table-import-skipped"
+                textFormat: Text.PlainText
                 text: (root.preview.skippedLines || []).join("\n")
                 color: Theme.textDim
                 font.family: Theme.fontMono

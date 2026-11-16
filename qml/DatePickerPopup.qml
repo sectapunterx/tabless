@@ -243,6 +243,7 @@ Popup {
                     Layout.fillWidth: true
                     // I18n, not Qt.formatDate: the month name follows the app
                     // language. Capitalised as a title ("Октябрь 2026").
+                    textFormat: Text.PlainText
                     text: {
                         const m = I18n.monthName(pop._month);
                         return m.charAt(0).toUpperCase() + m.slice(1) + " " + pop._year;
@@ -281,6 +282,7 @@ Popup {
                         required property int index
                         width: Theme.px(40)
                         horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
                         text: I18n.dayName((pop._firstDow + index) % 7)
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -317,6 +319,7 @@ Popup {
                         }
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: cell.date.getDate()
                             color: cell.inMonth ? Theme.text : Theme.textDim
                             opacity: cell.inMonth ? 1 : 0.6
@@ -402,6 +405,7 @@ Popup {
             Text {
                 objectName: "date-picker-hours-title"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.fmtDate(pop.selected, "weekdayDay") + " · " + I18n.t("datePicker.free")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -435,6 +439,7 @@ Popup {
                         anchors.leftMargin: Theme.spSm
                         spacing: Theme.spSm
                         Text {
+                            textFormat: Text.PlainText
                             text: AppController.eventHourLabel(slot.modelData.hour)
                             color: slot.modelData.busy ? (Style.urgency ? Theme.info : Theme.textDim) : Theme.text
                             font.family: Theme.fontMono
@@ -443,6 +448,7 @@ Popup {
                         }
                         Text {
                             visible: slot.modelData.busy
+                            textFormat: Text.PlainText
                             text: I18n.t("datePicker.busy")
                             color: Style.urgency ? Theme.info : Theme.textDim
                             font.family: Theme.fontMono
@@ -461,6 +467,7 @@ Popup {
                 objectName: "date-picker-no-time"
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spSm
+                textFormat: Text.PlainText
                 text: I18n.t("datePicker.noTime")
                 color: pop.hour < 0 && pop._inTimes ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi

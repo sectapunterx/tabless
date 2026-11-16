@@ -8,6 +8,7 @@
 
 #include "board/ColumnCategory.h"
 #include "board/Rank.h"
+#include "cal/CalDavClient.h"
 #include "cal/EventClamp.h"
 #include "cal/EventSpan.h"
 #include "cal/IcsCodec.h"
@@ -57,7 +58,9 @@
 #include "markdown/JiraWiki.h"
 #include "markdown/MdHtml.h"
 #include "markdown/MdOutline.h"
+#include "net/ExternalLink.h"
 #include "net/FeatureGate.h"
+#include "net/Network.h"
 #include "notes/ChecklistItems.h"
 #include "notes/MdVault.h"
 #include "notes/NoteChain.h"
@@ -270,6 +273,8 @@ const QHash<QString, I18nEntry>& i18nTable() {
        {"What the notices said lately: syncs, new tickets, refusals, errors.",
         "Что говорили уведомления: синхронизации, новые тикеты, отказы, ошибки."}},
       {"ticket.noLink", {"No issue link on this task", "У задачи нет ссылки на тикет"}},
+      {"link.refused",
+       {"Not opened: only web and mail links open from Tabless", "Не открыто: из Tabless открываются только веб-ссылки и почта"}},
       {"ticket.notConnected", {"Connect this tracker to read its comments", "Подключите трекер, чтобы читать комментарии"}},
       {"notes.untitled", {"Untitled note", "Без названия"}},
       {"notes.inbox", {"Inbox", "Входящие"}},
@@ -440,6 +445,19 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"calsub.desktopName", {"Outlook on this computer", "Outlook на этом компьютере"}},
       {"calsub.noDesktop", {"No Outlook on this computer answers", "На этом компьютере Outlook не отвечает"}},
       {"calsub.desktopTwice", {"Outlook on this computer is already added", "Outlook этого компьютера уже добавлен"}},
+      {"calsub.dav.badAddress",
+       {"Not a server address: it should start with https://", "Это не адрес сервера: он должен начинаться с https://"}},
+      {"calsub.dav.plainHttp", {"The password is only sent over https", "Пароль отправляется только по https"}},
+      {"calsub.dav.crossOrigin",
+       {"The server pointed to another address; the password is only sent to the one you entered",
+        "Сервер указал на другой адрес; пароль отправляется только на введённый"}},
+      {"calsub.dav.defaultName", {"CalDAV calendar", "Календарь CalDAV"}},
+      {"calsub.dav.auth", {"The server did not accept the user or password", "Сервер не принял пользователя или пароль"}},
+      {"calsub.dav.notCalDav", {"The address answered, but not as a CalDAV calendar", "Адрес ответил, но это не календарь CalDAV"}},
+      {"calsub.dav.invalidData",
+       {"The server returned incomplete calendar data; previous events were kept",
+        "Сервер вернул неполные данные календаря; предыдущие события сохранены"}},
+      {"calsub.dav.noCalendars", {"No calendar with events at this address", "По этому адресу нет календаря со встречами"}},
       {"notes.merged", {"“%1” merged into “%2”", "«%1» добавлена в «%2»"}},
       {"notes.undo.merge", {"Merge undone: %1", "Объединение отменено: %1"}},
       {"docs.untitledPage", {"Untitled page", "Без названия"}},
@@ -704,6 +722,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notify.meetingSoonTitled", {"%1 in %2 min", "%1 через %2 мин"}},
       {"notify.meetingNowTitled", {"%1 is starting", "%1 начинается"}},
       {"notify.action.join", {"Join", "Подключиться"}},
+      {"net.toast.untrusted",
+       {"%1: the certificate is not trusted, nothing was sent. Check it in Settings → Network",
+        "%1: сертификат не доверенный, ничего не отправлено. Проверьте в Настройки → Сеть"}},
       {"tray.newTask", {"New task…", "Новая задача…"}},
       {"tray.quickNote", {"Quick note…", "Быстрая заметка…"}},
       {"tray.stopTimer", {"Stop timer", "Остановить таймер"}},
@@ -1694,9 +1715,15 @@ AppController::AppController(QObject* parent) :
   // it changes is queued for the window's next sync (queueTrackerPush), the
   // same as a move made while disconnected.
   if(!s_headless) {
+    // Settings → Network first: every request below goes through
+    // it. The passwords follow once the keychain is read.
+    applyNetworkSettings();
+    connect(&heap::net::Network::instance(), &heap::net::Network::rejectedChanged, this, &AppController::onCertificatesRejected);
     // Move any legacy plaintext tokens out of state.json, then load the keychain.
     migrateLegacySecrets();
     QVector<QPair<QString, QString>> secretKeys;
+    secretKeys.append({QStringLiteral("network"), QStringLiteral("proxyPassword")});
+    secretKeys.append({QStringLiteral("network"), QStringLiteral("clientCertPassword")});
     for(const heap::integrations::ProviderDescriptor& d : heap::integrations::providerCatalog()) {
       for(const QString& f : d.secretKeys) {
         secretKeys.append({d.id, f});
@@ -1710,6 +1737,7 @@ AppController::AppController(QObject* parent) :
     }
     // Providers that need a secret build after the async keychain read completes.
     m_secretStore->load(secretKeys, [this]() {
+      applyNetworkSettings();
       applyIntegrationSettings();
       emit integrationSecretsChanged();  // the Settings fields were rendered empty
       // Opening the app is a return like waking the machine: one catch-up
@@ -1721,6 +1749,7 @@ AppController::AppController(QObject* parent) :
     });
     applyIntegrationSettings();
     connect(this, &AppController::appSettingsJsonChanged, this, [this]() {
+      applyNetworkSettings();
       applyIntegrationSettings();
       applyCalendarSubscriptions();
     });
@@ -4167,10 +4196,10 @@ QVariantMap AppController::ticketComments(const QString& taskId) const {
       } else {
         // An @login in it opens that person (dogfood 2026-10-23); an
         // address reads without its "https://" (dogfood 2026-10-30 #10).
-        parts.append(QVariantMap{
-            {QStringLiteral("image"), false},
-            {QStringLiteral("text"),
-             heap::integrations::linkTrackerMentions(heap::integrations::shortenTrackerUrls(heap::md::markdownForTextItem(p.text)))}});
+        parts.append(QVariantMap{{QStringLiteral("image"), false},
+                                 {QStringLiteral("text"),
+                                  heap::integrations::linkTrackerMentions(heap::integrations::shortenTrackerUrls(
+                                      heap::integrations::inertTrackerImages(heap::md::markdownForTextItem(p.text))))}});
       }
     }
     out.append(
@@ -4635,6 +4664,26 @@ bool AppController::secretsInKeychain() const {
 
 bool AppController::isSafeLink(const QString& url) const {
   return heap::md::isSafeLink(url);
+}
+
+bool AppController::openExternalLink(const QString& url) {
+  const QUrl u(url.trimmed(), QUrl::StrictMode);
+  if(!heap::net::isOpenableExternalLink(u)) {
+    emit toast(tr_("link.refused"), QStringLiteral("warning"));
+    return false;
+  }
+  m_lastOpenedExternalLink = u.toString();
+  if(!QStandardPaths::isTestModeEnabled()) {
+    QDesktopServices::openUrl(u);
+  }
+  return true;
+}
+
+bool AppController::openBackupFolder() {
+  // A local app-owned folder, not a link supplied by an integration.
+  const QUrl url = QUrl::fromLocalFile(backupFolder());
+  m_lastOpenedExternalLink = url.toString();
+  return QStandardPaths::isTestModeEnabled() || QDesktopServices::openUrl(url);
 }
 
 void AppController::retryTrackerPush(const QString& taskId) {
@@ -5835,6 +5884,7 @@ QVariantMap occurrenceToVariant(const CalEvent& e) {
   m["notes"] = e.notes;
   m["url"] = e.url;
   m["reminderMinutes"] = e.reminderMinutes;
+  m["response"] = e.response;
   return m;
 }
 
@@ -6009,6 +6059,7 @@ QVariantMap blockToVariant(const heap::plan::Block& b) {
           {"id", b.id},
           {"title", b.title},
           {"eventType", b.eventType},
+          {"response", b.response},
           {"status", b.status},
           {"category", b.category},
           {"attendees", b.attendees},
@@ -6052,6 +6103,7 @@ QVector<heap::plan::EventIn> dayEvents(const QVector<CalEvent>& all, const QDate
     e.occurrence = o.occurrenceDate.toString(Qt::ISODate);
     e.srcTz = o.srcTz;
     e.srcStart = o.srcStart;
+    e.response = o.event.response;
     events.append(e);
   }
   return events;
@@ -7188,6 +7240,85 @@ bool AppController::outlookDesktopAvailable() const {
   return heap::cal::outlookDesktopAvailable();
 }
 
+QVariantMap AppController::addCalDavCalendar(
+    const QString& name, const QString& address, const QString& user, const QString& password, int minutes) {
+  const QUrl url(address.trimmed(), QUrl::StrictMode);
+  if(!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty() ||
+     (url.scheme() != QStringLiteral("https") && url.scheme() != QStringLiteral("http"))) {
+    return {{"ok", false}, {"error", tr_("calsub.dav.badAddress")}};
+  }
+  if(!password.isEmpty() && !heap::cal::dav::mayAuthenticate(url)) {
+    return {{"ok", false}, {"error", tr_("calsub.dav.plainHttp")}};
+  }
+  const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  if(!password.isEmpty()) {
+    m_secretStore->setValue(kCalSubSecretProvider, id, password);
+  }
+  m_calSubSecretsLoaded.insert(id);
+  QVariantList list = calendarSubscriptionSettings();
+  const QString shown = name.trimmed().isEmpty() ? tr_("calsub.dav.defaultName") : name.trimmed().left(60);
+  list.append(QVariantMap{{"id", id},
+                          {"kind", "caldav"},
+                          {"name", shown},
+                          {"url", url.toString(QUrl::FullyEncoded)},
+                          {"user", user.trimmed()},
+                          {"minutes", heap::cal::subscriptionMinutes(false, minutes)}});
+  writeCalendarSubscriptionSettings(list);
+  fetchCalendarSubscription(id);
+  return {{"ok", true}, {"id", id}};
+}
+
+void AppController::fetchCalDavSubscription(const QString& id, const QVariantMap& settings) {
+  CalSubState& st = m_calSubState[id];
+  const QUrl address(settings.value(QStringLiteral("url")).toString());
+  if(!heap::net::FeatureGate::instance().allow(heap::net::features::calendar(id), /*backoff=*/true)) {
+    return;
+  }
+  st.busy = true;
+  emit calendarSubscriptionsChanged();
+  auto* client = new heap::cal::dav::CalDavClient(this);
+  connect(client, &heap::cal::dav::CalDavClient::finished, this, [this, client, id](const heap::cal::dav::FetchResult& r) {
+    client->deleteLater();
+    if(!m_calSubState.contains(id)) {
+      return;  // removed while it was being read
+    }
+    heap::net::FeatureGate::instance().report(heap::net::features::calendar(id), r.ok ? 200 : r.httpStatus, r.host);
+    CalSubState& state = m_calSubState[id];
+    state.busy = false;
+    if(!r.ok) {
+      state.davCalendars.clear();  // found again next time: a calendar may have moved
+      const QString key = QStringLiteral("calsub.dav.") + r.error;
+      const QString text = tr_(key);
+      state.error = text == key ? r.error : text;
+      if(r.error == QStringLiteral("tooBig")) {
+        state.error = tr_("calsub.tooBig");
+      }
+    } else {
+      state.davCalendars = r.calendars;
+      const heap::cal::IcsImport parsed =
+          heap::cal::dav::importCalendarData(r.results, QTimeZone::systemTimeZone(), calendarSelfAddresses(r.user));
+      if(!parsed.recognised) {
+        state.error = tr_("calsub.dav.invalidData");
+        emit calendarSubscriptionsChanged();
+        return;
+      }
+      replaceSubscriptionEvents(id, heap::cal::subscriptionEvents(parsed, id));
+      m_calSubState[id].lastSync = QDateTime::currentDateTime();
+      m_calSubState[id].error.clear();
+    }
+    emit calendarSubscriptionsChanged();
+  });
+  // The same window as the Outlook read: two weeks back, three months ahead.
+  const QDateTime from = QDate::currentDate().addDays(-14).startOfDay();
+  const QDateTime to = QDate::currentDate().addDays(92).startOfDay();
+  client->fetch(address,
+                settings.value(QStringLiteral("user")).toString(),
+                m_secretStore ? m_secretStore->value(kCalSubSecretProvider, id) : QString(),
+                from,
+                to,
+                st.davCalendars);
+}
+
 QVariantMap AppController::addOutlookDesktopCalendar(int minutes) {
   if(!heap::cal::outlookDesktopAvailable()) {
     return {{"ok", false}, {"error", tr_("calsub.noDesktop")}};
@@ -7354,6 +7485,18 @@ bool AppController::refuseSubscriptionEdit(const QString& id, const QString& mas
 void AppController::applyCalendarSubscriptions() {
   const heap::frame::Span span("applyCalendarSubscriptions");
   const QVariantList list = calendarSubscriptionSettings();
+  // My addresses or "hide declined" changed: every calendar is read again,
+  // not at its next turn.
+  const QString readKey = calendarSelfAddresses().join(QLatin1Char(',')) + (hideDeclinedMeetings() ? QStringLiteral("|h") : QString());
+  if(readKey != m_calReadKey) {
+    const bool first = m_calReadKey.isNull();
+    m_calReadKey = readKey;
+    if(!first) {
+      for(CalSubState& state : m_calSubState) {
+        state.lastAttempt = QDateTime();
+      }
+    }
+  }
   ensureOutlookWatch(std::any_of(list.cbegin(), list.cend(), [](const QVariant& v) {
     return v.toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("outlook");
   }));
@@ -7405,7 +7548,14 @@ void AppController::fetchCalendarSubscription(const QString& id) {
   bool desktop = false;
   for(const QVariant& v : calendarSubscriptionSettings()) {
     const QVariantMap m = v.toMap();
-    if(m.value(QStringLiteral("id")).toString() == id && m.value(QStringLiteral("kind")).toString() == QStringLiteral("outlook")) {
+    if(m.value(QStringLiteral("id")).toString() != id) {
+      continue;
+    }
+    if(m.value(QStringLiteral("kind")).toString() == QStringLiteral("caldav")) {
+      fetchCalDavSubscription(id, m);
+      return;
+    }
+    if(m.value(QStringLiteral("kind")).toString() == QStringLiteral("outlook")) {
       desktop = true;
     }
   }
@@ -7473,7 +7623,7 @@ void AppController::fetchCalendarSubscription(const QString& id) {
   }
   const QString calHost = url.host();
   if(m_calNam == nullptr) {
-    m_calNam = new QNetworkAccessManager(this);
+    m_calNam = heap::net::Network::instance().createManager(this);
   }
   QNetworkRequest req(url);
   req.setRawHeader("Accept", "text/calendar, */*;q=0.5");
@@ -7523,8 +7673,18 @@ void AppController::fetchCalendarSubscription(const QString& id) {
   });
 }
 
+QStringList AppController::calendarSelfAddresses(const QString& davUser) const {
+  return heap::cal::selfAddresses(settingsMap().value(QStringLiteral("calendar")).toMap().value(QStringLiteral("myAddresses")).toString(),
+                                  davUser);
+}
+
+bool AppController::hideDeclinedMeetings() const {
+  return settingsMap().value(QStringLiteral("calendar")).toMap().value(QStringLiteral("hideDeclined"), true).toBool();
+}
+
 int AppController::applyCalendarSubscriptionFeed(const QString& id, const QByteArray& body, QString* error) {
-  const heap::cal::IcsImport parsed = heap::cal::parseIcs(QString::fromUtf8(body), QTimeZone::systemTimeZone(), QString());
+  const heap::cal::IcsImport parsed =
+      heap::cal::parseIcs(QString::fromUtf8(body), QTimeZone::systemTimeZone(), QString(), calendarSelfAddresses());
   if(!parsed.recognised) {
     if(error != nullptr) {
       *error = tr_("calsub.notCalendar");
@@ -7534,7 +7694,8 @@ int AppController::applyCalendarSubscriptionFeed(const QString& id, const QByteA
   return replaceSubscriptionEvents(id, heap::cal::subscriptionEvents(parsed, id));
 }
 
-int AppController::replaceSubscriptionEvents(const QString& id, const QVector<CalEvent>& incoming) {
+int AppController::replaceSubscriptionEvents(const QString& id, const QVector<CalEvent>& all) {
+  const QVector<CalEvent> incoming = heap::cal::withoutDeclined(all, hideDeclinedMeetings());
   QSet<QString> keep;
   for(const CalEvent& e : incoming) {
     keep.insert(e.id);
@@ -12067,7 +12228,7 @@ void AppController::autoCheckForUpdates() {
 }
 
 void AppController::openLatestRelease() const {
-  if(!m_latestReleaseUrl.isEmpty()) {
+  if(!m_latestReleaseUrl.isEmpty() && heap::net::isOpenableExternalLink(m_latestReleaseUrl)) {
     QDesktopServices::openUrl(QUrl(m_latestReleaseUrl));
   }
 }
@@ -12132,7 +12293,7 @@ void AppController::installUpdate() {
   }
   flushSave();
   QString error;
-  if(!heap::update::startInstall(static_cast<heap::update::PackageKind>(m_packageKind), m_updatePackage, error)) {
+  if(!heap::update::startInstall(static_cast<heap::update::PackageKind>(m_packageKind), m_updatePackage, m_updateSha256, error)) {
     qWarning() << "update install failed:" << error;
     setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.installFailed"), error);
     emit toast(updateStatus(), QStringLiteral("warning"));
@@ -12160,8 +12321,10 @@ void AppController::syncNow(bool here) {
       const QVariantMap m = v.toMap();
       const QString id = m.value(QStringLiteral("id")).toString();
       const bool desktop = m.value(QStringLiteral("kind")).toString() == QStringLiteral("outlook");
+      // A CalDAV calendar may have no password; its address is in the settings.
+      const bool dav = m.value(QStringLiteral("kind")).toString() == QStringLiteral("caldav");
       if(!id.isEmpty() && !m_calSubState.value(id).busy &&
-         (desktop || !m_secretStore || !m_secretStore->value(kCalSubSecretProvider, id).isEmpty())) {
+         (desktop || dav || !m_secretStore || !m_secretStore->value(kCalSubSecretProvider, id).isEmpty())) {
         calendars.append(id);
       }
     }
@@ -14595,6 +14758,10 @@ bool AppController::openTaskExternal(const QString& taskId) {
     emit toast(tr_("ticket.noLink"));
     return false;
   }
+  if(!heap::net::isOpenableExternalLink(url)) {
+    emit toast(tr_("link.refused"), QStringLiteral("warning"));
+    return false;
+  }
   QDesktopServices::openUrl(url);
   return true;
 }
@@ -15490,7 +15657,7 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
   }
 
   if(m_oauthNam == nullptr) {
-    m_oauthNam = new QNetworkAccessManager(this);
+    m_oauthNam = heap::net::Network::instance().createManager(this);
   }
   const QString label = d->displayName;
   heap::integrations::refreshAccessToken(
@@ -15539,7 +15706,7 @@ void AppController::resolveJiraSite(const QString& accessToken, const QString& l
   // is to ask which sites this token was granted.
   static const QString kProviderId = QStringLiteral("jira");
   if(m_oauthNam == nullptr) {
-    m_oauthNam = new QNetworkAccessManager(this);
+    m_oauthNam = heap::net::Network::instance().createManager(this);
   }
   QNetworkRequest req{QUrl(QStringLiteral("https://api.atlassian.com/oauth/token/accessible-resources"))};
   // Qt would follow a redirect to another host and carry the credentials

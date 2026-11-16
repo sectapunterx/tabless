@@ -515,6 +515,7 @@ Rectangle {
                 Text {
                     id: stuckT
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: I18n.t("task.chip.stuck")
                     color: Theme.danger
                     font.family: Theme.fontUi
@@ -524,6 +525,7 @@ Rectangle {
             }
             Text {
                 visible: card._isArchived
+                textFormat: Text.PlainText
                 text: I18n.t("task.chip.arch")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -696,6 +698,7 @@ Rectangle {
                 TextMetrics { id: dueFull; font: dueT.font; text: dueT.dlText }
                 TextMetrics { id: dueShort; font: dueT.font; text: dueT.shortText }
                 // Width 0 = not laid out yet: the whole text, not a guess.
+                textFormat: Text.PlainText
                 text: dueBox.width <= 0 || dueBox.width >= dueFull.advanceWidth ? dlText
                     : overdue && dueBox.width >= dueShort.advanceWidth ? shortText
                     : bareText
@@ -720,6 +723,7 @@ Rectangle {
                 readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
                 visible: label.length > 0 && !dueT.visible
                 TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
+                textFormat: Text.PlainText
                 text: schedT.width <= 0 || schedT.width >= schedFull.advanceWidth ? label : bare
                 // Inside the card's padding, as the due line is: "tomorrow
                 // 15:00" ran to the card's edge (EYE-13).
@@ -740,6 +744,7 @@ Rectangle {
                 id: timerT
                 objectName: "tc-timer"
                 visible: card._timing
+                textFormat: Text.PlainText
                 text: {
                     card._timerTick;  // re-evaluate each tick while running
                     return card.task && card._timing ? "● " + card._fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
@@ -761,6 +766,7 @@ Rectangle {
             Text {
                 objectName: "tc-repeat-mark"
                 visible: !card.detailsOpen && !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0)
+                textFormat: Text.PlainText
                 text: "↻"
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -776,6 +782,7 @@ Rectangle {
                 readonly property string pri: card.task ? String(card.task.priority || "") : ""
                 readonly property bool loud: pri === "P0" || pri === "P1"
                 visible: Theme.priorityShown(pri)
+                textFormat: Text.PlainText
                 text: pri
                 color: loud ? Theme.priorityInk(pri) : Theme.textDim
                 font.family: Theme.fontUi
@@ -871,6 +878,7 @@ Rectangle {
 
                     Text {
                         objectName: "tc-checklist"
+                        textFormat: Text.PlainText
                         text: checklistRow._done + "/" + checklistRow._total
                         color: checklistRow._done === checklistRow._total ? Theme.success : Theme.textMuted
                         font.family: Theme.fontUi
@@ -936,6 +944,7 @@ Rectangle {
                         objectName: "tc-scheduled-more"
                         readonly property string label: dueT.visible ? schedT.label : ""
                         visible: label.length > 0 && card.detailsOpen
+                        textFormat: Text.PlainText
                         text: "▸ " + label
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -959,6 +968,7 @@ Rectangle {
                     Text {
                         objectName: "tc-attachments"
                         visible: card._attachmentCount > 0 && card.detailsOpen
+                        textFormat: Text.PlainText
                         text: "📎 " + card._attachmentCount
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -1025,6 +1035,7 @@ Rectangle {
                             Text {
                                 objectName: "tc-ci-mark"
                                 visible: card._ciDot === "failed"
+                                textFormat: Text.PlainText
                                 text: "✕"
                                 color: Theme.danger
                                 font.family: Theme.fontUi
@@ -1150,6 +1161,7 @@ Rectangle {
                     Text {
                         objectName: "tc-tracked"
                         visible: !card._timing && card._tracked > 0 && card.detailsOpen
+                        textFormat: Text.PlainText
                         text: "⧗ " + card._fmtElapsed(card._tracked)
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -1166,6 +1178,7 @@ Rectangle {
                     // Recurrence (HEAP-77).
                     Text {
                         visible: !!(card.task && card.task.recurrence && String(card.task.recurrence).length > 0) && card.detailsOpen
+                        textFormat: Text.PlainText
                         text: "↻ " + card._recurLabel(card.task ? card.task.recurrence : "")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -1211,6 +1224,7 @@ Rectangle {
                     Text {
                         readonly property int more: card.detailsOpen && card.task && card.task.labels ? card.task.labels.length - 2 : 0
                         visible: more > 0
+                        textFormat: Text.PlainText
                         text: "+" + more
                         color: Theme.textDim
                         font.pixelSize: Theme.fsXs
@@ -1254,6 +1268,7 @@ Rectangle {
         Text {
             id: bulkT
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: "+" + (AppController.selectionCount - 1)
             color: Theme.textOnAccent
             font.family: Theme.fontUi

@@ -185,6 +185,7 @@ QQC.Dialog {
             objectName: "file-viewer-count"
             Layout.topMargin: Theme.inset
             visible: root.images.length > 1
+            textFormat: Text.PlainText
             text: I18n.t("viewer.count").arg(root.imageIndex + 1).arg(root.images.length)
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -258,6 +259,7 @@ QQC.Dialog {
         Text {
             Layout.fillWidth: true
             visible: String(root.preview.error || "").length > 0
+            textFormat: Text.PlainText
             text: String(root.preview.error || "")
             wrapMode: Text.Wrap
             color: Theme.danger
@@ -337,6 +339,7 @@ QQC.Dialog {
                 anchors.top: parent.verticalCenter
                 anchors.topMargin: Theme.sp3xl
                 visible: root._fetch.loading === true && root.imageError.length === 0
+                textFormat: Text.PlainText
                 text: I18n.t("viewer.image.loading")
                 color: Theme.textDim
                 font.family: Theme.fontUi

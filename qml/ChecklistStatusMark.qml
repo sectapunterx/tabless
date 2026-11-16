@@ -69,6 +69,7 @@ Rectangle {
             id: caretText
             objectName: "checklist-status-caret"
             visible: root.caret
+            textFormat: Text.PlainText
             text: "▾"
             color: root.ink
             font.family: Theme.fontUi

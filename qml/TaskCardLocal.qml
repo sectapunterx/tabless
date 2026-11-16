@@ -75,6 +75,7 @@ ColumnLayout {
         Text {
             objectName: "tc-has-notes"
             visible: !!root._local.notes
+            textFormat: Text.PlainText
             text: "✎"
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -86,6 +87,7 @@ ColumnLayout {
         Text {
             objectName: "tc-has-draft"
             visible: !!root._local.draft
+            textFormat: Text.PlainText
             text: "✉"
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -97,6 +99,7 @@ ColumnLayout {
         Text {
             objectName: "tc-tracker-changed"
             visible: !!root._local.trackerChanged
+            textFormat: Text.PlainText
             text: "≠"
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -133,6 +136,7 @@ ColumnLayout {
         }
         Text {
             visible: root._tags.length > 3
+            textFormat: Text.PlainText
             text: "+" + (root._tags.length - 3)
             color: Theme.textDim
             font.family: Theme.fontUi

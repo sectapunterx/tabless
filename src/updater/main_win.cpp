@@ -6,6 +6,17 @@
 //
 //   heap-updater --pid <heap's pid> --mode setup|portable --package <file>
 //                --target <install folder> --exe <heap.exe> --result <file>
+//                --sha256 <hex>
+//
+// The package is opened at once with no sharing for writing or deleting and
+// kept open until the install is over: nothing can change or replace it in
+// between. Its SHA-256 is read through that handle and must be the one heap
+// checked against SHA256SUMS — heap's check and this run are minutes apart,
+// and a per-machine setup runs elevated after the UAC prompt.
+//
+// DLLs come from System32 only: this exe runs from a folder of the user's,
+// where a planted version.dll or the like would otherwise be loaded into a
+// process that then asks for elevation.
 //
 // setup:    run the new Inno Setup installer silently, in the same mode (all
 //           users / only me) as the install it replaces. It upgrades in place
@@ -31,6 +42,10 @@
 #include <windows.h>
 
 // shellapi.h needs windows.h first.
+#include <cwctype>
+#include <vector>
+
+#include <bcrypt.h>
 #include <shellapi.h>
 
 namespace fs = std::filesystem;
@@ -78,6 +93,74 @@ bool runAndWait(const std::wstring& file, const std::wstring& params, bool hidde
   GetExitCodeProcess(info.hProcess, &exitCode);
   CloseHandle(info.hProcess);
   return true;
+}
+
+// The package, open for reading only, with no one else allowed to write,
+// rename or delete it while the handle lives.
+HANDLE lockPackage(const fs::path& package) {
+  return CreateFileW(package.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+}
+
+// SHA-256 of what `file` holds, lower-case hex; empty on failure. bcrypt.dll
+// is loaded here, from System32, rather than imported: an import would be
+// looked for next to this exe before SetDefaultDllDirectories could run.
+std::wstring sha256Of(HANDLE file) {
+  HMODULE lib = LoadLibraryExW(L"bcrypt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if(lib == nullptr) {
+    return {};
+  }
+  using OpenFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE*, LPCWSTR, LPCWSTR, ULONG);
+  using CloseAlgFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, ULONG);
+  using HashFn = NTSTATUS(WINAPI*)(BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE*, PUCHAR, ULONG, PUCHAR, ULONG, ULONG);
+  using DataFn = NTSTATUS(WINAPI*)(BCRYPT_HASH_HANDLE, PUCHAR, ULONG, ULONG);
+  using FinishFn = NTSTATUS(WINAPI*)(BCRYPT_HASH_HANDLE, PUCHAR, ULONG, ULONG);
+  using DestroyFn = NTSTATUS(WINAPI*)(BCRYPT_HASH_HANDLE);
+  const auto open = reinterpret_cast<OpenFn>(reinterpret_cast<void*>(GetProcAddress(lib, "BCryptOpenAlgorithmProvider")));
+  const auto closeAlg = reinterpret_cast<CloseAlgFn>(reinterpret_cast<void*>(GetProcAddress(lib, "BCryptCloseAlgorithmProvider")));
+  const auto create = reinterpret_cast<HashFn>(reinterpret_cast<void*>(GetProcAddress(lib, "BCryptCreateHash")));
+  const auto hashData = reinterpret_cast<DataFn>(reinterpret_cast<void*>(GetProcAddress(lib, "BCryptHashData")));
+  const auto finish = reinterpret_cast<FinishFn>(reinterpret_cast<void*>(GetProcAddress(lib, "BCryptFinishHash")));
+  const auto destroy = reinterpret_cast<DestroyFn>(reinterpret_cast<void*>(GetProcAddress(lib, "BCryptDestroyHash")));
+  std::wstring out;
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  BCRYPT_HASH_HANDLE hash = nullptr;
+  if(open && closeAlg && create && hashData && finish && destroy && open(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
+    if(create(alg, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
+      std::vector<UCHAR> buf(1 << 20);
+      LARGE_INTEGER zero{};
+      bool ok = SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) != 0;
+      DWORD got = 0;
+      while(ok) {
+        if(!ReadFile(file, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) {
+          ok = false;
+          break;
+        }
+        if(got == 0) {
+          break;
+        }
+        ok = hashData(hash, buf.data(), got, 0) >= 0;
+      }
+      UCHAR digest[32] = {};
+      if(ok && finish(hash, digest, sizeof(digest), 0) >= 0) {
+        static const wchar_t* hex = L"0123456789abcdef";
+        for(UCHAR b : digest) {
+          out += hex[b >> 4];
+          out += hex[b & 0xF];
+        }
+      }
+      destroy(hash);
+    }
+    closeAlg(alg, 0);
+  }
+  FreeLibrary(lib);
+  return out;
+}
+
+std::wstring lowered(std::wstring s) {
+  for(wchar_t& c : s) {
+    c = static_cast<wchar_t>(std::towlower(c));
+  }
+  return s;
 }
 
 std::wstring quoted(const fs::path& p) {
@@ -151,6 +234,9 @@ void relaunch(const fs::path& exe, const fs::path& dir) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, PWSTR /*cmdLine*/, int /*show*/) {
+  // Before anything loads a DLL by name: System32 only, never this folder.
+  SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+  SetDllDirectoryW(L"");
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   std::map<std::wstring, std::wstring> args;
@@ -164,13 +250,29 @@ int WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, PWSTR /*cmdL
   const fs::path exe = args[L"--exe"];
   const fs::path result = args[L"--result"];
   const std::wstring mode = args[L"--mode"];
-  if(package.empty() || target.empty() || exe.empty() || (mode != L"setup" && mode != L"portable")) {
+  const std::wstring expected = lowered(args[L"--sha256"]);
+  if(package.empty() || target.empty() || exe.empty() || expected.size() != 64 || (mode != L"setup" && mode != L"portable")) {
     writeResult(result, "heap-updater was started without what it needs");
     return 2;
   }
 
+  // Locked first, then checked: what is checked is what gets installed.
+  const HANDLE lock = lockPackage(package);
+  if(lock == INVALID_HANDLE_VALUE) {
+    writeResult(result, lastError("could not open the downloaded update"));
+    relaunch(exe, target);
+    return 1;
+  }
+  if(sha256Of(lock) != expected) {
+    CloseHandle(lock);
+    writeResult(result, "the downloaded update changed after it was checked");
+    relaunch(exe, target);
+    return 1;
+  }
+
   waitForExit(static_cast<DWORD>(std::wcstoul(args[L"--pid"].c_str(), nullptr, 10)));
   const std::string error = mode == L"setup" ? installSetup(package) : installPortable(package, target);
+  CloseHandle(lock);
   writeResult(result, error);
   relaunch(exe, target);
   return error.empty() ? 0 : 1;

@@ -1,5 +1,6 @@
 #include "integrations/MattermostClient.h"
 #include "integrations/ReplyError.h"
+#include "net/Network.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -111,7 +112,7 @@ QString dmPeerId(const QString& channelName, const QString& myId) {
 
 // ───────────────────────── client ─────────────────────────
 
-MattermostClient::MattermostClient(QObject* parent) : QObject(parent), m_nam(new QNetworkAccessManager(this)) {
+MattermostClient::MattermostClient(QObject* parent) : QObject(parent), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 MattermostClient::~MattermostClient() = default;

@@ -206,6 +206,32 @@ QVector<TrackerTextPart> splitTrackerImages(const QString& markdown) {
   return out;
 }
 
+QString inertTrackerImages(const QString& markdown) {
+  if(!markdown.contains(QLatin1String("!["))) {
+    return markdown;
+  }
+  QStringList out;
+  QString fence;
+  for(QString line : markdown.split(QChar('\n'))) {
+    const QString trimmed = line.trimmed();
+    if(fence.isEmpty() && (trimmed.startsWith(QLatin1String("```")) || trimmed.startsWith(QLatin1String("~~~")))) {
+      fence = trimmed.left(3);
+    } else if(!fence.isEmpty() && trimmed.startsWith(fence)) {
+      fence.clear();
+    } else if(fence.isEmpty()) {
+      for(qsizetype i = line.indexOf(QLatin1String("![")); i >= 0; i = line.indexOf(QLatin1String("!["), i + 3)) {
+        // Already escaped ("\![") reads as text: leave it.
+        if(i > 0 && line.at(i - 1) == QLatin1Char('\\')) {
+          continue;
+        }
+        line.insert(i, QLatin1Char('\\'));
+      }
+    }
+    out << line;
+  }
+  return out.join(QChar('\n'));
+}
+
 QString linkTrackerMentions(const QString& markdown) {
   if(!markdown.contains(QChar('@'))) {
     return markdown;

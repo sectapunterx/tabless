@@ -181,6 +181,7 @@ ColumnLayout {
 
     // ── Slot ─────────────────────────────────────────────────────────
     Text {
+        textFormat: Text.PlainText
         text: I18n.t("settings.theme.slotHint")
         color: Theme.textMuted
         font.pixelSize: Theme.fsSm
@@ -204,12 +205,14 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spMd
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.theme.cat." + catCol.modelData)
                     color: Theme.textDim
                     font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
                 }
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.theme.cat." + catCol.modelData + ".hint")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
@@ -260,6 +263,7 @@ ColumnLayout {
                         Text {
                             x: 10; y: 58
                             width: parent.width - 20
+                            textFormat: Text.PlainText
                             text: ts.nameOf(card.t)
                             color: card.t.colors.text
                             elide: Text.ElideRight
@@ -268,6 +272,7 @@ ColumnLayout {
                         }
                         Text {
                             x: 10; y: 74
+                            textFormat: Text.PlainText
                             text: (card.t.builtin ? I18n.t("settings.theme.builtin") : I18n.t("settings.theme.custom"))
                                   + " · " + I18n.t(card.t.base === "light" ? "settings.appearance.theme.light"
                                                                           : "settings.appearance.theme.dark")
@@ -385,6 +390,7 @@ ColumnLayout {
         }
         Text {
             visible: ts.importError.length > 0
+            textFormat: Text.PlainText
             text: ts.importError
             color: Theme.danger
             font.pixelSize: Theme.fsXs
@@ -410,17 +416,20 @@ ColumnLayout {
             anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
             spacing: Theme.spMd
             Text {
+                textFormat: Text.PlainText
                 text: ts.colorsOpen ? "▾" : "▸"
                 color: Theme.textDim
                 font.pixelSize: Theme.fsMd
             }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("settings.theme.colors")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("settings.theme.colorsHint").arg(Presets.TOKENS.length)
                 color: Theme.textDim
                 font.pixelSize: Theme.fsXs
@@ -454,6 +463,7 @@ ColumnLayout {
     }
     Text {
         visible: ts.colorsOpen && ts.currentIsBuiltin
+        textFormat: Text.PlainText
         text: I18n.t("settings.theme.builtinHint")
         color: Theme.textDim
         font.pixelSize: Theme.fsXs
@@ -477,6 +487,7 @@ ColumnLayout {
             spacing: Theme.spXs
 
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("theme.group." + grp.modelData)
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
@@ -525,6 +536,7 @@ ColumnLayout {
                         }
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: I18n.t("theme.token." + tokRow.key)
                             color: Theme.text
                             font.pixelSize: Theme.fsSm
@@ -550,6 +562,7 @@ ColumnLayout {
                         }
                         Text {
                             objectName: "theme-reset-" + tokRow.key
+                            textFormat: Text.PlainText
                             text: "↺"
                             opacity: tokRow.changed ? 1 : 0
                             color: resetMA.hovered ? Theme.accentStrong : Theme.textMuted

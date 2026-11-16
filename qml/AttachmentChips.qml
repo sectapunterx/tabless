@@ -108,6 +108,7 @@ Flow {
                 anchors.centerIn: parent
                 spacing: Theme.spSm
                 Text {
+                    textFormat: Text.PlainText
                     text: chip.broken ? "⚠" : (chip.modelData.isImage ? "🖼" : "📄")
                     color: chip.broken ? Theme.danger : Theme.textMuted
                     font.pixelSize: Theme.fsSm
@@ -129,6 +130,7 @@ Flow {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: chip.broken ? I18n.t("att.chip.missingShort") : String(chip.modelData.sizeText || "")
                     color: chip.broken ? Theme.danger : Theme.textDim
                     font.features: Theme.tabularNums
@@ -213,6 +215,7 @@ Flow {
             spacing: Theme.spMd
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("att.confirm.body")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsMd

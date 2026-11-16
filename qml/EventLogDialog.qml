@@ -118,6 +118,7 @@ Popup {
             spacing: Theme.spLg
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("eventLog.title")
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -131,6 +132,7 @@ Popup {
                     required property string modelData
                     readonly property bool on: root.tab === tabText.modelData
                     objectName: "event-log-tab-" + modelData
+                    textFormat: Text.PlainText
                     text: I18n.t("eventLog.tab." + tabText.modelData)
                     color: tabText.on ? Theme.text : Theme.textMuted
                     font.family: Theme.fontUi
@@ -157,6 +159,7 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.allEntries.length === 0 ? I18n.t("eventLog.empty") : I18n.t("eventLog.emptyTab")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -211,6 +214,7 @@ Popup {
                     spacing: Theme.spMd
                     Text {
                         Layout.preferredWidth: Theme.px(44)
+                        textFormat: Text.PlainText
                         text: I18n.fmtTime(row.modelData.at)
                         color: Theme.textDim
                         font.family: Theme.fontMono
@@ -226,6 +230,7 @@ Popup {
                         Text {
                             objectName: "event-log-source"
                             Layout.fillWidth: !srcMark.visible
+                            textFormat: Text.PlainText
                             text: root.sourceOf(row.modelData)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -257,6 +262,7 @@ Popup {
                         id: actionText
                         objectName: "event-log-action-" + row.index
                         visible: row.action.length > 0
+                        textFormat: Text.PlainText
                         text: row.action.length > 0 ? I18n.t("eventLog.action." + row.action) : ""
                         color: actionMA.hovered ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

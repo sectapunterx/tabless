@@ -2,6 +2,7 @@
 #include "git/PrFacts.h"
 #include "net/Backoff.h"
 #include "net/FeatureGate.h"
+#include "net/Network.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -309,7 +310,7 @@ QString ownersReasonForStatus(int status) {
 
 // ---- ForgeApi ----
 
-ForgeApi::ForgeApi(QObject* parent) : QObject(parent), m_nam(new QNetworkAccessManager(this)) {
+ForgeApi::ForgeApi(QObject* parent) : QObject(parent), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 ForgeApi::~ForgeApi() = default;
