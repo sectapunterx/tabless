@@ -150,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+      - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
           files: ".github/workflows/*.yml"
 
@@ -230,7 +230,7 @@ jobs:
 
       - name: Install Qt6 (linux)
         if: runner.os == 'Linux'
-        uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: "6.9.1"
           cache: true
@@ -248,7 +248,7 @@ jobs:
       # ("Save ccache" below); nightly prunes the older copies.
       - name: Setup ccache (linux, macos)
         if: runner.os != 'Windows'
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
         with:
           key: ${{ runner.os }}-ccache
           save: false
@@ -273,7 +273,7 @@ jobs:
       - name: Setup MSYS2 (windows)
         id: msys2
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: UCRT64
           update: true
@@ -294,7 +294,7 @@ jobs:
       # (HEAP-68). Qt 6.8.1 to match Linux.
       - name: Install Qt6 (macos)
         if: runner.os == 'macOS'
-        uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: "6.9.1"
           cache: true
@@ -546,7 +546,7 @@ jobs:
 
       - name: Render test report
         if: always()
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
         with:
           name: tests (${{ matrix.os }})
           path: build/tests/ctest-${{ matrix.os }}.xml
@@ -626,7 +626,7 @@ jobs:
       # Qt via install-qt-action (6.8.1) — apt's 6.4.2 can't run heap_qml_tests
       # (HEAP-71); its own QML modules ship with the install.
       - name: Install Qt6
-        uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: "6.9.1"
           cache: true
@@ -647,7 +647,7 @@ jobs:
           echo "CCACHE_BASEDIR=$base"
 
       - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
+        uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
         with:
           key: ${{ runner.os }}-asan-ccache
           # -g + sanitizer objects are several times larger than Release ones.
