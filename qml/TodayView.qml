@@ -1230,6 +1230,7 @@ FocusScope {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 spacing: Theme.spMd
+                                HoverHandler { id: ipHover }
                                 StatusRing {
                                     visible: !root.stacked
                                     size: Theme.statusRingSize - 2
@@ -1241,7 +1242,8 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     text: ipRow.modelData.title
                                     elide: Text.ElideRight
-                                    color: Theme.text
+                                    color: ipHover.hovered ? Theme.accentStrong : Theme.text
+                                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
                                     ClickArea { label: parent.text; onActivated: root._openTask(ipRow.modelData) }
@@ -2083,7 +2085,10 @@ FocusScope {
                 }
             }
             Row {
-                visible: tlHover.hovered && !root.stacked && !root._isOther(tl.task) && (tl.task.id || "").length > 0
+                readonly property bool shown: tlHover.hovered && !root.stacked && !root._isOther(tl.task) && (tl.task.id || "").length > 0
+                visible: opacity > 0.01
+                opacity: shown ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 spacing: Theme.sp2xs
                 Rectangle {
                     width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
@@ -2320,7 +2325,10 @@ FocusScope {
                     spacing: Theme.spXs
                     readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
                     readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
-                    visible: dr.item && !root.stacked && (drHover.hovered || (soon && joinUrl.length > 0))
+                    readonly property bool shown: dr.item && !root.stacked && (drHover.hovered || (soon && joinUrl.length > 0))
+                    visible: opacity > 0.01
+                    opacity: shown ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     PillButton {
                         objectName: "today-row-join"
                         visible: dr.meeting && drActions.joinUrl.length > 0

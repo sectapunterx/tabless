@@ -204,6 +204,7 @@ MenuItem {
         color: !item.enabled ? "transparent"
              : (item.down || item.highlighted) ? Theme.rowHighlight
              : "transparent"
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         // panel2 on the menu's panel was 1.03:1 — the keyboard's place in a
         // menu could not be seen. A focusRing bar marks the highlighted row.
         Rectangle {

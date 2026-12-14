@@ -367,7 +367,8 @@ Item {
                             titleSize: Style.fills ? Theme.fsLg : Theme.px(14)
                             titleWeight: Style.fills ? Theme.fwHeading : Theme.fwTitle
                             // Quiet group titles are plain (Q-List).
-                            titleColor: !Style.fills ? Theme.textMuted
+                            titleColor: groupToggleCA.hovered ? Theme.accentStrong
+                                      : !Style.fills ? Theme.textMuted
                                       : row.isGroup && row.modelData.key === "today" ? Theme.signalNow
                                       : row.isGroup && row.modelData.key === "overdue" ? Theme.signalUrgent
                                       : Theme.text
@@ -379,6 +380,7 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
                     ClickArea {
+                        id: groupToggleCA
                         objectName: "list-group-toggle"
                         // The only group cannot fold (isFolded).
                         enabled: row.isGroup && root._groupCount > 1

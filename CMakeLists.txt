@@ -37,6 +37,13 @@ if(HEAP_USE_CCACHE)
     endif()
 endif()
 
+# ── Fast QML mode — skip AOT compilation during local iterations ──
+option(HEAP_FAST_QML "Skip QML AOT cachegen for instant local QML rebuilds" OFF)
+if(HEAP_FAST_QML)
+    message(STATUS "heap: fast QML mode ON (skipping qmlcachegen AOT compilation)")
+    set(QT_QML_NO_CACHEGEN ON)
+endif()
+
 # ── Optional build modes — toggled by CI ──────────────────────────
 option(HEAP_ENABLE_COVERAGE   "Instrument heap for gcov coverage"          OFF)
 option(HEAP_ENABLE_SANITIZERS "Build heap with AddressSanitizer + UBSan"   OFF)

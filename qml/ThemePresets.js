@@ -201,51 +201,99 @@ var TOKYO_NIGHT = {
     }
 };
 
-var CATPPUCCIN_MOCHA = {
-    id: "catppuccin-mocha", name: "Catppuccin Mocha", nameKey: "theme.preset.catppuccinMocha", base: "dark", contrast: "high", builtin: true,
+var OLED_PITCH = {
+    id: "oled-pitch", name: "OLED Pitch", nameKey: "theme.preset.oledPitch", base: "dark", contrast: "high", builtin: true,
     colors: {
-        bg: "#1e1e2e", bg2: "#181825", panel: "#242438", panel2: "#2d2d44", panel3: "#383852",
-        border: "#34344e", borderStrong: "#49496b",
-        text: "#cdd6f4", textMuted: "#b6bedc", textDim: "#a4acc9",
-        textOnAccent: "#11111b", textOnDanger: "#11111b", textOnBadge: "#11111b",
-        accent: "#b4befe", accentStrong: "#cba6f7", accentSoft: "#28b4befe", knob: "#cdd6f4",
-        danger: "#f38ba8", warning: "#f9e2af", success: "#a6e3a1", info: "#89dceb",
-        toastBg: "#2d2d44", toastBorder: "#49496b", toastText: "#cdd6f4", scrim: "#99000000",
-        p0: "#f38ba8", p1: "#fab387", p2: "#b6bedc", p3: "#a4acc9",
-        stBacklog: "#7f849c", stTodo: "#b6bedc", stProg: "#89b4fa", stHalf: "#f9e2af",
-        stBlocked: "#f38ba8", stReview: "#cba6f7", stDone: "#a6e3a1",
-        mStandup: "#89b4fa", mOneone: "#cba6f7", mSync: "#94e2d5", mFocus: "#a6e3a1", nowLine: "#fab387",
-        synKeyword: "#cba6f7", synString: "#a6e3a1", synNumber: "#fab387", synComment: "#9da4c2",
-        synType: "#89dceb", synBuiltin: "#b4befe", codeBg: "#181825", code: "#cdd6f4",
-        mention: "#89dceb", ticket: "#b6bedc", tag: "#f5c2e7", math: "#f9e2af",
-        heading: "#b4befe", highlightBg: "#4df9e2af",
-        mdLink: "#89b4fa", link: "#89b4fa", mdCode: "#cdd6f4", mdCodeBg: "#2d2d44", mdMention: "#89dceb",
-        mdTicket: "#b4befe", mdTag: "#f5c2e7", mdMath: "#f9e2af", mdHighlight: "#4df9e2af",
-        card: "#27273b", cardHover: "#303048", nav: "#181825", meetingBg: "#222940"
+        bg: "#050506", bg2: "#000000", panel: "#0e0e11", panel2: "#16161b", panel3: "#1f1f26",
+        border: "#25252d", borderStrong: "#3d3d4a",
+        text: "#f4f4f6", textMuted: "#c9c9d4", textDim: "#a4a4b2",
+        textOnAccent: "#050506", textOnDanger: "#120405", textOnBadge: "#050506",
+        accent: "#e2e4ea", accentStrong: "#ffffff", accentSoft: "#26e2e4ea", knob: "#f4f4f6",
+        danger: "#ff7a84", warning: "#f4c563", success: "#6ee0a0", info: "#88c8ff",
+        toastBg: "#16161b", toastBorder: "#3d3d4a", toastText: "#f4f4f6", scrim: "#aa000000",
+        p0: "#ff7a84", p1: "#f6a96a", p2: "#c9c9d4", p3: "#a4a4b2",
+        stBacklog: "#7e7e8c", stTodo: "#c9c9d4", stProg: "#88c8ff", stHalf: "#f4c563",
+        stBlocked: "#ff7a84", stReview: "#c8a4ff", stDone: "#6ee0a0",
+        mStandup: "#88c8ff", mOneone: "#c8a4ff", mSync: "#72d8ce", mFocus: "#6ee0a0", nowLine: "#ff7a84",
+        synKeyword: "#c8a4ff", synString: "#6ee0a0", synNumber: "#f6a96a", synComment: "#9f9fae",
+        synType: "#72d8ce", synBuiltin: "#e2e4ea", codeBg: "#000000", code: "#f4f4f6",
+        mention: "#88c8ff", ticket: "#c9c9d4", tag: "#f0a6d4", math: "#f4c563",
+        heading: "#ffffff", highlightBg: "#4df4c563",
+        mdLink: "#9ecfff", link: "#9ecfff", mdCode: "#f4f4f6", mdCodeBg: "#16161b", mdMention: "#72d8ce",
+        mdTicket: "#e2e4ea", mdTag: "#f0a6d4", mdMath: "#f4c563", mdHighlight: "#4df4c563",
+        card: "#0f0f13", cardHover: "#18181e", nav: "#030304", meetingBg: "#121720"
     }
 };
 
-var NORD_FROST = {
-    id: "nord-frost", name: "Nord Frost", nameKey: "theme.preset.nordFrost", base: "dark", contrast: "low", builtin: true,
+var OBSIDIAN_AMBER = {
+    id: "obsidian-amber", name: "Obsidian Amber", nameKey: "theme.preset.obsidianAmber", base: "dark", contrast: "high", builtin: true,
     colors: {
-        bg: "#242933", bg2: "#1f242d", panel: "#2b303c", panel2: "#343b4a", panel3: "#3e4656",
-        border: "#363e4d", borderStrong: "#4c566a",
-        text: "#eceff4", textMuted: "#ced5e3", textDim: "#aeb8cc",
-        textOnAccent: "#151a22", textOnDanger: "#171112", textOnBadge: "#151a22",
-        accent: "#88c0d0", accentStrong: "#9fd0de", accentSoft: "#2888c0d0", knob: "#eceff4",
-        danger: "#f59ea6", warning: "#ebcb8b", success: "#a3be8c", info: "#9bb8d6",
-        toastBg: "#343b4a", toastBorder: "#4c566a", toastText: "#eceff4", scrim: "#99000000",
-        p0: "#f59ea6", p1: "#ecb090", p2: "#ced5e3", p3: "#aeb8cc",
-        stBacklog: "#7e889b", stTodo: "#ced5e3", stProg: "#88c0d0", stHalf: "#ebcb8b",
-        stBlocked: "#f59ea6", stReview: "#b48ead", stDone: "#a3be8c",
-        mStandup: "#9bb8d6", mOneone: "#b48ead", mSync: "#8fbcbb", mFocus: "#a3be8c", nowLine: "#ebcb8b",
-        synKeyword: "#9bb8d6", synString: "#a3be8c", synNumber: "#d5b0cf", synComment: "#a5b0c4",
-        synType: "#8fbcbb", synBuiltin: "#88c0d0", codeBg: "#1f242d", code: "#d8dee9",
-        mention: "#88c0d0", ticket: "#ced5e3", tag: "#d5b0cf", math: "#ebcb8b",
-        heading: "#88c0d0", highlightBg: "#4debcb8b",
-        mdLink: "#88c0d0", link: "#88c0d0", mdCode: "#eceff4", mdCodeBg: "#343b4a", mdMention: "#8fbcbb",
-        mdTicket: "#88c0d0", mdTag: "#d5b0cf", mdMath: "#ebcb8b", mdHighlight: "#4debcb8b",
-        card: "#2d3340", cardHover: "#363d4d", nav: "#1f242d", meetingBg: "#273342"
+        bg: "#0b0a09", bg2: "#050504", panel: "#141210", panel2: "#1d1a17", panel3: "#26221e",
+        border: "#2d2823", borderStrong: "#483f37",
+        text: "#f4ede3", textMuted: "#d2c7b9", textDim: "#afa394",
+        textOnAccent: "#120d04", textOnDanger: "#140505", textOnBadge: "#120d04",
+        accent: "#f5b841", accentStrong: "#ffcb62", accentSoft: "#28f5b841", knob: "#f4ede3",
+        danger: "#f87e7e", warning: "#f5b841", success: "#8ed47e", info: "#85c3e0",
+        toastBg: "#1d1a17", toastBorder: "#483f37", toastText: "#f4ede3", scrim: "#a6000000",
+        p0: "#f87e7e", p1: "#f5a55b", p2: "#d2c7b9", p3: "#afa394",
+        stBacklog: "#857c71", stTodo: "#d2c7b9", stProg: "#85c3e0", stHalf: "#f5b841",
+        stBlocked: "#f87e7e", stReview: "#d5a3e6", stDone: "#8ed47e",
+        mStandup: "#85c3e0", mOneone: "#d5a3e6", mSync: "#78cbc0", mFocus: "#8ed47e", nowLine: "#f5b841",
+        synKeyword: "#f5a55b", synString: "#8ed47e", synNumber: "#f5b841", synComment: "#a89d8f",
+        synType: "#78cbc0", synBuiltin: "#ffcb62", codeBg: "#050504", code: "#f4ede3",
+        mention: "#85c3e0", ticket: "#d2c7b9", tag: "#e6a7cf", math: "#f5b841",
+        heading: "#ffcb62", highlightBg: "#4df5b841",
+        mdLink: "#f5b841", link: "#f5b841", mdCode: "#f4ede3", mdCodeBg: "#1d1a17", mdMention: "#78cbc0",
+        mdTicket: "#f5b841", mdTag: "#e6a7cf", mdMath: "#f5b841", mdHighlight: "#4df5b841",
+        card: "#151311", cardHover: "#1f1c18", nav: "#070605", meetingBg: "#1c1811"
+    }
+};
+
+var CARBON_EMERALD = {
+    id: "carbon-emerald", name: "Carbon Emerald", nameKey: "theme.preset.carbonEmerald", base: "dark", contrast: "low", builtin: true,
+    colors: {
+        bg: "#0e1110", bg2: "#080a09", panel: "#161b19", panel2: "#1f2623", panel3: "#28312d",
+        border: "#2a332f", borderStrong: "#404f48",
+        text: "#e7efea", textMuted: "#c3d0c8", textDim: "#a2b3aa",
+        textOnAccent: "#06150d", textOnDanger: "#140707", textOnBadge: "#06150d",
+        accent: "#63cf9b", accentStrong: "#82dfb2", accentSoft: "#2663cf9b", knob: "#e7efea",
+        danger: "#ef8484", warning: "#e4bf73", success: "#63cf9b", info: "#7ec4ce",
+        toastBg: "#1f2623", toastBorder: "#404f48", toastText: "#e7efea", scrim: "#99000000",
+        p0: "#ef8484", p1: "#eba578", p2: "#c3d0c8", p3: "#a2b3aa",
+        stBacklog: "#788880", stTodo: "#c3d0c8", stProg: "#7ec4ce", stHalf: "#e4bf73",
+        stBlocked: "#ef8484", stReview: "#bfa3de", stDone: "#63cf9b",
+        mStandup: "#7ec4ce", mOneone: "#bfa3de", mSync: "#63cf9b", mFocus: "#8ed88c", nowLine: "#e4bf73",
+        synKeyword: "#82dfb2", synString: "#b8db86", synNumber: "#eba578", synComment: "#9eb0a7",
+        synType: "#7ec4ce", synBuiltin: "#63cf9b", codeBg: "#080a09", code: "#e7efea",
+        mention: "#7ec4ce", ticket: "#c3d0c8", tag: "#bfa3de", math: "#e4bf73",
+        heading: "#82dfb2", highlightBg: "#4de4bf73",
+        mdLink: "#7ec4ce", link: "#7ec4ce", mdCode: "#e7efea", mdCodeBg: "#1f2623", mdMention: "#63cf9b",
+        mdTicket: "#82dfb2", mdTag: "#bfa3de", mdMath: "#e4bf73", mdHighlight: "#4de4bf73",
+        card: "#171c1a", cardHover: "#202724", nav: "#0a0d0c", meetingBg: "#14221d"
+    }
+};
+
+var NOIR_ROSE = {
+    id: "noir-rose", name: "Noir Rose", nameKey: "theme.preset.noirRose", base: "dark", contrast: "low", builtin: true,
+    colors: {
+        bg: "#0f0c0e", bg2: "#090708", panel: "#181316", panel2: "#211b1f", panel3: "#2a2227",
+        border: "#2f262b", borderStrong: "#483a42",
+        text: "#f0e7ea", textMuted: "#cdbfc4", textDim: "#ad9da3",
+        textOnAccent: "#18070d", textOnDanger: "#160608", textOnBadge: "#18070d",
+        accent: "#e88ca5", accentStrong: "#f2a8bc", accentSoft: "#26e88ca5", knob: "#f0e7ea",
+        danger: "#f28593", warning: "#eab97e", success: "#8bd19c", info: "#95bae2",
+        toastBg: "#211b1f", toastBorder: "#483a42", toastText: "#f0e7ea", scrim: "#99000000",
+        p0: "#f28593", p1: "#eea27b", p2: "#cdbfc4", p3: "#ad9da3",
+        stBacklog: "#85767c", stTodo: "#cdbfc4", stProg: "#95bae2", stHalf: "#eab97e",
+        stBlocked: "#f28593", stReview: "#d5a3de", stDone: "#8bd19c",
+        mStandup: "#95bae2", mOneone: "#d5a3de", mSync: "#84cbc1", mFocus: "#8bd19c", nowLine: "#eab97e",
+        synKeyword: "#e88ca5", synString: "#8bd19c", synNumber: "#eab97e", synComment: "#a999a0",
+        synType: "#95bae2", synBuiltin: "#f2a8bc", codeBg: "#090708", code: "#f0e7ea",
+        mention: "#95bae2", ticket: "#cdbfc4", tag: "#d5a3de", math: "#eab97e",
+        heading: "#f2a8bc", highlightBg: "#4deab97e",
+        mdLink: "#f2a8bc", link: "#f2a8bc", mdCode: "#f0e7ea", mdCodeBg: "#211b1f", mdMention: "#84cbc1",
+        mdTicket: "#e88ca5", mdTag: "#d5a3de", mdMath: "#eab97e", mdHighlight: "#4deab97e",
+        card: "#191417", cardHover: "#221b1f", nav: "#0b080a", meetingBg: "#22171d"
     }
 };
 
@@ -321,51 +369,27 @@ var PAPER_WARM = {
     }
 };
 
-var CATPPUCCIN_LATTE = {
-    id: "catppuccin-latte", name: "Catppuccin Latte", nameKey: "theme.preset.catppuccinLatte", base: "light", contrast: "high", builtin: true,
+var ALABASTER_MONO = {
+    id: "alabaster-mono", name: "Alabaster Mono", nameKey: "theme.preset.alabasterMono", base: "light", contrast: "low", builtin: true,
     colors: {
-        bg: "#eff1f5", bg2: "#e6e9ef", panel: "#ffffff", panel2: "#dce0e8", panel3: "#ccd0da",
-        border: "#dce0e8", borderStrong: "#bcc0cc",
-        text: "#2c2e3b", textMuted: "#414456", textDim: "#494d60",
+        bg: "#f4f3ef", bg2: "#eae8e2", panel: "#fcfbf8", panel2: "#e4e2db", panel3: "#dad7cf",
+        border: "#dcdad2", borderStrong: "#bdbab0",
+        text: "#1f1e1c", textMuted: "#42403c", textDim: "#4f4d48",
         textOnAccent: "#ffffff", textOnDanger: "#ffffff", textOnBadge: "#ffffff",
-        accent: "#1e66f5", accentStrong: "#144ec4", accentSoft: "#1f1e66f5", knob: "#ffffff",
-        danger: "#9e162e", warning: "#70410b", success: "#1e5a19", info: "#14598c",
-        toastBg: "#ffffff", toastBorder: "#bcc0cc", toastText: "#2c2e3b", scrim: "#66000000",
-        p0: "#9e162e", p1: "#853a09", p2: "#414456", p3: "#494d60",
-        stBacklog: "#7c7f93", stTodo: "#494d60", stProg: "#14598c", stHalf: "#70410b",
-        stBlocked: "#9e162e", stReview: "#6c36b0", stDone: "#1e5a19",
-        mStandup: "#1652cc", mOneone: "#6c36b0", mSync: "#146b68", mFocus: "#1e5a19", nowLine: "#853a09",
-        synKeyword: "#6c36b0", synString: "#1e5a19", synNumber: "#853a09", synComment: "#494d60",
-        synType: "#14598c", synBuiltin: "#1652cc", codeBg: "#e6e9ef", code: "#2c2e3b",
-        mention: "#14598c", ticket: "#414456", tag: "#6c36b0", math: "#70410b",
-        heading: "#144ec4", highlightBg: "#33df8e1d",
-        mdLink: "#144ec4", link: "#144ec4", mdCode: "#2c2e3b", mdCodeBg: "#dce0e8", mdMention: "#14598c",
-        mdTicket: "#2c2e3b", mdTag: "#6c36b0", mdMath: "#70410b", mdHighlight: "#33df8e1d",
-        card: "#ffffff", cardHover: "#f5f7fb", nav: "#e6e9ef", meetingBg: "#e4e9f7"
-    }
-};
-
-var NORD_SNOW = {
-    id: "nord-snow", name: "Nord Snow", nameKey: "theme.preset.nordSnow", base: "light", contrast: "low", builtin: true,
-    colors: {
-        bg: "#eceff4", bg2: "#e5e9f0", panel: "#f7f9fc", panel2: "#dce2ec", panel3: "#cfd7e4",
-        border: "#d8dee9", borderStrong: "#b8c2d3",
-        text: "#2e3440", textMuted: "#434c5e", textDim: "#525c70",
-        textOnAccent: "#ffffff", textOnDanger: "#ffffff", textOnBadge: "#ffffff",
-        accent: "#3b6594", accentStrong: "#2c4f75", accentSoft: "#223b6594", knob: "#ffffff",
-        danger: "#962f39", warning: "#7a5318", success: "#356137", info: "#315b85",
-        toastBg: "#f7f9fc", toastBorder: "#b8c2d3", toastText: "#2e3440", scrim: "#66000000",
-        p0: "#962f39", p1: "#8f4b28", p2: "#434c5e", p3: "#525c70",
-        stBacklog: "#717c90", stTodo: "#525c70", stProg: "#315b85", stHalf: "#7a5318",
-        stBlocked: "#962f39", stReview: "#6f4b6e", stDone: "#356137",
-        mStandup: "#315b85", mOneone: "#6f4b6e", mSync: "#2f6466", mFocus: "#356137", nowLine: "#8f4b28",
-        synKeyword: "#315b85", synString: "#356137", synNumber: "#6f4b6e", synComment: "#525c70",
-        synType: "#2f6466", synBuiltin: "#3b6594", codeBg: "#e5e9f0", code: "#2e3440",
-        mention: "#315b85", ticket: "#434c5e", tag: "#6f4b6e", math: "#7a5318",
-        heading: "#2c4f75", highlightBg: "#33ebcb8b",
-        mdLink: "#2c4f75", link: "#2c4f75", mdCode: "#2e3440", mdCodeBg: "#dce2ec", mdMention: "#2f6466",
-        mdTicket: "#2e3440", mdTag: "#6f4b6e", mdMath: "#7a5318", mdHighlight: "#33ebcb8b",
-        card: "#f9fbfd", cardHover: "#eff3f8", nav: "#e5e9f0", meetingBg: "#e2e8f2"
+        accent: "#3a3834", accentStrong: "#242320", accentSoft: "#1f3a3834", knob: "#ffffff",
+        danger: "#a12b2b", warning: "#765011", success: "#256134", info: "#2b5675",
+        toastBg: "#fcfbf8", toastBorder: "#bdbab0", toastText: "#1f1e1c", scrim: "#66000000",
+        p0: "#a12b2b", p1: "#8a4618", p2: "#42403c", p3: "#4f4d48",
+        stBacklog: "#737069", stTodo: "#4f4d48", stProg: "#2b5675", stHalf: "#765011",
+        stBlocked: "#a12b2b", stReview: "#694178", stDone: "#256134",
+        mStandup: "#2b5675", mOneone: "#694178", mSync: "#25635d", mFocus: "#256134", nowLine: "#8a4618",
+        synKeyword: "#242320", synString: "#256134", synNumber: "#694178", synComment: "#4f4d48",
+        synType: "#25635d", synBuiltin: "#2b5675", codeBg: "#eae8e2", code: "#1f1e1c",
+        mention: "#2b5675", ticket: "#42403c", tag: "#694178", math: "#765011",
+        heading: "#242320", highlightBg: "#33e0b84c",
+        mdLink: "#242320", link: "#242320", mdCode: "#1f1e1c", mdCodeBg: "#e4e2db", mdMention: "#25635d",
+        mdTicket: "#1f1e1c", mdTag: "#694178", mdMath: "#765011", mdHighlight: "#33e0b84c",
+        card: "#ffffff", cardHover: "#f6f5f1", nav: "#eae8e2", meetingBg: "#ecebe6"
     }
 };
 
@@ -444,18 +468,20 @@ var TABLESS_BLUE = {
     }
 };
 
-var PRESETS = [HEAP_INK, HEAP_LIGHT, TOKYO_NIGHT, CATPPUCCIN_MOCHA, NORD_FROST, GRUVBOX_WARM, EVERFOREST_DARK, PAPER_WARM, CATPPUCCIN_LATTE, NORD_SNOW];
+var PRESETS = [HEAP_INK, OLED_PITCH, OBSIDIAN_AMBER, CARBON_EMERALD, NOIR_ROSE, GRUVBOX_WARM, EVERFOREST_DARK, TOKYO_NIGHT, HEAP_LIGHT, PAPER_WARM, ALABASTER_MONO];
 
 // Built-ins that were retired, and the one that replaces each, so a user who
 // picked one lands on its nearest relative instead of the slot default.
 var RETIRED = {
     "heap-dark": "heap-ink", "tabless-blue": "tokyo-night",
-    "crimson": "gruvbox-warm", "graphite": "nord-frost",
-    "ochre": "gruvbox-warm", "fjord": "nord-frost",
-    "dusk": "catppuccin-mocha", "minimal-dark": "everforest-dark",
+    "catppuccin-mocha": "noir-rose", "nord-frost": "carbon-emerald",
+    "catppuccin-latte": "alabaster-mono", "nord-snow": "heap-light",
+    "crimson": "gruvbox-warm", "graphite": "carbon-emerald",
+    "ochre": "gruvbox-warm", "fjord": "carbon-emerald",
+    "dusk": "noir-rose", "minimal-dark": "everforest-dark",
     "minimal-light": "heap-light",
-    "ash": "nord-frost", "stone": "gruvbox-warm", "slate": "nord-frost", "sage": "everforest-dark",
-    "muted-mauve": "catppuccin-mocha", "moss-mono": "everforest-dark", "nocturne": "tokyo-night"
+    "ash": "carbon-emerald", "stone": "gruvbox-warm", "slate": "carbon-emerald", "sage": "everforest-dark",
+    "muted-mauve": "noir-rose", "moss-mono": "everforest-dark", "nocturne": "tokyo-night"
 };
 
 // The palettes the retired built-ins had, exactly as they shipped, so a
@@ -465,6 +491,90 @@ var RETIRED = {
 var RETIRED_PALETTES = {
     "heap-dark": { name: "Classic dark", base: "dark", colors: _DARK_BASE.colors },
     "tabless-blue": { name: "Tabless Blue", base: "dark", colors: TABLESS_BLUE.colors },
+    "catppuccin-mocha": {
+        name: "Catppuccin Mocha", base: "dark",
+        colors: {
+            bg: "#1e1e2e", bg2: "#181825", panel: "#242438", panel2: "#2d2d44", panel3: "#383852",
+            border: "#34344e", borderStrong: "#49496b", text: "#cdd6f4", textMuted: "#b6bedc", textDim: "#a4acc9",
+            textOnAccent: "#11111b", textOnDanger: "#11111b", textOnBadge: "#11111b",
+            accent: "#b4befe", accentStrong: "#cba6f7", accentSoft: "#28b4befe", knob: "#cdd6f4",
+            danger: "#f38ba8", warning: "#f9e2af", success: "#a6e3a1", info: "#89dceb",
+            toastBg: "#2d2d44", toastBorder: "#49496b", toastText: "#cdd6f4", scrim: "#99000000",
+            p0: "#f38ba8", p1: "#fab387", p2: "#b6bedc", p3: "#a4acc9",
+            stBacklog: "#7f849c", stTodo: "#b6bedc", stProg: "#89b4fa", stHalf: "#f9e2af",
+            stBlocked: "#f38ba8", stReview: "#cba6f7", stDone: "#a6e3a1",
+            mStandup: "#89b4fa", mOneone: "#cba6f7", mSync: "#94e2d5", mFocus: "#a6e3a1", nowLine: "#fab387",
+            synKeyword: "#cba6f7", synString: "#a6e3a1", synNumber: "#fab387", synComment: "#9da4c2",
+            synType: "#89dceb", synBuiltin: "#b4befe", codeBg: "#181825", code: "#cdd6f4",
+            mention: "#89dceb", ticket: "#b6bedc", tag: "#f5c2e7", math: "#f9e2af",
+            heading: "#b4befe", highlightBg: "#4df9e2af",
+            mdLink: "#89b4fa", link: "#89b4fa", mdCode: "#cdd6f4", mdCodeBg: "#2d2d44", mdMention: "#89dceb",
+            mdTicket: "#b4befe", mdTag: "#f5c2e7", mdMath: "#f9e2af", mdHighlight: "#4df9e2af"
+        }
+    },
+    "nord-frost": {
+        name: "Nord Frost", base: "dark",
+        colors: {
+            bg: "#242933", bg2: "#1f242d", panel: "#2b303c", panel2: "#343b4a", panel3: "#3e4656",
+            border: "#363e4d", borderStrong: "#4c566a", text: "#eceff4", textMuted: "#ced5e3", textDim: "#aeb8cc",
+            textOnAccent: "#151a22", textOnDanger: "#171112", textOnBadge: "#151a22",
+            accent: "#88c0d0", accentStrong: "#9fd0de", accentSoft: "#2888c0d0", knob: "#eceff4",
+            danger: "#f59ea6", warning: "#ebcb8b", success: "#a3be8c", info: "#9bb8d6",
+            toastBg: "#343b4a", toastBorder: "#4c566a", toastText: "#eceff4", scrim: "#99000000",
+            p0: "#f59ea6", p1: "#ecb090", p2: "#ced5e3", p3: "#aeb8cc",
+            stBacklog: "#7e889b", stTodo: "#ced5e3", stProg: "#88c0d0", stHalf: "#ebcb8b",
+            stBlocked: "#f59ea6", stReview: "#b48ead", stDone: "#a3be8c",
+            mStandup: "#9bb8d6", mOneone: "#b48ead", mSync: "#8fbcbb", mFocus: "#a3be8c", nowLine: "#ebcb8b",
+            synKeyword: "#9bb8d6", synString: "#a3be8c", synNumber: "#d5b0cf", synComment: "#a5b0c4",
+            synType: "#8fbcbb", synBuiltin: "#88c0d0", codeBg: "#1f242d", code: "#d8dee9",
+            mention: "#88c0d0", ticket: "#ced5e3", tag: "#d5b0cf", math: "#ebcb8b",
+            heading: "#88c0d0", highlightBg: "#4debcb8b",
+            mdLink: "#88c0d0", link: "#88c0d0", mdCode: "#eceff4", mdCodeBg: "#343b4a", mdMention: "#8fbcbb",
+            mdTicket: "#88c0d0", mdTag: "#d5b0cf", mdMath: "#ebcb8b", mdHighlight: "#4debcb8b"
+        }
+    },
+    "catppuccin-latte": {
+        name: "Catppuccin Latte", base: "light",
+        colors: {
+            bg: "#eff1f5", bg2: "#e6e9ef", panel: "#ffffff", panel2: "#dce0e8", panel3: "#ccd0da",
+            border: "#dce0e8", borderStrong: "#bcc0cc", text: "#2c2e3b", textMuted: "#414456", textDim: "#494d60",
+            textOnAccent: "#ffffff", textOnDanger: "#ffffff", textOnBadge: "#ffffff",
+            accent: "#1e66f5", accentStrong: "#144ec4", accentSoft: "#1f1e66f5", knob: "#ffffff",
+            danger: "#9e162e", warning: "#70410b", success: "#1e5a19", info: "#14598c",
+            toastBg: "#ffffff", toastBorder: "#bcc0cc", toastText: "#2c2e3b", scrim: "#66000000",
+            p0: "#9e162e", p1: "#853a09", p2: "#414456", p3: "#494d60",
+            stBacklog: "#7c7f93", stTodo: "#494d60", stProg: "#14598c", stHalf: "#70410b",
+            stBlocked: "#9e162e", stReview: "#6c36b0", stDone: "#1e5a19",
+            mStandup: "#1652cc", mOneone: "#6c36b0", mSync: "#146b68", mFocus: "#1e5a19", nowLine: "#853a09",
+            synKeyword: "#6c36b0", synString: "#1e5a19", synNumber: "#853a09", synComment: "#494d60",
+            synType: "#14598c", synBuiltin: "#1652cc", codeBg: "#e6e9ef", code: "#2c2e3b",
+            mention: "#14598c", ticket: "#414456", tag: "#6c36b0", math: "#70410b",
+            heading: "#144ec4", highlightBg: "#33df8e1d",
+            mdLink: "#144ec4", link: "#144ec4", mdCode: "#2c2e3b", mdCodeBg: "#dce0e8", mdMention: "#14598c",
+            mdTicket: "#2c2e3b", mdTag: "#6c36b0", mdMath: "#70410b", mdHighlight: "#33df8e1d"
+        }
+    },
+    "nord-snow": {
+        name: "Nord Snow", base: "light",
+        colors: {
+            bg: "#eceff4", bg2: "#e5e9f0", panel: "#f7f9fc", panel2: "#dce2ec", panel3: "#cfd7e4",
+            border: "#d8dee9", borderStrong: "#b8c2d3", text: "#2e3440", textMuted: "#434c5e", textDim: "#525c70",
+            textOnAccent: "#ffffff", textOnDanger: "#ffffff", textOnBadge: "#ffffff",
+            accent: "#3b6594", accentStrong: "#2c4f75", accentSoft: "#223b6594", knob: "#ffffff",
+            danger: "#962f39", warning: "#7a5318", success: "#356137", info: "#315b85",
+            toastBg: "#f7f9fc", toastBorder: "#b8c2d3", toastText: "#2e3440", scrim: "#66000000",
+            p0: "#962f39", p1: "#8f4b28", p2: "#434c5e", p3: "#525c70",
+            stBacklog: "#717c90", stTodo: "#525c70", stProg: "#315b85", stHalf: "#7a5318",
+            stBlocked: "#962f39", stReview: "#6f4b6e", stDone: "#356137",
+            mStandup: "#315b85", mOneone: "#6f4b6e", mSync: "#2f6466", mFocus: "#356137", nowLine: "#8f4b28",
+            synKeyword: "#315b85", synString: "#356137", synNumber: "#6f4b6e", synComment: "#525c70",
+            synType: "#2f6466", synBuiltin: "#3b6594", codeBg: "#e5e9f0", code: "#2e3440",
+            mention: "#315b85", ticket: "#434c5e", tag: "#6f4b6e", math: "#7a5318",
+            heading: "#2c4f75", highlightBg: "#33ebcb8b",
+            mdLink: "#2c4f75", link: "#2c4f75", mdCode: "#2e3440", mdCodeBg: "#dce2ec", mdMention: "#2f6466",
+            mdTicket: "#2e3440", mdTag: "#6f4b6e", mdMath: "#7a5318", mdHighlight: "#33ebcb8b"
+        }
+    },
     "crimson": {
         name: "Crimson", base: "dark",
         colors: {

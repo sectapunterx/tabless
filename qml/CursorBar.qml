@@ -8,6 +8,7 @@ import TodoCpp
 //
 //   CursorBar { anchors.left: label.left; anchors.top: label.bottom; shown: isActive }
 Rectangle {
+    id: bar
     property bool shown: true
     // A tab or a settings section underlines its whole label instead.
     property bool full: false
@@ -18,4 +19,18 @@ Rectangle {
     height: Theme.cursorBarH
     radius: height / 2
     color: Theme.focusRing
+    onShownChanged: {
+        if (shown && !Theme.reducedMotion) {
+            enterAnim.restart();
+        } else {
+            enterAnim.stop();
+            bar.opacity = 1;
+            bar.scale = 1;
+        }
+    }
+    ParallelAnimation {
+        id: enterAnim
+        NumberAnimation { target: bar; property: "opacity"; from: 0; to: 1; duration: Theme.durTap; easing.type: Theme.easeEnter }
+        NumberAnimation { target: bar; property: "scale"; from: 0.75; to: 1; duration: Theme.durTap; easing.type: Theme.easeEnter }
+    }
 }

@@ -623,7 +623,8 @@ Item {
                                         text: navRow.modelData.title
                                         // The section in view: the text colour
                                         // in medium weight on its fill, no bar.
-                                        color: navRow.current ? Theme.text : Theme.textMuted
+                                        color: navRow.current ? Theme.text : (navMA.containsMouse ? Theme.text : Theme.textMuted)
+                                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                         font.pixelSize: Theme.fsMd
                                         font.weight: navRow.current ? Theme.fwTitle : Theme.fwBody
                                         elide: Text.ElideRight
@@ -1157,6 +1158,21 @@ Item {
         readonly property bool current: root.activeSection === block.sectionId
         objectName: "settings-block-" + block.sectionId
         visible: block.current
+        onCurrentChanged: {
+            if (current && !Theme.reducedMotion) {
+                blockEnter.restart();
+            } else {
+                blockEnter.stop();
+                block.opacity = 1;
+                blockShift.y = 0;
+            }
+        }
+        transform: Translate { id: blockShift; y: 0 }
+        ParallelAnimation {
+            id: blockEnter
+            NumberAnimation { target: block; property: "opacity"; from: 0; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
+            NumberAnimation { target: blockShift; property: "y"; from: Theme.spXs; to: 0; duration: Theme.durPop; easing.type: Theme.easeEnter }
+        }
         Layout.fillWidth: true
         spacing: 0
 
@@ -1713,7 +1729,8 @@ Item {
                 width: more.width
                 height: more.height - moreHead.y
                 radius: Theme.radiusXl
-                color: Theme.surfaceCard
+                color: moreMA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 border.width: 1
                 border.color: Theme.cardBorder
             }
@@ -1763,6 +1780,15 @@ Item {
             // The last row here draws no hairline (SettingsRow).
             readonly property bool _cardRows: true
             visible: more.open
+            onVisibleChanged: {
+                if (visible && !Theme.reducedMotion) {
+                    moreFade.restart();
+                } else {
+                    moreFade.stop();
+                    moreCol.opacity = 1;
+                }
+            }
+            NumberAnimation { id: moreFade; target: moreCol; property: "opacity"; from: 0; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
             Layout.fillWidth: true
             Layout.leftMargin: more.hpad
             Layout.rightMargin: more.hpad

@@ -730,12 +730,14 @@ TestCase {
     // had picked it keeps a theme of the same kind instead of the slot default.
     function test_retired_presets_resolve_to_their_replacement() {
         const cases = { "heap-dark": "heap-ink", "tabless-blue": "tokyo-night",
-                        "crimson": "gruvbox-warm", "graphite": "nord-frost",
-                        "ochre": "gruvbox-warm", "fjord": "nord-frost",
-                        "dusk": "catppuccin-mocha", "minimal-dark": "everforest-dark",
-                        "minimal-light": "heap-light", "ash": "nord-frost",
-                        "stone": "gruvbox-warm", "slate": "nord-frost", "sage": "everforest-dark",
-                        "muted-mauve": "catppuccin-mocha", "moss-mono": "everforest-dark", "nocturne": "tokyo-night" };
+                        "catppuccin-mocha": "noir-rose", "nord-frost": "carbon-emerald",
+                        "catppuccin-latte": "alabaster-mono", "nord-snow": "heap-light",
+                        "crimson": "gruvbox-warm", "graphite": "carbon-emerald",
+                        "ochre": "gruvbox-warm", "fjord": "carbon-emerald",
+                        "dusk": "noir-rose", "minimal-dark": "everforest-dark",
+                        "minimal-light": "heap-light", "ash": "carbon-emerald",
+                        "stone": "gruvbox-warm", "slate": "carbon-emerald", "sage": "everforest-dark",
+                        "muted-mauve": "noir-rose", "moss-mono": "everforest-dark", "nocturne": "tokyo-night" };
         for (const old in cases) {
             verify(!Presets.builtin(old), old + " is still a built-in");
             compare(Presets.resolve(old, [], "dark").id, cases[old], old);
@@ -807,7 +809,7 @@ TestCase {
         compare(Presets.resolve("minimal-dark", [], "dark").id, "everforest-dark");
         const next = Presets.adoptRetired({ darkPreset: "minimal-dark" });
         verify(next !== null && next.customThemes.some((t) => t.id === "minimal-dark"));
-        for (const id of ["nord-frost", "gruvbox-warm", "everforest-dark", "nord-snow"]) {
+        for (const id of ["carbon-emerald", "noir-rose", "gruvbox-warm", "everforest-dark", "alabaster-mono"]) {
             const t = Presets.builtin(id);
             verify(t !== null, id + " missing");
             compare(t.contrast, "low");

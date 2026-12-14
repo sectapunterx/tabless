@@ -31,27 +31,49 @@ Item {
         visible: Style.chipFill
         radius: Theme.radiusLg
         color: Theme.panel
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+    }
+
+    Rectangle {
+        id: slidePill
+        visible: Style.chipFill && row.activeTab !== null
+        x: row.x + (row.activeTab ? row.activeTab.x : 0)
+        y: row.y + (row.activeTab ? row.activeTab.y : 0)
+        width: row.activeTab ? row.activeTab.width : 0
+        height: row.activeTab ? row.activeTab.height : 0
+        radius: Theme.radiusMd
+        color: Theme.panel3
+        z: 1
+        Behavior on x { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        Behavior on width { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     }
 
     Row {
         id: row
+        z: 2
         anchors.centerIn: parent
         spacing: Style.chipFill ? Theme.sp2xs : Theme.px(20)
+        property Item activeTab: null
         Repeater {
             model: root.model
             delegate: Item {
                 id: tab
                 required property var modelData
                 readonly property bool on: tab.modelData.id === root.current
+                onOnChanged: if (on) row.activeTab = tab
+                Component.onCompleted: if (on) row.activeTab = tab
                 width: tabRow.implicitWidth + (Style.chipFill ? 2 * Theme.spLg : 0)
                 height: Theme.chipH
+                z: 1
                 objectName: "lens-" + tab.modelData.id
 
                 Rectangle {
                     anchors.fill: parent
-                    visible: Style.chipFill && tab.on
+                    visible: Style.chipFill && !tab.on
                     radius: Theme.radiusMd
-                    color: Theme.panel3
+                    color: tabCA.hovered ? Theme.surfaceCardHover : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
                 Row {
                     id: tabRow
@@ -62,7 +84,8 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: tab.modelData.label
-                        color: tab.on ? Theme.text : (Style.chipFill ? Theme.textMuted : Theme.textDim)
+                        color: tab.on ? Theme.text : (tabCA.hovered ? Theme.text : (Style.chipFill ? Theme.textMuted : Theme.textDim))
+                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         font.family: Theme.fontUi
                         font.pixelSize: root._fs
                         font.weight: tab.on ? Theme.fwTitle : Theme.fwBody
@@ -79,6 +102,7 @@ Item {
                 // The key moved to the tip (APP-314): "g b" beside every tab
                 // was one more speck in a row the eye reads at every visit.
                 ClickArea {
+                    id: tabCA
                     label: tab.modelData.label
                     tip: tab.modelData.keys ? tab.modelData.label + " · " + tab.modelData.keys : ""
                     role: Accessible.PageTab

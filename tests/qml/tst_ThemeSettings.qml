@@ -74,7 +74,7 @@ TestCase {
         compare(ts.nameOf(Presets.resolve("tokyo-night", [], "dark")), "Tokyo Night");
         AppController.language = "en";
         compare(ts.nameOf(Presets.resolve("tokyo-night", [], "dark")), "Tokyo Night");
-        compare(ts.nameOf(Presets.resolve("catppuccin-mocha", [], "dark")), "Catppuccin Mocha");
+        compare(ts.nameOf(Presets.resolve("oled-pitch", [], "dark")), "OLED Pitch");
         AppController.language = lang;
         verify(ts.themes.some((x) => x.id === "tokyo-night"), "no Tokyo Night card in the picker");
     }
@@ -94,17 +94,17 @@ TestCase {
         const high = findChild(ts, "theme-cards-high");
         const low = findChild(ts, "theme-cards-low");
         verify(high !== null && low !== null);
-        for (const id of ["heap-ink", "heap-light", "tokyo-night", "catppuccin-mocha", "paper-warm", "catppuccin-latte"])
+        for (const id of ["heap-ink", "heap-light", "tokyo-night", "oled-pitch", "obsidian-amber", "paper-warm"])
             compare(Presets.category(Presets.builtin(id), []), "high", id);
-        for (const id of ["nord-frost", "gruvbox-warm", "everforest-dark", "nord-snow"])
+        for (const id of ["carbon-emerald", "noir-rose", "gruvbox-warm", "everforest-dark", "alabaster-mono"])
             compare(Presets.category(Presets.builtin(id), []), "low", id);
         for (const t of Presets.PRESETS)
             verify(t.contrast === "high" || t.contrast === "low", t.id + " has no contrast group");
 
-        const copy = ts.duplicate("nord-frost");
+        const copy = ts.duplicate("carbon-emerald");
         compare(Presets.category(ts._custom(copy), ts.customs), "low");
         const lowCards = ts.themes.filter((t) => Presets.category(t, ts.customs) === "low").map((t) => t.id);
-        verify(lowCards.indexOf(copy) >= 0, "a copy of Nord Frost is not under low contrast");
+        verify(lowCards.indexOf(copy) >= 0, "a copy of Carbon Emerald is not under low contrast");
 
         compare(Presets.category({ colors: { text: "#ffffff", bg: "#000000" } }, []), "high");
         compare(Presets.category({ colors: { text: "#9a9a9a", bg: "#202020" } }, []), "low");
@@ -199,15 +199,15 @@ TestCase {
     // not on slot default — a copy of a copy included.
     function test_deleting_a_copy_falls_back_to_its_source() {
         const ts = make();
-        ts.pick("catppuccin-mocha");
-        const copy = ts.duplicate("catppuccin-mocha");
+        ts.pick("oled-pitch");
+        const copy = ts.duplicate("oled-pitch");
         const copyOfCopy = ts.duplicate(copy);
         compare(Theme.activePresetId, copyOfCopy);
         ts.remove(copyOfCopy);
-        compare(ts.appearance.darkPreset, "catppuccin-mocha");
+        compare(ts.appearance.darkPreset, "oled-pitch");
         ts.pick(copy);
         ts.remove(copy);
-        compare(Theme.activePresetId, "catppuccin-mocha");
+        compare(Theme.activePresetId, "oled-pitch");
     }
 
     // APP-127: a second copy of the same theme is "… (2)", not a twin.

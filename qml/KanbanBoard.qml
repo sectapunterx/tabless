@@ -1500,6 +1500,7 @@ Item {
                                     radius: Theme.radiusPill
                                     color: col.overWip ? Theme.withAlpha(Theme.danger, 0.16)
                                          : (Style.fills ? Theme.panel2 : "transparent")
+                                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                     implicitWidth: cntT.implicitWidth + (Style.fills ? Theme.spSm : 0)
                                     implicitHeight: Theme.px(20)
                                     Text {
@@ -1607,6 +1608,7 @@ Item {
                                 z: 3
                                 radius: Theme.radiusSm
                                 opacity: shown ? 1 : 0
+                                Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 color: addMA.hovered || addMA.keyboardFocused ? Theme.panel3 : Theme.bg
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 Text {
@@ -1642,6 +1644,7 @@ Item {
                                 height: hoverIcons.implicitHeight
                                 color: Theme.bg
                                 opacity: col.headerRevealed ? 1 : 0
+                                Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                 visible: !col.renaming
                                 z: 2
                                 Row {

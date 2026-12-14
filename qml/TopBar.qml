@@ -677,12 +677,16 @@ Rectangle {
                     border.width: 1
                     border.color: preChip.active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    scale: preCA.pressed && !Theme.reducedMotion ? 0.97 : 1
+                    Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     Text {
                         id: preTxt
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: preChip.modelData.label
                         color: preChip.active ? Theme.accentStrong : (preCA.hovered ? Theme.text : Theme.textMuted)
+                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
                         font.weight: preChip.active ? Theme.fwTitle : Theme.fwBody

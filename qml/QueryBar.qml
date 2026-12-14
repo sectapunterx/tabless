@@ -30,8 +30,10 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusLg
         color: Style.chipFill ? Theme.panel : "transparent"
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: Style.chipFill || input.activeFocus ? 1 : 0
         border.color: input.activeFocus ? Theme.focusRing : Theme.border
+        Behavior on border.color { enabled: !Theme.reducedMotion; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     }
 
     RowLayout {

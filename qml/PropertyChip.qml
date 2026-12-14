@@ -53,6 +53,7 @@ Item {
         visible: !root.add
         color: root._toned ? Theme.withAlpha(root.tone, area.hovered ? 0.24 : 0.16)
              : area.hovered ? Theme.surfaceCardHover : root.outlined ? "transparent" : Theme.chipBg
+        Behavior on color { enabled: area.hovered; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: root._toned ? 0 : 1
         border.color: root.outlined ? Theme.border : Theme.chipBorder
     }

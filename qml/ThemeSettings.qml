@@ -237,6 +237,8 @@ ColumnLayout {
                         border.color: selected ? Theme.accent : (cardMA.hovered ? Theme.borderStrong : Theme.border)
                         Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         border.width: selected ? 2 : 1
+                        scale: cardMA.pressed && !Theme.reducedMotion ? 0.98 : (cardMA.hovered && !Theme.reducedMotion ? 1.02 : 1.0)
+                        Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
                         // A miniature of the theme: sidebar strip, card surface,
                         // crisp lines of text, accent pill, and status dots.
