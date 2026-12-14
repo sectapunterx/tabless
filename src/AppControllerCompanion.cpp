@@ -80,7 +80,7 @@ QVariantMap AppController::companionData() const {
   bool bestOngoing = false;
   double bestStart = 25.0;
   for(const CalEvent& e : todayEvents) {
-    if(e.allDay || e.date != today || e.response == QLatin1String("declined")) {
+    if(e.allDay || e.date != today || e.response == QLatin1String("declined") || e.type == QLatin1String("focus")) {
       continue;
     }
     const bool ongoing = (e.start <= nowHour && e.end > nowHour);

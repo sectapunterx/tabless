@@ -112,7 +112,7 @@ TestCase {
             const tasks = byName("sidebar-section-tasks");
             const notes = byName("sidebar-section-knowledge");
             const docs = byName("sidebar-section-docs");
-            verify(tasks.y < row.y && row.y < notes.y && notes.y < docs.y, "after Tasks, keeping Notes and Docs together");
+            verify(tasks.y < notes.y && notes.y < row.y && row.y < docs.y, "after Notes, matching Ctrl+1..Ctrl+5");
             compare(byName("view-header-title").text, byName("calendar-nav").title, "the title is the range");
             keyClick(Qt.Key_5, Qt.ControlModifier);
             tryCompare(AppController, "currentView", "docs");

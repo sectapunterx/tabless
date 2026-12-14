@@ -82,6 +82,9 @@ FocusScope {
     // A small window (X-Oth-Small, DG-008): the side goes under the day, its
     // blocks side by side in three columns, the rows one line each.
     readonly property bool stacked: Theme.compactAt(Window.width)
+    // Very narrow beside-IDE window (~420–560px): fold stacked side sections
+    // into 1 clean vertical column instead of 3 clipped columns.
+    readonly property bool veryNarrow: root.stacked && root.width < Theme.px(560)
     // The quiet drawing of the day and of the side (DG-012, DG-013).
     readonly property bool plain: Style.plainRows || root.stacked
     readonly property bool cards: Style.sideCards && !root.stacked
@@ -294,7 +297,10 @@ FocusScope {
         for (const g of d.free || []) {
             if (root.isToday && g.end <= root.nowHour) continue;
             const clipped = root.isToday && g.start < root.nowHour;
-            out.push({ kind: "free", start: clipped ? root.nowHour + 0.0001 : g.start, end: g.end });
+            const startH = clipped ? root.nowHour + 0.0001 : g.start;
+            // Skip tiny < 15 min fragments right before the next block ("Free 1 min").
+            if (clipped && (g.end - startH) * 60 < 15) continue;
+            out.push({ kind: "free", start: startH, end: g.end });
         }
         if (root.isToday && !root.meetingOn && root.nowHour >= d.fromHour && root.nowHour <= Math.max(d.toHour, d.workEnd))
             out.push({ kind: "now", start: root.nowHour });
@@ -759,7 +765,8 @@ FocusScope {
                     id: dayList
                     objectName: "today-day"
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    Layout.fillHeight: !root.stacked
+                    Layout.preferredHeight: root.stacked ? contentHeight : -1
                     Layout.topMargin: root.plain ? 0 : Theme.spMd
                     clip: true
                     spacing: root.plain ? 0 : Theme.spSm
@@ -770,59 +777,67 @@ FocusScope {
                     delegate: DayRow {}
                     // Opened, it shows "now", not 09:00.
                     onCountChanged: Qt.callLater(root._revealNow)
-                }
-
-                // Inline quick-add right below the day list (NLP-parsed, defaults to this day).
-                Rectangle {
-                    id: inlineAddBox
-                    objectName: "today-inline-add-box"
-                    visible: !root.firstRun
-                    Layout.fillWidth: true
-                    Layout.topMargin: Theme.spSm
-                    implicitHeight: Theme.px(34)
-                    radius: Theme.radiusMd
-                    color: inlineAddInput.activeFocus ? Theme.bg2 : (Style.fills ? Theme.panel : "transparent")
-                    border.width: 1
-                    border.color: inlineAddInput.activeFocus ? Theme.focusRing : Theme.border
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
-                        spacing: Theme.spSm
-                        Text {
-                            textFormat: Text.PlainText
-                            text: "+"
-                            color: Theme.textDim
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
-                        }
-                        QQC.TextField {
-                            id: inlineAddInput
-                            objectName: "today-inline-add"
-                            Layout.fillWidth: true
-                            background: Item {}
-                            color: Theme.text
-                            placeholderText: I18n.t("today.quickAdd")
-                            placeholderTextColor: Theme.textDim
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
-                            selectByMouse: true
-                            Keys.onEscapePressed: (e) => {
-                                e.accepted = true;
-                                root.forceActiveFocus();
-                            }
-                            onAccepted: {
-                                const raw = inlineAddInput.text.trim();
-                                if (raw.length === 0) return;
-                                const draft = AppController.quickTaskDraft(raw, root.day);
-                                if (String(draft.title || "").trim().length === 0) return;
-                                if (!draft.scheduledAt || isNaN(new Date(draft.scheduledAt).getTime())) {
-                                    draft.scheduledAt = new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate());
-                                    draft.scheduledHasTime = false;
-                                }
-                                if (AppController.saveTask(draft)) {
-                                    inlineAddInput.text = "";
-                                    root._rev++;
-                                    root.firstTaskCreated(draft.id);
+                    // Inline quick-add right beneath the last item of the day
+                    // (no 300px empty gap and no collision with the bottom Toast).
+                    footer: Component {
+                        Item {
+                            width: dayList.width
+                            height: root.firstRun ? 0 : inlineAddBox.implicitHeight + Theme.spLg
+                            visible: !root.firstRun
+                            Rectangle {
+                                id: inlineAddBox
+                                objectName: "today-inline-add-box"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.topMargin: Theme.spMd
+                                implicitHeight: Theme.px(34)
+                                radius: Theme.radiusMd
+                                color: inlineAddInput.activeFocus ? Theme.bg2 : (Style.fills ? Theme.panel : "transparent")
+                                border.width: 1
+                                border.color: inlineAddInput.activeFocus ? Theme.focusRing : Theme.border
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
+                                    spacing: Theme.spSm
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "+"
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsMd
+                                    }
+                                    QQC.TextField {
+                                        id: inlineAddInput
+                                        objectName: "today-inline-add"
+                                        Layout.fillWidth: true
+                                        background: Item {}
+                                        color: Theme.text
+                                        placeholderText: I18n.t("today.quickAdd")
+                                        placeholderTextColor: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsSm
+                                        selectByMouse: true
+                                        Keys.onEscapePressed: (e) => {
+                                            e.accepted = true;
+                                            root.forceActiveFocus();
+                                        }
+                                        onAccepted: {
+                                            const raw = inlineAddInput.text.trim();
+                                            if (raw.length === 0) return;
+                                            const draft = AppController.quickTaskDraft(raw, root.day);
+                                            if (String(draft.title || "").trim().length === 0) return;
+                                            if (!draft.scheduledAt || isNaN(new Date(draft.scheduledAt).getTime())) {
+                                                draft.scheduledAt = new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate());
+                                                draft.scheduledHasTime = false;
+                                            }
+                                            if (AppController.saveTask(draft)) {
+                                                inlineAddInput.text = "";
+                                                root._rev++;
+                                                root.firstTaskCreated(draft.id);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -855,9 +870,10 @@ FocusScope {
                 boundsBehavior: Flickable.StopAtBounds
                 GridLayout {
                     id: side
-                    // Stacked, the columns keep their own width (R3-014).
-                    width: root.stacked ? Math.min(implicitWidth, parent.width) : parent.width
-                    columns: root.stacked ? 3 : 1
+                    // Stacked, the columns keep their own width (R3-014); in a very
+                    // narrow beside-IDE window (< 560px) fold cleanly into 1 column.
+                    width: root.stacked && !root.veryNarrow ? Math.min(implicitWidth, parent.width) : parent.width
+                    columns: root.stacked && !root.veryNarrow ? 3 : 1
                     rowSpacing: root.plain ? Theme.sp2xl : Theme.sp2xl + Theme.spSm
                     columnSpacing: Theme.sp3xl
 
@@ -866,8 +882,8 @@ FocusScope {
                         objectName: "today-inprogress"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
+                        Layout.fillWidth: !root.stacked || root.veryNarrow
                         visible: root.inProgress.length > 0
                         spacing: root.cards ? Theme.spMd : Theme.spSm
                         SideHead { text: I18n.t(root.cards ? "today.inProgress" : "today.q.inProgress") }
@@ -1003,13 +1019,13 @@ FocusScope {
                         }
                     }
 
-                    // Deadlines; overdue apart, never in red (DG-013).
+                    // Deadlines; overdue visibly surfaced above today's due tasks.
                     ColumnLayout {
                         objectName: "today-deadlines"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
+                        Layout.fillWidth: !root.stacked || root.veryNarrow
                         // Shown while either tab has something, so an empty
                         // tab is never a dead end: the other one is a Tab away.
                         visible: (root.dayData.deadlines || []).length > 0 || (root.dayData.overdue || []).length > 0
@@ -1104,20 +1120,33 @@ FocusScope {
                                 }
                             }
                         }
-                        // Overdue on top, as a count that opens them; never in
-                        // red (DG-013).
+                        // Overdue count link (opens full filter) + top 3 overdue items clickable.
                         Text {
                             objectName: "today-overdue"
                             Layout.bottomMargin: root.cards ? Theme.spXs : 0
                             visible: (root.dayData.overdue || []).length > 0
                             textFormat: Text.PlainText
-                            text: Style.urgency ? I18n.count((root.dayData.overdue || []).length, "today.n.overdue")
-                                                : I18n.t("today.overdueQuiet").arg((root.dayData.overdue || []).length)
-                            color: Theme.textDim
+                            text: (Style.urgency ? I18n.count((root.dayData.overdue || []).length, "today.n.overdue")
+                                                 : I18n.t("today.overdueQuiet").arg((root.dayData.overdue || []).length))
+                                  + (root.cards ? " →" : "")
+                            color: Style.urgency ? Theme.signalUrgent : Theme.textDim
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
+                            font.weight: Style.urgency ? Theme.fwTitle : Theme.fwBody
                             font.underline: odCA.hovered
                             ClickArea { id: odCA; label: parent.text; onActivated: root.overdueRequested() }
+                        }
+                        Repeater {
+                            model: root.cards && !root.stacked ? (root.dayData.overdue || []).slice(0, 3) : []
+                            delegate: TaskLine {
+                                id: odTaskRow
+                                required property var modelData
+                                task: odTaskRow.modelData
+                                sub: [odTaskRow.modelData.id, String(odTaskRow.modelData.priority || "").toUpperCase()]
+                                     .filter(s => s.length > 0).join(" · ")
+                                when: odTaskRow.modelData.due ? I18n.fmtDate(new Date(odTaskRow.modelData.due), "dayMonth") : ""
+                                whenSignal: true
+                            }
                         }
                         Text {
                             objectName: "today-deadlines-empty"
@@ -1217,8 +1246,8 @@ FocusScope {
                         objectName: "today-people"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
+                        Layout.fillWidth: !root.stacked || root.veryNarrow
                         visible: Style.todayExtras !== "hidden"
                         spacing: root.cards ? 0 : Theme.spSm
                         property bool open: Style.todayExtras === "open" && !root.stacked

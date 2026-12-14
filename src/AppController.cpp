@@ -8799,7 +8799,8 @@ void AppController::scheduleTask(const QString& taskId, double startHour, const 
 
   CalEvent e;
   e.id = QString("ev-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
-  e.title = QString("Focus · %1").arg(t.title.left(36));
+  const QString focusWord = m_language == QLatin1String("ru") ? QString::fromUtf8("Фокус") : QStringLiteral("Focus");
+  e.title = QStringLiteral("%1 · %2").arg(focusWord, t.title.left(36));
   e.type = "focus";
   e.start = hours.start;
   e.end = hours.end;
@@ -19976,7 +19977,8 @@ void AppController::scheduleFocusBlockFor(const QString& taskId) {
   if(day.isValid()) {
     CalEvent e;
     e.id = QStringLiteral("ev-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
-    e.title = QStringLiteral("Focus · %1").arg(t.title);
+    const QString focusWord = m_language == QLatin1String("ru") ? QString::fromUtf8("Фокус") : QStringLiteral("Focus");
+    e.title = QStringLiteral("%1 · %2").arg(focusWord, t.title);
     e.type = QStringLiteral("focus");
     e.start = start;
     e.end = start + dur;

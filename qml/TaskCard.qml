@@ -128,10 +128,10 @@ Rectangle {
         onTriggered: card._timerTick++
     }
     function _fmtElapsed(s) {
-        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-        if (h > 0) return h + "h " + m + "m";
-        if (m > 0) return m + "m " + sec + "s";
-        return sec + "s";
+        const secs = Math.max(0, Math.floor(Number(s) || 0));
+        const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
+        const p2 = (n) => (n < 10 ? "0" : "") + n;
+        return h > 0 ? h + ":" + p2(m) + ":" + p2(sec) : m + ":" + p2(sec);
     }
     function _recurLabel(r) {
         return TaskDates.repeatText(r);
@@ -639,6 +639,7 @@ Rectangle {
             Item {
                 id: dueBox
                 visible: dueT.dlText.length > 0
+                clip: true
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.preferredWidth: dueFull.advanceWidth + 1
@@ -699,7 +700,7 @@ Rectangle {
                 TextMetrics { id: dueShort; font: dueT.font; text: dueT.shortText }
                 // Width 0 = not laid out yet: the whole text, not a guess.
                 textFormat: Text.PlainText
-                text: dueBox.width <= 0 || dueBox.width >= dueFull.advanceWidth ? dlText
+                text: dueBox.width > 0 && dueBox.width >= dueFull.advanceWidth ? dlText
                     : overdue && dueBox.width >= dueShort.advanceWidth ? shortText
                     : bareText
                 Accessible.name: dlText

@@ -806,11 +806,18 @@ class ChronoParser::Impl {
         QStringLiteral("cmake"),     QStringLiteral("kotlin"),    QStringLiteral("swift"),      QStringLiteral("ios"),
         QStringLiteral("android"),   QStringLiteral("macos"),     QStringLiteral("ubuntu"),     QStringLiteral("debian"),
         QStringLiteral("kernel"),    QStringLiteral("linux"),     QStringLiteral("api"),        QStringLiteral("sdk"),
-        QStringLiteral("php"),       QStringLiteral("ruby"),      QStringLiteral("npm"),        QStringLiteral("pip"),
-        QString::fromUtf8("версия"), QString::fromUtf8("версии"), QString::fromUtf8("версию"),  QString::fromUtf8("релиз"),
-        QString::fromUtf8("релиза"), QString::fromUtf8("раздел"), QString::fromUtf8("раздела"), QString::fromUtf8("разделе"),
-        QString::fromUtf8("глава"),  QString::fromUtf8("главы"),  QString::fromUtf8("главе"),   QString::fromUtf8("пункт"),
-        QString::fromUtf8("пункта"), QString::fromUtf8("пункте"), QString::fromUtf8("п"),       QString::fromUtf8("шаг")};
+        QStringLiteral("php"),        QStringLiteral("ruby"),      QStringLiteral("npm"),       QStringLiteral("pip"),
+        QStringLiteral("pg"),         QStringLiteral("postgres"),  QStringLiteral("postgresql"), QStringLiteral("docker"),
+        QStringLiteral("redis"),      QStringLiteral("nginx"),     QStringLiteral("react"),     QStringLiteral("vue"),
+        QStringLiteral("ts"),         QStringLiteral("js"),        QStringLiteral("dotnet"),    QStringLiteral("cpp"),
+        QString::fromUtf8("версия"),  QString::fromUtf8("версии"), QString::fromUtf8("версию"), QString::fromUtf8("версией"),
+        QString::fromUtf8("релиз"),   QString::fromUtf8("релиза"), QString::fromUtf8("релизу"), QString::fromUtf8("релизе"),
+        QString::fromUtf8("релизом"), QString::fromUtf8("сборка"), QString::fromUtf8("сборки"), QString::fromUtf8("сборке"),
+        QString::fromUtf8("патч"),    QString::fromUtf8("патча"),  QString::fromUtf8("патчу"),  QString::fromUtf8("ветка"),
+        QString::fromUtf8("ветки"),   QString::fromUtf8("ветке"),  QString::fromUtf8("раздел"), QString::fromUtf8("раздела"),
+        QString::fromUtf8("разделе"), QString::fromUtf8("глава"),  QString::fromUtf8("главы"),  QString::fromUtf8("главе"),
+        QString::fromUtf8("пункт"),   QString::fromUtf8("пункта"), QString::fromUtf8("пункте"), QString::fromUtf8("п"),
+        QString::fromUtf8("шаг")};
     return kWords.contains(lower);
   }
 

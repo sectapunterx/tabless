@@ -475,7 +475,7 @@ QtObject {
     readonly property int taskFullMax: px(1180)
     readonly property int chipH:       px(28)
     readonly property int chipHSmall:  px(24)
-    readonly property int chipMaxW:    px(240)
+    readonly property int chipMaxW:    px(300)
     readonly property int statusRingSize: px(14)
     readonly property int iconSize:    px(14)
     // Quiet keeps a thin grey outline on chips; bold fills them (Style.chipFill).

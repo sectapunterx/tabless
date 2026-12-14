@@ -2476,6 +2476,7 @@ Popup {
             PillButton {
                 text: root.isNew ? I18n.t("editor.btn.create") : I18n.t("editor.btn.save")
                 primary: true
+                solid: Style.fills
                 onClicked: root._save()
             }
         }

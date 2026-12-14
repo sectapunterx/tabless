@@ -50,7 +50,6 @@ Window {
         target: AppController
         function onMrThreadsChanged() { root._rev++; }
         function onFocusedGitChanged() { root._rev++; }
-        function onNotesChanged() { if (root.activeTab === "scratchpad" && !scratchField.activeFocus) root._syncScratch(); }
     }
 
     readonly property var stateData: root._rev >= 0 && root.visible ? AppController.companionData() : ({})
@@ -158,24 +157,80 @@ Window {
                         theme: Theme.dark ? "dark" : "light"
                     }
                 }
-                PillButton {
-                    objectName: "companion-tab-now"
-                    text: I18n.t("companion.title")
-                    primary: root.activeTab === "now"
-                    onClicked: {
-                        if (root.activeTab === "scratchpad") AppController.setScratchpadText(scratchField.text);
-                        root.activeTab = "now";
-                        quickField.forceActiveFocus();
-                    }
-                }
-                PillButton {
-                    objectName: "companion-tab-scratch"
-                    text: I18n.t("companion.scratchpad")
-                    primary: root.activeTab === "scratchpad"
-                    onClicked: {
-                        root.activeTab = "scratchpad";
-                        root._syncScratch();
-                        scratchField.forceActiveFocus();
+                // Clear segmented tab switch (Now | Scratchpad)
+                Rectangle {
+                    implicitWidth: cwTabsRow.implicitWidth + 2 * Theme.sp2xs
+                    implicitHeight: Theme.px(28)
+                    radius: Theme.radiusMd
+                    color: Style.fills ? Theme.panel : "transparent"
+                    border.width: 1
+                    border.color: Theme.border
+                    Row {
+                        id: cwTabsRow
+                        anchors.centerIn: parent
+                        spacing: Theme.sp2xs
+                        Item {
+                            objectName: "companion-tab-now"
+                            implicitWidth: cwNowLabel.implicitWidth + 2 * Theme.spMd
+                            implicitHeight: Theme.px(22)
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: root.activeTab === "now"
+                                radius: Theme.radiusSm
+                                color: Style.fills ? Theme.accentSoft : Theme.panel2
+                                border.width: 1
+                                border.color: Theme.withAlpha(Theme.accent, 0.5)
+                            }
+                            Text {
+                                id: cwNowLabel
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: I18n.t("companion.title")
+                                color: root.activeTab === "now" ? Theme.text : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: root.activeTab === "now" ? Theme.fwTitle : Theme.fwBody
+                            }
+                            ClickArea {
+                                label: I18n.t("companion.title")
+                                onActivated: {
+                                    if (root.activeTab === "scratchpad") AppController.setScratchpadText(scratchField.text);
+                                    root.activeTab = "now";
+                                    quickField.forceActiveFocus();
+                                }
+                            }
+                        }
+                        Item {
+                            objectName: "companion-tab-scratch"
+                            implicitWidth: cwScratchLabel.implicitWidth + 2 * Theme.spMd
+                            implicitHeight: Theme.px(22)
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: root.activeTab === "scratchpad"
+                                radius: Theme.radiusSm
+                                color: Style.fills ? Theme.accentSoft : Theme.panel2
+                                border.width: 1
+                                border.color: Theme.withAlpha(Theme.accent, 0.5)
+                            }
+                            Text {
+                                id: cwScratchLabel
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: I18n.t("companion.scratchpad")
+                                color: root.activeTab === "scratchpad" ? Theme.text : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: root.activeTab === "scratchpad" ? Theme.fwTitle : Theme.fwBody
+                            }
+                            ClickArea {
+                                label: I18n.t("companion.scratchpad")
+                                onActivated: {
+                                    root.activeTab = "scratchpad";
+                                    root._syncScratch();
+                                    scratchField.forceActiveFocus();
+                                }
+                            }
+                        }
                     }
                 }
                 Item { Layout.fillWidth: true }
@@ -286,32 +341,38 @@ Window {
                         // Inline clickable checklist (up to 4 open/recent items)
                         Repeater {
                             model: root.checklist.slice(0, 4)
-                            delegate: RowLayout {
-                                id: ckRow
+                            delegate: Item {
+                                id: ckItem
                                 required property var modelData
                                 Layout.fillWidth: true
-                                spacing: Theme.spSm
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: ckRow.modelData.done ? "☑" : "☐"
-                                    color: ckRow.modelData.done ? Theme.accent : Theme.textMuted
-                                    font.pixelSize: Theme.fsSm
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: String(ckRow.modelData.text || "")
-                                    elide: Text.ElideRight
-                                    color: ckRow.modelData.done ? Theme.textDim : Theme.textMuted
-                                    font.strikeout: !!ckRow.modelData.done
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
+                                implicitHeight: ckRow.implicitHeight + Theme.sp2xs
+                                RowLayout {
+                                    id: ckRow
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Theme.spSm
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: ckItem.modelData.done ? "☑" : "☐"
+                                        color: ckItem.modelData.done ? Theme.accent : Theme.textMuted
+                                        font.pixelSize: Theme.fsSm
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        text: String(ckItem.modelData.text || "")
+                                        elide: Text.ElideRight
+                                        color: ckItem.modelData.done ? Theme.textDim : Theme.textMuted
+                                        font.strikeout: !!ckItem.modelData.done
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsSm
+                                    }
                                 }
                                 ClickArea {
-                                    label: String(ckRow.modelData.text || "")
+                                    label: String(ckItem.modelData.text || "")
                                     onActivated: {
                                         if (!root.activeTask) return;
-                                        AppController.toggleChecklistItem(root.activeTask.id, ckRow.modelData.id);
+                                        AppController.toggleChecklistItem(root.activeTask.id, ckItem.modelData.id);
                                         root._rev++;
                                     }
                                 }

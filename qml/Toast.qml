@@ -444,17 +444,19 @@ Item {
                         id: msgT
                         objectName: "toast-message"
                         anchors.verticalCenter: parent.verticalCenter
-                        // Wraps inside the card's cap instead of growing it.
+                        // Wraps inside the card's cap instead of growing it; never
+                        // negative on narrow windows (which pushed later items onto the dot).
                         width: Math.min(implicitWidth,
-                                        card.cap - card.leftPad - card.rightPad - Theme.px(12) - rowL.spacing
-                                        - (moreT.visible ? moreT.implicitWidth + rowL.spacing : 0)
-                                        - (keyT.visible ? keyT.implicitWidth + rowL.spacing : 0)
-                                        - (anyTimeT.visible ? anyTimeT.implicitWidth + rowL.spacing : 0)
-                        - (logBox.visible ? logBox.implicitWidth + rowL.spacing : 0)
-                        - (logKeyT.visible ? logKeyT.implicitWidth + rowL.spacing : 0)
-                                        - (actionBox.visible ? actionBox.implicitWidth + rowL.spacing : 0)
-                                        - (action2Box.visible ? action2Box.implicitWidth + rowL.spacing : 0)
-                                        - (action3Box.visible ? action3Box.implicitWidth + rowL.spacing : 0))
+                                        Math.max(Theme.px(60),
+                                                 card.cap - card.leftPad - card.rightPad - Theme.px(12) - rowL.spacing
+                                                 - (moreT.visible ? moreT.implicitWidth + rowL.spacing : 0)
+                                                 - (keyT.visible ? keyT.implicitWidth + rowL.spacing : 0)
+                                                 - (anyTimeT.visible ? anyTimeT.implicitWidth + rowL.spacing : 0)
+                                                 - (logBox.visible ? logBox.implicitWidth + rowL.spacing : 0)
+                                                 - (logKeyT.visible ? logKeyT.implicitWidth + rowL.spacing : 0)
+                                                 - (actionBox.visible ? actionBox.implicitWidth + rowL.spacing : 0)
+                                                 - (action2Box.visible ? action2Box.implicitWidth + rowL.spacing : 0)
+                                                 - (action3Box.visible ? action3Box.implicitWidth + rowL.spacing : 0)))
                         text: card.modelData.message
                         textFormat: Text.PlainText
                         color: Theme.toastText
@@ -604,6 +606,7 @@ Item {
                         id: anyTimeT
                         objectName: "toast-undo-anytime"
                         visible: keyT.visible && !!card.modelData.undo && card.modelData.actionLabel.length > 0
+                                 && card.cap >= Theme.px(440)
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: I18n.t("undo.anyTime")

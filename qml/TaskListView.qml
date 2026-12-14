@@ -560,9 +560,9 @@ Item {
                             // ("сегодня · 10:00 · срок 16 окт") widened its own
                             // row and pushed the label and P out of line. It ends
                             // with "…" instead (b-03).
-                            Layout.preferredWidth: Theme.px(120)
-                            Layout.minimumWidth: Theme.px(120)
-                            Layout.maximumWidth: Theme.px(120)
+                            Layout.preferredWidth: root.width > Theme.px(860) ? Theme.px(176) : Theme.px(120)
+                            Layout.minimumWidth: root.width > Theme.px(860) ? Theme.px(176) : Theme.px(120)
+                            Layout.maximumWidth: root.width > Theme.px(860) ? Theme.px(176) : Theme.px(120)
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignRight
                             readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)

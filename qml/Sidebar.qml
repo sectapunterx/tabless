@@ -467,15 +467,7 @@ Rectangle {
             iconName: "list"
             shortcutId: "section.tasks"
         }
-        // Calendar sits directly after Tasks, keeping Notes and Docs together.
-        NavRow {
-            objectName: "sidebar-section-calendar"
-            section: "calendar"
-            label: I18n.t("sidebar.calendar")
-            iconName: "calendar"
-            shortcutId: "section.calendar"
-        }
-        // Notes & Docs sit together as one logical writing/reference pair.
+        // Order strictly matches Ctrl+1..Ctrl+5 (Today, Tasks, Notes, Calendar, Docs).
         NavRow {
             objectName: "sidebar-section-knowledge"
             section: "knowledge"
@@ -483,6 +475,13 @@ Rectangle {
             label: I18n.t("siderail.notes")
             iconName: "pen"
             shortcutId: "section.knowledge"
+        }
+        NavRow {
+            objectName: "sidebar-section-calendar"
+            section: "calendar"
+            label: I18n.t("sidebar.calendar")
+            iconName: "calendar"
+            shortcutId: "section.calendar"
         }
         NavRow {
             objectName: "sidebar-section-docs"
