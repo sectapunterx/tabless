@@ -466,7 +466,9 @@ Rectangle {
             delegate: NavRow {
                 id: stdNav
                 required property var modelData
-                readonly property string sid: String(modelData.id)
+                required property int index
+                readonly property string sid: String(stdNav.modelData.id)
+                readonly property bool secVisible: !!stdNav.modelData.visible
                 readonly property var _meta: ({
                     "today":    { obj: "sidebar-section-today",     sec: "today",     vw: "",      defLabel: I18n.t("sidebar.today"),    defIcon: "today",    key: "section.today" },
                     "tasks":    { obj: "sidebar-section-tasks",     sec: "tasks",     vw: "",      defLabel: I18n.t("sidebar.tasks"),    defIcon: "list",     key: "section.tasks" },
@@ -475,14 +477,90 @@ Rectangle {
                     "docs":     { obj: "sidebar-section-docs",      sec: "knowledge", vw: "docs",  defLabel: I18n.t("siderail.docs"),     defIcon: "doc",      key: "view.docs" }
                 })[stdNav.sid] || ({ obj: "", sec: stdNav.sid, vw: "", defLabel: stdNav.sid, defIcon: "today", key: "" })
                 objectName: stdNav._meta.obj
-                visible: !!stdNav.modelData.visible
+                visible: Workspace.editMode || stdNav.secVisible
+                opacity: stdNav.secVisible ? 1.0 : 0.45
                 section: stdNav._meta.sec
                 view: stdNav._meta.vw
+                strikeOut: Workspace.editMode && !stdNav.secVisible
+                editTargetId: "sidebar:sec:" + stdNav.sid
+                editSelected: Workspace.editMode && Workspace.selectedTarget === ("sidebar:sec:" + stdNav.sid)
                 label: (stdNav.modelData.label && String(stdNav.modelData.label).length > 0)
                     ? String(stdNav.modelData.label) : stdNav._meta.defLabel
                 iconName: (stdNav.modelData.icon && String(stdNav.modelData.icon).length > 0)
                     ? String(stdNav.modelData.icon) : stdNav._meta.defIcon
                 shortcutId: stdNav._meta.key
+
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (ev) => {
+                        if (!Workspace.editMode) Workspace.enterEdit();
+                        Workspace.selectTarget("sidebar:sec:" + stdNav.sid);
+                        secCtxMenu.targetId = stdNav.sid;
+                        secCtxMenu.targetVisible = stdNav.secVisible;
+                        secCtxMenu.popup(stdNav, ev.position.x, ev.position.y);
+                    }
+                }
+
+                // Inline drag grip + hide/show button shown ONLY in Edit Mode
+                RowLayout {
+                    visible: Workspace.editMode && root.wide
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.sp2xs
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    z: 20
+
+                    Rectangle {
+                        objectName: "sidebar-drag-sec-" + stdNav.sid
+                        Layout.preferredWidth: Theme.px(18); Layout.preferredHeight: Theme.px(20); radius: Theme.radiusXs
+                        color: secDragMA.pressed || secDragMA.containsMouse ? Theme.panel2 : "transparent"
+                        Text { anchors.centerIn: parent; text: "⋮⋮"; color: Theme.textDim; font.pixelSize: Theme.fsXs }
+                        MouseArea {
+                            id: secDragMA
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.SizeVerCursor
+                            property real lastY: 0
+                            onPressed: (m) => {
+                                Workspace.selectTarget("sidebar:sec:" + stdNav.sid);
+                                lastY = secDragMA.mapToItem(root, 0, m.y).y;
+                            }
+                            onPositionChanged: (m) => {
+                                if (!pressed) return;
+                                const cy = secDragMA.mapToItem(root, 0, m.y).y;
+                                const pitch = Theme.chipH + Theme.sp2xs;
+                                const diff = cy - lastY;
+                                if (diff >= pitch * 0.65) {
+                                    lastY += pitch;
+                                    Workspace.moveSection(stdNav.sid, 1);
+                                } else if (diff <= -pitch * 0.65) {
+                                    lastY -= pitch;
+                                    Workspace.moveSection(stdNav.sid, -1);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "sidebar-toggle-sec-" + stdNav.sid
+                        Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20); radius: Theme.radiusXs
+                        color: secTogCA.hovered ? Theme.panel2 : "transparent"
+                        border.width: 1; border.color: secTogCA.hovered ? Theme.borderStrong : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            textFormat: Text.PlainText
+                            text: stdNav.secVisible ? "×" : "+"
+                            color: stdNav.secVisible ? Theme.textMuted : Theme.accentStrong
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwHeading
+                        }
+                        ClickArea {
+                            id: secTogCA
+                            label: stdNav.secVisible ? I18n.t("ws.menu.hideTab") : I18n.t("ws.menu.showTab")
+                            onActivated: Workspace.toggleSection(stdNav.sid)
+                        }
+                    }
+                }
             }
         }
         Repeater {
@@ -490,8 +568,10 @@ Rectangle {
             delegate: Item {
                 id: cpNav
                 required property var modelData
+                required property int index
                 readonly property string pageId: String(cpNav.modelData.id || "")
                 readonly property bool active: root.activeCustomPageId === cpNav.pageId
+                readonly property bool editSelected: Workspace.editMode && Workspace.selectedTarget === ("sidebar:page:" + cpNav.pageId)
                 objectName: "sidebar-custom-page-" + cpNav.pageId
                 Layout.fillWidth: true
                 Layout.preferredHeight: Theme.chipH + Theme.sp2xs
@@ -499,6 +579,8 @@ Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusMd
                     color: cpCA.hovered && !cpNav.active ? Theme.panel2 : "transparent"
+                    border.width: cpNav.editSelected ? 1 : 0
+                    border.color: Theme.accent
                 }
                 Rectangle {
                     visible: !root.wide && cpNav.active
@@ -519,7 +601,7 @@ Rectangle {
                     id: cpLabel
                     visible: root.wide
                     anchors.left: parent.left; anchors.leftMargin: Theme.spMd
-                    anchors.right: parent.right; anchors.rightMargin: Theme.spSm
+                    anchors.right: parent.right; anchors.rightMargin: Workspace.editMode ? Theme.px(66) : Theme.spSm
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: String(cpNav.modelData.title || "")
@@ -542,7 +624,127 @@ Rectangle {
                     checkable: true
                     checked: cpNav.active
                     showTip: !root.wide
-                    onActivated: root.customPageRequested(cpNav.pageId)
+                    onActivated: {
+                        root.customPageRequested(cpNav.pageId);
+                        if (Workspace.editMode) Workspace.selectTarget("sidebar:page:" + cpNav.pageId);
+                    }
+                }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (ev) => {
+                        if (!Workspace.editMode) Workspace.enterEdit();
+                        Workspace.selectTarget("sidebar:page:" + cpNav.pageId);
+                        customPageCtxMenu.targetId = cpNav.pageId;
+                        customPageCtxMenu.popup(cpNav, ev.position.x, ev.position.y);
+                    }
+                }
+
+                // Inline drag-to-reorder + duplicate + delete buttons in Edit Mode
+                RowLayout {
+                    visible: Workspace.editMode && root.wide
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.sp2xs
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    z: 20
+
+                    Rectangle {
+                        objectName: "sidebar-drag-page-" + cpNav.pageId
+                        Layout.preferredWidth: Theme.px(18); Layout.preferredHeight: Theme.px(20); radius: Theme.radiusXs
+                        color: cpDragMA.pressed || cpDragMA.containsMouse ? Theme.panel2 : "transparent"
+                        Text { anchors.centerIn: parent; text: "⋮⋮"; color: Theme.textDim; font.pixelSize: Theme.fsXs }
+                        MouseArea {
+                            id: cpDragMA
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.SizeVerCursor
+                            property real lastY: 0
+                            onPressed: (m) => {
+                                Workspace.selectTarget("sidebar:page:" + cpNav.pageId);
+                                lastY = cpDragMA.mapToItem(root, 0, m.y).y;
+                            }
+                            onPositionChanged: (m) => {
+                                if (!pressed) return;
+                                const cy = cpDragMA.mapToItem(root, 0, m.y).y;
+                                const pitch = Theme.chipH + Theme.sp2xs;
+                                const diff = cy - lastY;
+                                if (diff >= pitch * 0.65) {
+                                    lastY += pitch;
+                                    Workspace.moveCustomPage(cpNav.pageId, 1);
+                                } else if (diff <= -pitch * 0.65) {
+                                    lastY -= pitch;
+                                    Workspace.moveCustomPage(cpNav.pageId, -1);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "sidebar-dup-page-" + cpNav.pageId
+                        Layout.preferredWidth: Theme.px(18); Layout.preferredHeight: Theme.px(20); radius: Theme.radiusXs
+                        color: cpDupCA.hovered ? Theme.panel2 : "transparent"
+                        Text { anchors.centerIn: parent; text: "+"; color: Theme.textMuted; font.pixelSize: Theme.fsSm }
+                        ClickArea {
+                            id: cpDupCA
+                            label: I18n.t("ws.menu.duplicate")
+                            onActivated: {
+                                const dup = Workspace.duplicateCustomPage(cpNav.pageId);
+                                if (dup.length) root.customPageRequested(dup);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "sidebar-del-page-" + cpNav.pageId
+                        Layout.preferredWidth: Theme.px(18); Layout.preferredHeight: Theme.px(20); radius: Theme.radiusXs
+                        color: cpDelCA.hovered ? Theme.panel2 : "transparent"
+                        Text { anchors.centerIn: parent; text: "×"; color: Theme.danger; font.pixelSize: Theme.fsSm }
+                        ClickArea {
+                            id: cpDelCA
+                            label: I18n.t("common.delete")
+                            onActivated: Workspace.deleteCustomPage(cpNav.pageId)
+                        }
+                    }
+                }
+            }
+        }
+        // Inline "+ New Screen" button shown strictly in Edit Mode (0 height otherwise)
+        Item {
+            objectName: "sidebar-add-screen"
+            visible: Workspace.editMode && root.wide
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? (Theme.chipH + Theme.sp2xs) : 0
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.radiusMd
+                color: addScrCA.hovered ? Theme.accentSoft : "transparent"
+                border.width: 1
+                border.color: addScrCA.hovered ? Theme.accent : Theme.border
+            }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spMd
+                anchors.rightMargin: Theme.spMd
+                spacing: Theme.spXs
+                Icon { name: "plus"; size: Theme.fsSm; color: Theme.accentStrong }
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: I18n.t("ws.newScreenEmpty")
+                    color: Theme.accentStrong
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    font.weight: Theme.fwTitle
+                    elide: Text.ElideRight
+                }
+            }
+            ClickArea {
+                id: addScrCA
+                label: I18n.t("ws.newScreenEmpty")
+                onActivated: {
+                    const pid = Workspace.addCustomPage("", "columns", "dashboard");
+                    root.customPageRequested(pid);
+                    Workspace.selectTarget("sidebar:page:" + pid);
                 }
             }
         }
@@ -1258,6 +1460,75 @@ Rectangle {
         }
     }
 
+    // ── Edit Mode ПКМ menus for Standard Sections & Custom Screens ──
+    AppMenu {
+        id: secCtxMenu
+        property string targetId: ""
+        property bool targetVisible: true
+        AppMenuItem {
+            text: I18n.t("ws.menu.configureTab")
+            onTriggered: Workspace.selectTarget("sidebar:sec:" + secCtxMenu.targetId)
+        }
+        AppMenuItem {
+            text: secCtxMenu.targetVisible ? I18n.t("ws.menu.hideTab") : I18n.t("ws.menu.showTab")
+            onTriggered: Workspace.toggleSection(secCtxMenu.targetId)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.insp.moveUp")
+            onTriggered: Workspace.moveSection(secCtxMenu.targetId, -1)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.insp.moveDown")
+            onTriggered: Workspace.moveSection(secCtxMenu.targetId, 1)
+        }
+        AppMenuSeparator {}
+        AppMenuItem {
+            text: "+ " + I18n.t("ws.newScreenEmpty")
+            onTriggered: {
+                const pid = Workspace.addCustomPage("", "columns", "dashboard");
+                root.customPageRequested(pid);
+            }
+        }
+        AppMenuItem {
+            text: Workspace.sidebarRight ? I18n.t("ws.menu.moveSidebarLeft") : I18n.t("ws.menu.moveSidebarRight")
+            onTriggered: Workspace.toggleSidebarPosition()
+        }
+    }
+
+    AppMenu {
+        id: customPageCtxMenu
+        property string targetId: ""
+        AppMenuItem {
+            text: I18n.t("ws.insp.openScreen")
+            onTriggered: root.customPageRequested(customPageCtxMenu.targetId)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.menu.configureTab")
+            onTriggered: Workspace.selectTarget("sidebar:page:" + customPageCtxMenu.targetId)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.menu.duplicate")
+            onTriggered: {
+                const dup = Workspace.duplicateCustomPage(customPageCtxMenu.targetId);
+                if (dup.length) root.customPageRequested(dup);
+            }
+        }
+        AppMenuItem {
+            text: I18n.t("ws.insp.moveUp")
+            onTriggered: Workspace.moveCustomPage(customPageCtxMenu.targetId, -1)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.insp.moveDown")
+            onTriggered: Workspace.moveCustomPage(customPageCtxMenu.targetId, 1)
+        }
+        AppMenuSeparator {}
+        AppMenuItem {
+            text: I18n.t("common.delete")
+            danger: true
+            onTriggered: Workspace.deleteCustomPage(customPageCtxMenu.targetId)
+        }
+    }
+
     // A place: Today, Tasks, Knowledge, Settings.
     // One of the Calendar's layers: a box in the layer's colour and its name.
     component LayerRow: Item {
@@ -1325,6 +1596,9 @@ Rectangle {
         // The sheets' line icon (Icon.qml, DG-003).
         property string iconName: ""
         property string shortcutId: ""
+        property bool strikeOut: false
+        property bool editSelected: false
+        property string editTargetId: ""
         readonly property bool active: root._section === nav.section
                                        && (nav.view.length === 0 || AppController.currentView === nav.view)
         readonly property string _keys: nav.shortcutId.length && AppController.shortcuts.length >= 0
@@ -1338,6 +1612,8 @@ Rectangle {
             radius: Theme.radiusMd
             color: navCA.hovered && !nav.active ? Theme.panel2 : "transparent"
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+            border.width: nav.editSelected ? 1 : 0
+            border.color: Theme.accent
         }
         // Folded: the open section is a rounded tile behind its icon
         // (N/X-Oth-Small, R4-011), not the underline of the full sidebar.
@@ -1363,7 +1639,7 @@ Rectangle {
             visible: root.wide
             anchors.left: parent.left; anchors.leftMargin: Theme.spMd
             anchors.right: navKey.visible ? navKey.left : parent.right
-            anchors.rightMargin: Theme.spSm
+            anchors.rightMargin: (Workspace.editMode && root.wide && nav.editTargetId.length > 0) ? Theme.px(46) : Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: nav.label
@@ -1372,6 +1648,7 @@ Rectangle {
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsMd
+            font.strikeout: nav.strikeOut
             font.weight: nav.active && Style.fills ? Theme.fwHeading : Theme.fwBody
         }
         CursorBar {
@@ -1383,7 +1660,7 @@ Rectangle {
         }
         KeyHint {
             id: navKey
-            visible: root.wide && !root.narrow && keys.length > 0 && root._hints
+            visible: root.wide && !root.narrow && keys.length > 0 && root._hints && !(Workspace.editMode && nav.editTargetId.length > 0)
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.verticalCenter: parent.verticalCenter
             keys: nav._keys
@@ -1403,6 +1680,7 @@ Rectangle {
                 if (nav.shortcutId.length > 0) AppController.noteMouseAction(nav.shortcutId);
                 if (nav.view.length > 0) AppController.currentView = nav.view;
                 else AppController.openSection(nav.section);
+                if (Workspace.editMode && nav.editTargetId.length > 0) Workspace.selectTarget(nav.editTargetId);
             }
         }
     }

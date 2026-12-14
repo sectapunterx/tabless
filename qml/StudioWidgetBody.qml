@@ -457,7 +457,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spSm
-            Rectangle { width: 8; height: 8; radius: 4; color: ftCol.active ? Theme.signalNow : Theme.textDim }
+            Rectangle { Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4; color: ftCol.active ? Theme.signalNow : Theme.textDim }
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText; elide: Text.ElideRight
@@ -599,7 +599,7 @@ Item {
             anchors.centerIn: parent
             spacing: Theme.spMd
             Item {
-                width: Theme.px(74); height: Theme.px(74)
+                Layout.preferredWidth: Theme.px(74); Layout.preferredHeight: Theme.px(74)
                 Shape {
                     anchors.fill: parent
                     preferredRendererType: Shape.CurveRenderer

@@ -12,11 +12,13 @@ QQC.Popup {
 
     property string activeCategory: "all"
     property string searchQuery: ""
+    property real dropX: -1
+    property real dropY: -1
 
-    signal elementPicked(string elementType)
+    signal elementPicked(string elementType, real dropX, real dropY)
 
-    width: Math.min(Theme.px(640), parent ? parent.width - Theme.px(32) : Theme.px(640))
-    height: Math.min(Theme.px(520), parent ? parent.height - Theme.px(72) : Theme.px(520))
+    width: Math.min(Theme.px(780), parent ? parent.width - Theme.px(32) : Theme.px(780))
+    height: Math.min(Theme.px(560), parent ? parent.height - Theme.px(64) : Theme.px(560))
     padding: Theme.spLg
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
 
@@ -52,6 +54,7 @@ QQC.Popup {
     }
 
     contentItem: ColumnLayout {
+        objectName: "ws-elements-popover-content"
         spacing: Theme.spMd
 
         // Header & Search
@@ -102,9 +105,9 @@ QQC.Popup {
             }
         }
 
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
-        // 2-column scrollable catalog cards (Flickable avoids ScrollView zero-width GridLayout overlap)
+        // 3-column (or 2-column on narrow) scrollable catalog cards with miniature previews
         Flickable {
             id: catFlick
             Layout.fillWidth: true
@@ -118,7 +121,7 @@ QQC.Popup {
             GridLayout {
                 id: catGrid
                 width: catFlick.width - Theme.spSm
-                columns: 2
+                columns: catGrid.width >= Theme.px(620) ? 3 : 2
                 columnSpacing: Theme.spSm
                 rowSpacing: Theme.spSm
 
@@ -128,68 +131,71 @@ QQC.Popup {
                         id: card
                         required property var modelData
                         objectName: "ws-add-" + String(card.modelData.type)
-                        Layout.preferredWidth: Math.floor((catGrid.width - catGrid.columnSpacing) / 2)
+                        Layout.preferredWidth: Math.floor((catGrid.width - (catGrid.columns - 1) * catGrid.columnSpacing) / catGrid.columns)
                         Layout.maximumWidth: Layout.preferredWidth
-                        implicitHeight: Math.max(Theme.px(66), cardRow.implicitHeight + 2 * Theme.spMd)
+                        implicitHeight: cardCol.implicitHeight + 2 * Theme.spSm
                         radius: Theme.radiusLg
                         color: cardCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
-                        border.width: 1
+                        border.width: cardCA.hovered ? 2 : 1
                         border.color: cardCA.hovered ? Theme.accent : Theme.border
 
-                        RowLayout {
-                            id: cardRow
+                        ColumnLayout {
+                            id: cardCol
                             anchors.fill: parent
-                            anchors.margins: Theme.spMd
-                            spacing: Theme.spMd
+                            anchors.margins: Theme.spSm
+                            spacing: Theme.spSm
 
-                            Rectangle {
-                                Layout.alignment: Qt.AlignTop
-                                width: Theme.px(32); height: Theme.px(32)
-                                radius: Theme.radiusMd
-                                color: Theme.accentSoft
+                            StudioElementPreview {
+                                Layout.fillWidth: true
+                                widgetType: String(card.modelData.type)
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spXs
                                 Icon {
-                                    anchors.centerIn: parent
                                     name: String(card.modelData.icon || "columns")
                                     size: Theme.iconSize
                                     color: Theme.accentStrong
                                 }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: Theme.spXs
-                                    Text {
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        text: I18n.t(String(card.modelData.titleKey))
-                                        color: Theme.text
-                                        font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsMd
-                                        font.weight: Theme.fwTitle
-                                        elide: Text.ElideRight
-                                    }
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: String(card.modelData.w) + "×" + String(card.modelData.h)
-                                        color: Theme.textDim
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: Theme.fsXs
-                                    }
-                                }
                                 Text {
                                     Layout.fillWidth: true
                                     textFormat: Text.PlainText
-                                    wrapMode: Text.WordWrap
-                                    maximumLineCount: 2
-                                    elide: Text.ElideRight
-                                    text: I18n.t(String(card.modelData.descKey))
-                                    color: Theme.textDim
+                                    text: I18n.t(String(card.modelData.titleKey))
+                                    color: Theme.text
                                     font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
+                                    font.pixelSize: Theme.fsMd
+                                    font.weight: Theme.fwTitle
+                                    elide: Text.ElideRight
                                 }
+                                Rectangle {
+                                    radius: Theme.radiusXs
+                                    color: Theme.accentSoft
+                                    implicitWidth: addPlus.implicitWidth + 8
+                                    implicitHeight: Theme.px(18)
+                                    Text {
+                                        id: addPlus
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: "+"
+                                        color: Theme.accentStrong
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
+                                        font.weight: Theme.fwHeading
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                text: I18n.t(String(card.modelData.descKey))
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
                             }
                         }
 
@@ -197,7 +203,11 @@ QQC.Popup {
                             id: cardCA
                             label: I18n.t(String(card.modelData.titleKey))
                             onActivated: {
-                                root.elementPicked(String(card.modelData.type));
+                                const dx = root.dropX;
+                                const dy = root.dropY;
+                                root.dropX = -1;
+                                root.dropY = -1;
+                                root.elementPicked(String(card.modelData.type), dx, dy);
                                 root.close();
                             }
                         }

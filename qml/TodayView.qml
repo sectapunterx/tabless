@@ -635,6 +635,7 @@ FocusScope {
     }
 
     ColumnLayout {
+        id: todayMainCol
         anchors.fill: parent
         // The sheets' main padding (R4-001): bold 28/36 (H2-Today, H2-First),
         // quiet 40/48 (H2-Today-Calm, Q-First), a small window 26/32
@@ -841,6 +842,7 @@ FocusScope {
         }
 
         GridLayout {
+            id: dayGrid
             visible: !root.firstRun && !root._allHidden
             Layout.fillWidth: true
             Layout.fillHeight: !root.stacked
@@ -850,6 +852,7 @@ FocusScope {
 
             // ── the day ──
             ColumnLayout {
+                id: dayCol
                 visible: Workspace.todayShowTimeline
                 Layout.row: 0
                 Layout.column: root._reversed ? 2 : 0
@@ -1023,10 +1026,14 @@ FocusScope {
                 Layout.fillHeight: !root.stacked
                 Layout.preferredHeight: root.stacked ? side.implicitHeight : -1
                 Layout.topMargin: root.plain && !root.stacked ? Theme.spSm : 0
-                contentHeight: side.implicitHeight
+                contentHeight: sideHost.height
                 clip: true
                 interactive: !root.stacked
                 boundsBehavior: Flickable.StopAtBounds
+                Item {
+                    id: sideHost
+                    width: sideFlick.width
+                    height: side.implicitHeight
                 GridLayout {
                     id: side
                     // Stacked, the columns keep their own width (R3-014); in a very
@@ -1038,6 +1045,7 @@ FocusScope {
 
                     // In progress; hidden when nothing is (DG-013, DG-014).
                     ColumnLayout {
+                        id: inProgressCol
                         objectName: "today-inprogress"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
@@ -1180,6 +1188,7 @@ FocusScope {
 
                     // Deadlines; overdue visibly surfaced above today's due tasks.
                     ColumnLayout {
+                        id: deadlinesCol
                         objectName: "today-deadlines"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
@@ -1540,6 +1549,7 @@ FocusScope {
                     // the week's recap on its last working day (APP-211,
                     // owner: both styles).
                     FooterLink {
+                        id: undatedFooter
                         objectName: "today-undated"
                         // Quiet shows it too while the cursor is on it (A1-2).
                         visible: Workspace.todayWidgetVisible("undated") && (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
@@ -1559,6 +1569,7 @@ FocusScope {
                     }
                     // Optional Studio widgets (hidden by default)
                     ColumnLayout {
+                        id: scratchpadCol
                         objectName: "today-ws-scratchpad"
                         visible: Workspace.todayWidgetVisible("scratchpad")
                         Layout.fillWidth: true
@@ -1590,6 +1601,7 @@ FocusScope {
                         }
                     }
                     ColumnLayout {
+                        id: waitsCol
                         objectName: "today-ws-waits"
                         visible: Workspace.todayWidgetVisible("waits")
                         Layout.fillWidth: true
@@ -1620,6 +1632,7 @@ FocusScope {
                         }
                     }
                     ColumnLayout {
+                        id: pulseCol
                         objectName: "today-ws-pulse"
                         visible: Workspace.todayWidgetVisible("pulse")
                         Layout.fillWidth: true
@@ -1637,6 +1650,16 @@ FocusScope {
 
                     Item { visible: !root.stacked; Layout.fillHeight: true }
                 }
+
+                // Edit Mode click-to-select + ПКМ highlight overlays for side sections
+                EditSectionOverlay { targetItem: inProgressCol; blockId: "inProgress" }
+                EditSectionOverlay { targetItem: deadlinesCol;  blockId: "deadlines" }
+                EditSectionOverlay { targetItem: peopleBox;     blockId: "people" }
+                EditSectionOverlay { targetItem: undatedFooter; blockId: "undated" }
+                EditSectionOverlay { targetItem: scratchpadCol; blockId: "scratchpad" }
+                EditSectionOverlay { targetItem: waitsCol;      blockId: "waits" }
+                EditSectionOverlay { targetItem: pulseCol;      blockId: "pulse" }
+                }
             }
             // Quiet: the side stands right after the day (max 680 px), the
             // rest of the width stays empty (H2-Today-Calm).
@@ -1648,6 +1671,110 @@ FocusScope {
         }
         // Small: the day and the side keep to the top.
         Item { visible: root.stacked && !root.firstRun; Layout.fillHeight: true }
+    }
+
+    // Edit Mode overlay for Day Timeline (sits directly inside GridLayout coords mapped to root)
+    EditSectionOverlay {
+        id: timelineEditOverlay
+        targetItem: dayCol
+        blockId: "timeline"
+        x: todayMainCol.x + dayGrid.x + dayCol.x - 10
+        y: todayMainCol.y + dayGrid.y + dayCol.y - 6
+        width: dayCol.width + 16
+        height: dayCol.height + 12
+        visible: Workspace.editMode && dayGrid.visible && dayCol.visible
+        z: 60
+    }
+
+    AppMenu {
+        id: todayEditMenu
+        objectName: "ws-today-context-menu"
+        property string blockId: ""
+        AppMenuItem {
+            text: I18n.t("ws.menu.configureBlock")
+            onTriggered: Workspace.selectTarget("today:" + todayEditMenu.blockId)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.menu.hideBlock")
+            onTriggered: {
+                if (todayEditMenu.blockId === "timeline") Workspace.setTodayShowTimeline(false);
+                else Workspace.toggleTodayWidget(todayEditMenu.blockId);
+            }
+        }
+        AppMenuItem {
+            visible: todayEditMenu.blockId !== "timeline"
+            text: I18n.t("ws.insp.moveUp")
+            onTriggered: Workspace.moveTodayWidget(todayEditMenu.blockId, -1)
+        }
+        AppMenuItem {
+            visible: todayEditMenu.blockId !== "timeline"
+            text: I18n.t("ws.insp.moveDown")
+            onTriggered: Workspace.moveTodayWidget(todayEditMenu.blockId, 1)
+        }
+        AppMenuSeparator {}
+        AppMenuItem {
+            text: I18n.t("ws.screen.convertToday")
+            onTriggered: Workspace.setTodayCanvasMode(true)
+        }
+    }
+
+    component EditSectionOverlay: Rectangle {
+        id: eso
+        property Item targetItem: null
+        property string blockId: ""
+        readonly property bool selected: Workspace.editMode && Workspace.selectedTarget === ("today:" + eso.blockId)
+
+        objectName: "today-edit-box-" + eso.blockId
+        visible: Workspace.editMode && !!(eso.targetItem && eso.targetItem.visible)
+        x: eso.targetItem ? eso.targetItem.x - 4 : 0
+        y: eso.targetItem ? eso.targetItem.y - 4 : 0
+        width: eso.targetItem ? eso.targetItem.width + 8 : 0
+        height: eso.targetItem ? eso.targetItem.height + 8 : 0
+        z: 50
+        radius: Theme.radiusLg
+        color: eso.selected
+            ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
+            : (esoMA.containsMouse ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.04) : "transparent")
+        border.width: eso.selected ? 2 : 1
+        border.color: eso.selected ? Theme.accent : (esoMA.containsMouse ? Theme.borderStrong : Qt.rgba(Theme.borderStrong.r, Theme.borderStrong.g, Theme.borderStrong.b, 0.55))
+
+        Rectangle {
+            visible: eso.selected || esoMA.containsMouse
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: Theme.sp2xs
+            implicitWidth: esoLbl.implicitWidth + Theme.spSm
+            implicitHeight: esoLbl.implicitHeight + 4
+            radius: Theme.radiusSm
+            color: eso.selected ? Theme.accent : Theme.panel
+            border.width: eso.selected ? 0 : 1
+            border.color: Theme.border
+            Text {
+                id: esoLbl
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: I18n.t("ws.today.w." + eso.blockId)
+                color: eso.selected ? Theme.textOnAccent : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+            }
+        }
+
+        MouseArea {
+            id: esoMA
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: (m) => {
+                Workspace.selectTarget("today:" + eso.blockId);
+                if (m.button === Qt.RightButton) {
+                    todayEditMenu.blockId = eso.blockId;
+                    todayEditMenu.popup(eso, m.x, m.y);
+                }
+            }
+        }
     }
 
     function _step(n) {

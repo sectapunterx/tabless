@@ -13,7 +13,9 @@ QtObject {
     property bool editMode: false
     property var _draft: null
     property int _rev: 0
-    property string selectedWidgetId: ""
+    property string selectedTarget: ""
+    readonly property string selectedWidgetId: ws.selectedTarget.indexOf("widget:") === 0
+                                               ? ws.selectedTarget.slice(7) : ""
 
     readonly property var _persisted: {
         void(ws._rev);
@@ -35,6 +37,7 @@ QtObject {
     readonly property bool sidebarRight: ws.shell.sidebarPosition === "right"
     readonly property string cornerStyle: ws.shell.cornerStyle
     readonly property string surfaceStyle: ws.shell.surfaceStyle
+    readonly property bool snapEnabled: !!ws.shell.snapEnabled
     readonly property string bgImage: ws.shell.bgImage
     readonly property string bgBlurImage: ws.shell.bgBlurImage
     readonly property bool bgBlur: ws.shell.bgBlur
@@ -52,6 +55,8 @@ QtObject {
     readonly property var sidebarBlocks: ws.active.sidebar.blocks
     readonly property string todayLayout: ws.active.today.layout
     readonly property bool todayShowTimeline: ws.active.today.showTimeline
+    readonly property bool todayCanvasMode: !!ws.active.today.canvasMode
+    readonly property var todayCanvasWidgets: ws.active.today.canvasWidgets || []
     readonly property var todayWidgets: ws.active.today.widgets
     readonly property bool tasksShowPresets: ws.active.tasks.showPresets
     readonly property var customPages: ws.active.customPages
@@ -91,6 +96,16 @@ QtObject {
     }
 
     function customPageById(pageId: string) : var {
+        if (pageId === "__today__") {
+            return {
+                id: "__today__",
+                title: I18n.t("sidebar.today"),
+                icon: "today",
+                gridCols: 24,
+                isBuiltinToday: true,
+                widgets: ws.todayCanvasWidgets
+            };
+        }
         const pages = ws.customPages || [];
         for (let i = 0; i < pages.length; i++) {
             if (pages[i].id === pageId) return pages[i];
@@ -108,9 +123,18 @@ QtObject {
         return null;
     }
 
+    function selectTarget(target: string) : void {
+        const next = String(target || "");
+        if (ws.selectedTarget !== next) ws.selectedTarget = next;
+    }
+
     function selectWidget(widgetId: string) : void {
-        const next = String(widgetId || "");
-        if (ws.selectedWidgetId !== next) ws.selectedWidgetId = next;
+        const wid = String(widgetId || "");
+        ws.selectTarget(wid.length > 0 ? ("widget:" + wid) : "");
+    }
+
+    function clearSelection() : void {
+        ws.selectTarget("");
     }
 
     function _ensureDraft() : var {
@@ -139,13 +163,13 @@ QtObject {
 
     function enterEdit() : void {
         ws._draft = WP.cloneObj(ws._persisted);
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
         ws.editMode = true;
         ws._rev++;
     }
 
     function saveDraft() : void {
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
         if (ws._draft === null) {
             ws.editMode = false;
             return;
@@ -161,14 +185,14 @@ QtObject {
     }
 
     function cancelDraft() : void {
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
         ws._draft = null;
         ws.editMode = false;
         ws._rev++;
     }
 
     function resetToDefault(commitNow: bool) : void {
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
         const def = WP.defaultConfig();
         if (commitNow) {
             AppController.clearWorkspaceBackground();
@@ -217,6 +241,14 @@ QtObject {
         ws._commitDraftObject(d);
     }
 
+    function setSnapEnabled(on: bool) : void {
+        ws.setShell("snapEnabled", !!on);
+    }
+
+    function toggleSidebarPosition() : void {
+        ws.setShell("sidebarPosition", ws.sidebarRight ? "left" : "right");
+    }
+
     function setBackgroundFromImport(res) : void {
         if (!res || !res.ok) return;
         const d = ws._ensureDraft();
@@ -259,6 +291,18 @@ QtObject {
         ws._commitDraftObject(d);
     }
 
+    function reorderSection(id: string, newIndex: int) : void {
+        const d = ws._ensureDraft();
+        const arr = d.sidebar.sections;
+        let idx = -1;
+        for (let i = 0; i < arr.length; i++) if (arr[i].id === id) { idx = i; break; }
+        const target = Math.max(0, Math.min(arr.length - 1, newIndex));
+        if (idx < 0 || idx === target) return;
+        const item = arr.splice(idx, 1)[0];
+        arr.splice(target, 0, item);
+        ws._commitDraftObject(d);
+    }
+
     function renameSection(id: string, label: string, icon: string) : void {
         const d = ws._ensureDraft();
         for (let i = 0; i < d.sidebar.sections.length; i++) {
@@ -278,6 +322,25 @@ QtObject {
     }
 
     // ── Today mutators ───────────────────────────────────────────────
+    function setTodayCanvasMode(enabled: bool) : void {
+        const d = ws._ensureDraft();
+        const on = !!enabled;
+        d.today.canvasMode = on;
+        if (on && (!d.today.canvasWidgets || d.today.canvasWidgets.length === 0)) {
+            d.today.canvasWidgets = WP.todayConvertedWidgets();
+        }
+        ws.selectedTarget = "";
+        ws._commitDraftObject(d);
+    }
+
+    function resetTodayCanvasFromClassic() : void {
+        const d = ws._ensureDraft();
+        d.today.canvasMode = true;
+        d.today.canvasWidgets = WP.todayConvertedWidgets();
+        ws.selectedTarget = "";
+        ws._commitDraftObject(d);
+    }
+
     function setTodayLayout(layout: string) : void {
         const d = ws._ensureDraft();
         d.today.layout = layout;
@@ -333,7 +396,34 @@ QtObject {
         ws._commitDraftObject(d);
     }
 
-    // ── Custom Pages & 12-col Grid Widgets ───────────────────────────
+    // ── Custom Pages & Free Canvas Widgets (also supports "__today__") ─
+    function _pageWidgetList(d, pageId: string) : var {
+        if (pageId === "__today__") {
+            if (!Array.isArray(d.today.canvasWidgets)) d.today.canvasWidgets = [];
+            return d.today.canvasWidgets;
+        }
+        for (let i = 0; i < d.customPages.length; i++) {
+            if (d.customPages[i].id === pageId) {
+                if (!Array.isArray(d.customPages[i].widgets)) d.customPages[i].widgets = [];
+                return d.customPages[i].widgets;
+            }
+        }
+        return null;
+    }
+
+    function _setPageWidgetList(d, pageId: string, arr) : void {
+        if (pageId === "__today__") {
+            d.today.canvasWidgets = arr;
+            return;
+        }
+        for (let i = 0; i < d.customPages.length; i++) {
+            if (d.customPages[i].id === pageId) {
+                d.customPages[i].widgets = arr;
+                return;
+            }
+        }
+    }
+
     function addCustomPage(title: string, icon: string, templateId: string) : string {
         const d = ws._ensureDraft();
         let seq = d.customPages.length + 1;
@@ -351,36 +441,42 @@ QtObject {
             gridCols: 24,
             widgets: widgets
         });
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
+        ws._commitDraftObject(d);
+        return pid;
+    }
+
+    function duplicateCustomPage(pageId: string) : string {
+        const d = ws._ensureDraft();
+        let idx = -1;
+        for (let i = 0; i < d.customPages.length; i++) {
+            if (d.customPages[i].id === pageId) { idx = i; break; }
+        }
+        if (idx < 0) return "";
+        const clone = WP.cloneObj(d.customPages[idx]);
+        let seq = d.customPages.length + 1;
+        let pid = "screen_" + seq;
+        const has = (id) => d.customPages.some(p => p.id === id);
+        while (has(pid)) { seq++; pid = "screen_" + seq; }
+        clone.id = pid;
+        clone.title = clone.title + (I18n.lang === "ru" ? " (копия)" : " (copy)");
+        for (let j = 0; j < clone.widgets.length; j++) {
+            clone.widgets[j].id = "w_" + clone.widgets[j].type + "_" + Date.now() + "_" + (j + 1);
+        }
+        d.customPages.splice(idx + 1, 0, clone);
+        ws.selectedTarget = "";
         ws._commitDraftObject(d);
         return pid;
     }
 
     function convertTodayToCustomPage() : string {
-        const ru = I18n.lang === "ru";
-        return ws.addCustomPage(ru ? "Мой день" : "My Today", "today", "today");
+        ws.setTodayCanvasMode(true);
+        return "__today__";
     }
 
     function setPageGridCols(pageId: string, cols: int) : void {
-        const target = cols === 12 ? 12 : 24;
-        const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            const p = d.customPages[i];
-            if (p.id !== pageId) continue;
-            const prev = p.gridCols === 12 ? 12 : 24;
-            if (prev === target) return;
-            const scale = target / prev;
-            for (let j = 0; j < p.widgets.length; j++) {
-                const w = p.widgets[j];
-                w.col = Math.round(Number(w.col || 0) * scale);
-                w.w = Math.max(2, Math.round(Number(w.w || 4) * scale));
-                w.row = Math.round(Number(w.row || 0) * scale);
-                w.h = Math.max(1, Math.round(Number(w.h || 4) * scale));
-            }
-            p.gridCols = target;
-            break;
-        }
-        ws._commitDraftObject(d);
+        // Legacy no-op preserved for API compatibility; canvas uses normalized free coords.
+        void(pageId); void(cols);
     }
 
     function updateCustomPage(pageId: string, patch) : void {
@@ -396,7 +492,7 @@ QtObject {
     }
 
     function deleteCustomPage(pageId: string) : void {
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
         const d = ws._ensureDraft();
         d.customPages = d.customPages.filter(p => p.id !== pageId);
         ws._commitDraftObject(d);
@@ -415,61 +511,73 @@ QtObject {
         ws._commitDraftObject(d);
     }
 
-    function addWidget(pageId: string, type: string, extraConfig) : string {
+    function reorderCustomPage(pageId: string, newIndex: int) : void {
         const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            const p = d.customPages[i];
-            if (p.id !== pageId) continue;
-            const cols = p.gridCols === 12 ? 12 : 24;
-            const cat = WP.catalogEntry(type);
-            let maxRow = 0;
-            let maxZ = 0;
-            for (let j = 0; j < p.widgets.length; j++) {
-                maxRow = Math.max(maxRow, Number(p.widgets[j].row || 0) + Number(p.widgets[j].h || 4));
-                maxZ = Math.max(maxZ, Number(p.widgets[j].z || j + 1));
-            }
-            const defW = cols === 12 ? Math.max(2, Math.round(cat.w / 2)) : cat.w;
-            const defH = cols === 12 ? Math.max(1, Math.round(cat.h / 2)) : cat.h;
-            const wid = "w_" + type + "_" + Date.now() + "_" + (p.widgets.length + 1);
-            const cfg = Object.assign({}, cat.defaultConfig || {}, extraConfig || {});
-            p.widgets.push({
-                id: wid,
-                type: cat.type,
-                col: 0,
-                row: maxRow,
-                w: defW,
-                h: defH,
-                z: maxZ + 1,
-                config: cfg,
-                style: WP.normalizeStyle(null, cfg)
-            });
-            ws.selectedWidgetId = wid;
-            ws._commitDraftObject(d);
-            return wid;
+        const arr = d.customPages;
+        let idx = -1;
+        for (let i = 0; i < arr.length; i++) if (arr[i].id === pageId) { idx = i; break; }
+        const target = Math.max(0, Math.min(arr.length - 1, newIndex));
+        if (idx < 0 || idx === target) return;
+        const item = arr.splice(idx, 1)[0];
+        arr.splice(target, 0, item);
+        ws._commitDraftObject(d);
+    }
+
+    function addWidget(pageId: string, type: string, extraConfig, dropX, dropY) : string {
+        const d = ws._ensureDraft();
+        if (pageId === "__today__") d.today.canvasMode = true;
+        const list = ws._pageWidgetList(d, pageId);
+        if (!list) return "";
+        const cat = WP.catalogEntry(type);
+        let maxY = 0;
+        let maxZ = 0;
+        for (let j = 0; j < list.length; j++) {
+            maxY = Math.max(maxY, Number(list[j].y || 0) + Number(list[j].h || 160));
+            maxZ = Math.max(maxZ, Number(list[j].z || j + 1));
         }
-        return "";
+        const defW = WP.defaultWidgetFrac(cat);
+        const defH = WP.defaultWidgetPxH(cat);
+        const startX = (dropX !== undefined && dropX !== null && Number(dropX) >= 0)
+                       ? WP._round4(Math.max(0, Math.min(1.0 - defW, Number(dropX))))
+                       : 0;
+        const startY = (dropY !== undefined && dropY !== null && Number(dropY) >= 0)
+                       ? Math.round(Math.max(0, Number(dropY)))
+                       : (maxY > 0 ? Math.round(maxY + 14) : 0);
+        const wid = "w_" + type + "_" + Date.now() + "_" + (list.length + 1);
+        const cfg = Object.assign({}, cat.defaultConfig || {}, extraConfig || {});
+        list.push({
+            id: wid,
+            type: cat.type,
+            x: startX,
+            y: startY,
+            w: defW,
+            h: defH,
+            z: maxZ + 1,
+            config: cfg,
+            style: WP.normalizeStyle(null, cfg)
+        });
+        ws.selectedTarget = "widget:" + wid;
+        ws._commitDraftObject(d);
+        return wid;
     }
 
     function updateWidget(pageId: string, widgetId: string, patch) : void {
         const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            const p = d.customPages[i];
-            if (p.id !== pageId) continue;
-            for (let j = 0; j < p.widgets.length; j++) {
-                const w = p.widgets[j];
-                if (w.id !== widgetId) continue;
-                if (patch.col !== undefined) w.col = patch.col;
-                if (patch.row !== undefined) w.row = patch.row;
-                if (patch.w !== undefined) w.w = patch.w;
-                if (patch.h !== undefined) w.h = patch.h;
-                if (patch.z !== undefined) w.z = patch.z;
-                if (patch.config && typeof patch.config === "object") {
-                    w.config = Object.assign({}, w.config || {}, patch.config);
-                }
-                if (patch.style && typeof patch.style === "object") {
-                    w.style = Object.assign({}, w.style || WP.normalizeStyle(null, null), patch.style);
-                }
-                break;
+        const list = ws._pageWidgetList(d, pageId);
+        if (!list) return;
+        for (let j = 0; j < list.length; j++) {
+            const w = list[j];
+            if (w.id !== widgetId) continue;
+            if (patch.x !== undefined) w.x = patch.x;
+            if (patch.y !== undefined) w.y = patch.y;
+            if (patch.w !== undefined) w.w = patch.w;
+            if (patch.h !== undefined) w.h = patch.h;
+            if (patch.z !== undefined) w.z = patch.z;
+            if (patch.config && typeof patch.config === "object") {
+                w.config = Object.assign({}, w.config || {}, patch.config);
+            }
+            if (patch.style && typeof patch.style === "object") {
+                w.style = Object.assign({}, w.style || WP.normalizeStyle(null, null), patch.style);
             }
             break;
         }
@@ -482,77 +590,62 @@ QtObject {
 
     function duplicateWidget(pageId: string, widgetId: string) : string {
         const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            const p = d.customPages[i];
-            if (p.id !== pageId) continue;
-            const cols = p.gridCols === 12 ? 12 : 24;
-            let src = null;
-            let maxZ = 0;
-            for (let j = 0; j < p.widgets.length; j++) {
-                if (p.widgets[j].id === widgetId) src = p.widgets[j];
-                maxZ = Math.max(maxZ, Number(p.widgets[j].z || j + 1));
-            }
-            if (!src) return "";
-            const clone = WP.cloneObj(src);
-            clone.id = "w_" + clone.type + "_" + Date.now() + "_" + (p.widgets.length + 1);
-            clone.col = Math.min(Math.max(0, cols - Number(clone.w || 4)), Number(src.col || 0) + 1);
-            clone.row = Number(src.row || 0) + 1;
-            clone.z = maxZ + 1;
-            if (clone.style) clone.style.locked = false;
-            p.widgets.push(clone);
-            ws.selectedWidgetId = clone.id;
-            ws._commitDraftObject(d);
-            return clone.id;
+        const list = ws._pageWidgetList(d, pageId);
+        if (!list) return "";
+        let src = null;
+        let maxZ = 0;
+        for (let j = 0; j < list.length; j++) {
+            if (list[j].id === widgetId) src = list[j];
+            maxZ = Math.max(maxZ, Number(list[j].z || j + 1));
         }
-        return "";
+        if (!src) return "";
+        const clone = WP.cloneObj(src);
+        clone.id = "w_" + clone.type + "_" + Date.now() + "_" + (list.length + 1);
+        clone.x = WP._round4(Math.min(Math.max(0, 1.0 - Number(clone.w || 0.33)), Number(src.x || 0) + 0.025));
+        clone.y = Math.round(Number(src.y || 0) + 28);
+        clone.z = maxZ + 1;
+        if (clone.style) clone.style.locked = false;
+        list.push(clone);
+        ws.selectedTarget = "widget:" + clone.id;
+        ws._commitDraftObject(d);
+        return clone.id;
     }
 
     function setWidgetLayer(pageId: string, widgetId: string, mode: string) : void {
         const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            const p = d.customPages[i];
-            if (p.id !== pageId) continue;
-            let target = null;
-            let minZ = 999;
-            let maxZ = 1;
-            for (let j = 0; j < p.widgets.length; j++) {
-                const zVal = Number(p.widgets[j].z || j + 1);
-                minZ = Math.min(minZ, zVal);
-                maxZ = Math.max(maxZ, zVal);
-                if (p.widgets[j].id === widgetId) target = p.widgets[j];
-            }
-            if (!target) return;
-            const cur = Number(target.z || 1);
-            if (mode === "front") target.z = maxZ + 1;
-            else if (mode === "back") target.z = Math.max(1, minZ - 1);
-            else if (mode === "up") target.z = cur + 1;
-            else if (mode === "down") target.z = Math.max(1, cur - 1);
-            break;
+        const list = ws._pageWidgetList(d, pageId);
+        if (!list) return;
+        let target = null;
+        let minZ = 999;
+        let maxZ = 1;
+        for (let j = 0; j < list.length; j++) {
+            const zVal = Number(list[j].z || j + 1);
+            minZ = Math.min(minZ, zVal);
+            maxZ = Math.max(maxZ, zVal);
+            if (list[j].id === widgetId) target = list[j];
         }
+        if (!target) return;
+        const cur = Number(target.z || 1);
+        if (mode === "front") target.z = maxZ + 1;
+        else if (mode === "back") target.z = Math.max(1, minZ - 1);
+        else if (mode === "up") target.z = cur + 1;
+        else if (mode === "down") target.z = Math.max(1, cur - 1);
         ws._commitDraftObject(d);
     }
 
     function removeWidget(pageId: string, widgetId: string) : void {
-        if (ws.selectedWidgetId === widgetId) ws.selectedWidgetId = "";
+        if (ws.selectedWidgetId === widgetId) ws.selectedTarget = "";
         const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            if (d.customPages[i].id === pageId) {
-                d.customPages[i].widgets = d.customPages[i].widgets.filter(w => w.id !== widgetId);
-                break;
-            }
-        }
+        const list = ws._pageWidgetList(d, pageId);
+        if (!list) return;
+        ws._setPageWidgetList(d, pageId, list.filter(w => w.id !== widgetId));
         ws._commitDraftObject(d);
     }
 
     function clearPageWidgets(pageId: string) : void {
-        ws.selectedWidgetId = "";
+        ws.selectedTarget = "";
         const d = ws._ensureDraft();
-        for (let i = 0; i < d.customPages.length; i++) {
-            if (d.customPages[i].id === pageId) {
-                d.customPages[i].widgets = [];
-                break;
-            }
-        }
+        ws._setPageWidgetList(d, pageId, []);
         ws._commitDraftObject(d);
     }
 }

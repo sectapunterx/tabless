@@ -119,11 +119,12 @@ function cloneObj(o) {
 
 function defaultConfig() {
     return {
-        version: 2,
+        version: 3,
         shell: {
             sidebarPosition: "left",
             cornerStyle: "normal",
             surfaceStyle: "filled",
+            snapEnabled: true,
             bgImage: "",
             bgBlurImage: "",
             bgBlur: true,
@@ -148,6 +149,8 @@ function defaultConfig() {
             }
         },
         today: {
+            canvasMode: false,
+            canvasWidgets: [],
             layout: "split",
             showTimeline: true,
             widgets: [
@@ -222,17 +225,60 @@ function normalizeStyle(rawStyle, legacyCfg) {
     return s;
 }
 
+function _round4(v) {
+    return Math.round(Number(v) * 10000) / 10000;
+}
+
+function defaultWidgetFrac(cat) {
+    return _round4(_num((cat && cat.w ? cat.w : 8) / 24, 0.3333, 0.08, 1.0));
+}
+
+function defaultWidgetPxH(cat) {
+    const t = cat ? cat.type : "";
+    if (t === "divider") return 44;
+    if (t === "actionButton") return 68;
+    if (t === "banner") return 116;
+    if (t === "quickAdd") return 108;
+    return Math.max(96, Math.round(Number(cat && cat.h ? cat.h : 6) * 44));
+}
+
+function minWidgetPxH(type) {
+    if (type === "divider") return 36;
+    if (type === "actionButton" || type === "banner") return 54;
+    if (type === "quickAdd") return 76;
+    return 88;
+}
+
 function normalizeWidget(raw, idx, gridCols) {
     const cols = gridCols === 12 ? 12 : 24;
     const type = _str(raw && raw.type, "banner");
     const cat = catalogEntry(type);
     const id = _str(raw && raw.id, "w_" + type + "_" + idx);
-    const col = Math.round(_num(raw && raw.col, 0, 0, cols - 1));
-    const minH = (cat.type === "divider" || cat.type === "actionButton" || cat.type === "banner") ? 1 : 2;
-    const w = Math.round(_num(raw && raw.w, cat.w, 2, cols));
-    const clampedCol = Math.min(col, Math.max(0, cols - w));
-    const row = Math.max(0, Math.round(_num(raw && raw.row, 0, 0, 140)));
-    const h = Math.round(_num(raw && raw.h, cat.h, minH, 24));
+    const minH = minWidgetPxH(cat.type);
+    const defW = defaultWidgetFrac(cat);
+    const defH = defaultWidgetPxH(cat);
+
+    let x = 0;
+    let y = 0;
+    let w = defW;
+    let h = defH;
+    if (raw && raw.x !== undefined && raw.y !== undefined) {
+        w = _round4(_num(raw.w, defW, 0.08, 1.0));
+        x = _round4(_num(raw.x, 0, 0, Math.max(0, 1.0 - w)));
+        y = Math.round(_num(raw.y, 0, 0, 6000));
+        h = Math.round(_num(raw.h, defH, minH, 1800));
+    } else {
+        // Auto-migrate legacy 12/24 column grid coordinates to free normalized canvas.
+        const rawW = _num(raw && raw.w, cat.w, 1, cols);
+        const rawCol = _num(raw && raw.col, 0, 0, Math.max(0, cols - 1));
+        const rawRow = _num(raw && raw.row, 0, 0, 200);
+        const rawH = _num(raw && raw.h, cat.h, 1, 48);
+        w = _round4(_num(rawW / cols, defW, 0.08, 1.0));
+        x = _round4(_num(rawCol / cols, 0, 0, Math.max(0, 1.0 - w)));
+        const rowPx = cols === 12 ? 72 : 44;
+        y = Math.round(_num(rawRow * rowPx, 0, 0, 6000));
+        h = Math.round(_num(rawH * rowPx, defH, minH, 1800));
+    }
     const z = Math.round(_num(raw && raw.z, idx + 1, 1, 500));
     const cfg = cloneObj(cat.defaultConfig || {});
     if (raw && raw.config && typeof raw.config === "object") {
@@ -242,8 +288,8 @@ function normalizeWidget(raw, idx, gridCols) {
     return {
         id: id,
         type: cat.type,
-        col: clampedCol,
-        row: row,
+        x: x,
+        y: y,
         w: w,
         h: h,
         z: z,
@@ -260,6 +306,7 @@ function normalize(raw) {
     def.shell.sidebarPosition = sh.sidebarPosition === "right" ? "right" : "left";
     def.shell.cornerStyle = (sh.cornerStyle === "sharp" || sh.cornerStyle === "soft") ? sh.cornerStyle : "normal";
     def.shell.surfaceStyle = (sh.surfaceStyle === "outlined" || sh.surfaceStyle === "minimal") ? sh.surfaceStyle : "filled";
+    def.shell.snapEnabled = _bool(sh.snapEnabled, true);
     def.shell.bgImage = _str(sh.bgImage, "");
     def.shell.bgBlurImage = _str(sh.bgBlurImage, "");
     def.shell.bgBlur = _bool(sh.bgBlur, true);
@@ -295,6 +342,16 @@ function normalize(raw) {
     }
 
     const td = raw.today || ({});
+    def.today.canvasMode = _bool(td.canvasMode, false);
+    if (Array.isArray(td.canvasWidgets)) {
+        const cw = [];
+        for (let i = 0; i < td.canvasWidgets.length; i++) {
+            if (td.canvasWidgets[i] && typeof td.canvasWidgets[i] === "object") {
+                cw.push(normalizeWidget(td.canvasWidgets[i], i + 1, 24));
+            }
+        }
+        def.today.canvasWidgets = cw;
+    }
     def.today.layout = (td.layout === "splitReversed" || td.layout === "single") ? td.layout : "split";
     def.today.showTimeline = _bool(td.showTimeline, true);
     if (Array.isArray(td.widgets)) {
@@ -369,21 +426,21 @@ function normalize(raw) {
 
 function dashboardStarterWidgets(ru) {
     return [
-        { id: "w_prog",  type: "statusColumn", col: 0,  row: 0, w: 8,  h: 11, z: 1, config: { statusId: "prog" }, style: { surface: "theme" } },
-        { id: "w_day",   type: "dayPlan",      col: 8,  row: 0, w: 10, h: 11, z: 2, config: {}, style: { surface: "theme" } },
-        { id: "w_clock", type: "clock",        col: 18, row: 0, w: 6,  h: 4,  z: 3, config: { hour24: true, showDate: true }, style: { surface: "glass" } },
-        { id: "w_note",  type: "scratchpad",   col: 18, row: 4, w: 6,  h: 7,  z: 4, config: {}, style: { surface: "theme" } }
+        { id: "w_prog",  type: "statusColumn", x: 0.0,    y: 0,   w: 0.333, h: 460, z: 1, config: { statusId: "prog" }, style: { surface: "theme" } },
+        { id: "w_day",   type: "dayPlan",      x: 0.348,  y: 0,   w: 0.382, h: 460, z: 2, config: {}, style: { surface: "theme" } },
+        { id: "w_clock", type: "clock",        x: 0.745,  y: 0,   w: 0.255, h: 164, z: 3, config: { hour24: true, showDate: true }, style: { surface: "glass" } },
+        { id: "w_note",  type: "scratchpad",   x: 0.745,  y: 176, w: 0.255, h: 284, z: 4, config: {}, style: { surface: "theme" } }
     ];
 }
 
 function todayConvertedWidgets() {
     return [
-        { id: "w_td_day",   type: "dayPlan",      col: 0,  row: 0, w: 12, h: 12, z: 1, config: {} },
-        { id: "w_td_prog",  type: "statusColumn", col: 12, row: 0, w: 6,  h: 7,  z: 2, config: { statusId: "prog" } },
-        { id: "w_td_due",   type: "deadlines",    col: 18, row: 0, w: 6,  h: 7,  z: 3, config: {} },
-        { id: "w_td_clock", type: "clock",        col: 12, row: 7, w: 6,  h: 5,  z: 4, config: { hour24: true, showDate: true } },
-        { id: "w_td_ppl",   type: "people",       col: 18, row: 7, w: 6,  h: 5,  z: 5, config: {} },
-        { id: "w_td_pulse", type: "pulse",        col: 0,  row: 12, w: 12, h: 4, z: 6, config: {} }
+        { id: "w_td_day",   type: "dayPlan",      x: 0.0,   y: 0,   w: 0.49,  h: 496, z: 1, config: {} },
+        { id: "w_td_prog",  type: "statusColumn", x: 0.505, y: 0,   w: 0.242, h: 276, z: 2, config: { statusId: "prog" } },
+        { id: "w_td_due",   type: "deadlines",    x: 0.758, y: 0,   w: 0.242, h: 276, z: 3, config: {} },
+        { id: "w_td_clock", type: "clock",        x: 0.505, y: 288, w: 0.242, h: 208, z: 4, config: { hour24: true, showDate: true } },
+        { id: "w_td_ppl",   type: "people",       x: 0.758, y: 288, w: 0.242, h: 208, z: 5, config: {} },
+        { id: "w_td_pulse", type: "pulse",        x: 0.0,   y: 508, w: 0.49,  h: 156, z: 6, config: {} }
     ];
 }
 

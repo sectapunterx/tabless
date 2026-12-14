@@ -429,6 +429,7 @@ qt_add_qml_module(heap_core
         qml/StudioWidgetBody.qml
         qml/StudioTopBar.qml
         qml/StudioElementsPopover.qml
+        qml/StudioElementPreview.qml
         qml/ElementInspector.qml
         qml/StatusRing.qml
         qml/DashedRect.qml

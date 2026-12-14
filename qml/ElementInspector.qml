@@ -6,53 +6,88 @@ import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "WorkspacePresets.js" as WP
 
-// Floating draggable characteristics inspector for whichever widget is selected
-// in Workspace Studio Edit Mode. Docks to the horizontal side opposite the
-// selected widget so it never occludes what the user is editing.
+// Slide-in universal element characteristics inspector for Workspace Studio Edit Mode.
+// Docked to the screen edge opposite the Sidebar (right when sidebar is left,
+// left when sidebar is right) and adapts automatically whether a free-canvas
+// widget OR a built-in section (Today / Tasks / Sidebar) is selected.
 Rectangle {
     id: root
     objectName: "ws-element-inspector"
 
     property string pageId: ""
-    property var widget: null
-    property int gridCols: 24
-    property real anchorCenterX: 0
+    property bool dockRight: !Workspace.sidebarRight
     property int activeTab: 0 // 0=Content, 1=Style & Geometry
 
-    property bool _manualPos: false
-    property real _manualX: Theme.spLg
-    property real _manualY: Theme.spLg
+    signal openPageRequested(string pageId)
 
+    readonly property string targetId: Workspace.selectedTarget
+    readonly property string targetKind: {
+        if (root.targetId.indexOf("widget:") === 0) return "widget";
+        if (root.targetId.indexOf("today:") === 0) return "today";
+        if (root.targetId.indexOf("tasks:") === 0) return "tasks";
+        if (root.targetId.indexOf("sidebar:sec:") === 0) return "sidebarSec";
+        if (root.targetId.indexOf("sidebar:page:") === 0) return "sidebarPage";
+        if (root.targetId === "sidebar") return "sidebarRoot";
+        return "";
+    }
+    readonly property string targetSubId: {
+        const idx = root.targetId.indexOf(":");
+        if (idx < 0) return "";
+        if (root.targetKind === "sidebarSec") return root.targetId.slice("sidebar:sec:".length);
+        if (root.targetKind === "sidebarPage") return root.targetId.slice("sidebar:page:".length);
+        return root.targetId.slice(idx + 1);
+    }
+
+    readonly property var widget: (root.targetKind === "widget" && root.pageId.length > 0)
+        ? Workspace.selectedWidget(root.pageId)
+        : null
+    readonly property bool isWidget: root.widget !== null
     readonly property var wData: root.widget || ({})
     readonly property var wCfg: root.wData.config || ({})
     readonly property var wStyle: root.wData.style || WP.DEFAULT_WIDGET_STYLE
     readonly property string wType: String(root.wData.type || "")
     readonly property string wId: String(root.wData.id || "")
 
-    onWIdChanged: {
-        root._manualPos = false;
+    readonly property var customPageObj: root.targetKind === "sidebarPage"
+        ? Workspace.customPageById(root.targetSubId)
+        : null
+    readonly property var sectionObj: {
+        if (root.targetKind !== "sidebarSec") return null;
+        const arr = Workspace.sidebarSections || [];
+        for (let i = 0; i < arr.length; i++) {
+            if (arr[i].id === root.targetSubId) return arr[i];
+        }
+        return null;
     }
 
-    visible: Workspace.editMode && root.widget !== null
-    width: Math.min(Theme.px(336), parent ? Math.max(Theme.px(260), parent.width * 0.44) : Theme.px(336))
-    readonly property int _maxH: Math.min(Theme.px(580), parent ? Math.max(Theme.px(300), parent.height - 2 * Theme.spLg) : Theme.px(580))
-    height: Math.min(root._maxH, Math.max(Theme.px(280), inspOuterCol.implicitHeight + 2 * Theme.spMd))
-    x: {
-        const pw = parent ? parent.width : 1000;
-        if (root._manualPos) return Math.max(Theme.spSm, Math.min(pw - width - Theme.spSm, root._manualX));
-        return root.anchorCenterX < pw * 0.5 ? (pw - width - Theme.spLg) : Theme.spLg;
-    }
-    y: {
-        const ph = parent ? parent.height : 700;
-        if (root._manualPos) return Math.max(Theme.spSm, Math.min(ph - height - Theme.spSm, root._manualY));
-        return Math.max(Theme.spLg, Math.round((ph - height) * 0.35));
-    }
-    z: 700
-    radius: Theme.radiusXl
-    color: Theme.panel
-    border.width: 1
-    border.color: Theme.borderStrong
+    readonly property bool hasValidTarget: Workspace.editMode && (
+        root.isWidget
+        || root.targetKind === "today"
+        || root.targetKind === "tasks"
+        || (root.targetKind === "sidebarSec" && root.sectionObj !== null)
+        || (root.targetKind === "sidebarPage" && root.customPageObj !== null)
+        || root.targetKind === "sidebarRoot"
+    )
+
+    readonly property int drawerWidth: Theme.px(338)
+    width: root.hasValidTarget ? root.drawerWidth : 0
+    visible: width > 0
     clip: true
+    color: Theme.panel
+    z: 92
+
+    Behavior on width {
+        NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+    }
+
+    // Side border separating drawer from canvas
+    Rectangle {
+        anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.left: root.dockRight ? parent.left : undefined
+        anchors.right: root.dockRight ? undefined : parent.right
+        width: 1
+        color: Theme.borderStrong
+    }
 
     // Absorb pointer events inside the inspector
     MouseArea { anchors.fill: parent; z: -1 }
@@ -111,6 +146,8 @@ Rectangle {
         property int value: 0
         property int minVal: 0
         property int maxVal: 100
+        property int step: 1
+        property string suffix: ""
         signal stepped(int nextVal)
         Layout.fillWidth: true
         spacing: Theme.spXs
@@ -125,13 +162,13 @@ Rectangle {
         PillButton {
             small: true
             text: "−"
-            onClicked: srRoot.stepped(Math.max(srRoot.minVal, srRoot.value - 1))
+            onClicked: srRoot.stepped(Math.max(srRoot.minVal, srRoot.value - srRoot.step))
         }
         Text {
-            Layout.preferredWidth: Theme.px(32)
+            Layout.preferredWidth: Theme.px(44)
             horizontalAlignment: Text.AlignHCenter
             textFormat: Text.PlainText
-            text: String(srRoot.value)
+            text: String(srRoot.value) + srRoot.suffix
             color: Theme.text
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsSm
@@ -139,75 +176,65 @@ Rectangle {
         PillButton {
             small: true
             text: "+"
-            onClicked: srRoot.stepped(Math.min(srRoot.maxVal, srRoot.value + 1))
+            onClicked: srRoot.stepped(Math.min(srRoot.maxVal, srRoot.value + srRoot.step))
         }
     }
 
     ColumnLayout {
         id: inspOuterCol
-        anchors.fill: parent
-        anchors.margins: Theme.spMd
+        x: Theme.spMd
+        y: Theme.spMd
+        width: root.drawerWidth - 2 * Theme.spMd
+        height: root.height - 2 * Theme.spMd
         spacing: Theme.spSm
 
-        // Draggable header bar
+        // Drawer header bar
         RowLayout {
             id: inspHeader
             Layout.fillWidth: true
             spacing: Theme.spXs
 
-            Rectangle {
+            Icon {
+                name: {
+                    if (root.isWidget) return String(WP.catalogEntry(root.wType).icon || "columns");
+                    if (root.targetKind === "today") return "today";
+                    if (root.targetKind === "tasks") return "type-task";
+                    if (root.targetKind === "sidebarSec" && root.sectionObj) return String(root.sectionObj.icon || "sidebar");
+                    if (root.targetKind === "sidebarPage" && root.customPageObj) return String(root.customPageObj.icon || "columns");
+                    return "sidebar";
+                }
+                size: Theme.iconSize
+                color: Theme.accentStrong
+            }
+            Text {
                 Layout.fillWidth: true
-                implicitHeight: Theme.px(28)
-                color: "transparent"
-                RowLayout {
-                    anchors.fill: parent
-                    spacing: Theme.spXs
-                    Icon {
-                        name: String(WP.catalogEntry(root.wType).icon || "columns")
-                        size: Theme.iconSize
-                        color: Theme.accentStrong
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        text: root.wType ? I18n.t("ws.widget." + root.wType) : ""
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.weight: Theme.fwHeading
-                    }
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: {
+                    if (root.isWidget) return I18n.t("ws.widget." + root.wType);
+                    if (root.targetKind === "today") return I18n.t("ws.today.w." + root.targetSubId);
+                    if (root.targetKind === "tasks") return I18n.t("ws.insp.tasksSection");
+                    if (root.targetKind === "sidebarSec") return I18n.t("ws.sec." + root.targetSubId);
+                    if (root.targetKind === "sidebarPage" && root.customPageObj) return String(root.customPageObj.title || "");
+                    if (root.targetKind === "sidebarRoot") return I18n.t("ws.tab.sidebar");
+                    return "";
                 }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                    property real startX: 0
-                    property real startY: 0
-                    property real origX: 0
-                    property real origY: 0
-                    onPressed: (m) => {
-                        const pt = mapToItem(root.parent, m.x, m.y);
-                        startX = pt.x; startY = pt.y;
-                        origX = root.x; origY = root.y;
-                    }
-                    onPositionChanged: (m) => {
-                        if (!pressed) return;
-                        const pt = mapToItem(root.parent, m.x, m.y);
-                        root._manualX = origX + (pt.x - startX);
-                        root._manualY = origY + (pt.y - startY);
-                        root._manualPos = true;
-                    }
-                }
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                font.weight: Theme.fwHeading
             }
 
             PillButton {
                 objectName: "ws-insp-dup"
+                visible: root.isWidget
                 small: true
                 text: I18n.t("ws.insp.dupShort")
                 onClicked: Workspace.duplicateWidget(root.pageId, root.wId)
             }
             PillButton {
                 objectName: "ws-insp-del"
+                visible: root.isWidget
                 small: true
                 text: "×"
                 onClicked: Workspace.removeWidget(root.pageId, root.wId)
@@ -216,12 +243,13 @@ Rectangle {
                 objectName: "ws-insp-close"
                 small: true
                 text: "✕"
-                onClicked: Workspace.selectWidget("")
+                onClicked: Workspace.clearSelection()
             }
         }
 
-        // 2-tab switcher: Content | Style & Size
+        // 2-tab switcher (only for canvas widgets)
         RowLayout {
+            visible: root.isWidget
             Layout.fillWidth: true
             spacing: Theme.sp2xs
             PillButton {
@@ -244,24 +272,246 @@ Rectangle {
             }
         }
 
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
         // Body
         QQC.ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            implicitHeight: inspBodyCol.implicitHeight
             clip: true
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
 
             ColumnLayout {
                 id: inspBodyCol
-                width: root.width - 2 * Theme.spMd - Theme.spXs
+                width: root.drawerWidth - 2 * Theme.spMd - Theme.spXs
                 spacing: Theme.spMd
 
-                // ═══════ TAB 0: CONTENT ═══════
+                // ═══════ BUILT-IN SECTION INSPECTOR: TODAY BLOCK ═══════
                 ColumnLayout {
-                    visible: root.activeTab === 0
+                    visible: root.targetKind === "today"
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+
+                    PillButton {
+                        objectName: "ws-insp-today-canvas"
+                        Layout.fillWidth: true
+                        primary: true
+                        solid: Style.fills
+                        text: I18n.t("ws.screen.convertToday")
+                        onClicked: Workspace.setTodayCanvasMode(true)
+                    }
+
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+
+                    ToggleRow {
+                        visible: root.targetSubId === "timeline"
+                        label: I18n.t("ws.today.showTimeline")
+                        checked: Workspace.todayShowTimeline
+                        onToggled: (n) => Workspace.setTodayShowTimeline(n)
+                    }
+                    ToggleRow {
+                        visible: root.targetSubId !== "timeline"
+                        label: I18n.t("ws.insp.visibleBlock")
+                        checked: Workspace.todayWidgetVisible(root.targetSubId)
+                        onToggled: () => Workspace.toggleTodayWidget(root.targetSubId)
+                    }
+                    RowLayout {
+                        visible: root.targetSubId !== "timeline"
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        PillButton { Layout.fillWidth: true; small: true; text: "↑ " + I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveTodayWidget(root.targetSubId, -1) }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↓ " + I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveTodayWidget(root.targetSubId, 1) }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.today.layout"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.sp2xs
+                        Repeater {
+                            model: [
+                                { id: "split", label: I18n.t("ws.today.layout.split") },
+                                { id: "splitReversed", label: I18n.t("ws.today.layout.reversed") },
+                                { id: "single", label: I18n.t("ws.today.layout.single") }
+                            ]
+                            delegate: PillButton {
+                                id: tdLayBtn
+                                required property var modelData
+                                Layout.fillWidth: true; small: true
+                                primary: Workspace.todayLayout === tdLayBtn.modelData.id
+                                solid: primary && Style.fills
+                                text: tdLayBtn.modelData.label
+                                onClicked: Workspace.setTodayLayout(tdLayBtn.modelData.id)
+                            }
+                        }
+                    }
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.today.widgets"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    Repeater {
+                        model: Workspace.todayWidgets
+                        delegate: RowLayout {
+                            id: tdWRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: Theme.spXs
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.today.w." + tdWRow.modelData.id); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
+                            AppSwitch { checked: !!tdWRow.modelData.visible; onToggled: Workspace.toggleTodayWidget(tdWRow.modelData.id) }
+                        }
+                    }
+                }
+
+                // ═══════ BUILT-IN SECTION INSPECTOR: TASKS ═══════
+                ColumnLayout {
+                    visible: root.targetKind === "tasks"
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+
+                    ToggleRow {
+                        label: I18n.t("ws.tasks.presetsBar")
+                        checked: Workspace.tasksShowPresets
+                        onToggled: (n) => Workspace.setTasksShowPresets(n)
+                    }
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.tasks.cardFields"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    Repeater {
+                        model: WP.CARD_FIELD_KEYS
+                        delegate: RowLayout {
+                            id: inspCfRow
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.cardField." + inspCfRow.modelData); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
+                            AppSwitch { checked: Workspace.cardField(inspCfRow.modelData); onToggled: Workspace.toggleCardField(inspCfRow.modelData) }
+                        }
+                    }
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.tasks.listCols"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    Repeater {
+                        model: WP.LIST_COL_KEYS
+                        delegate: RowLayout {
+                            id: inspLcRow
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.listCol." + inspLcRow.modelData); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
+                            AppSwitch { checked: Workspace.listCol(inspLcRow.modelData); onToggled: Workspace.toggleListCol(inspLcRow.modelData) }
+                        }
+                    }
+                }
+
+                // ═══════ BUILT-IN SECTION INSPECTOR: SIDEBAR TAB ═══════
+                ColumnLayout {
+                    visible: root.targetKind === "sidebarSec" && root.sectionObj !== null
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.titlePh"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    QQC.TextField {
+                        Layout.fillWidth: true; implicitHeight: Theme.px(30)
+                        placeholderText: I18n.t("ws.sec.renamePh")
+                        text: root.sectionObj ? String(root.sectionObj.label || "") : ""
+                        color: Theme.text; placeholderTextColor: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm
+                        background: FieldFrame {}
+                        onTextEdited: if (root.sectionObj) Workspace.renameSection(root.targetSubId, text, undefined)
+                    }
+                    ToggleRow {
+                        label: I18n.t("ws.insp.visibleBlock")
+                        checked: !!(root.sectionObj && root.sectionObj.visible)
+                        onToggled: () => Workspace.toggleSection(root.targetSubId)
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.spXs
+                        PillButton { Layout.fillWidth: true; small: true; text: "↑ " + I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveSection(root.targetSubId, -1) }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↓ " + I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveSection(root.targetSubId, 1) }
+                    }
+                    Flow {
+                        Layout.fillWidth: true; spacing: Theme.sp2xs
+                        Repeater {
+                            model: WP.ICONS
+                            delegate: Rectangle {
+                                id: secIc
+                                required property string modelData
+                                readonly property bool sel: !!(root.sectionObj && String(root.sectionObj.icon || "") === secIc.modelData)
+                                width: Theme.px(26); height: Theme.px(26); radius: Theme.radiusSm
+                                color: secIc.sel ? Theme.accentSoft : (secIcCA.hovered ? Theme.surfaceCardHover : "transparent")
+                                border.width: secIc.sel ? 1 : 0; border.color: Theme.accent
+                                Icon { anchors.centerIn: parent; name: secIc.modelData; size: Theme.iconSize; color: secIc.sel ? Theme.accentStrong : Theme.textMuted }
+                                ClickArea { id: secIcCA; label: secIc.modelData; onActivated: Workspace.renameSection(root.targetSubId, undefined, secIc.modelData) }
+                            }
+                        }
+                    }
+                }
+
+                // ═══════ BUILT-IN SECTION INSPECTOR: CUSTOM PAGE TAB ═══════
+                ColumnLayout {
+                    visible: root.targetKind === "sidebarPage" && root.customPageObj !== null
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.screen.name"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    QQC.TextField {
+                        Layout.fillWidth: true; implicitHeight: Theme.px(30)
+                        text: root.customPageObj ? String(root.customPageObj.title || "") : ""
+                        color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm
+                        background: FieldFrame {}
+                        onTextEdited: if (root.customPageObj) Workspace.updateCustomPage(root.targetSubId, { title: text })
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.spXs
+                        PillButton { Layout.fillWidth: true; small: true; primary: true; solid: Style.fills; text: I18n.t("ws.insp.openScreen"); onClicked: root.openPageRequested(root.targetSubId) }
+                        PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: { const dup = Workspace.duplicateCustomPage(root.targetSubId); if (dup.length) root.openPageRequested(dup); } }
+                        PillButton { small: true; text: "×"; onClicked: Workspace.deleteCustomPage(root.targetSubId) }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.spXs
+                        PillButton { Layout.fillWidth: true; small: true; text: "↑ " + I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveCustomPage(root.targetSubId, -1) }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↓ " + I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveCustomPage(root.targetSubId, 1) }
+                    }
+                    Flow {
+                        Layout.fillWidth: true; spacing: Theme.sp2xs
+                        Repeater {
+                            model: WP.ICONS
+                            delegate: Rectangle {
+                                id: cpIc
+                                required property string modelData
+                                readonly property bool sel: !!(root.customPageObj && String(root.customPageObj.icon || "columns") === cpIc.modelData)
+                                width: Theme.px(26); height: Theme.px(26); radius: Theme.radiusSm
+                                color: cpIc.sel ? Theme.accentSoft : (cpIcCA.hovered ? Theme.surfaceCardHover : "transparent")
+                                border.width: cpIc.sel ? 1 : 0; border.color: Theme.accent
+                                Icon { anchors.centerIn: parent; name: cpIc.modelData; size: Theme.iconSize; color: cpIc.sel ? Theme.accentStrong : Theme.textMuted }
+                                ClickArea { id: cpIcCA; label: cpIc.modelData; onActivated: Workspace.updateCustomPage(root.targetSubId, { icon: cpIc.modelData }) }
+                            }
+                        }
+                    }
+                }
+
+                // ═══════ BUILT-IN SECTION INSPECTOR: SIDEBAR ROOT ═══════
+                ColumnLayout {
+                    visible: root.targetKind === "sidebarRoot"
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.sidebar.position"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: Theme.spXs
+                        PillButton { Layout.fillWidth: true; small: true; primary: !Workspace.sidebarRight; solid: !Workspace.sidebarRight && Style.fills; text: I18n.t("ws.sidebar.left"); onClicked: Workspace.setShell("sidebarPosition", "left") }
+                        PillButton { Layout.fillWidth: true; small: true; primary: Workspace.sidebarRight; solid: Workspace.sidebarRight && Style.fills; text: I18n.t("ws.sidebar.right"); onClicked: Workspace.setShell("sidebarPosition", "right") }
+                    }
+                    Text { textFormat: Text.PlainText; text: I18n.t("ws.sidebar.blocks"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                    Repeater {
+                        model: ["newTask", "timer", "views", "waits", "pings"]
+                        delegate: RowLayout {
+                            id: sbBlkRow
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.block." + sbBlkRow.modelData); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
+                            AppSwitch { checked: !!Workspace.sidebarBlocks[sbBlkRow.modelData]; onToggled: Workspace.toggleSidebarBlock(sbBlkRow.modelData) }
+                        }
+                    }
+                }
+
+                // ═══════ TAB 0: WIDGET CONTENT ═══════
+                ColumnLayout {
+                    visible: root.isWidget && root.activeTab === 0
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
@@ -326,7 +576,7 @@ Rectangle {
                         }
                     }
 
-                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                     // ── Type-specific characteristics ──
                     // statusColumn
@@ -858,7 +1108,7 @@ Rectangle {
 
                 // ═══════ TAB 1: STYLE & GEOMETRY ═══════
                 ColumnLayout {
-                    visible: root.activeTab === 1
+                    visible: root.isWidget && root.activeTab === 1
                     Layout.fillWidth: true
                     spacing: Theme.spMd
 
@@ -980,14 +1230,49 @@ Rectangle {
                         }
                     }
 
-                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
-                    // Exact Geometry & Layers
+                    // Exact Free Geometry & Layers
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.geometry"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                    StepperRow { label: "X (Col)"; value: Number(root.wData.col || 0); minVal: 0; maxVal: Math.max(0, root.gridCols - Number(root.wData.w || 2)); onStepped: (n) => root._setGeom({ col: n }) }
-                    StepperRow { label: "Y (Row)"; value: Number(root.wData.row || 0); minVal: 0; maxVal: 120; onStepped: (n) => root._setGeom({ row: n }) }
-                    StepperRow { label: "W (Width)"; value: Number(root.wData.w || 4); minVal: 2; maxVal: root.gridCols - Number(root.wData.col || 0); onStepped: (n) => root._setGeom({ w: n }) }
-                    StepperRow { label: "H (Height)"; value: Number(root.wData.h || 4); minVal: 1; maxVal: 24; onStepped: (n) => root._setGeom({ h: n }) }
+                    StepperRow {
+                        label: "X (%)"
+                        value: Math.round(Number(root.wData.x || 0) * 100)
+                        minVal: 0
+                        maxVal: Math.max(0, 100 - Math.round(Number(root.wData.w || 0.333) * 100))
+                        step: 2
+                        suffix: "%"
+                        onStepped: (n) => root._setGeom({ x: WP._round4(n / 100.0) })
+                    }
+                    StepperRow {
+                        label: "Y (px)"
+                        value: Math.round(Number(root.wData.y || 0))
+                        minVal: 0
+                        maxVal: 4000
+                        step: 16
+                        onStepped: (n) => root._setGeom({ y: n })
+                    }
+                    StepperRow {
+                        label: "W (%)"
+                        value: Math.round(Number(root.wData.w || 0.333) * 100)
+                        minVal: 8
+                        maxVal: 100
+                        step: 2
+                        suffix: "%"
+                        onStepped: (n) => {
+                            const nw = WP._round4(n / 100.0);
+                            const curX = Number(root.wData.x || 0);
+                            const nx = curX + nw > 1.0 ? WP._round4(Math.max(0, 1.0 - nw)) : curX;
+                            root._setGeom({ x: nx, w: nw });
+                        }
+                    }
+                    StepperRow {
+                        label: "H (px)"
+                        value: Math.round(Number(root.wData.h || 200))
+                        minVal: 40
+                        maxVal: 1400
+                        step: 16
+                        onStepped: (n) => root._setGeom({ h: n })
+                    }
 
                     RowLayout {
                         Layout.fillWidth: true

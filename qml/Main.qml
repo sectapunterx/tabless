@@ -46,6 +46,9 @@ ApplicationWindow {
     // setting the visibility earlier would show it.
     property bool _maximizeOnShow: false
     property string activeCustomPageId: ""
+    readonly property string _activeCanvasPageId: win.activeCustomPageId.length > 0
+        ? win.activeCustomPageId
+        : ((AppController.currentView === "today" && Workspace.todayCanvasMode) ? "__today__" : "")
     Connections {
         target: Workspace
         function onActiveChanged() {
@@ -77,7 +80,7 @@ ApplicationWindow {
     // Whichever view is on screen. Four loaders now hold them — three kept
     // alive, one shared — so nothing outside should have to know which.
     function activeViewItem() {
-        if (win.activeCustomPageId.length > 0) return customPageLoader.item;
+        if (win._activeCanvasPageId.length > 0) return customPageLoader.item;
         const v = AppController.currentView;
         if (v === "board") return boardLoader.item;
         if (v === "notes" || v === "docs") return notesLoader.item;
@@ -1435,20 +1438,61 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: Workspace.editMode
                     activeCustomPageId: win.activeCustomPageId
-                    onElementPicked: (elType) => {
-                        let pid = win.activeCustomPageId;
-                        if (!pid.length) {
-                            pid = AppController.currentView === "today"
-                                ? Workspace.convertTodayToCustomPage()
-                                : Workspace.addCustomPage("", "columns", "");
-                            win.activeCustomPageId = pid;
+                    onElementPicked: (elType, dx, dy) => {
+                        if (win._activeCanvasPageId.length > 0) {
+                            Workspace.addWidget(win._activeCanvasPageId, elType, {}, dx, dy);
+                        } else if (AppController.currentView === "today") {
+                            Workspace.setTodayCanvasMode(true);
+                            Workspace.addWidget("__today__", elType, {}, dx, dy);
+                        } else {
+                            win.notice(I18n.t("ws.bar.needCanvasHint"));
                         }
-                        Workspace.addWidget(pid, elType, {});
                     }
-                    onCustomPageCreated: (pid) => { win.activeCustomPageId = pid; }
-                    onCustomPageSelected: (pid) => { win.activeCustomPageId = pid; }
+                    onCustomPageCreated: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
+                    onCustomPageSelected: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
                     onNavigateViewRequested: (vw) => { win.activeCustomPageId = ""; AppController.currentView = vw; }
                     onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
+                }
+
+                // Edit Mode click-to-select strip on Tasks Board / List views
+                Rectangle {
+                    id: tasksEditSelectBar
+                    objectName: "tasks-edit-select-bar"
+                    visible: Workspace.editMode && win._activeCanvasPageId.length === 0
+                             && (AppController.currentView === "board" || AppController.currentView === "list")
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.px(32)
+                    color: Workspace.selectedTarget.indexOf("tasks:") === 0
+                           ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.14)
+                           : Theme.panel2
+                    border.width: Workspace.selectedTarget.indexOf("tasks:") === 0 ? 1 : 0
+                    border.color: Theme.accent
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spLg
+                        anchors.rightMargin: Theme.spLg
+                        spacing: Theme.spSm
+                        Icon { name: "type-task"; size: Theme.iconSize; color: Theme.accentStrong }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: I18n.t("ws.tasks.editHint")
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
+                        PillButton {
+                            small: true
+                            primary: Workspace.selectedTarget.indexOf("tasks:") === 0
+                            solid: primary && Style.fills
+                            text: I18n.t("ws.menu.configureBlock")
+                            onClicked: Workspace.selectTarget("tasks:" + AppController.currentView)
+                        }
+                    }
+                    ClickArea {
+                        label: I18n.t("ws.menu.configureBlock")
+                        onActivated: Workspace.selectTarget("tasks:" + AppController.currentView)
+                    }
                 }
 
                 // state.json unreadable / from a newer heap / not saving.
@@ -1594,98 +1638,96 @@ ApplicationWindow {
                     onLeaveViewRequested: savedViewsHost.clear()
                 }
                 Item {
-                    id: viewArea
+                    id: viewAreaHost
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    // A view wider than its column is cut at the column, not
-                    // drawn under the right panel (SCALE-3).
-                    clip: true
-                    // Board and Knowledge are kept alive once visited.
-                    // Swapping a Loader's sourceComponent destroys the item,
-                    // and these hold state the user notices losing: the
-                    // board's scroll position and column focus, the note's
-                    // caret, scroll and editor undo history. Everything else
-                    // is cheap to rebuild and stays on the shared loader below.
-                    //
-                    // They load lazily — `active` is flipped on first visit —
-                    // so starting on the board does not build the notes
-                    // editor too.
-                    Loader {
-                        id: boardLoader
-                        anchors.fill: parent
-                        visible: win.activeCustomPageId.length === 0 && AppController.currentView === "board"
-                        active: false
-                        sourceComponent: boardComp
-                        onVisibleChanged: if (visible) win.fadeInView(boardLoader)
-                    }
-                    Loader {
-                        id: notesLoader
-                        anchors.fill: parent
-                        visible: win.activeCustomPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
-                        active: false
-                        sourceComponent: notesComp
-                        onVisibleChanged: if (visible) win.fadeInView(notesLoader)
-                    }
-                    // Settings is built on its first visit and kept, like the
-                    // board: opening it again is instant (dogfood 2026-10-20).
-                    Loader {
-                        id: settingsLoader
-                        anchors.fill: parent
-                        visible: win.activeCustomPageId.length === 0 && AppController.currentView === "settings"
-                        active: false
-                        sourceComponent: settingsComp
-                        onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
-                    }
-                    // Esc on the section list leaves Settings (dogfood 2026-10-22 #4).
-                    Connections {
-                        target: settingsLoader.item as SettingsView
-                        ignoreUnknownSignals: true
-                        function onLeaveRequested() { win.leaveSettings(); }
-                    }
 
-                    Loader {
-                        id: viewLoader
-                        anchors.fill: parent
-                        visible: win.activeCustomPageId.length === 0 && !boardLoader.visible && !notesLoader.visible && !settingsLoader.visible
-                        onVisibleChanged: if (visible) win.fadeInView(viewLoader)
-                        onLoaded: if (visible) win.fadeInView(viewLoader)
-                        sourceComponent: {
-                            if (AppController.currentView === "today") return todayComp;
-                            if (AppController.currentView === "list") return listComp;
-                            if (["day", "week", "month"].indexOf(AppController.currentView) >= 0) return calendarComp;
-                            return null;
+                    Item {
+                        id: viewArea
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.left: Workspace.sidebarRight ? studioInspector.right : parent.left
+                        anchors.right: !Workspace.sidebarRight ? studioInspector.left : parent.right
+                        // A view wider than its column is cut at the column, not
+                        // drawn under the right panel (SCALE-3).
+                        clip: true
+                        Loader {
+                            id: boardLoader
+                            anchors.fill: parent
+                            visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "board"
+                            active: false
+                            sourceComponent: boardComp
+                            onVisibleChanged: if (visible) win.fadeInView(boardLoader)
                         }
-                    }
+                        Loader {
+                            id: notesLoader
+                            anchors.fill: parent
+                            visible: win._activeCanvasPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
+                            active: false
+                            sourceComponent: notesComp
+                            onVisibleChanged: if (visible) win.fadeInView(notesLoader)
+                        }
+                        // Settings is built on its first visit and kept, like the
+                        // board: opening it again is instant (dogfood 2026-10-20).
+                        Loader {
+                            id: settingsLoader
+                            anchors.fill: parent
+                            visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "settings"
+                            active: false
+                            sourceComponent: settingsComp
+                            onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
+                        }
+                        // Esc on the section list leaves Settings (dogfood 2026-10-22 #4).
+                        Connections {
+                            target: settingsLoader.item as SettingsView
+                            ignoreUnknownSignals: true
+                            function onLeaveRequested() { win.leaveSettings(); }
+                        }
 
-                    Loader {
-                        id: customPageLoader
-                        anchors.fill: parent
-                        active: win.activeCustomPageId.length > 0
-                        visible: active
-                        sourceComponent: customPageComp
-                        onVisibleChanged: if (visible) win.fadeInView(customPageLoader)
-                    }
-                    Connections {
-                        target: customPageLoader.item as CustomDashboardView
-                        ignoreUnknownSignals: true
-                        function onOpenTaskRequested(taskId) { win.openTask(taskId); }
-                        function onOpenNoteRequested(noteId) {
-                            win.activeCustomPageId = "";
-                            AppController.activeNoteId = noteId;
-                            AppController.currentView = "notes";
+                        Loader {
+                            id: viewLoader
+                            anchors.fill: parent
+                            visible: win._activeCanvasPageId.length === 0 && !boardLoader.visible && !notesLoader.visible && !settingsLoader.visible
+                            onVisibleChanged: if (visible) win.fadeInView(viewLoader)
+                            onLoaded: if (visible) win.fadeInView(viewLoader)
+                            sourceComponent: {
+                                if (AppController.currentView === "today") return todayComp;
+                                if (AppController.currentView === "list") return listComp;
+                                if (["day", "week", "month"].indexOf(AppController.currentView) >= 0) return calendarComp;
+                                return null;
+                            }
                         }
-                        function onNewTaskInStatusRequested(statusId) { win.newTask(statusId); }
-                        function onOpenCustomizerRequested() { Workspace.enterEdit(); }
-                        function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
-                        function onRunCommandRequested(cmd) { win.runCommand(cmd); }
-                        function onOpenCustomPageRequested(pid) { win.activeCustomPageId = pid; }
-                    }
-                    Binding {
-                        when: customPageLoader.active
-                        target: customPageLoader.item
-                        property: "pageId"
-                        value: win.activeCustomPageId
-                    }
+
+                        Loader {
+                            id: customPageLoader
+                            anchors.fill: parent
+                            active: win._activeCanvasPageId.length > 0
+                            visible: active
+                            sourceComponent: customPageComp
+                            onVisibleChanged: if (visible) win.fadeInView(customPageLoader)
+                        }
+                        Connections {
+                            target: customPageLoader.item as CustomDashboardView
+                            ignoreUnknownSignals: true
+                            function onOpenTaskRequested(taskId) { win.openTask(taskId); }
+                            function onOpenNoteRequested(noteId) {
+                                win.activeCustomPageId = "";
+                                AppController.activeNoteId = noteId;
+                                AppController.currentView = "notes";
+                            }
+                            function onNewTaskInStatusRequested(statusId) { win.newTask(statusId); }
+                            function onOpenCustomizerRequested() { Workspace.enterEdit(); }
+                            function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
+                            function onRunCommandRequested(cmd) { win.runCommand(cmd); }
+                            function onOpenCustomPageRequested(pid) { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
+                            function onAddElementAtRequested(dx, dy) { wsEditBanner.openElementsAt(dx, dy); }
+                        }
+                        Binding {
+                            when: customPageLoader.active
+                            target: customPageLoader.item
+                            property: "pageId"
+                            value: win._activeCanvasPageId
+                        }
 
                     // The list (APP-263) gets the window's query from here,
                     // outside its Component, and hands its clicks back.
@@ -1859,6 +1901,19 @@ ApplicationWindow {
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: Theme.sp2xl
                         z: 50
+                    }
+                    }
+
+                    // Slide-in universal Element Inspector docked opposite Sidebar
+                    ElementInspector {
+                        id: studioInspector
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.left: Workspace.sidebarRight ? parent.left : undefined
+                        anchors.right: !Workspace.sidebarRight ? parent.right : undefined
+                        pageId: win._activeCanvasPageId
+                        dockRight: !Workspace.sidebarRight
+                        onOpenPageRequested: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
                     }
                 }
                 Component {
@@ -3676,7 +3731,7 @@ ApplicationWindow {
                  && !win._panelOpen && !win._modalOpen && !win._dimmerShown
                  && !hotkeys.isCapturing && !splash.waiting && !AppController.immersion
         onActivated: {
-            if (Workspace.selectedWidgetId.length > 0) Workspace.selectWidget("");
+            if (Workspace.selectedTarget.length > 0) Workspace.clearSelection();
             else Workspace.cancelDraft();
         }
     }

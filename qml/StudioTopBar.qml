@@ -14,8 +14,12 @@ Rectangle {
     objectName: "ws-studio-bar"
 
     property string activeCustomPageId: ""
+    readonly property string effectiveCanvasId: root.activeCustomPageId.length > 0
+        ? root.activeCustomPageId
+        : ((AppController.currentView === "today" && Workspace.todayCanvasMode) ? "__today__" : "")
+    readonly property bool onCanvasScreen: root.effectiveCanvasId.length > 0
 
-    signal elementPicked(string elementType)
+    signal elementPicked(string elementType, real dropX, real dropY)
     signal customPageCreated(string pageId)
     signal customPageSelected(string pageId)
     signal navigateViewRequested(string viewName)
@@ -23,9 +27,55 @@ Rectangle {
 
     property string _importError: ""
 
-    implicitHeight: barRow.implicitHeight + 2 * Theme.spXs
+    implicitHeight: Math.max(Theme.px(54), barRow.implicitHeight + 2 * Theme.spSm)
     color: Theme.panel
     z: 95
+
+    component TopBarBtn: Rectangle {
+        id: tb
+        property string iconName: ""
+        property string label: ""
+        property bool active: false
+        property bool accent: false
+        property bool compact: false
+        signal clicked()
+
+        implicitHeight: Theme.px(36)
+        implicitWidth: tbRow.implicitWidth + (tb.compact ? Theme.spMd : Theme.spLg)
+        radius: Theme.radiusMd
+        color: tb.accent ? Theme.accent
+             : (tb.active ? Theme.accentSoft
+             : (tbCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard))
+        border.width: 1
+        border.color: tb.accent ? Theme.accent
+                    : (tb.active ? Theme.accent : (tbCA.hovered ? Theme.borderStrong : Theme.border))
+
+        RowLayout {
+            id: tbRow
+            anchors.centerIn: parent
+            spacing: Theme.spXs
+            Icon {
+                visible: tb.iconName.length > 0
+                name: tb.iconName
+                size: Theme.iconSize
+                color: tb.accent ? Theme.bg : (tb.active ? Theme.accentStrong : Theme.textMuted)
+            }
+            Text {
+                visible: tb.label.length > 0
+                textFormat: Text.PlainText
+                text: tb.label
+                color: tb.accent ? Theme.bg : (tb.active ? Theme.accentStrong : Theme.text)
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: (tb.accent || tb.active) ? Theme.fwTitle : Theme.fwBody
+            }
+        }
+        ClickArea {
+            id: tbCA
+            label: tb.label
+            onActivated: tb.clicked()
+        }
+    }
 
     Rectangle {
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -44,16 +94,30 @@ Rectangle {
         }
     }
 
-    readonly property var _selWidget: root.activeCustomPageId.length > 0
-        ? Workspace.selectedWidget(root.activeCustomPageId)
+    readonly property var _selWidget: root.onCanvasScreen
+        ? Workspace.selectedWidget(root.effectiveCanvasId)
         : null
 
-    function _togglePopup(pop, anchorBtn) : void {
+    function openElementsAt(dropX: real, dropY: real) : void {
+        elemPop.dropX = dropX;
+        elemPop.dropY = dropY;
+        const ov = QQC.Overlay.overlay;
+        const pt = elemBtn.mapToItem(ov, 0, elemBtn.height + Theme.spXs);
+        elemPop.x = Math.max(Theme.spSm, Math.min((ov ? ov.width : 1200) - elemPop.width - Theme.spSm, pt.x));
+        elemPop.y = pt.y;
+        elemPop.open();
+    }
+
+    function _togglePopup(pop: QQC.Popup, anchorBtn: Item) : void {
         if (pop.opened) { pop.close(); return; }
         if (pop !== elemPop) elemPop.close();
         if (pop !== screenPop) screenPop.close();
         if (pop !== sidebarPop) sidebarPop.close();
         if (pop !== lookPop) lookPop.close();
+        if (pop === elemPop) {
+            elemPop.dropX = -1;
+            elemPop.dropY = -1;
+        }
         const ov = QQC.Overlay.overlay;
         const pt = anchorBtn.mapToItem(ov, 0, anchorBtn.height + Theme.spXs);
         pop.x = Math.max(Theme.spSm, Math.min((ov ? ov.width : 1200) - pop.width - Theme.spSm, pt.x));
@@ -64,52 +128,74 @@ Rectangle {
     RowLayout {
         id: barRow
         anchors.fill: parent
-        anchors.leftMargin: Theme.spMd
-        anchors.rightMargin: Theme.spMd
-        spacing: Theme.spXs
+        anchors.leftMargin: Theme.spLg
+        anchors.rightMargin: Theme.spLg
+        spacing: Theme.spSm
 
-        PillButton {
+        TopBarBtn {
             id: elemBtn
             objectName: "ws-btn-elements"
-            small: true
-            primary: true
-            solid: Style.fills
-            text: "+ " + I18n.t("ws.bar.elements")
+            iconName: "plus"
+            label: I18n.t("ws.bar.elements")
+            accent: true
             onClicked: root._togglePopup(elemPop, elemBtn)
         }
-        PillButton {
+        TopBarBtn {
             id: screenBtn
             objectName: "ws-btn-screen"
-            small: true
-            primary: screenPop.opened
-            solid: screenPop.opened && Style.fills
-            text: I18n.t("ws.tab.screen")
+            iconName: "columns"
+            label: I18n.t("ws.tab.screen")
+            active: screenPop.opened
             onClicked: root._togglePopup(screenPop, screenBtn)
         }
-        PillButton {
+        TopBarBtn {
             id: sidebarBtn
             objectName: "ws-btn-sidebar"
-            small: true
-            primary: sidebarPop.opened
-            solid: sidebarPop.opened && Style.fills
-            text: I18n.t("ws.tab.sidebar")
+            iconName: "sidebar"
+            label: I18n.t("ws.tab.sidebar")
+            active: sidebarPop.opened
             onClicked: root._togglePopup(sidebarPop, sidebarBtn)
         }
-        PillButton {
+        TopBarBtn {
             id: lookBtn
             objectName: "ws-btn-look"
-            small: true
-            primary: lookPop.opened
-            solid: lookPop.opened && Style.fills
-            text: I18n.t("ws.bar.lookPresets")
+            iconName: "sun"
+            label: I18n.t("ws.bar.lookPresets")
+            active: lookPop.opened
             onClicked: root._togglePopup(lookPop, lookBtn)
         }
 
-        // Context hint / active selection badge
+        // Direct in-place Classic <-> Free Canvas switch when on Today tab
+        TopBarBtn {
+            id: todayCanvasBtn
+            objectName: "ws-btn-today-canvas"
+            visible: root.activeCustomPageId.length === 0 && AppController.currentView === "today"
+            iconName: "today"
+            label: Workspace.todayCanvasMode ? I18n.t("ws.bar.freeCanvas") : I18n.t("ws.bar.toCanvas")
+            active: Workspace.todayCanvasMode
+            onClicked: Workspace.setTodayCanvasMode(!Workspace.todayCanvasMode)
+        }
+
+        // Magnetic smart-guide snap toggle on free canvas
+        TopBarBtn {
+            id: snapBtn
+            objectName: "ws-btn-snap"
+            visible: root.onCanvasScreen
+            iconName: "expand"
+            compact: true
+            label: Workspace.snapEnabled ? I18n.t("ws.bar.snapOn") : I18n.t("ws.bar.snapOff")
+            active: Workspace.snapEnabled
+            onClicked: Workspace.setSnapEnabled(!Workspace.snapEnabled)
+        }
+
+        // Context hint / active selection controls
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: Theme.px(24)
-            color: "transparent"
+            implicitHeight: Theme.px(32)
+            radius: Theme.radiusMd
+            color: Workspace.selectedTarget.length > 0 ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10) : "transparent"
+            border.width: Workspace.selectedTarget.length > 0 ? 1 : 0
+            border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35)
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spSm
@@ -119,53 +205,72 @@ Rectangle {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    text: root._selWidget
-                        ? (I18n.t("ws.bar.selected") + ": " + I18n.t("ws.widget." + String(root._selWidget.type)))
-                        : I18n.t("ws.editBanner.hint")
-                    color: root._selWidget ? Theme.accentStrong : Theme.textDim
+                    text: {
+                        if (root._selWidget) {
+                            return I18n.t("ws.bar.selected") + ": " + I18n.t("ws.widget." + String(root._selWidget.type));
+                        }
+                        if (Workspace.selectedTarget.length > 0) {
+                            return I18n.t("ws.bar.selectedBlock") + " • Esc";
+                        }
+                        return I18n.t("ws.editBanner.hint");
+                    }
+                    color: Workspace.selectedTarget.length > 0 ? Theme.accentStrong : Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
-                    font.weight: root._selWidget ? Theme.fwTitle : Theme.fwBody
+                    font.weight: Workspace.selectedTarget.length > 0 ? Theme.fwTitle : Theme.fwBody
+                }
+                PillButton {
+                    visible: !!root._selWidget
+                    small: true
+                    text: "↓"
+                    onClicked: if (root._selWidget) Workspace.setWidgetLayer(root.effectiveCanvasId, String(root._selWidget.id), "down")
+                }
+                PillButton {
+                    visible: !!root._selWidget
+                    small: true
+                    text: "↑"
+                    onClicked: if (root._selWidget) Workspace.setWidgetLayer(root.effectiveCanvasId, String(root._selWidget.id), "up")
                 }
                 PillButton {
                     visible: !!root._selWidget
                     small: true
                     text: I18n.t("ws.insp.dupShort")
-                    onClicked: if (root._selWidget) Workspace.duplicateWidget(root.activeCustomPageId, String(root._selWidget.id))
+                    onClicked: if (root._selWidget) Workspace.duplicateWidget(root.effectiveCanvasId, String(root._selWidget.id))
                 }
                 PillButton {
                     visible: !!root._selWidget
                     small: true
                     text: "×"
-                    onClicked: if (root._selWidget) Workspace.removeWidget(root.activeCustomPageId, String(root._selWidget.id))
+                    onClicked: if (root._selWidget) Workspace.removeWidget(root.effectiveCanvasId, String(root._selWidget.id))
                 }
             }
         }
 
         Rectangle {
             visible: Workspace.dirty
-            width: 7; height: 7; radius: 4
+            Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
             color: Theme.signalNow
         }
 
-        PillButton {
+        TopBarBtn {
             objectName: "ws-banner-default"
-            small: true
-            text: I18n.t("ws.resetDefault")
+            iconName: "undo"
+            compact: true
+            label: I18n.t("ws.resetDefault")
             onClicked: Workspace.resetToDefault(false)
         }
-        PillButton {
+        TopBarBtn {
             objectName: "ws-banner-cancel"
-            small: true
-            text: I18n.t("common.cancel")
+            iconName: "close"
+            compact: true
+            label: I18n.t("common.cancel")
             onClicked: Workspace.cancelDraft()
         }
-        PillButton {
+        TopBarBtn {
             objectName: "ws-banner-save"
-            small: true
-            primary: true
-            solid: Style.fills
-            text: I18n.t("common.save")
+            iconName: "check"
+            label: I18n.t("common.save")
+            accent: true
             onClicked: Workspace.saveDraft()
         }
     }
@@ -174,7 +279,7 @@ Rectangle {
     StudioElementsPopover {
         id: elemPop
         parent: QQC.Overlay.overlay
-        onElementPicked: (elType) => root.elementPicked(elType)
+        onElementPicked: (elType, dx, dy) => root.elementPicked(elType, dx, dy)
     }
 
     // ── 2. Screen Settings Popover ──
@@ -196,8 +301,35 @@ Rectangle {
                 width: screenPop.width - 2 * Theme.spLg - Theme.spXs
                 spacing: Theme.spMd
                 readonly property var activeCustom: root.activeCustomPageId.length > 0 ? Workspace.customPageById(root.activeCustomPageId) : null
+                readonly property bool onTodayCanvas: !activeCustom && AppController.currentView === "today" && Workspace.todayCanvasMode
                 readonly property bool onToday: !activeCustom && AppController.currentView === "today"
                 readonly property bool onTasks: !activeCustom && (AppController.currentView === "board" || AppController.currentView === "list")
+
+                // Today Canvas controls (when Today is switched in-place to free canvas)
+                ColumnLayout {
+                    visible: scrCol.onTodayCanvas
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        PillButton {
+                            Layout.fillWidth: true; small: true; primary: true; solid: Style.fills
+                            text: I18n.t("ws.today.backClassic")
+                            onClicked: { Workspace.setTodayCanvasMode(false); screenPop.close(); }
+                        }
+                        PillButton {
+                            small: true
+                            text: I18n.t("ws.today.rebuildCanvas")
+                            onClicked: Workspace.resetTodayCanvasFromClassic()
+                        }
+                        PillButton {
+                            small: true
+                            text: I18n.t("ws.screen.clear")
+                            onClicked: Workspace.clearPageWidgets("__today__")
+                        }
+                    }
+                }
 
                 // Custom screen controls
                 ColumnLayout {
@@ -222,27 +354,9 @@ Rectangle {
                                     Workspace.updateCustomPage(root.activeCustomPageId, { title: text });
                             }
                         }
+                        PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: { const dup = Workspace.duplicateCustomPage(root.activeCustomPageId); if (dup.length) root.customPageSelected(dup); screenPop.close(); } }
                         PillButton { small: true; text: I18n.t("ws.screen.clear"); onClicked: Workspace.clearPageWidgets(root.activeCustomPageId) }
                         PillButton { small: true; text: I18n.t("common.delete"); onClicked: Workspace.deleteCustomPage(root.activeCustomPageId) }
-                    }
-                    Text { textFormat: Text.PlainText; text: I18n.t("ws.screen.gridDensity"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spXs
-                        PillButton {
-                            Layout.fillWidth: true; small: true
-                            primary: scrCol.activeCustom && Number(scrCol.activeCustom.gridCols || 24) === 12
-                            solid: primary && Style.fills
-                            text: I18n.t("ws.screen.grid12")
-                            onClicked: Workspace.setPageGridCols(root.activeCustomPageId, 12)
-                        }
-                        PillButton {
-                            Layout.fillWidth: true; small: true
-                            primary: !scrCol.activeCustom || Number(scrCol.activeCustom.gridCols || 24) === 24
-                            solid: primary && Style.fills
-                            text: I18n.t("ws.screen.grid24")
-                            onClicked: Workspace.setPageGridCols(root.activeCustomPageId, 24)
-                        }
                     }
                     Flow {
                         Layout.fillWidth: true
@@ -264,9 +378,9 @@ Rectangle {
                     }
                 }
 
-                // Today controls
+                // Today Classic controls
                 ColumnLayout {
-                    visible: scrCol.onToday
+                    visible: scrCol.onToday && !scrCol.onTodayCanvas
                     Layout.fillWidth: true
                     spacing: Theme.spSm
                     PillButton {
@@ -276,8 +390,7 @@ Rectangle {
                         solid: Style.fills
                         text: I18n.t("ws.screen.convertToday")
                         onClicked: {
-                            const pid = Workspace.convertTodayToCustomPage();
-                            root.customPageCreated(pid);
+                            Workspace.setTodayCanvasMode(true);
                             screenPop.close();
                         }
                     }
@@ -368,7 +481,7 @@ Rectangle {
                     font.pixelSize: Theme.fsSm
                 }
 
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                 // Create new custom screens
                 RowLayout {
@@ -517,7 +630,7 @@ Rectangle {
                     QQC.Slider { Layout.fillWidth: true; from: 0.0; to: 0.85; stepSize: 0.05; value: Workspace.bgDim; onMoved: Workspace.setShell("bgDim", Math.round(value * 100) / 100) }
                 }
 
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                 Text { textFormat: Text.PlainText; text: I18n.t("ws.look.corners"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                 RowLayout {
@@ -539,7 +652,7 @@ Rectangle {
 
                 PillButton { Layout.fillWidth: true; small: true; text: I18n.t("ws.look.openColors"); onClicked: { lookPop.close(); root.openAppearanceSettingsRequested(); } }
 
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                 Text { textFormat: Text.PlainText; text: I18n.t("ws.tab.presets"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                 Repeater {
@@ -568,11 +681,11 @@ Rectangle {
                     }
                 }
 
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
 
                 RowLayout {
                     Layout.fillWidth: true; spacing: Theme.spXs
-                    PillButton { small: true; text: I18n.t("ws.exportJson"); onClicked: { AppController.copyTextToClipboard(Workspace.exportJsonString()); AppController.showToast(I18n.t("ws.exportCopied")); } }
+                    PillButton { small: true; text: I18n.t("ws.exportJson"); onClicked: { AppController.copyToClipboard(Workspace.exportJsonString()); AppController.showToast(I18n.t("ws.exportCopied")); } }
                     PillButton { small: true; text: I18n.t("ws.importJson"); onClicked: { if (Workspace.importJsonString(importBox.text)) { root._importError = ""; importBox.text = ""; } else { root._importError = I18n.t("ws.importErr"); } } }
                 }
                 QQC.TextField {
