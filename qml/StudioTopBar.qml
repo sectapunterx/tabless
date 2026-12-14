@@ -5,6 +5,7 @@ import QtQuick.Dialogs
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "WorkspacePresets.js" as WP
+import "ThemePresets.js" as Presets
 
 // Built-in top Studio toolbar (Dota-profile style): replaces the v1 right-hand
 // drawer so the canvas stays 100% unobstructed while editing. All elements live
@@ -54,6 +55,8 @@ Rectangle {
         border.width: 1
         border.color: tb.accent ? Theme.accent
                     : (tb.active ? Theme.accent : (tbCA.hovered ? Theme.borderStrong : Theme.border))
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
         RowLayout {
             id: tbRow
@@ -274,6 +277,7 @@ Rectangle {
         height: Math.min(Theme.px(540), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(540))
         padding: Theme.spLg
         closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
+        PopupArrival { popup: screenPop; dialog: false }
         background: Rectangle { radius: Theme.radiusXl; color: Theme.panel; border.width: 1; border.color: Theme.borderStrong }
 
         contentItem: QQC.ScrollView {
@@ -494,6 +498,7 @@ Rectangle {
         height: Math.min(Theme.px(540), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(540))
         padding: Theme.spLg
         closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
+        PopupArrival { popup: sidebarPop; dialog: false }
         background: Rectangle { radius: Theme.radiusXl; color: Theme.panel; border.width: 1; border.color: Theme.borderStrong }
 
         contentItem: QQC.ScrollView {
@@ -578,6 +583,7 @@ Rectangle {
         height: Math.min(Theme.px(580), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(580))
         padding: Theme.spLg
         closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
+        PopupArrival { popup: lookPop; dialog: false }
         background: Rectangle { radius: Theme.radiusXl; color: Theme.panel; border.width: 1; border.color: Theme.borderStrong }
 
         contentItem: QQC.ScrollView {
@@ -630,6 +636,59 @@ Rectangle {
                     Repeater {
                         model: [{ id: "filled", label: I18n.t("ws.look.surfaces.filled") }, { id: "outlined", label: I18n.t("ws.look.surfaces.outlined") }, { id: "minimal", label: I18n.t("ws.look.surfaces.minimal") }]
                         delegate: PillButton { id: sb; required property var modelData; Layout.fillWidth: true; small: true; primary: Workspace.surfaceStyle === sb.modelData.id; solid: primary && Style.fills; text: sb.modelData.label; onClicked: Workspace.setShell("surfaceStyle", sb.modelData.id) }
+                    }
+                }
+
+                Text { textFormat: Text.PlainText; text: I18n.t("settings.appearance.group.themes"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spXs
+                    Repeater {
+                        model: Presets.PRESETS
+                        delegate: Rectangle {
+                            id: swTile
+                            required property var modelData
+                            readonly property bool sel: Theme.activePresetId === swTile.modelData.id
+                            width: Theme.px(108); height: Theme.px(44); radius: Theme.radiusSm
+                            color: swTile.modelData.colors.bg
+                            border.width: swTile.sel ? 2 : 1
+                            border.color: swTile.sel ? Theme.accent : (swTileCA.hovered ? Theme.borderStrong : Theme.border)
+                            Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                            QQC.ToolTip.visible: swTileCA.hovered
+                            QQC.ToolTip.delay: 450
+                            QQC.ToolTip.text: swTile.modelData.name
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: Theme.spXs
+                                spacing: Theme.spXs
+                                Rectangle {
+                                    Layout.preferredWidth: Theme.px(12); Layout.preferredHeight: Theme.px(12)
+                                    radius: Theme.px(6)
+                                    color: swTile.modelData.colors.accent
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText; elide: Text.ElideRight
+                                    text: swTile.modelData.name
+                                    color: swTile.modelData.colors.text
+                                    font.family: Theme.fontUi; font.pixelSize: Theme.fsXs; font.weight: swTile.sel ? Theme.fwTitle : Theme.fwBody
+                                }
+                            }
+                            ClickArea {
+                                id: swTileCA
+                                label: swTile.modelData.name
+                                onActivated: {
+                                    let s = ({});
+                                    try { s = JSON.parse(AppController.appSettingsJson || "{}") || ({}); } catch (e) { s = ({}); }
+                                    const a = Object.assign({}, s.appearance || {});
+                                    const targetBase = swTile.modelData.base === "light" ? "light" : "dark";
+                                    a[targetBase === "light" ? "lightPreset" : "darkPreset"] = swTile.modelData.id;
+                                    s.appearance = a;
+                                    AppController.appSettingsJson = JSON.stringify(s);
+                                    AppController.theme = targetBase;
+                                }
+                            }
+                        }
                     }
                 }
 

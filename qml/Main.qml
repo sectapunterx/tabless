@@ -68,12 +68,14 @@ ApplicationWindow {
     }
     // One fade for whichever view came on screen; a fade cut short by the
     // next switch leaves its view fully drawn, not half.
+    property Item _viewFadeTarget: null
     function fadeInView(loader) {
-        if (viewFade.running && viewFade.target && viewFade.target !== loader) {
+        if (viewFade.running && win._viewFadeTarget && win._viewFadeTarget !== loader) {
             viewFade.stop();
-            viewFade.target.opacity = 1;
+            win._viewFadeTarget.opacity = 1;
         }
-        viewFade.target = loader;
+        win._viewFadeTarget = loader;
+        viewSlide.y = Theme.reducedMotion ? 0 : Theme.px(8);
         viewFade.restart();
     }
 
@@ -268,6 +270,7 @@ ApplicationWindow {
     // A channel build says so: "Tabless feature" (dogfood 2026-10-20 #10).
     title: Brand.windowTitle
     color: Theme.bg
+    Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
     // The stock Basic controls (combo box lists, tooltips, scroll bars, and
     // anything not drawn by hand) take their colours from the palette. Left
     // alone it was the OS palette, which on Windows meant black popups with
@@ -1438,6 +1441,8 @@ ApplicationWindow {
                     id: wsEditBanner
                     Layout.fillWidth: true
                     visible: Workspace.editMode
+                    opacity: Workspace.editMode ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
                     activeCustomPageId: win.activeCustomPageId
                     onElementPicked: (elType, dx, dy) => {
                         if (win._activeCanvasPageId.length > 0) {
@@ -1652,6 +1657,7 @@ ApplicationWindow {
                         // A view wider than its column is cut at the column, not
                         // drawn under the right panel (SCALE-3).
                         clip: true
+                        transform: Translate { id: viewSlide; y: 0 }
                         Loader {
                             id: boardLoader
                             anchors.fill: parent
@@ -1845,14 +1851,24 @@ ApplicationWindow {
                             onWheel: (wheel) => wheel.accepted = true
                         }
                     }
-                    // A view switched to fades in at pop speed (APP-175):
+                    // A view switched to fades + glides in subtly at pop speed (APP-175):
                     // only in, never out, so a hotkey still lands at once.
-                    NumberAnimation {
+                    ParallelAnimation {
                         id: viewFade
-                        property: "opacity"
-                        from: 0; to: 1
-                        duration: Theme.durPop
-                        easing.type: Theme.easeEnter
+                        NumberAnimation {
+                            target: win._viewFadeTarget
+                            property: "opacity"
+                            from: 0; to: 1
+                            duration: Theme.durPop
+                            easing.type: Theme.easeEnter
+                        }
+                        NumberAnimation {
+                            target: viewSlide
+                            property: "y"
+                            from: Theme.reducedMotion ? 0 : Theme.px(8); to: 0
+                            duration: Theme.durPop
+                            easing.type: Theme.easeEnter
+                        }
                     }
                     // The task document (APP-265): a panel over the right
                     // half of the content area, or the whole width.

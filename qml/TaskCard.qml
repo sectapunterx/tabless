@@ -45,7 +45,8 @@ Rectangle {
     readonly property bool _statusLocked: card._writeOn && (!!card._ticket.outOfScope || !!card._ticket.gone)
     // Read by the views so a bare "O" can open whichever card is under the
     // cursor when nothing is selected.
-    readonly property bool hovered: hoverArea.containsMouse
+    readonly property bool hovered: hoverArea.containsMouse || cardHoverHandler.hovered
+    HoverHandler { id: cardHoverHandler }
     // Any of the card's menus is up. The board holds its arrow/letter keys
     // back while one is, or Down moved the board cursor under the menu.
     // `visible`, not `opened`: opened only turns true once the fade-in ends,
@@ -151,6 +152,7 @@ Rectangle {
         : (Workspace.surfaceStyle === "minimal" ? "transparent" : Theme.surfaceCard)
     color: _baseSurfaceColor === "transparent" ? "transparent"
          : (Workspace.hasBackground ? Theme.withAlpha(_baseSurfaceColor, 0.88) : _baseSurfaceColor)
+    Behavior on color { enabled: card.hovered && !card._selected; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     border.color: card._dragging ? "transparent"
                 : _isStuck ? Theme.danger
                 : markT.conflict ? (Style.urgency ? Theme.danger : Theme.borderStrong)
@@ -209,6 +211,28 @@ Rectangle {
             color: Theme.liftShadow
             radius: card.radius
         }
+    }
+
+    // Subtle top edge sheen + P0/P1 priority bar
+    Rectangle {
+        visible: card.color !== "transparent" && !card._dragging && Workspace.surfaceStyle !== "minimal"
+        anchors.top: parent.top
+        anchors.left: parent.left; anchors.right: parent.right
+        anchors.leftMargin: card.radius; anchors.rightMargin: card.radius
+        height: 1
+        color: Theme.withAlpha(Theme.text, Theme.dark ? 0.06 : 0.45)
+        z: 1
+    }
+    Rectangle {
+        objectName: "tc-priority-bar"
+        visible: Style.urgency && !card._dragging && !!card.task
+                 && (card.task.priority === "P0" || card.task.priority === "P1")
+        anchors.left: parent.left; anchors.leftMargin: Theme.sp2xs
+        anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.topMargin: Theme.spMd; anchors.bottomMargin: Theme.spMd
+        width: 3; radius: 2
+        color: card.task && card.task.priority === "P0" ? Theme.p0 : Theme.p1
+        z: 1
     }
 
     FocusRing {
@@ -1395,6 +1419,73 @@ Rectangle {
         dragArea.enabled = false;
         Qt.callLater(function () { dragArea.enabled = true; });
         return true;
+    }
+
+    // Floating hover quick actions (timer toggle & mark done) above dragArea
+    Rectangle {
+        id: quickActionsPill
+        objectName: "tc-quick-actions"
+        z: 10
+        visible: !card._dragging && !card._isArchived && card.taskId.length > 0 && !card._statusLocked
+        opacity: card.hovered ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.topMargin: Theme.spSm
+        anchors.rightMargin: Theme.spSm
+        implicitWidth: qaRow.implicitWidth + 2 * Theme.sp2xs
+        implicitHeight: Theme.px(24)
+        radius: Theme.radiusPill
+        color: Theme.panel2
+        border.width: 1
+        border.color: Theme.borderStrong
+
+        RowLayout {
+            id: qaRow
+            anchors.centerIn: parent
+            spacing: Theme.sp2xs
+            Rectangle {
+                objectName: "tc-quick-timer"
+                Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
+                radius: Theme.px(10)
+                color: card._timing ? Theme.accentSoft : (qaTimerCA.hovered ? Theme.panel3 : "transparent")
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                Icon {
+                    anchors.centerIn: parent
+                    name: card._timing ? "pause" : "timer"
+                    size: Theme.px(12)
+                    color: card._timing ? Theme.accentStrong : (qaTimerCA.hovered ? Theme.text : Theme.textMuted)
+                }
+                ClickArea {
+                    id: qaTimerCA
+                    enabled: card.hovered && quickActionsPill.visible
+                    label: card._timing ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
+                    onActivated: {
+                        if (card._timing) AppController.stopTaskTimer(card.taskId);
+                        else AppController.startTaskTimer(card.taskId);
+                    }
+                }
+            }
+            Rectangle {
+                objectName: "tc-quick-done"
+                Layout.preferredWidth: Theme.px(20); Layout.preferredHeight: Theme.px(20)
+                radius: Theme.px(10)
+                color: qaDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "check"
+                    size: Theme.px(12)
+                    color: qaDoneCA.hovered ? Theme.success : Theme.textMuted
+                }
+                ClickArea {
+                    id: qaDoneCA
+                    enabled: card.hovered && quickActionsPill.visible
+                    label: I18n.t("task.quickDone")
+                    onActivated: AppController.toggleDone([card.taskId])
+                }
+            }
+        }
     }
 
     // One-time coach marks about this card (CoachMark.qml): the first card a

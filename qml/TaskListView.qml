@@ -399,6 +399,7 @@ Item {
                     radius: Theme.radiusMd
                     color: taskRow.selected || taskRow.cursored ? Theme.surfaceCard
                          : rowHover.hovered ? Theme.surfaceCardHover : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     // Out of step with the tracker: the edge says so, as on
                     // the card — amber / red in bold, a plain line in quiet.
                     border.width: rowMark.conflict || rowMark.pending ? 1 : 0
@@ -575,6 +576,50 @@ Item {
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
                             font.pixelSize: Theme.fsSm
+                        }
+                        // Inline quick actions on hover (timer toggle & mark done)
+                        Row {
+                            id: rowQuickActions
+                            visible: !root._archive && !row.isGroup && row.taskId.length > 0 && rowHover.hovered
+                            spacing: Theme.sp2xs
+                            readonly property bool timing: !!(row._task && row._task.isTiming)
+                            Rectangle {
+                                width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                                color: rowQuickActions.timing ? Theme.accentSoft : (rqaTimerCA.hovered ? Theme.panel3 : "transparent")
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: rowQuickActions.timing ? "pause" : "timer"
+                                    size: Theme.px(12)
+                                    color: rowQuickActions.timing ? Theme.accentStrong : (rqaTimerCA.hovered ? Theme.text : Theme.textMuted)
+                                }
+                                ClickArea {
+                                    id: rqaTimerCA
+                                    enabled: rowQuickActions.visible
+                                    label: rowQuickActions.timing ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
+                                    onActivated: {
+                                        if (rowQuickActions.timing) AppController.stopTaskTimer(row.taskId);
+                                        else AppController.startTaskTimer(row.taskId);
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                                color: rqaDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "check"
+                                    size: Theme.px(12)
+                                    color: rqaDoneCA.hovered ? Theme.success : Theme.textMuted
+                                }
+                                ClickArea {
+                                    id: rqaDoneCA
+                                    enabled: rowQuickActions.visible
+                                    label: I18n.t("task.quickDone")
+                                    onActivated: AppController.toggleDone([row.taskId])
+                                }
+                            }
                         }
                         // The archive's main action on the current row (DG-161,
                         // X-Oth-Archive-People): "вернуть", the same restore as

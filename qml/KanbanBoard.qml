@@ -1498,9 +1498,10 @@ Item {
                                     // over it, that fact is "только здесь" (a-30).
                                     visible: !localOnlyText.visible
                                     radius: Theme.radiusPill
-                                    color: "transparent"
-                                    implicitWidth: cntT.implicitWidth
-                                    implicitHeight: 18
+                                    color: col.overWip ? Theme.withAlpha(Theme.danger, 0.16)
+                                         : (Style.fills ? Theme.panel2 : "transparent")
+                                    implicitWidth: cntT.implicitWidth + (Style.fills ? Theme.spSm : 0)
+                                    implicitHeight: Theme.px(20)
                                     Text {
                                         id: cntT; anchors.centerIn: parent
                                         textFormat: Text.PlainText
@@ -1834,6 +1835,45 @@ Item {
                                 // which scrolls sideways; one that runs out mid-gesture
                                 // keeps it, or the whole board slid the moment a long
                                 // column ran out. Shift+wheel is for the board.
+
+                                // Calm bottom "+ Add task" action for active non-empty columns
+                                footer: Item {
+                                    id: colFooter
+                                    readonly property var _col: ListView.view ? ListView.view.column : null
+                                    width: ListView.view ? ListView.view.width : 0
+                                    height: (_col && !_col.isDone && _col.shownCount > 0) ? Theme.px(38) : 0
+                                    visible: !!_col && !_col.isDone && _col.shownCount > 0
+                                    Rectangle {
+                                        anchors.left: parent.left; anchors.right: parent.right
+                                        anchors.top: parent.top; anchors.topMargin: Theme.spXs
+                                        height: Theme.px(32)
+                                        radius: Theme.radiusMd
+                                        color: colFootAddCA.hovered ? Theme.panel2 : "transparent"
+                                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                        RowLayout {
+                                            anchors.centerIn: parent
+                                            spacing: Theme.spXs
+                                            Icon {
+                                                name: "plus"; size: Theme.px(13)
+                                                color: colFootAddCA.hovered ? Theme.text : Theme.textDim
+                                            }
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                text: I18n.t("kanban.addTask")
+                                                color: colFootAddCA.hovered ? Theme.text : Theme.textDim
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsSm
+                                            }
+                                        }
+                                        ClickArea {
+                                            id: colFootAddCA
+                                            enabled: !!colFooter._col && !colFooter._col.isDone && colFooter._col.shownCount > 0
+                                            label: I18n.t("kanban.addTask")
+                                            showTip: false
+                                            onActivated: if (colFooter._col && colFooter._col.board) colFooter._col.board.createInStatus(colFooter._col.statusId)
+                                        }
+                                    }
+                                }
 
                                 delegate: TaskCard {
                                             id: tc

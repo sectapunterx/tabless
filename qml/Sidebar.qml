@@ -16,6 +16,7 @@ Rectangle {
     id: root
     objectName: "sidebar"
     color: Workspace.hasBackground ? Theme.withAlpha(Theme.surfaceNav, 0.86) : Theme.surfaceNav
+    Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
 
     property bool expanded: true
     // The first run (H2-First, R4-006): no key hints, no "Ctrl K" footer and
@@ -578,9 +579,17 @@ Rectangle {
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusMd
-                    color: cpCA.hovered && !cpNav.active ? Theme.panel2 : "transparent"
+                    color: cpNav.active ? Theme.accentSoft : (cpCA.hovered ? Theme.panel2 : "transparent")
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     border.width: cpNav.editSelected ? 1 : 0
                     border.color: Theme.accent
+                }
+                Rectangle {
+                    visible: cpNav.active && root.wide
+                    anchors.left: parent.left; anchors.leftMargin: Theme.sp2xs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 3; height: Math.round(parent.height * 0.52); radius: 2
+                    color: Theme.accent
                 }
                 Rectangle {
                     visible: !root.wide && cpNav.active
@@ -591,28 +600,33 @@ Rectangle {
                     color: Theme.panel2
                 }
                 Icon {
-                    visible: !root.wide
-                    anchors.centerIn: parent
+                    id: cpIcon
+                    anchors.left: root.wide ? parent.left : undefined
+                    anchors.leftMargin: root.wide ? Theme.spMd : 0
+                    anchors.centerIn: root.wide ? undefined : parent
+                    anchors.verticalCenter: root.wide ? parent.verticalCenter : undefined
                     name: String(cpNav.modelData.icon || "columns")
-                    size: Theme.px(16)
-                    color: cpNav.active ? Theme.text : Theme.textMuted
+                    size: root.wide ? Theme.px(15) : Theme.px(16)
+                    color: cpNav.active ? Theme.accentStrong : (cpCA.hovered ? Theme.text : Theme.textMuted)
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
                 Text {
                     id: cpLabel
                     visible: root.wide
-                    anchors.left: parent.left; anchors.leftMargin: Theme.spMd
+                    anchors.left: cpIcon.right; anchors.leftMargin: Theme.spSm
                     anchors.right: parent.right; anchors.rightMargin: Workspace.editMode ? Theme.px(66) : Theme.spSm
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: String(cpNav.modelData.title || "")
                     elide: Text.ElideRight
                     color: cpNav.active || cpCA.hovered ? Theme.text : Theme.textMuted
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                     font.weight: cpNav.active && Style.fills ? Theme.fwHeading : Theme.fwBody
                 }
                 CursorBar {
-                    shown: cpNav.active && root.wide
+                    shown: false
                     anchors.left: cpLabel.left
                     anchors.top: cpLabel.bottom
                     anchors.topMargin: 1
@@ -1174,44 +1188,81 @@ Rectangle {
                 }
             }
         }
-        // The rest is in the command line (clickable button on hover).
-        Item {
-            objectName: "sidebar-palette-hint"
-            // Under the pointer only (dogfood 2026-10-23 #11): the palette
-            // is in the command list too, the footer stays one plaque.
-            visible: root.wide && root._hints && sidebarHover.hovered && paletteKey.keys.length > 0
+        // Footer utility row: quick command launcher (Ctrl+K) + 1-click theme switcher.
+        RowLayout {
+            objectName: "sidebar-footer-utils"
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
+            Layout.leftMargin: root.wide ? Theme.spSm : 0
+            Layout.rightMargin: root.wide ? Theme.spSm : 0
             Layout.topMargin: Theme.spMd
-            implicitHeight: visible ? palHintRow.implicitHeight + Theme.spXs : 0
-            Row {
-                id: palHintRow
-                anchors.left: parent.left
-                anchors.leftMargin: Theme.spXs
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Theme.spXs
-                KeyHint {
-                    id: paletteKey
-                    objectName: "sidebar-palette-key"
-                    keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
-                    font.weight: Theme.fwTitle
-                    color: palHintCA.hovered ? Theme.text : Theme.textMuted
+            spacing: Theme.spXs
+
+            Item {
+                objectName: "sidebar-palette-hint"
+                visible: root.wide && root._hints && paletteKey.keys.length > 0
+                Layout.fillWidth: true
+                implicitHeight: Math.max(Theme.px(28), palHintRow.implicitHeight + Theme.spXs)
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    color: palHintCA.hovered ? Theme.panel2 : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
-                Text {
-                    textFormat: Text.PlainText
-                    text: I18n.t("sidebar.everythingElse")
-                    color: palHintCA.hovered ? Theme.text : Theme.textDim
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
+                Row {
+                    id: palHintRow
+                    anchors.left: parent.left
+                    anchors.leftMargin: Theme.spXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.spXs
+                    KeyHint {
+                        id: paletteKey
+                        objectName: "sidebar-palette-key"
+                        keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
+                        font.weight: Theme.fwTitle
+                        color: palHintCA.hovered ? Theme.text : Theme.textMuted
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: I18n.t("sidebar.everythingElse")
+                        color: palHintCA.hovered ? Theme.text : Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+                }
+                ClickArea {
+                    id: palHintCA
+                    label: I18n.t("sidebar.everythingElse")
+                    shortcutId: "palette.open"
+                    showTip: false
+                    onActivated: root.paletteRequested()
                 }
             }
-            ClickArea {
-                id: palHintCA
-                label: I18n.t("sidebar.everythingElse")
-                shortcutId: "palette.open"
-                showTip: false
-                onActivated: root.paletteRequested()
+
+            Rectangle {
+                id: sidebarThemeBtn
+                objectName: "sidebar-theme-toggle"
+                Layout.alignment: root.wide ? Qt.AlignVCenter : Qt.AlignHCenter
+                Layout.preferredWidth: Theme.px(28)
+                Layout.preferredHeight: Theme.px(28)
+                radius: Theme.radiusMd
+                color: themeToggleCA.hovered ? Theme.panel2 : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                border.width: themeToggleCA.hovered ? 1 : 0
+                border.color: Theme.border
+                Icon {
+                    anchors.centerIn: parent
+                    name: "sun"
+                    size: Theme.px(14)
+                    color: themeToggleCA.hovered ? Theme.accentStrong : Theme.textMuted
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                }
+                ClickArea {
+                    id: themeToggleCA
+                    label: Theme.dark ? I18n.t("sidebar.themeToggle.toLight") : I18n.t("sidebar.themeToggle.toDark")
+                    shortcutId: "theme.toggle"
+                    showTip: true
+                    onActivated: AppController.theme = Theme.dark ? "light" : "dark"
+                }
             }
         }
         // A channel build, always in sight (dogfood 2026-10-20 #10): a framed
@@ -1627,10 +1678,17 @@ Rectangle {
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusMd
-            color: navCA.hovered && !nav.active ? Theme.panel2 : "transparent"
+            color: nav.active ? Theme.accentSoft : (navCA.hovered ? Theme.panel2 : "transparent")
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.width: nav.editSelected ? 1 : 0
             border.color: Theme.accent
+        }
+        Rectangle {
+            visible: nav.active && root.wide
+            anchors.left: parent.left; anchors.leftMargin: Theme.sp2xs
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3; height: Math.round(parent.height * 0.52); radius: 2
+            color: Theme.accent
         }
         // Folded: the open section is a rounded tile behind its icon
         // (N/X-Oth-Small, R4-011), not the underline of the full sidebar.
@@ -1644,17 +1702,23 @@ Rectangle {
             color: Theme.panel2
         }
         Icon {
-            visible: !root.wide
-            anchors.centerIn: parent
+            id: navIcon
+            visible: nav.iconName.length > 0
+            anchors.left: root.wide ? parent.left : undefined
+            anchors.leftMargin: root.wide ? Theme.spMd : 0
+            anchors.centerIn: root.wide ? undefined : parent
+            anchors.verticalCenter: root.wide ? parent.verticalCenter : undefined
             name: nav.iconName
-            size: Theme.px(16)
-            color: nav.active ? Theme.text : Theme.textMuted
+            size: root.wide ? Theme.px(15) : Theme.px(16)
+            color: nav.active ? Theme.accentStrong : (navCA.hovered ? Theme.text : Theme.textMuted)
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         }
         Text {
             id: navLabel
             objectName: "sidebar-label"
             visible: root.wide
-            anchors.left: parent.left; anchors.leftMargin: Theme.spMd
+            anchors.left: navIcon.visible ? navIcon.right : parent.left
+            anchors.leftMargin: navIcon.visible ? Theme.spSm : Theme.spMd
             anchors.right: navKey.visible ? navKey.left : parent.right
             anchors.rightMargin: (Workspace.editMode && root.wide && nav.editTargetId.length > 0) ? Theme.px(46) : Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
@@ -1670,7 +1734,7 @@ Rectangle {
         }
         CursorBar {
             objectName: "sidebar-cursor"
-            shown: nav.active && root.wide
+            shown: false
             anchors.left: navLabel.left
             anchors.top: navLabel.bottom
             anchors.topMargin: 1

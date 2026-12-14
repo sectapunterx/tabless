@@ -22,6 +22,8 @@ QQC.Popup {
     padding: Theme.spLg
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
 
+    PopupArrival { popup: root; dialog: false }
+
     onOpened: {
         root.searchQuery = "";
         searchInput.text = "";

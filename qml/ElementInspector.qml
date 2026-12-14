@@ -77,7 +77,7 @@ Rectangle {
     z: 92
 
     Behavior on width {
-        NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter }
     }
 
     // Side border separating drawer from canvas

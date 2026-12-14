@@ -135,11 +135,13 @@ FocusScope {
         // Meetings with others (A2-33, A3-20): focus time is not one, and an
         // all-day block (a conference, an on-call duty) has its own row.
         const meetings = (root.dayData.blocks || []).filter(b => b.kind === "meeting" && b.eventType !== "focus").length;
+        const focusBlocks = (root.dayData.blocks || []).filter(b => b.kind === "meeting" && b.eventType === "focus").length;
         // While one is going on, that is the day's first fact (dogfood
         // 2026-10-30), in place of how many there are.
         const on = (root.dayData.blocks || []).some(b => b.kind === "meeting" && b.eventType !== "focus" && b.ongoing);
         if (on) parts.push(I18n.t("today.meetingOn"));
         else if (meetings > 0) parts.push(I18n.count(meetings, "today.n.meetings"));
+        if (focusBlocks > 0) parts.push(I18n.count(focusBlocks, "today.n.focus"));
         if (f.planned > 0) parts.push(I18n.count(f.planned, "today.n.planned"));
         // "Due today" only on today (A2-23): browsing another day it is that
         // day's deadlines, said as tomorrow's or as that day's.
@@ -706,20 +708,67 @@ FocusScope {
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
-                // One line of facts (DG-010); on the first run, quiet says
-                // "пока пусто" and bold says nothing (Q-First / H2-First).
-                Text {
-                    objectName: "today-facts"
-                    visible: !root.firstRun || root.plain
+                // One line of facts (DG-010) + calm daily progress pill when tasks exist.
+                RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXs
-                    textFormat: Text.PlainText
-                    text: root.firstRun ? I18n.t("first.emptySub")
-                        : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
-                    color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    wrapMode: Text.WordWrap
+                    spacing: Theme.spMd
+                    Text {
+                        objectName: "today-facts"
+                        visible: !root.firstRun || root.plain
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: root.firstRun ? I18n.t("first.emptySub")
+                            : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
+                        color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                        wrapMode: Text.WordWrap
+                    }
+                    Rectangle {
+                        id: progressPill
+                        objectName: "today-progress-pill"
+                        readonly property int closedCount: root.isToday && root._rev >= 0 ? (AppController.endOfDaySummary().closed || []).length : 0
+                        readonly property int plannedCount: (root.dayData.facts && root.dayData.facts.planned) ? Number(root.dayData.facts.planned) : 0
+                        readonly property int totalCount: closedCount + plannedCount
+                        readonly property real frac: totalCount > 0 ? Math.min(1, closedCount / totalCount) : 0
+                        visible: root.isToday && !root.firstRun && totalCount > 0 && !root.stacked
+                        implicitWidth: progRow.implicitWidth + 2 * Theme.spMd
+                        implicitHeight: Theme.px(24)
+                        radius: Theme.radiusPill
+                        color: Theme.panel2
+                        border.width: 1
+                        border.color: Theme.border
+                        RowLayout {
+                            id: progRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Rectangle {
+                                Layout.preferredWidth: Theme.px(44)
+                                Layout.preferredHeight: Theme.px(5)
+                                radius: Theme.px(3)
+                                color: Theme.panel3
+                                clip: true
+                                Rectangle {
+                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                    width: Math.round(parent.width * progressPill.frac)
+                                    radius: parent.radius
+                                    color: progressPill.frac >= 1 ? Theme.success : Theme.accent
+                                    Behavior on width { NumberAnimation { duration: Theme.durMove; easing.type: Theme.easeEnter } }
+                                    Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
+                                }
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: I18n.t("today.progress").arg(progressPill.closedCount).arg(progressPill.totalCount)
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwTitle
+                            }
+                        }
+                    }
                 }
             }
             Text {
@@ -1078,8 +1127,7 @@ FocusScope {
                         spacing: root.cards ? Theme.spMd : Theme.spSm
                         SideHead { text: I18n.t(root.cards ? "today.inProgress" : "today.q.inProgress") }
 
-                        // Bold: one card, the task with its key, PR / CI and
-                        // the timer.
+                        // Bold: elevated Hero Focus card for the current active task
                         Rectangle {
                             id: leadCard
                             objectName: "today-lead"
@@ -1089,7 +1137,10 @@ FocusScope {
                             readonly property var pr: leadCard.t.repo && leadCard.t.repo.pr ? leadCard.t.repo.pr : null
                             implicitHeight: leadCol.implicitHeight + 2 * Theme.spLg
                             radius: Theme.radiusXl
-                            color: Theme.surfaceCard
+                            color: leadCA.hovered ? Theme.surfaceCardHover : Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.accent, Theme.dark ? 0.10 : 0.06))
+                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                            border.width: 1
+                            border.color: Theme.withAlpha(Theme.accent, 0.34)
                             ColumnLayout {
                                 id: leadCol
                                 anchors.fill: parent
@@ -1127,16 +1178,11 @@ FocusScope {
                                         font.family: Theme.fontUi
                                         font.pixelSize: Theme.fsXs
                                     }
-                                    // ID · the request's two dots · timer, never
-                                    // the branch (a-18, H2-Today; dogfood
-                                    // 2026-10-20 item 9: no coloured "PR · CI").
                                     MrDots {
                                         id: leadDots
                                         objectName: "today-lead-mr"
                                         task: leadCard.t.id ? AppController.taskById(leadCard.t.id) : null
                                     }
-                                    // Another profile's task: no facts here
-                                    // for the dots, the number at least.
                                     Text {
                                         visible: !leadDots.visible && !!leadCard.pr && leadCard.pr.number > 0
                                         textFormat: Text.PlainText
@@ -1149,7 +1195,31 @@ FocusScope {
                                     TimerMark { visible: !!leadCard.t.isTiming; taskId: leadCard.t.id || "" }
                                 }
                             }
-                            ClickArea { label: leadCard.t.title || ""; onActivated: root._openTask(leadCard.t) }
+                            ClickArea { id: leadCA; label: leadCard.t.title || ""; onActivated: root._openTask(leadCard.t) }
+                            // Inline quick focus & done actions floating cleanly above ClickArea
+                            Row {
+                                z: 2
+                                anchors.right: parent.right; anchors.bottom: parent.bottom
+                                anchors.rightMargin: Theme.spLg; anchors.bottomMargin: Theme.spLg
+                                visible: !root._isOther(leadCard.t) && (leadCard.t.id || "").length > 0 && !leadCard.t.isTiming
+                                spacing: Theme.spXs
+                                PillButton {
+                                    objectName: "today-lead-focus"
+                                    small: true
+                                    primary: true
+                                    text: I18n.t("today.startFocus")
+                                    onClicked: {
+                                        if (leadCard.t.id) AppController.startTaskTimer(leadCard.t.id);
+                                        root._rev++;
+                                    }
+                                }
+                                PillButton {
+                                    objectName: "today-lead-done"
+                                    small: true
+                                    text: "✓"
+                                    onClicked: if (leadCard.t.id) AppController.toggleDone([leadCard.t.id])
+                                }
+                            }
                         }
                         // The others in progress, as lines; quiet draws all
                         // of them this way.
@@ -1959,11 +2029,19 @@ FocusScope {
         property string when: ""
         property bool whenSignal: false
         Layout.fillWidth: true
-        implicitHeight: tlRow.implicitHeight + (root.cards ? 2 * Theme.spMd : 0)
+        implicitHeight: tlRow.implicitHeight + (root.cards ? 2 * Theme.spMd : Theme.spSm)
+        HoverHandler { id: tlHover }
+        Rectangle {
+            anchors.fill: parent
+            anchors.bottomMargin: root.cards ? 1 : 0
+            radius: Theme.radiusMd
+            color: tlHover.hovered ? Theme.panel2 : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        }
         RowLayout {
             id: tlRow
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.left: parent.left; anchors.leftMargin: Theme.spXs
+            anchors.right: parent.right; anchors.rightMargin: Theme.spXs
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spMd
             Item {
@@ -2004,8 +2082,40 @@ FocusScope {
                     font.pixelSize: Theme.fsSm
                 }
             }
+            Row {
+                visible: tlHover.hovered && !root.stacked && !root._isOther(tl.task) && (tl.task.id || "").length > 0
+                spacing: Theme.sp2xs
+                Rectangle {
+                    width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                    color: tl.task.isTiming ? Theme.accentSoft : (tlTimerCA.hovered ? Theme.panel3 : "transparent")
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Icon { anchors.centerIn: parent; name: tl.task.isTiming ? "pause" : "timer"; size: Theme.px(12); color: tl.task.isTiming ? Theme.accentStrong : Theme.textMuted }
+                    ClickArea {
+                        id: tlTimerCA
+                        enabled: parent.parent.visible
+                        label: tl.task.isTiming ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
+                        onActivated: {
+                            if (tl.task.isTiming) AppController.stopTaskTimer(tl.task.id);
+                            else AppController.startTaskTimer(tl.task.id);
+                            root._rev++;
+                        }
+                    }
+                }
+                Rectangle {
+                    width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                    color: tlDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Icon { anchors.centerIn: parent; name: "check"; size: Theme.px(12); color: tlDoneCA.hovered ? Theme.success : Theme.textMuted }
+                    ClickArea {
+                        id: tlDoneCA
+                        enabled: parent.parent.visible
+                        label: I18n.t("task.quickDone")
+                        onActivated: AppController.toggleDone([tl.task.id])
+                    }
+                }
+            }
             Text {
-                visible: tl.when.length > 0
+                visible: tl.when.length > 0 && !(tlHover.hovered && !root.stacked && !root._isOther(tl.task))
                 Layout.alignment: Qt.AlignTop
                 textFormat: Text.PlainText
                 text: tl.when

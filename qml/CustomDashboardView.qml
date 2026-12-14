@@ -328,8 +328,11 @@ FocusScope {
         height: rhRoot.isCorner ? Theme.px(11) : ((rhRoot.edge === "n" || rhRoot.edge === "s") ? Theme.px(7) : Math.min(parent ? parent.height * 0.45 : Theme.px(32), Theme.px(32)))
         radius: rhRoot.isCorner ? 6 : 3
         color: rhMA.containsMouse || rhMA.pressed ? Theme.accent : Theme.panel
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: rhRoot.isCorner ? 2 : 1
         border.color: Theme.accent
+        opacity: rhRoot.activeVisible ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
         x: {
             const pw = parent ? parent.width : 0;
@@ -704,6 +707,7 @@ FocusScope {
                             : (Workspace.editMode ? Theme.borderStrong
                             : (card.wStyle.accentColor && String(card.wStyle.accentColor).length > 0 && String(card.wStyle.surface || "") === "outlined"
                                 ? String(card.wStyle.accentColor) : Theme.border))
+                        Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         clip: false
 
                         Rectangle {

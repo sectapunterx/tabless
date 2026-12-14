@@ -2278,6 +2278,19 @@ Item {
                     onSelected: (value) => root.set("appearance", "reducedMotion", value === "min")
                 }
             }
+            // Curated theme collection (always visible right under main look settings)
+            SettingsGroup {
+                objectName: "settings-theme-card"
+                title: I18n.t("settings.appearance.group.themes")
+                SettingsRow {
+                    separator: false
+                    ThemeSettings {
+                        Layout.fillWidth: true
+                        appearance: root.settings.appearance || ({})
+                        onSetKey: (key, value) => root.set("appearance", key, value)
+                    }
+                }
+            }
             // The style (APP-275, sheet X·N-Set-StyleKeys): Тихий, Насыщенный
             // or Свой — each a set of the switches below; flip one and the
             // style is Свой.
@@ -2510,24 +2523,6 @@ Item {
                     hint: I18n.t("settings.appearance.cursorColor.hint")
                     value: Theme.accentTone === "custom" ? Theme.cursorColorPick : ""
                     onSelected: (color) => root.set("appearance", "cursorColor", color)
-                }
-                SettingsGroup {
-                    objectName: "settings-theme-card"
-                    Layout.topMargin: Theme.spLg
-                    title: I18n.t("settings.appearance.group.themes")
-                    SettingsRow {
-                        separator: false
-                        // The theme list is built when the fold opens: it was
-                        // most of the section's cost on every open.
-                        Loader {
-                            Layout.fillWidth: true
-                            active: appearanceMore.open
-                            sourceComponent: ThemeSettings {
-                                appearance: root.settings.appearance || ({})
-                                onSetKey: (key, value) => root.set("appearance", key, value)
-                            }
-                        }
-                    }
                 }
             }
         }

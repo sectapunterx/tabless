@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.12.1 LANGUAGES C CXX)
+project(heap VERSION 0.12.2 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -25,6 +25,17 @@ set(CMAKE_AUTORCC ON)
 # Emit compile_commands.json so clang-tidy / clangd / IDEs work out of the box
 # (CI's clang-tidy job depends on this).
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# ── Compiler caching for fast local rebuilds ───────────────────────
+option(HEAP_USE_CCACHE "Use ccache compiler launcher when available" ON)
+if(HEAP_USE_CCACHE)
+    find_program(HEAP_CCACHE_PROGRAM ccache)
+    if(HEAP_CCACHE_PROGRAM)
+        message(STATUS "heap: ccache enabled (${HEAP_CCACHE_PROGRAM})")
+        set(CMAKE_C_COMPILER_LAUNCHER "${HEAP_CCACHE_PROGRAM}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${HEAP_CCACHE_PROGRAM}")
+    endif()
+endif()
 
 # ── Optional build modes — toggled by CI ──────────────────────────
 option(HEAP_ENABLE_COVERAGE   "Instrument heap for gcov coverage"          OFF)
