@@ -119,6 +119,7 @@ Keys go to the innermost thing that holds the keyboard:
 | New task (in Notes: a new note) | `Ctrl+N` |
 | Quick-capture task (from any app) | `Ctrl+Shift+Space` |
 | Quick-capture note | `Ctrl+Shift+N` |
+| Mini-panel (from any app) | `Ctrl+Alt+Space` |
 | Undo | `U` or `Ctrl+Z` (not while a dialog is open; in a text field `Ctrl+Z` undoes the typing) |
 | Redo | `Ctrl+R` or `Ctrl+Shift+Z` |
 | Cheat sheet | `?` or `Ctrl+/` |

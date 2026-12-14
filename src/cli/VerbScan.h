@@ -12,8 +12,8 @@
 // line), so it is plain C++ over any character type.
 namespace heap::cli {
 
-inline constexpr std::array<std::string_view, 12> kVerbs = {
-    "add", "now", "list", "today", "done", "open", "sched", "due", "est", "someday", "help", "version"};
+inline constexpr std::array<std::string_view, 16> kVerbs = {
+    "add", "now", "list", "today", "done", "open", "sched", "due", "est", "someday", "waits", "next", "timer", "note", "help", "version"};
 
 namespace detail {
 

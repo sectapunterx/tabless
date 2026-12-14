@@ -18,8 +18,8 @@ ApplicationWindow {
     visible: !(win._startHidden && win._minimizeToTray)
     width: 1440
     height: 900
-    minimumWidth: 1100
-    minimumHeight: 680
+    minimumWidth: 420
+    minimumHeight: 540
     // Every control that names no size of its own (a TextField, a combo's
     // text) reads the body size, so it follows the interface scale and the
     // system's text size with everything else (APP-183).
@@ -99,10 +99,13 @@ ApplicationWindow {
         });
     }
 
-    // The same link rules outside Notes: a doc page's [[note]] opens the note.
-    // "New task" inside the app opens the full ticket editor (APP-286);
-    // the one-line quick capture stays on its own hotkey, the tray and --capture.
+    // Unified task creation: "New task" inside the app opens the fast
+    // NLP quick capture popup (Tab expands to full TaskDocument).
     function newTask(statusId) {
+        if (statusId && statusId.length > 0) quickCapture.openIn(statusId);
+        else quickCapture.open();
+    }
+    function newTaskFull(statusId) {
         taskEditor.showFor(AppController.newTaskDraft(statusId || ""));
     }
 
@@ -1068,6 +1071,21 @@ ApplicationWindow {
             if (win.active) quickCaptureNotes.open();
             else win._capture("note");
         }
+        function onCompanionRequested() {
+            win._summonCompanion();
+        }
+        function onDeepLinkCaptureRequested(text) {
+            win._summon();
+            quickCapture.openWithText(text || "");
+        }
+        function onDeepLinkShowWindowRequested() {
+            win._summon();
+        }
+        function onOpenNoteRequested(noteId) {
+            win._summon();
+            AppController.activeNoteId = noteId;
+            AppController.currentView = "notes";
+        }
         // Tray click / "Show heap." menu entry — just restore the window.
         function onShowWindowRequested() { win._summon(); }
         function onToast(msg, kind) { toast.show(msg, kind || "info") }
@@ -1553,6 +1571,8 @@ ApplicationWindow {
                         function onOverdueRequested() { win.showQuery("due:overdue", "list"); }
                         function onDeadlinesRequested(query) { win.showQuery(query, "list"); }
                         function onRecapRequested() { win.runCommand("recap.open"); }
+                        function onStandupRequested() { win.runCommand("standup.open"); }
+                        function onEndOfDayRequested() { win.runCommand("eod.open"); }
                         // The first-run screen (APP-271).
                         function onFirstTaskCreated(id) { win.notice(quickCapture.headline(id)); }
                         function onConnectRequested() { win.runCommand("settings:integrations"); }
@@ -1886,6 +1906,47 @@ ApplicationWindow {
         const cw = captureLoader.item as CaptureWindow;
         cw.hostScreen = win.screen;
         cw.summon(mode);
+    }
+    function _summonCompanion() {
+        companionLoader.active = true;
+        const cw = companionLoader.item as CompanionWindow;
+        cw.hostScreen = win.screen;
+        cw.summon();
+    }
+    Loader {
+        id: companionLoader
+        active: false
+        sourceComponent: CompanionWindow {}
+    }
+    Connections {
+        target: companionLoader.item
+        ignoreUnknownSignals: true
+        function onOpenMainRequested() { win._summon(); }
+        function onOpenTaskRequested(taskId) { win._summon(); win.openTask(taskId); }
+        function onOpenCommandLineRequested() { win._summon(); cmdPalette.open(); }
+        function onOpenMeetingNoteRequested(eventId, date) { win._summon(); AppController.openOrCreateMeetingNote(eventId, date); }
+        function onCaptured(title, body, taskId) { AppController.notifyCapture(taskId, title, body); }
+    }
+    Loader {
+        id: focusPillLoader
+        active: AppController.immersion && immersionView.compactMode
+        sourceComponent: FocusPillWindow {}
+        onLoaded: {
+            const fp = focusPillLoader.item as FocusPillWindow;
+            if (fp) { fp.hostScreen = win.screen; fp.showNearTop(); }
+        }
+    }
+    Connections {
+        target: focusPillLoader.item
+        ignoreUnknownSignals: true
+        function onExpandRequested() {
+            immersionView.compactMode = false;
+            win._summon();
+        }
+        function onExitRequested() {
+            immersionView.compactMode = false;
+            AppController.stopImmersion();
+        }
     }
     Loader {
         id: captureLoader
@@ -2253,6 +2314,7 @@ ApplicationWindow {
         case "task.moveProfile":     win.moveToProfile(win._keyTaskIds()); break;
         case "quick-capture":        quickCapture.open(); break;
         case "quick-capture-notes":  quickCaptureNotes.open(); break;
+        case "companion.open":       win._summonCompanion(); break;
         case "people.open":          peopleDialog.showFor(""); break;
         case "rail.toggle":          win.toggleSideRail(); break;
         case "theme.toggle":         AppController.theme = (Theme.slot === "dark" ? "light" : "dark"); break;
@@ -3078,6 +3140,12 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: quickCaptureNotes.open()
+    }
+    Shortcut {
+        sequence: win._kbd("companion.open")
+        context: Qt.ApplicationShortcut
+        enabled: sequence.length > 0 && win._globalKeysOn
+        onActivated: win._summonCompanion()
     }
     Shortcut {
         sequence: win._kbd("section.today")
@@ -4124,6 +4192,11 @@ ApplicationWindow {
         anchors.fill: parent
         // Under the toasts (z 100): meetings still remind.
         z: 95
+        onCompactRequested: {
+            immersionView.compactMode = true;
+            if (win._minimizeToTray) win.hide();
+            else win.showMinimized();
+        }
     }
     // Out of focus mode (Esc, d, the button) the keyboard goes back where it
     // came from: it stayed on the window root, where the view keys were dead

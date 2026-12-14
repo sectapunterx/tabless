@@ -20,7 +20,9 @@ import TodoCpp
 FocusScope {
     id: root
     objectName: "immersion-view"
-    visible: AppController.immersion
+    property bool compactMode: false
+    signal compactRequested()
+    visible: AppController.immersion && !root.compactMode
     focus: visible
 
     readonly property string taskId: AppController.immersionTaskId
@@ -97,18 +99,32 @@ FocusScope {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
     }
-    Text {
-        id: exitText
-        objectName: "immersion-exit"
+    RowLayout {
         anchors.right: parent.right; anchors.top: parent.top
         anchors.rightMargin: Theme.sp3xl; anchors.topMargin: Theme.sp3xl
-        textFormat: Text.PlainText
-        text: I18n.t("immersion.escExit")
-        color: exitCA.hovered ? Theme.text : Theme.textMuted
-        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        font.family: Theme.fontUi
-        font.pixelSize: Theme.fsSm
-        ClickArea { id: exitCA; label: exitText.text; onActivated: AppController.stopImmersion() }
+        spacing: Theme.spXl
+        Text {
+            id: compactText
+            objectName: "immersion-compact"
+            textFormat: Text.PlainText
+            text: I18n.t("focuspill.compact")
+            color: compactCA.hovered ? Theme.text : Theme.textMuted
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            ClickArea { id: compactCA; label: compactText.text; onActivated: root.compactRequested() }
+        }
+        Text {
+            id: exitText
+            objectName: "immersion-exit"
+            textFormat: Text.PlainText
+            text: I18n.t("immersion.escExit")
+            color: exitCA.hovered ? Theme.text : Theme.textMuted
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            ClickArea { id: exitCA; label: exitText.text; onActivated: AppController.stopImmersion() }
+        }
     }
 
     ColumnLayout {

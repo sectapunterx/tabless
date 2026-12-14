@@ -467,8 +467,15 @@ Rectangle {
             iconName: "list"
             shortcutId: "section.tasks"
         }
-        // Knowledge is two rows: the notes, and the docs (pages, snippets,
-        // links, contacts).
+        // Calendar sits directly after Tasks, keeping Notes and Docs together.
+        NavRow {
+            objectName: "sidebar-section-calendar"
+            section: "calendar"
+            label: I18n.t("sidebar.calendar")
+            iconName: "calendar"
+            shortcutId: "section.calendar"
+        }
+        // Notes & Docs sit together as one logical writing/reference pair.
         NavRow {
             objectName: "sidebar-section-knowledge"
             section: "knowledge"
@@ -476,15 +483,6 @@ Rectangle {
             label: I18n.t("siderail.notes")
             iconName: "pen"
             shortcutId: "section.knowledge"
-        }
-        // The Calendar, a place of its own after Notes (dogfood 2026-10-22,
-        // sheet "Календарь"): day, week and month, on the zoom left last.
-        NavRow {
-            objectName: "sidebar-section-calendar"
-            section: "calendar"
-            label: I18n.t("sidebar.calendar")
-            iconName: "calendar"
-            shortcutId: "section.calendar"
         }
         NavRow {
             objectName: "sidebar-section-docs"

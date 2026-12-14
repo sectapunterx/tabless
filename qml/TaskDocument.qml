@@ -2486,11 +2486,33 @@ FocusScope {
                     columnSpacing: Theme.spSm
                     rowSpacing: Theme.spSm
                     SideLabel { visible: String(root.task.branch || "").length > 0; text: I18n.t("taskdoc.branch") }
-                    SideValue {
-                        objectName: "task-doc-branch"
+                    RowLayout {
                         visible: String(root.task.branch || "").length > 0
-                        value: String(root.task.branch || "")
-                        mono: true
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideValue {
+                            objectName: "task-doc-branch"
+                            Layout.fillWidth: true
+                            value: String(root.task.branch || "")
+                            mono: true
+                        }
+                        Text {
+                            objectName: "task-doc-copy-branch"
+                            textFormat: Text.PlainText
+                            text: I18n.t("taskdoc.copyBranch")
+                            color: copyBranchCA.hovered ? Theme.text : Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.underline: copyBranchCA.hovered
+                            ClickArea {
+                                id: copyBranchCA
+                                label: I18n.t("taskdoc.copyBranch")
+                                onActivated: {
+                                    AppController.copyToClipboard(String(root.task.branch || ""));
+                                    AppController.showToast(I18n.t("taskdoc.branch") + ": " + String(root.task.branch || ""));
+                                }
+                            }
+                        }
                     }
                     SideLabel { visible: root._prNumber > 0; text: root._prWord }
                     // "!341  ○ CI идёт 4/9": a ring while it runs, a dot when
@@ -2561,6 +2583,31 @@ FocusScope {
                     Layout.fillWidth: true
                     taskId: root.taskId
                     rev: root._rev
+                }
+            }
+
+            // Copy deep link (`tabless://task/<id>`) for linking from IDE / notes / chat.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spSm
+                visible: root._exists
+                spacing: Theme.spMd
+                Text {
+                    objectName: "task-doc-copy-link"
+                    textFormat: Text.PlainText
+                    text: I18n.t("taskdoc.copyLink")
+                    color: copyLinkCA.hovered ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: copyLinkCA.hovered
+                    ClickArea {
+                        id: copyLinkCA
+                        label: I18n.t("taskdoc.copyLink")
+                        onActivated: {
+                            AppController.copyToClipboard(AppController.taskDeepLink(root.taskId));
+                            AppController.showToast(I18n.t("taskdoc.linkCopied"));
+                        }
+                    }
                 }
             }
 

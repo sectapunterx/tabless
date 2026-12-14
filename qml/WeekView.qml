@@ -2611,10 +2611,10 @@ Item {
                             // filled (APP-264). The fill only answers the pointer.
                             // Bold draws the outline bright in the week, quiet
                             // and the day a hairline (N-Oth-DayMonth, R4-047).
-                            color: wkBlockMA.hovered || wkMove.containsMouse ? Theme.panel2 : Theme.bg
+                            color: wkBlockMA.hovered || wkMove.containsMouse ? Theme.panel2 : (Style.fills ? Theme.panel : Theme.bg)
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                            border.color: Style.fills && !root.dayZoom ? Theme.textMuted : Theme.border
-                            border.width: Style.fills && !root.dayZoom ? 1.5 : 1
+                            border.color: Style.fills && !root.dayZoom ? Theme.borderStrong : Theme.border
+                            border.width: 1
                             readonly property bool oneLine: height < Theme.px(36)
                             readonly property string _range: Theme.fmtHour(wkBlock.effStart) + "–" + Theme.fmtHour(wkBlock.effEnd)
                             // Task blocks sit under events (4 < 5), as in the

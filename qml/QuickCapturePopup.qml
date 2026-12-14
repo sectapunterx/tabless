@@ -119,8 +119,24 @@ Popup {
         return out;
     }
 
+    property string _urlMatchId: ""
+    property string _urlMatchLabel: ""
+    function _checkUrlMatch(raw) {
+        const m = /https?:\/\/\S+/.exec(String(raw || ""));
+        if (!m) { root._urlMatchId = ""; root._urlMatchLabel = ""; return; }
+        const hit = AppController.findTaskByExternalUrl(m[0]);
+        if (hit && hit.id) {
+            root._urlMatchId = String(hit.id);
+            root._urlMatchLabel = String(hit.key || hit.id) + (hit.title ? " · " + String(hit.title) : "");
+        } else {
+            root._urlMatchId = "";
+            root._urlMatchLabel = "";
+        }
+    }
+
     function _refreshPreview() {
         const raw = inputField.text;
+        root._checkUrlMatch(raw);
         const meta = _extractMeta(raw);
         _meta = meta;
         // When and the deadline apart (APP-245): "в пн, до пт" is two dates.
@@ -1062,6 +1078,29 @@ Popup {
                         onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
                         onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)
                     }
+                }
+            }
+        }
+
+        // A pasted URL already belongs to an existing task: offer 1-click open.
+        Text {
+            objectName: "qc-url-exists"
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+            visible: root._urlMatchId.length > 0 && !(root._parsed && root._parsed.ticketTaken)
+            textFormat: Text.PlainText
+            text: visible ? I18n.t("capture.urlExists").arg(root._urlMatchLabel) : ""
+            elide: Text.ElideRight
+            color: Theme.accent
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.underline: urlMatchCA.hovered
+            ClickArea {
+                id: urlMatchCA
+                label: parent.text
+                onActivated: {
+                    const id = root._urlMatchId;
+                    root.close();
+                    root.openTaskRequested(id);
                 }
             }
         }

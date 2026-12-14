@@ -1075,6 +1075,11 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.quick-capture-notes.label", {"Quick-capture note", "Быстрая заметка"}},
       {"shortcut.quick-capture-notes.desc",
        {"Open Quick-capture for Notes (appends to the Notes block).", "Открыть быстрый ввод заметки (дописывает в блок заметок)."}},
+      {"shortcut.companion.open.label", {"Mini-panel", "Мини-панель"}},
+      {"shortcut.companion.open.desc",
+       {"Open the compact companion panel over any app (active task, next meeting, waiting on me).",
+        "Открыть компактную мини-панель поверх любого приложения (текущая задача, встреча, ждут меня)."}},
+      {"tray.companion", {"Mini-panel", "Мини-панель"}},
       {"shortcut.view.archive.label", {"Go to Archive", "Перейти к архиву"}},
       {"shortcut.view.archive.desc", {"The list with \"is:archived\", by month.", "Список с условием «в архиве», по месяцам."}},
       {"shortcut.people.open.label", {"Whom to write: everyone", "Кому написать: все"}},
@@ -1322,6 +1327,7 @@ AppController::AppController(QObject* parent) :
     // window is hidden: clicking the icon or its "Show" entry restores the
     // window, and "Quit" exits for real. Forwarded to QML / the event loop.
     connect(m_notifier.get(), &heap::notify::NotificationCenter::showWindowRequested, this, &AppController::showWindowRequested);
+    connect(m_notifier.get(), &heap::notify::NotificationCenter::companionRequested, this, &AppController::companionRequested);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::quitRequested, this, []() {
       QCoreApplication::quit();
     });
@@ -18580,6 +18586,7 @@ void AppController::seedShortcutCatalog() {
   add("search.focus.alt2", "Ctrl+L", "Ctrl+L");
   add("quick-capture", "Ctrl+Shift+Space", "Ctrl+Shift+Space");
   add("quick-capture-notes", "Ctrl+Shift+N", "Ctrl+Shift+N");
+  add("companion.open", "Ctrl+Alt+Space", "Ctrl+Alt+Space");
   add("theme.toggle", "Ctrl+Shift+T", "Ctrl+Shift+T");
   // The legacy right panel is gone (DG-002); its people have a dialog.
   add("people.open", "", "");
@@ -18789,6 +18796,7 @@ void AppController::registerGlobalHotkeys() {
   };
   arm(HotkeyQuickCapture, QStringLiteral("quick-capture"));
   arm(HotkeyQuickCaptureNotes, QStringLiteral("quick-capture-notes"));
+  arm(HotkeyCompanion, QStringLiteral("companion.open"));
 }
 
 void AppController::onGlobalHotkey(int id) {
@@ -18800,6 +18808,10 @@ void AppController::onGlobalHotkey(int id) {
     case HotkeyQuickCaptureNotes:
       heap::perf::begin(QStringLiteral("capture-notes"));
       emit quickCaptureNotesRequested();
+      break;
+    case HotkeyCompanion:
+      heap::perf::begin(QStringLiteral("companion"));
+      emit companionRequested();
       break;
     default:
       break;

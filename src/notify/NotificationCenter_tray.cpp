@@ -63,10 +63,12 @@ class TrayBackend : public NotificationCenter {
                  {QStringLiteral("quit"), QStringLiteral("Quit"), {}, true}});
 
     m_tray->show();
-    // A left click / double click on the icon restores the window; a click on a
-    // notification balloon still routes to the owning task via activated(id).
+    // Single left-click toggles the compact Companion mini-panel; double-click
+    // restores the full window.
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
-      if(reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+      if(reason == QSystemTrayIcon::Trigger) {
+        emit companionRequested();
+      } else if(reason == QSystemTrayIcon::DoubleClick) {
         emit showWindowRequested();
       }
     });

@@ -1060,6 +1060,18 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spLg
                 spacing: Theme.spMd
+                PillButton {
+                    objectName: "event-meeting-note"
+                    visible: String(root.eventId || "").length > 0
+                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.date).length > 0
+                    text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
+                    onClicked: {
+                        const eid = root.eventId;
+                        const dt = root.date;
+                        root.close();
+                        AppController.openOrCreateMeetingNote(eid, dt);
+                    }
+                }
                 Text {
                     id: deleteText
                     objectName: "event-delete"

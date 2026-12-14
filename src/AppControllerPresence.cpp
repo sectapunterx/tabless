@@ -87,6 +87,7 @@ QVariantList AppController::trayMenuItems() {
 QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) {
   using Item = heap::notify::NotificationCenter::TrayItem;
   QVector<Item> items;
+  items.append({QStringLiteral("companion"), tr_(QStringLiteral("tray.companion")), shortcutText(QStringLiteral("companion.open")), true});
   items.append({QStringLiteral("capture"), tr_(QStringLiteral("tray.newTask")), shortcutText(QStringLiteral("quick-capture")), true});
   items.append({QStringLiteral("note"), tr_(QStringLiteral("tray.quickNote")), shortcutText(QStringLiteral("quick-capture-notes")), true});
   const QVariantMap timer = runningTimer();
@@ -159,7 +160,9 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
 }
 
 void AppController::onTrayItem(const QString& id) {
-  if(id == QLatin1String("capture")) {
+  if(id == QLatin1String("companion")) {
+    onGlobalHotkey(HotkeyCompanion);
+  } else if(id == QLatin1String("capture")) {
     onGlobalHotkey(HotkeyQuickCapture);
   } else if(id == QLatin1String("note")) {
     onGlobalHotkey(HotkeyQuickCaptureNotes);

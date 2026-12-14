@@ -314,6 +314,14 @@ qt_add_library(heap_core STATIC
     src/AppControllerPresence.cpp
     src/AppControllerNetwork.cpp
     src/AppControllerCalendar.cpp
+    src/AppControllerCompanion.cpp
+    src/AppControllerMeetingNotes.cpp
+    src/AppControllerSync.cpp
+    src/platform/DeepLink.cpp
+    src/notes/MeetingNotes.cpp
+    src/git/TicketWaits.cpp
+    src/git/RepoDiscovery.cpp
+    src/sync/GitSyncEngine.cpp
     # ── audit-know: end ──
     # ── audit-ux: begin ──
     # ── audit-ux: end ──
@@ -607,6 +615,8 @@ qt_add_qml_module(heap_core
         qml/QuickCapturePopup.qml
         qml/ReminderCapture.qml
         qml/CaptureWindow.qml
+        qml/CompanionWindow.qml
+        qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
         qml/DocsStarter.js
@@ -703,6 +713,11 @@ qt_add_qml_module(heap_core
         src/integrations/MattermostClient.h
         src/sync/SyncSerializer.h
         src/sync/JsonMerger.h
+        src/sync/GitSyncEngine.h
+        src/platform/DeepLink.h
+        src/notes/MeetingNotes.h
+        src/git/TicketWaits.h
+        src/git/RepoDiscovery.h
         src/update/Updater.h
         src/update/FeatureBuild.h
         src/update/UpdateInstall.h

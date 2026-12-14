@@ -551,16 +551,17 @@ TestCase {
     function test_open_section_marks_hits_and_dims_the_rest() {
         const sv = make();
         sv.activeSection = "appearance";
+        const appBlock = findChild(sv, "settings-block-appearance");
         const hitText = I18n.t("settings.appearance.reducedMotion");
         const other = I18n.t("settings.system.startAtLogin");
-        tryVerify(() => _row(sv, hitText) !== null && _row(sv, other) !== null);
+        tryVerify(() => _row(appBlock, hitText) !== null && _row(appBlock, other) !== null);
         sv.searchText = hitText;
-        tryCompare(_row(sv, hitText), "searchMark", 1);
-        tryCompare(_row(sv, other), "searchMark", -1);
-        verify(_row(sv, other).opacity < 1);
+        tryCompare(_row(appBlock, hitText), "searchMark", 1);
+        tryCompare(_row(appBlock, other), "searchMark", -1);
+        verify(_row(appBlock, other).opacity < 1);
         sv.searchText = "";
-        tryCompare(_row(sv, other), "searchMark", 0);
-        compare(_row(sv, other).opacity, 1);
+        tryCompare(_row(appBlock, other), "searchMark", 0);
+        compare(_row(appBlock, other).opacity, 1);
     }
 
     // People search in English in a Russian UI: an English title still finds

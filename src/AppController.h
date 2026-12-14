@@ -1754,6 +1754,26 @@ class AppController : public QObject {
   // deadlineDays[] = {date, offset (from today), kind, first, count} says
   // where each day starts in it (plan/DueHorizon.h).
   Q_INVOKABLE QVariantMap todayData(const QDate& date, bool allProfiles = false) const;
+
+  // Companion mini-panel, smart URL paste, Scratchpad, explicit local repo
+  // discovery, Meeting notes, Deep links, and Personal Git sync.
+  Q_INVOKABLE QVariantMap companionData() const;
+  Q_INVOKABLE QVariantMap findTaskByExternalUrl(const QString& url) const;
+  Q_INVOKABLE QString scratchpadNoteId();
+  Q_INVOKABLE QString scratchpadText() const;
+  Q_INVOKABLE void setScratchpadText(const QString& text);
+  Q_INVOKABLE QVariantMap discoverLocalRepos() const;
+  Q_INVOKABLE int addDiscoveredRepos(const QStringList& paths);
+  Q_INVOKABLE QString taskDeepLink(const QString& taskId) const;
+  Q_INVOKABLE QString noteDeepLink(const QString& noteId) const;
+  Q_INVOKABLE bool handleDeepLink(const QString& rawUri);
+  Q_INVOKABLE QString meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const;
+  Q_INVOKABLE QString meetingJoinUrl(const QString& eventId) const;
+  Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate());
+  Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
+  Q_INVOKABLE QVariantMap gitSyncStatus() const;
+  Q_INVOKABLE void setGitSyncRemote(const QString& remoteUrl);
+  Q_INVOKABLE QVariantMap runPersonalGitSync();
   // Today's "Ближайшие": how many days after the shown day its deadlines
   // reach, from settings.calendar.deadlineHorizon, snapped to the choices.
   Q_INVOKABLE int deadlineHorizon() const;
@@ -2920,6 +2940,11 @@ class AppController : public QObject {
   // brings the window forward and opens the matching capture popup.
   void quickCaptureRequested();
   void quickCaptureNotesRequested();
+  void companionRequested();
+  void openNoteRequested(const QString& noteId);
+  void deepLinkCaptureRequested(const QString& text);
+  void deepLinkShowWindowRequested();
+  void gitSyncChanged();
   // Raised when the user asks to restore the window from the tray (tray click
   // or the tray menu's "Show" entry). QML un-hides and activates the window.
   void showWindowRequested();
@@ -3261,7 +3286,7 @@ class AppController : public QObject {
   // Global hotkeys — OS-level Quick-capture triggers (work unfocused). Re-armed
   // from the matching catalog sequences whenever they change. Each combination
   // is registered under one of these ids and routed back in onGlobalHotkey().
-  enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2 };
+  enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2, HotkeyCompanion = 3 };
 
   std::unique_ptr<heap::platform::GlobalHotkey> m_globalHotkey;
   void registerGlobalHotkeys();
@@ -3309,8 +3334,6 @@ class AppController : public QObject {
   // Reminder buttons (APP-155): what each kind offers, what was last shown
   // under an id (so a snooze can bring the same text back), and the snoozes.
   QVector<heap::notify::NotificationAction> reminderActions(const QString& kind, bool canJoin = false) const;
-  // The link of a meeting a reminder is about, or "" (R3-025).
-  QString meetingJoinUrl(const QString& eventId) const;
   // Rebuilds the tray menu and tooltip from the timer, the next meeting and
   // the language (R3-027, R3-103).
   void refreshTray();
@@ -3476,6 +3499,12 @@ class AppController : public QObject {
   // untouched (PLAT-26): the document root and settings.
   QJsonObject m_rootExtra;
   QJsonObject m_settingsExtra;
+
+  // Personal Git sync runtime status.
+  QDateTime m_gitSyncLastAt;
+  QString m_gitSyncLastError;
+  QVariantList m_gitSyncConflicts;
+  bool m_gitSyncRunning = false;
   // Next number to mint per task id prefix, across every profile (TASKS-1/31).
   QHash<QString, int> m_taskSeq;
   static inline bool s_headless = false;

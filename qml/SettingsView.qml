@@ -2109,6 +2109,48 @@ Item {
                     ArchiveCombo { objectName: "settings-general-archive-done" }
                 }
             }
+            // Window & startup controls right in General where users expect them.
+            SettingsGroup {
+                objectName: "settings-general-system"
+                title: I18n.t("settings.general.system")
+                visible: Qt.platform.os === "windows" || Qt.platform.os === "osx" || !!genStartAtLoginRow._os.supported
+                SegRow {
+                    objectName: "settings-general-close-to-tray"
+                    visible: Qt.platform.os === "windows" || Qt.platform.os === "osx"
+                    label: I18n.t("settings.system.closeToTray")
+                    hint: I18n.t("settings.system.closeToTray.hint")
+                    readonly property var _pref: root.settings.system ? root.settings.system.closeToTray : undefined
+                    value: _pref === true ? "tray" : _pref === false ? "quit" : "ask"
+                    options: [ ({ value: "ask",  label: I18n.t("settings.system.closeToTray.ask") }),
+                               ({ value: "tray", label: I18n.t("settings.system.closeToTray.tray") }),
+                               ({ value: "quit", label: I18n.t("settings.system.closeToTray.quit") }) ]
+                    onSelected: (v) => root.set("system", "closeToTray", v === "ask" ? undefined : v === "tray")
+                }
+                SwitchRow {
+                    id: genStartAtLoginRow
+                    objectName: "settings-general-start-at-login"
+                    property var _os: AppController.autostartState()
+                    visible: !!_os.supported
+                    label: I18n.t("settings.system.startAtLogin")
+                    hint: I18n.t("settings.system.startAtLogin.hint")
+                    checked: !!_os.enabled
+                    onToggled: (checked) => {
+                        AppController.setAutostart(checked, !!genStartAtLoginRow._os.minimized);
+                        genStartAtLoginRow._os = AppController.autostartState();
+                    }
+                }
+                SwitchRow {
+                    objectName: "settings-general-start-minimized"
+                    visible: !!genStartAtLoginRow._os.supported && !!genStartAtLoginRow._os.enabled
+                    label: I18n.t("settings.system.startMinimized")
+                    hint: I18n.t("settings.system.startMinimized.hint")
+                    checked: !!genStartAtLoginRow._os.minimized
+                    onToggled: (checked) => {
+                        AppController.setAutostart(!!genStartAtLoginRow._os.enabled, checked);
+                        genStartAtLoginRow._os = AppController.autostartState();
+                    }
+                }
+            }
             MoreBlock {
                 SegRow {
                     objectName: "settings-general-language"
@@ -5211,6 +5253,45 @@ Item {
                     hint: I18n.t("settings.data.importExport.hint")
                     actions: [ ({ value: "import", label: I18n.t("settings.data.importDots") }) ]
                     onTriggered: settingsBridge.importJsonRequested()
+                }
+            }
+            SettingsGroup {
+                id: gitSyncGroup
+                objectName: "settings-data-sync-group"
+                title: I18n.t("settings.sync.group")
+                property int _syncRev: 0
+                Connections {
+                    target: AppController
+                    function onGitSyncChanged() { gitSyncGroup._syncRev++; }
+                }
+                readonly property var syncState: gitSyncGroup._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
+                SettingsTextRow {
+                    objectName: "settings-sync-remote"
+                    label: I18n.t("settings.sync.remote")
+                    hint: I18n.t("settings.sync.remote.hint")
+                    mono: true
+                    placeholder: I18n.t("settings.sync.remote.placeholder")
+                    value: String(gitSyncGroup.syncState.remote || "")
+                    onCommitted: (text) => AppController.setGitSyncRemote(String(text))
+                }
+                ActRow {
+                    objectName: "settings-sync-now"
+                    label: I18n.t("settings.sync.now")
+                    status: gitSyncGroup.syncState.syncing ? I18n.t("settings.sync.syncing")
+                          : String(gitSyncGroup.syncState.lastError || "").length > 0 ? I18n.t("settings.sync.failed").arg(gitSyncGroup.syncState.lastError)
+                          : (gitSyncGroup.syncState.conflictCount || 0) > 0 ? I18n.t("settings.sync.conflicts").arg(gitSyncGroup.syncState.conflictCount)
+                          : String(gitSyncGroup.syncState.lastSyncedAt || "").length > 0 ? I18n.t("settings.sync.last").arg(dataRoot.whenTaken(gitSyncGroup.syncState.lastSyncedAt))
+                          : I18n.t("settings.sync.never")
+                    actions: [ ({ value: "sync", label: I18n.t(gitSyncGroup.syncState.syncing ? "settings.sync.syncing" : "settings.sync.now") }) ]
+                    onTriggered: {
+                        const r = AppController.runPersonalGitSync();
+                        if (r && r.ok) {
+                            const cc = Number(r.conflicts || 0);
+                            AppController.showToast(cc > 0 ? I18n.t("settings.sync.conflicts").arg(cc) : I18n.t("settings.sync.ok"));
+                        } else if (r && r.error) {
+                            AppController.showToast(I18n.t("settings.sync.failed").arg(r.error));
+                        }
+                    }
                 }
             }
             MoreBlock {

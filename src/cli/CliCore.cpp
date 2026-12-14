@@ -42,6 +42,10 @@ constexpr VerbName kVerbNames[] = {
     {"due", Verb::Due},
     {"est", Verb::Est},
     {"someday", Verb::Someday},
+    {"waits", Verb::Waits},
+    {"next", Verb::Next},
+    {"timer", Verb::Timer},
+    {"note", Verb::Note},
     {"help", Verb::Help},
 };
 
@@ -104,6 +108,10 @@ QString helpText() {
              "                                          date, the tracker keeps its own); \"none\"\n"
              "  est <ID> <time>                         estimate: 2h, 90m, 1h30m; \"none\" clears\n"
              "  someday <ID> [off]                      park it as someday (or take it back)\n"
+             "  waits [--json]                          items waiting on you (PRs, threads, tickets)\n"
+             "  next [--json]                           next or ongoing meeting today\n"
+             "  timer [start <ID>|stop|status] [--json] control or inspect the running timer\n"
+             "  note \"<text>\" [--json]                  append a quick note to Inbox\n"
              "  help                                    this text\n"
              "\n"
              "<ID> is a task id or tracker key; \".\" is the task the git branch of the\n"
@@ -284,6 +292,64 @@ ParsedArgs parseArgs(const QStringList& args) {
       }
       break;
     }
+    case Verb::Waits:
+    case Verb::Next:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(refuse(profile)) {
+        return notFor(QStringLiteral("profile"));
+      }
+      if(!positional.isEmpty()) {
+        return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+      }
+      break;
+    case Verb::Timer: {
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(refuse(profile)) {
+        return notFor(QStringLiteral("profile"));
+      }
+      if(positional.isEmpty()) {
+        r.value = QStringLiteral("status");
+      } else {
+        const QString sub = positional.takeFirst().trimmed().toLower();
+        if(sub == QLatin1String("status") || sub == QLatin1String("stop")) {
+          if(!positional.isEmpty()) {
+            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+          }
+          r.value = sub;
+        } else if(sub == QLatin1String("start")) {
+          if(positional.size() != 1 || positional.constFirst().trimmed().isEmpty()) {
+            return fail(QStringLiteral("timer start needs a task id, e.g. tabless timer start APP-12"));
+          }
+          r.value = sub;
+          r.taskId = positional.constFirst().trimmed();
+        } else {
+          return fail(QStringLiteral("timer expects 'start <ID>', 'stop' or 'status', not '%1'").arg(sub));
+        }
+      }
+      break;
+    }
+    case Verb::Note:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      r.text = positional.join(QChar(' ')).trimmed();
+      if(r.text.isEmpty()) {
+        return fail(QStringLiteral("note needs text, e.g. tabless note \"check staging logs\""));
+      }
+      break;
     case Verb::Help:
     case Verb::Version:
       break;

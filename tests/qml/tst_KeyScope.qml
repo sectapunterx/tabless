@@ -117,20 +117,20 @@ TestCase {
     }
     function board() { return tc.win.activeViewItem(); }
 
-    // UX-1 / TASKS-10: Ctrl+N and type — the title gets every character.
-    // APP-286: in the app Ctrl+N opens the ticket editor, not quick capture.
+    // UX-1 / TASKS-10: Ctrl+N and type — unified quick capture opens and gets every character.
     function test_new_task_editor_focuses_title() {
         const qc = popup("QuickCapturePopup");
         const te = popup("TaskEditor");
         keyClick(Qt.Key_N, Qt.ControlModifier);
-        tryCompare(te, "opened", true);
-        compare(qc.opened, false, "Ctrl+N opened quick capture");
-        const title = byName(te.contentItem, "te-title");
-        tryVerify(function () { return title.activeFocus; }, 1000, "the title does not have the keyboard");
+        tryCompare(qc, "opened", true);
+        compare(te.opened, false, "Ctrl+N opened legacy task editor");
+        const field = byName(qc.contentItem, "qc-input");
+        tryVerify(function () { return field.activeFocus; }, 1000, "the capture field does not have the keyboard");
         keyClick(Qt.Key_A); keyClick(Qt.Key_B); keyClick(Qt.Key_C);
-        compare(title.text, "abc");
-        te.close();
-        tryCompare(te, "opened", false);
+        compare(field.text, "abc");
+        field.text = "";
+        qc.close();
+        tryCompare(qc, "opened", false);
         tc.win.focusActiveView();
         AppController.clearPendingUndo();
     }

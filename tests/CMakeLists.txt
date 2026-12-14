@@ -1242,6 +1242,7 @@ set_tests_properties(heap_md_bench_tests heap_save_bench_tests heap_filter_bench
 # optimised build without sanitizers or coverage — elsewhere the numbers are
 # meaningless as a pass/fail signal, so the table is printed and nothing fails.
 heap_add_appcontroller_test(heap_perf_tests test_perf_budget.cpp)
+heap_add_appcontroller_test(heap_daily_driver_tests test_daily_driver.cpp)
 if (NOT HEAP_ENABLE_SANITIZERS AND NOT HEAP_ENABLE_COVERAGE
         AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
     target_compile_definitions(heap_perf_tests PRIVATE HEAP_PERF_GATE=1)

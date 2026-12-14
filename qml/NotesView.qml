@@ -1376,22 +1376,78 @@ Item {
             Layout.fillHeight: true
             spacing: 0
 
-            // What this is and how fresh, above the title — no toolbar.
-            // The files, the list, the source and the links stay on their
-            // keys and in Ctrl+K.
-            Text {
-                objectName: "notes-meta"
+            // What this is and how fresh, above the title — plus quiet contextual
+            // note actions (Scratchpad, Action items -> tasks, Copy deep link).
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: root._docInset + root._mdSide
                 Layout.rightMargin: root._docInset
                 Layout.topMargin: Style.quiet ? Theme.px(40) : Theme.px(26)
-                // 18px down to the title (sheets H2/Q-Knowledge, R4-067).
                 Layout.bottomMargin: Theme.spXs + Theme.sp2xl
-                textFormat: Text.PlainText
-                text: root._metaLine
-                color: Theme.textDim
-                font.pixelSize: Theme.fsSm
-                elide: Text.ElideRight
+                spacing: Theme.spLg
+                Text {
+                    objectName: "notes-meta"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root._metaLine
+                    color: Theme.textDim
+                    font.pixelSize: Theme.fsSm
+                    elide: Text.ElideRight
+                }
+                Text {
+                    objectName: "notes-action-scratchpad"
+                    visible: root._noteShown
+                    textFormat: Text.PlainText
+                    text: I18n.t("notes.scratchpad")
+                    color: scratchBtnCA.hovered ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: scratchBtnCA.hovered
+                    ClickArea {
+                        id: scratchBtnCA
+                        label: I18n.t("notes.scratchpad")
+                        onActivated: {
+                            const id = AppController.scratchpadNoteId();
+                            if (id.length > 0) AppController.activeNoteId = id;
+                        }
+                    }
+                }
+                Text {
+                    objectName: "notes-action-extract"
+                    visible: root._noteShown && AppController.activeNoteId.length > 0
+                    textFormat: Text.PlainText
+                    text: I18n.t("notes.extractTasks")
+                    color: extractBtnCA.hovered ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: extractBtnCA.hovered
+                    ClickArea {
+                        id: extractBtnCA
+                        label: I18n.t("notes.extractTasks")
+                        onActivated: {
+                            const n = AppController.extractNoteActionItems(AppController.activeNoteId);
+                            AppController.showToast(n > 0 ? I18n.t("notes.extractedTasks").arg(n) : I18n.t("notes.noActionItems"));
+                        }
+                    }
+                }
+                Text {
+                    objectName: "notes-action-link"
+                    visible: root._noteShown && AppController.activeNoteId.length > 0
+                    textFormat: Text.PlainText
+                    text: I18n.t("taskdoc.copyLink")
+                    color: copyNoteLinkCA.hovered ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: copyNoteLinkCA.hovered
+                    ClickArea {
+                        id: copyNoteLinkCA
+                        label: I18n.t("taskdoc.copyLink")
+                        onActivated: {
+                            AppController.copyToClipboard(AppController.noteDeepLink(AppController.activeNoteId));
+                            AppController.showToast(I18n.t("taskdoc.linkCopied"));
+                        }
+                    }
+                }
             }
             // ── The note's files ──────────────────────────────────────
             Rectangle {

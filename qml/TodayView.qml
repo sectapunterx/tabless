@@ -37,6 +37,8 @@ FocusScope {
     // "ещё N" under the deadlines: Tasks · List with the deadlines it holds.
     signal deadlinesRequested(string query)
     signal recapRequested()
+    signal standupRequested()
+    signal endOfDayRequested()
     // The first-run screen (APP-271): a task made from its line, and where
     // tasks from elsewhere come in.
     signal firstTaskCreated(string id)
@@ -215,7 +217,19 @@ FocusScope {
             if (!meeting && b.waiting) parts.push(I18n.t("today.waitingOn").arg(b.waiting));
         } else {
             if (meeting) { if (root._typeWord(b, false)) parts.push(root._typeWord(b, false)); }
-            else parts.push(b.id, I18n.t("today.plannedByYou"));
+            else {
+                parts.push(b.id);
+                const t = AppController.taskById(b.id);
+                if (t && t.id) {
+                    const ck = AppController.taskChecklist(b.id);
+                    if (ck && ck.length > 0) {
+                        const done = ck.filter(x => !!x.done).length;
+                        parts.push(done + "/" + ck.length);
+                    }
+                    if (t.prNumber > 0) parts.push("PR #" + t.prNumber);
+                    if (t.priority === "P0" || t.priority === "P1") parts.push(t.priority);
+                }
+            }
         }
         // My answer, when it is not yes: "под вопросом", "без ответа".
         if (meeting && (b.response === "tentative" || b.response === "needsAction" || b.response === "declined"))
@@ -640,13 +654,23 @@ FocusScope {
                 font.underline: backCA.hovered
                 ClickArea { id: backCA; label: I18n.t("today.backToToday"); shortcutId: "cal.today"; onActivated: AppController.selectedDate = AppController.today }
             }
-            // ‹ › at the far right (DG-011): boxed in bold, bare in quiet;
-            // not on the first run and not in a small window, where the
-            // keys still move the day.
+            // Contextual daily rituals right on Today (Standup / End of day) + ‹ ›
             Row {
                 Layout.alignment: root.plain ? Qt.AlignTop : Qt.AlignBottom
                 visible: !root.firstRun && !root.stacked
                 spacing: root.plain ? Theme.spXs : Theme.spSm
+                PillButton {
+                    objectName: "today-standup-btn"
+                    visible: root.isToday
+                    text: I18n.t("today.standupBtn")
+                    onClicked: root.standupRequested()
+                }
+                PillButton {
+                    objectName: "today-eod-btn"
+                    visible: root.isToday
+                    text: I18n.t("today.eodBtn")
+                    onClicked: root.endOfDayRequested()
+                }
                 NavBtn { objectName: "today-prev"; icon: "chevron-left"; label: I18n.t("today.prevDay"); shortcutId: "cal.prevDay"; onActivated: root._step(-1) }
                 NavBtn { objectName: "today-next"; icon: "chevron-right"; label: I18n.t("today.nextDay"); shortcutId: "cal.nextDay"; onActivated: root._step(1) }
             }
@@ -746,6 +770,63 @@ FocusScope {
                     delegate: DayRow {}
                     // Opened, it shows "now", not 09:00.
                     onCountChanged: Qt.callLater(root._revealNow)
+                }
+
+                // Inline quick-add right below the day list (NLP-parsed, defaults to this day).
+                Rectangle {
+                    id: inlineAddBox
+                    objectName: "today-inline-add-box"
+                    visible: !root.firstRun
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spSm
+                    implicitHeight: Theme.px(34)
+                    radius: Theme.radiusMd
+                    color: inlineAddInput.activeFocus ? Theme.bg2 : (Style.fills ? Theme.panel : "transparent")
+                    border.width: 1
+                    border.color: inlineAddInput.activeFocus ? Theme.focusRing : Theme.border
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
+                        spacing: Theme.spSm
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "+"
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                        }
+                        QQC.TextField {
+                            id: inlineAddInput
+                            objectName: "today-inline-add"
+                            Layout.fillWidth: true
+                            background: Item {}
+                            color: Theme.text
+                            placeholderText: I18n.t("today.quickAdd")
+                            placeholderTextColor: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            selectByMouse: true
+                            Keys.onEscapePressed: (e) => {
+                                e.accepted = true;
+                                root.forceActiveFocus();
+                            }
+                            onAccepted: {
+                                const raw = inlineAddInput.text.trim();
+                                if (raw.length === 0) return;
+                                const draft = AppController.quickTaskDraft(raw, root.day);
+                                if (String(draft.title || "").trim().length === 0) return;
+                                if (!draft.scheduledAt || isNaN(new Date(draft.scheduledAt).getTime())) {
+                                    draft.scheduledAt = new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate());
+                                    draft.scheduledHasTime = false;
+                                }
+                                if (AppController.saveTask(draft)) {
+                                    inlineAddInput.text = "";
+                                    root._rev++;
+                                    root.firstTaskCreated(draft.id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1698,14 +1779,64 @@ FocusScope {
                 Text {
                     objectName: dr.ongoing ? "today-ongoing-left" : ""
                     Layout.alignment: Qt.AlignTop
-                    visible: dr.modelData.kind !== "allday" && !dr.b.dayOnly && !dr.b.reminder
+                    visible: dr.modelData.kind !== "allday" && !dr.b.dayOnly && !dr.b.reminder && !drActions.visible
                     textFormat: Text.PlainText
                     text: dr.ongoing ? root._onLeft(dr.b) : root._rowLen(dr.b)
                     color: dr.ongoing ? Theme.signalNowText : Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                 }
+                // 1-click actions on Today rows (Join / Note on meetings; Timer / Tomorrow on tasks).
+                Row {
+                    id: drActions
+                    z: 2
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: Theme.spXs
+                    readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
+                    readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
+                    visible: dr.item && !root.stacked && (drHover.hovered || (soon && joinUrl.length > 0))
+                    PillButton {
+                        objectName: "today-row-join"
+                        visible: dr.meeting && drActions.joinUrl.length > 0
+                        primary: true
+                        solid: Style.fills
+                        text: I18n.t("today.join")
+                        onClicked: AppController.openExternalLink(drActions.joinUrl)
+                    }
+                    PillButton {
+                        objectName: "today-row-note"
+                        visible: dr.meeting && drHover.hovered
+                        text: I18n.t("today.note")
+                        onClicked: AppController.openOrCreateMeetingNote(dr.b.id, root.day)
+                    }
+                    PillButton {
+                        objectName: "today-row-timer"
+                        visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
+                        text: AppController.taskById(dr.b.id).isTiming ? "⏸" : "▶"
+                        onClicked: {
+                            const t = AppController.taskById(dr.b.id);
+                            if (t && t.isTiming) AppController.stopTaskTimer(dr.b.id);
+                            else AppController.startTaskTimer(dr.b.id);
+                            root._rev++;
+                        }
+                    }
+                    PillButton {
+                        objectName: "today-row-tomorrow"
+                        visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
+                        text: I18n.t("today.tomorrow")
+                        onClicked: {
+                            const t = AppController.taskById(dr.b.id);
+                            if (!t || !t.id) return;
+                            const r = Resched.shiftByDays(t.scheduledAt, t.scheduledHasTime, 1, root.day, AppController.today);
+                            if (AppController.rescheduleTask(dr.b.id, "scheduled", r.when, r.timed)) {
+                                root._rev++;
+                                AppController.showToast(I18n.t("today.tomorrowDone").arg(t.title || t.id));
+                            }
+                        }
+                    }
+                }
             }
+            HoverHandler { id: drHover }
         }
 
         // ── quiet: an icon, the title, the caption; one line when small ──
@@ -1802,7 +1933,7 @@ FocusScope {
             anchors.fill: undefined
             x: root.plain ? (root.stacked ? 0 : timeT.width + Theme.spLg + Theme.statusRingSize + Theme.spLg)
                           : blockBox.x + (dr.meeting ? 0 : Theme.spLg + Theme.statusRingSize + Theme.spMd)
-            width: parent.width - x
+            width: Math.max(0, parent.width - x - (drActions.visible ? drActions.width + Theme.spXl : 0))
             height: parent.height
             label: dr.b.title || ""
             onActivated: dr.meeting ? root.eventClicked(dr.b.id, dr.b.occurrence || null) : root._openTask(dr.b)
