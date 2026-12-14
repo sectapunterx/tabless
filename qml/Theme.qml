@@ -526,11 +526,11 @@ QtObject {
     readonly property color linkUnderline: dark ? "#4a525d" : "#b8bec7"
 
     // ── Radius scale ─────────────────────────────────────────────────
-    readonly property int radiusXs: 2   // bars, hairline tracks
-    readonly property int radiusSm: 4   // chips, badges, small buttons
-    readonly property int radiusMd: 6   // inputs, pills, cards in lists
-    readonly property int radiusLg: 10  // popups, menus
-    readonly property int radiusXl: 12  // dialogs, large panels
+    readonly property int radiusXs: Workspace.cornerStyle === "sharp" ? 1 : Workspace.cornerStyle === "soft" ? 3 : 2   // bars, hairline tracks
+    readonly property int radiusSm: Workspace.cornerStyle === "sharp" ? 2 : Workspace.cornerStyle === "soft" ? 8 : 4   // chips, badges, small buttons
+    readonly property int radiusMd: Workspace.cornerStyle === "sharp" ? 3 : Workspace.cornerStyle === "soft" ? 12 : 6  // inputs, pills, cards in lists
+    readonly property int radiusLg: Workspace.cornerStyle === "sharp" ? 4 : Workspace.cornerStyle === "soft" ? 16 : 10 // popups, menus
+    readonly property int radiusXl: Workspace.cornerStyle === "sharp" ? 6 : Workspace.cornerStyle === "soft" ? 20 : 12 // dialogs, large panels
     readonly property int radiusPill: 999
 
     // ── Elevation (APP-182) ──────────────────────────────────────────

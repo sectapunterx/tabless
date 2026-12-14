@@ -240,6 +240,8 @@ Popup {
             for (const cc of ["color", "archive", "doing"])
                 out.push({ kind: "command", commandId: "column:" + cc, label: I18n.t("palette.cmd.column." + cc), sub: "",
                            keywords: root._enOf("palette.cmd.column." + cc) });
+        out.push({ kind: "command", commandId: "workspace.customize", label: I18n.t("ws.cmd.customize"),
+                   sub: "", keywords: root._enOf("ws.cmd.customize") });
         // Integrations health (APP-164) lives at the top of that section.
         out.push({ kind: "setting", commandId: "settings:integrations", label: I18n.t("palette.cmd.integrationsHealth"),
                    sub: I18n.t("health.hint"), keywords: root._enOf("palette.cmd.integrationsHealth") });

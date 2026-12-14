@@ -7,13 +7,20 @@
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
 #include "git/RepoDiscovery.h"
+#include "local/Checklist.h"
+#include "local/Effective.h"
 #include "platform/DeepLink.h"
+#include "query/TaskQuery.h"
 #include "text/LocaleFormat.h"
 
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QUrl>
 
 #include <cmath>
 
@@ -314,5 +321,177 @@ QString AppController::expandSnippet(const QString& text) const {
     out.replace(QStringLiteral("{{branch}}"), m_focusedBranch);
   }
   out.replace(QStringLiteral("{{today}}"), QDate::currentDate().toString(Qt::ISODate));
+  return out;
+}
+
+namespace {
+
+void boxBlurH(const QRgb* src, QRgb* dst, int w, int h, int radius) {
+  const int win = 2 * radius + 1;
+  for(int y = 0; y < h; ++y) {
+    const QRgb* row = src + y * w;
+    QRgb* out = dst + y * w;
+    int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+    for(int k = -radius; k <= radius; ++k) {
+      const QRgb c = row[qBound(0, k, w - 1)];
+      rSum += qRed(c);
+      gSum += qGreen(c);
+      bSum += qBlue(c);
+      aSum += qAlpha(c);
+    }
+    for(int x = 0; x < w; ++x) {
+      out[x] = qRgba(rSum / win, gSum / win, bSum / win, aSum / win);
+      const QRgb prev = row[qBound(0, x - radius, w - 1)];
+      const QRgb next = row[qBound(0, x + radius + 1, w - 1)];
+      rSum += qRed(next) - qRed(prev);
+      gSum += qGreen(next) - qGreen(prev);
+      bSum += qBlue(next) - qBlue(prev);
+      aSum += qAlpha(next) - qAlpha(prev);
+    }
+  }
+}
+
+void boxBlurV(const QRgb* src, QRgb* dst, int w, int h, int radius) {
+  const int win = 2 * radius + 1;
+  for(int x = 0; x < w; ++x) {
+    int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+    for(int k = -radius; k <= radius; ++k) {
+      const QRgb c = src[qBound(0, k, h - 1) * w + x];
+      rSum += qRed(c);
+      gSum += qGreen(c);
+      bSum += qBlue(c);
+      aSum += qAlpha(c);
+    }
+    for(int y = 0; y < h; ++y) {
+      dst[y * w + x] = qRgba(rSum / win, gSum / win, bSum / win, aSum / win);
+      const QRgb prev = src[qBound(0, y - radius, h - 1) * w + x];
+      const QRgb next = src[qBound(0, y + radius + 1, h - 1) * w + x];
+      rSum += qRed(next) - qRed(prev);
+      gSum += qGreen(next) - qGreen(prev);
+      bSum += qBlue(next) - qBlue(prev);
+      aSum += qAlpha(next) - qAlpha(prev);
+    }
+  }
+}
+
+QImage fastBlurredImage(const QImage& input) {
+  if(input.isNull()) {
+    return {};
+  }
+  QImage small = input.width() > 480 ? input.scaledToWidth(480, Qt::SmoothTransformation) : input;
+  small = small.convertToFormat(QImage::Format_ARGB32);
+  const int w = small.width();
+  const int h = small.height();
+  if(w <= 0 || h <= 0) {
+    return small;
+  }
+  QImage tmp(w, h, QImage::Format_ARGB32);
+  const int radius = 10;
+  for(int pass = 0; pass < 3; ++pass) {
+    boxBlurH(reinterpret_cast<const QRgb*>(small.constBits()), reinterpret_cast<QRgb*>(tmp.bits()), w, h, radius);
+    boxBlurV(reinterpret_cast<const QRgb*>(tmp.constBits()), reinterpret_cast<QRgb*>(small.bits()), w, h, radius);
+  }
+  return small.scaledToWidth(qMin(1280, qMax(640, input.width())), Qt::SmoothTransformation);
+}
+
+}  // namespace
+
+QVariantMap AppController::importWorkspaceBackground(const QString& sourceUrlOrPath) {
+  QVariantMap out{{QStringLiteral("ok"), false}};
+  const QString raw = sourceUrlOrPath.trimmed();
+  if(raw.isEmpty()) {
+    out[QStringLiteral("error")] = QStringLiteral("Empty path");
+    return out;
+  }
+  const QUrl url = QUrl::fromUserInput(raw);
+  const QString localPath = url.isLocalFile() ? url.toLocalFile() : raw;
+  QImage img(localPath);
+  if(img.isNull()) {
+    out[QStringLiteral("error")] = QStringLiteral("Cannot read image");
+    return out;
+  }
+  img = img.convertToFormat(QImage::Format_ARGB32);
+  if(img.width() > 2560 || img.height() > 2560) {
+    img = img.scaled(2560, 2560, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  }
+  const QDir baseDir(dataDir());
+  if(!baseDir.mkpath(QStringLiteral("workspace"))) {
+    out[QStringLiteral("error")] = QStringLiteral("Cannot create workspace directory");
+    return out;
+  }
+  const qint64 rev = QDateTime::currentMSecsSinceEpoch();
+  const QString bgPath = baseDir.filePath(QStringLiteral("workspace/bg_%1.png").arg(rev));
+  const QString blurPath = baseDir.filePath(QStringLiteral("workspace/bg_%1_blur.png").arg(rev));
+  if(!img.save(bgPath, "PNG")) {
+    out[QStringLiteral("error")] = QStringLiteral("Failed to write background image");
+    return out;
+  }
+  const QImage blurred = fastBlurredImage(img);
+  if(!blurred.save(blurPath, "PNG")) {
+    out[QStringLiteral("error")] = QStringLiteral("Failed to write blurred background image");
+    return out;
+  }
+  out[QStringLiteral("ok")] = true;
+  out[QStringLiteral("imageUrl")] = QUrl::fromLocalFile(bgPath).toString();
+  out[QStringLiteral("blurUrl")] = QUrl::fromLocalFile(blurPath).toString();
+  out[QStringLiteral("rev")] = rev;
+  return out;
+}
+
+void AppController::clearWorkspaceBackground() {
+  const QDir wsDir(QDir(dataDir()).filePath(QStringLiteral("workspace")));
+  if(!wsDir.exists()) {
+    return;
+  }
+  const QStringList files = wsDir.entryList({QStringLiteral("bg*.png")}, QDir::Files);
+  for(const QString& f : files) {
+    QFile::remove(wsDir.filePath(f));
+  }
+}
+
+QVariantList AppController::queryTasksForWidget(const QString& query, int limit) const {
+  QVariantList out;
+  const int cap = qBound(1, limit, 100);
+  const QString eff = query.trimmed().isEmpty() ? QStringLiteral("is:open") : query.trimmed();
+  const heap::query::TaskQuery q = compileTaskQuery_(eff);
+  const QString free = q.freeText();
+  const QVector<Task>& items = m_tasks.items();
+  for(int row = 0; row < items.size(); ++row) {
+    const Task& t = items.at(row);
+    if(t.archived) {
+      continue;
+    }
+    const QString hay = m_tasks.searchTextAt(row);
+    if(!free.isEmpty() && !heap::query::textMatches(hay, free)) {
+      continue;
+    }
+    if(q.isQuery() && !q.matches(t, hay)) {
+      continue;
+    }
+    QVariantMap m;
+    const QString key = externalKeyOf(t);
+    const auto prog = heap::local::checklist::progress(t.local.checklist);
+    const int nextIdx = heap::local::checklist::nextStep(t.local.checklist);
+    m[QStringLiteral("id")] = t.id;
+    m[QStringLiteral("key")] = key.isEmpty() ? t.id : key;
+    m[QStringLiteral("title")] = t.title;
+    m[QStringLiteral("status")] = t.status;
+    m[QStringLiteral("category")] = statusCategory(t.status);
+    m[QStringLiteral("priority")] = heap::local::effectivePriority(t);
+    m[QStringLiteral("branch")] = t.branch;
+    m[QStringLiteral("dueAt")] = t.dueAt;
+    m[QStringLiteral("dueHasTime")] = t.dueHasTime;
+    m[QStringLiteral("scheduledAt")] = t.scheduledAt;
+    m[QStringLiteral("scheduledHasTime")] = t.scheduledHasTime;
+    m[QStringLiteral("isTiming")] = t.timerStartedAt.isValid();
+    m[QStringLiteral("checklistDone")] = prog.done;
+    m[QStringLiteral("checklistTotal")] = prog.total;
+    m[QStringLiteral("nextStep")] = nextIdx >= 0 ? t.local.checklist.at(nextIdx).text : QString();
+    m[QStringLiteral("nextStepId")] = nextIdx >= 0 ? t.local.checklist.at(nextIdx).id : QString();
+    out.append(m);
+    if(out.size() >= cap) {
+      break;
+    }
+  }
   return out;
 }

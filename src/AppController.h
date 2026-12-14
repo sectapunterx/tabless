@@ -1772,6 +1772,9 @@ class AppController : public QObject {
   Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate());
   Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
   Q_INVOKABLE QString expandSnippet(const QString& text) const;
+  Q_INVOKABLE QVariantMap importWorkspaceBackground(const QString& sourceUrlOrPath);
+  Q_INVOKABLE void clearWorkspaceBackground();
+  Q_INVOKABLE QVariantList queryTasksForWidget(const QString& query, int limit = 24) const;
   Q_INVOKABLE QVariantMap gitSyncStatus() const;
   Q_INVOKABLE void setGitSyncRemote(const QString& remoteUrl);
   Q_INVOKABLE void setGitAutoSync(bool enabled);

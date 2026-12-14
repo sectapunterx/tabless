@@ -322,6 +322,28 @@ TEST(DailyDriverCliAndController, NewVerbsAndMeetingNotesFlow) {
   QSignalSpy openSpy(&c, &AppController::openTaskRequested);
   EXPECT_TRUE(c.handleDeepLink(QStringLiteral("tabless://task/") + taskId));
   EXPECT_EQ(openSpy.count(), 1);
+
+  // Workspace Studio helpers: background import + blur + cleanup, and widget query
+  const QString srcImgPath = heap::paths::dataDir() + QStringLiteral("/probe_wall.png");
+  QImage probeImg(320, 200, QImage::Format_ARGB32);
+  probeImg.fill(QColor(30, 80, 140));
+  ASSERT_TRUE(probeImg.save(srcImgPath, "PNG"));
+  const QVariantMap bgRes = c.importWorkspaceBackground(srcImgPath);
+  ASSERT_TRUE(bgRes.value(QStringLiteral("ok")).toBool()) << qPrintable(bgRes.value(QStringLiteral("error")).toString());
+  const QString imgLocal = QUrl(bgRes.value(QStringLiteral("imageUrl")).toString()).toLocalFile();
+  const QString blurLocal = QUrl(bgRes.value(QStringLiteral("blurUrl")).toString()).toLocalFile();
+  EXPECT_TRUE(QFile::exists(imgLocal));
+  EXPECT_TRUE(QFile::exists(blurLocal));
+  c.clearWorkspaceBackground();
+  EXPECT_FALSE(QFile::exists(imgLocal));
+  EXPECT_FALSE(QFile::exists(blurLocal));
+
+  QVariantMap p1Draft = c.newTaskDraft(QStringLiteral("prog"));
+  p1Draft.insert(QStringLiteral("title"), QStringLiteral("Urgent hotfix"));
+  p1Draft.insert(QStringLiteral("priority"), QStringLiteral("P1"));
+  c.saveTask(p1Draft);
+  const QVariantList widgetHits = c.queryTasksForWidget(QStringLiteral("is:open priority:p0,p1"), 10);
+  EXPECT_FALSE(widgetHits.isEmpty());
 }
 
 int main(int argc, char** argv) {

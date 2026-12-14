@@ -144,23 +144,19 @@ Rectangle {
     // the cursor colour, with its halo inside. Selected: a filled card and a
     // check in a circle, no ring and no border of its own.
     radius: Theme.radius
-    color: _isArchived ? Theme.withAlpha(Theme.surfaceCard, 0.55)
+    readonly property color _baseSurfaceColor: _isArchived ? Theme.withAlpha(Theme.surfaceCard, 0.55)
         : markT.outOfScope && !_selected ? "transparent"
         : _selected ? Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.text, 0.09))
         : hoverArea.containsMouse ? Theme.surfaceCardHover
-        : Theme.surfaceCard
-    // heap 2 (APP-262): a card is a surface without a border; the cursor and
-    // the selection are told apart by shape (ring, check), not by an outline
-    // colour.
-    // Lifted, the card is an opaque surface with no accent edge (R3-052).
+        : (Workspace.surfaceStyle === "minimal" ? "transparent" : Theme.surfaceCard)
+    color: _baseSurfaceColor === "transparent" ? "transparent"
+         : (Workspace.hasBackground ? Theme.withAlpha(_baseSurfaceColor, 0.88) : _baseSurfaceColor)
     border.color: card._dragging ? "transparent"
                 : _isStuck ? Theme.danger
-                // Out of step with the tracker (R2-034): the edge says so —
-                // amber / red in bold, a plain line in quiet.
                 : markT.conflict ? (Style.urgency ? Theme.danger : Theme.borderStrong)
                 : markT.pending ? (Style.urgency ? Theme.warning : Theme.borderStrong)
-                // A white card on the light ground had no edge at all (1.06:1,
-                // EYES-4): the light themes keep a hairline, dark ones none.
+                : Workspace.surfaceStyle === "outlined" ? Theme.borderStrong
+                : Workspace.surfaceStyle === "minimal" ? "transparent"
                 : Theme.cardBorder
     border.width: _isStuck && !card._dragging ? 2 : 1
     // A list's add/remove transitions fade this, not `opacity`, so the
@@ -612,8 +608,7 @@ Rectangle {
             Text {
                 id: keyT
                 objectName: "tc-key"
-                // A mirrored issue is known by its tracker key, not by the
-                // synthetic heap id ("github-68") the merge invented for it.
+                visible: Workspace.cardField("key")
                 text: card._isTicket ? (card._ticket.key || "") : (card.task ? card.task.id : "")
                 textFormat: Text.PlainText
                 // Metadata, so muted: accentStrong is white on a monochrome
@@ -638,7 +633,7 @@ Rectangle {
             // width back into the layout (a binding loop on "text").
             Item {
                 id: dueBox
-                visible: dueT.dlText.length > 0
+                visible: Workspace.cardField("due") && dueT.dlText.length > 0
                 clip: true
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -744,7 +739,7 @@ Rectangle {
             Text {
                 id: timerT
                 objectName: "tc-timer"
-                visible: card._timing
+                visible: Workspace.cardField("timer") && card._timing
                 textFormat: Text.PlainText
                 text: {
                     card._timerTick;  // re-evaluate each tick while running
@@ -782,7 +777,7 @@ Rectangle {
                 objectName: "tc-priority"
                 readonly property string pri: card.task ? String(card.task.priority || "") : ""
                 readonly property bool loud: pri === "P0" || pri === "P1"
-                visible: Theme.priorityShown(pri)
+                visible: Workspace.cardField("priority") && Theme.priorityShown(pri)
                 textFormat: Text.PlainText
                 text: pri
                 color: loud ? Theme.priorityInk(pri) : Theme.textDim
@@ -852,7 +847,7 @@ Rectangle {
                 Text {
                     objectName: "tc-excerpt"
                     Layout.fillWidth: true
-                    visible: card._excerpt.length > 0 && (card.detailsOpen || card._restLine === "excerpt")
+                    visible: Workspace.cardField("desc") && card._excerpt.length > 0 && (card.detailsOpen || card._restLine === "excerpt")
                     text: card._excerptHtml
                     textFormat: Text.StyledText
                     color: Theme.textMuted
@@ -873,7 +868,7 @@ Rectangle {
                     id: checklistRow
                     readonly property int _total: card._cl.total || 0
                     readonly property int _done: card._cl.done || 0
-                    visible: _total > 0 && (card.detailsOpen || card._restLine === "checklist")
+                    visible: Workspace.cardField("checklist") && _total > 0 && (card.detailsOpen || card._restLine === "checklist")
                     Layout.fillWidth: true
                     spacing: Theme.spSm
 
@@ -997,7 +992,7 @@ Rectangle {
                         readonly property bool refShown: prT.ref.length > 0 && keyT.text === prT.ref
                         readonly property string stateText: prT.state === "merged" || prT.state === "closed"
                                                             ? I18n.t("mr.state." + prT.state) : ""
-                        visible: card.detailsOpen && text.length > 0
+                        visible: Workspace.cardField("branchPr") && card.detailsOpen && text.length > 0
                         text: prT.ref.length === 0 ? ""
                             : prT.refShown ? prT.stateText
                             : prT.ref + (prT.stateText.length > 0 ? " · " + prT.stateText : "")
@@ -1022,7 +1017,7 @@ Rectangle {
                     Rectangle {
                         id: ciChip
                         objectName: "tc-ci-chip"
-                        visible: card.detailsOpen && ciT.text.length > 0
+                        visible: Workspace.cardField("branchPr") && card.detailsOpen && ciT.text.length > 0
                         width: ciRow.implicitWidth + 2 * Theme.spXs
                         height: ciRow.implicitHeight + Theme.sp2xs
                         radius: Theme.radiusSm
@@ -1067,7 +1062,7 @@ Rectangle {
                     // without saying once the names below say whom.
                     Text {
                         objectName: "tc-mr-merge"
-                        visible: card.detailsOpen && text.length > 0
+                        visible: Workspace.cardField("branchPr") && card.detailsOpen && text.length > 0
                         text: mrDots.merge === "waiting" && !card._mr.draft && mrWho.visible && card._mrWaiting.length > 0
                               ? "" : mrDots.mergeText
                         textFormat: Text.PlainText
@@ -1201,7 +1196,7 @@ Rectangle {
                     // and the name in muted text. Two fit; the rest are counted.
                     Repeater {
                         id: labelRep
-                        model: card.detailsOpen && card.task && card.task.labels ? card.task.labels.slice(0, 2) : []
+                        model: Workspace.cardField("labels") && card.detailsOpen && card.task && card.task.labels ? card.task.labels.slice(0, 2) : []
                         delegate: Row {
                             id: labelRow
                             required property var modelData
@@ -1223,7 +1218,7 @@ Rectangle {
                         }
                     }
                     Text {
-                        readonly property int more: card.detailsOpen && card.task && card.task.labels ? card.task.labels.length - 2 : 0
+                        readonly property int more: Workspace.cardField("labels") && card.detailsOpen && card.task && card.task.labels ? card.task.labels.length - 2 : 0
                         visible: more > 0
                         textFormat: Text.PlainText
                         text: "+" + more

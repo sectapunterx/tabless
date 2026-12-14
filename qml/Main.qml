@@ -45,6 +45,14 @@ ApplicationWindow {
     // A maximised window started hidden is maximised when first shown:
     // setting the visibility earlier would show it.
     property bool _maximizeOnShow: false
+    property string activeCustomPageId: ""
+    Connections {
+        target: Workspace
+        function onActiveChanged() {
+            if (win.activeCustomPageId.length > 0 && !Workspace.customPageById(win.activeCustomPageId))
+                win.activeCustomPageId = "";
+        }
+    }
 
     // Builds the current view's loader on its first visit. Board and Notes
     // are never unloaded again. Notes and Docs are one NotesView in two
@@ -69,6 +77,7 @@ ApplicationWindow {
     // Whichever view is on screen. Four loaders now hold them — three kept
     // alive, one shared — so nothing outside should have to know which.
     function activeViewItem() {
+        if (win.activeCustomPageId.length > 0) return customPageLoader.item;
         const v = AppController.currentView;
         if (v === "board") return boardLoader.item;
         if (v === "notes" || v === "docs") return notesLoader.item;
@@ -832,7 +841,7 @@ ApplicationWindow {
     // Whether `it` sits in one of the four view loaders (any view, shown or not).
     function _insideView(it) {
         for (let p = it; p; p = p.parent)
-            if (p === boardLoader || p === notesLoader || p === settingsLoader || p === viewLoader) return true;
+            if (p === boardLoader || p === notesLoader || p === settingsLoader || p === viewLoader || p === customPageLoader) return true;
         return false;
     }
     // A modal (or dimming) popup is up somewhere — even one that did not take
@@ -1306,6 +1315,28 @@ ApplicationWindow {
         }
     }
 
+    // ── Workspace Wallpaper + Scrim ──
+    Image {
+        id: wsBgImage
+        objectName: "ws-bg-image"
+        anchors.fill: parent
+        visible: Workspace.hasBackground
+        source: Workspace.effectiveBgSource
+        fillMode: Image.PreserveAspectCrop
+        opacity: Workspace.bgOpacity
+        cache: false
+        asynchronous: true
+        z: -2
+    }
+    Rectangle {
+        objectName: "ws-bg-scrim"
+        anchors.fill: parent
+        visible: Workspace.hasBackground
+        color: Theme.dark ? "#000000" : "#ffffff"
+        opacity: Workspace.bgDim
+        z: -1
+    }
+
     GridLayout {
         anchors.fill: parent
         columns: 2
@@ -1316,7 +1347,7 @@ ApplicationWindow {
         // The heap 2 sidebar (APP-258).
         Sidebar {
             id: rail
-            Layout.row: 0; Layout.column: 0
+            Layout.row: 0; Layout.column: Workspace.sidebarRight ? 1 : 0
             Layout.fillHeight: true
             expanded: win.sideRailExpanded
             widthSetting: win._sideWidth
@@ -1372,23 +1403,80 @@ ApplicationWindow {
             onOpenHotkeys: (anchor) => win._togglePopover(hotkeys, anchor)
             activeSavedViewId: savedViewsHost.activeView ? savedViewsHost.activeId : ""
             savedViewModified: savedViewsHost.modified
-            onSavedViewActivated: (id) => savedViewsHost.toggle(id)
+            onSavedViewActivated: (id) => { win.activeCustomPageId = ""; savedViewsHost.toggle(id); }
             onSavedViewRenameRequested: (id) => savedViewsHost.openRename(id)
             onSavedViewUpdateRequested: (id) => savedViewsHost.updateFromCurrent(id)
             onSavedViewEditRequested: (id) => savedViewsHost.openEdit(id)
             onSaveViewRequested: savedViewsHost.openSave()
+            activeCustomPageId: win.activeCustomPageId
+            onCustomPageRequested: (pid) => {
+                win.activeCustomPageId = pid;
+                if (taskDoc.opened) taskDoc.close();
+                if (eventEditor.opened) eventEditor.close();
+            }
+            onSectionActivated: win.activeCustomPageId = ""
+            onCustomizeRequested: Workspace.editMode ? Workspace.cancelDraft() : Workspace.enterEdit()
         }
 
         // Main column: filter bar + active view
         Item {
             id: mainColumn
             objectName: "main-column"
-            Layout.row: 0; Layout.column: 1
+            Layout.row: 0; Layout.column: Workspace.sidebarRight ? 0 : 1
             Layout.fillWidth: true
             Layout.fillHeight: true
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
+
+                // Workspace Studio live Edit Mode banner
+                Rectangle {
+                    id: wsEditBanner
+                    objectName: "ws-edit-banner"
+                    visible: Workspace.editMode
+                    Layout.fillWidth: true
+                    implicitHeight: editBannerRow.implicitHeight + 2 * Theme.spXs
+                    color: Theme.accentSoft
+                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.border }
+                    RowLayout {
+                        id: editBannerRow
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spLg
+                        anchors.rightMargin: Theme.spLg
+                        spacing: Theme.spMd
+                        Icon { name: "bolt"; size: Theme.iconSize; color: Theme.accentStrong }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            text: I18n.t("ws.editBanner.hint")
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                        }
+                        PillButton {
+                            objectName: "ws-banner-save"
+                            small: true
+                            primary: true
+                            solid: Style.fills
+                            text: I18n.t("common.save")
+                            onClicked: Workspace.saveDraft()
+                        }
+                        PillButton {
+                            objectName: "ws-banner-cancel"
+                            small: true
+                            text: I18n.t("common.cancel")
+                            onClicked: Workspace.cancelDraft()
+                        }
+                        PillButton {
+                            objectName: "ws-banner-default"
+                            small: true
+                            text: I18n.t("ws.resetDefault")
+                            onClicked: Workspace.resetToDefault(false)
+                        }
+                    }
+                }
 
                 // state.json unreadable / from a newer heap / not saving.
                 StorageBanner { Layout.fillWidth: true }
@@ -1402,7 +1490,7 @@ ApplicationWindow {
                 // DG-070): no lens tabs there.
                 // The Calendar (its own place since dogfood 2026-10-22) has
                 // this header too: the range, ‹ Today ›, the zoom.
-                visible: _taskish
+                visible: _taskish && win.activeCustomPageId.length === 0
                 section: AppController.currentSection
                 view: AppController.currentView
                 onLensSelected: (id) => win.openLens(id)
@@ -1459,7 +1547,7 @@ ApplicationWindow {
                     Layout.rightMargin: Theme.pagePadX
                     Layout.topMargin: visible ? Theme.spSm : 0
                     Layout.bottomMargin: visible ? Theme.spSm : 0
-                    visible: win._taskSection && (rows.length > 0 || firstLoads.length > 0)
+                    visible: win.activeCustomPageId.length === 0 && win._taskSection && (rows.length > 0 || firstLoads.length > 0)
                     onSignInRequested: win.runCommand("settings:integrations")
                     onLogRequested: eventLog.open()
                 }
@@ -1483,7 +1571,8 @@ ApplicationWindow {
                                                       || AppController.currentView === "day"
                                                       || AppController.currentView === "week"
                                                       || AppController.currentView === "month"
-                    visible: (!_lensView || !!savedViewsHost.activeView)
+                    visible: win.activeCustomPageId.length === 0
+                          && (!_lensView || !!savedViewsHost.activeView)
                           && AppController.currentView !== "today"
                           && AppController.currentView !== "notes"
                           && AppController.currentView !== "docs"
@@ -1551,7 +1640,7 @@ ApplicationWindow {
                     Loader {
                         id: boardLoader
                         anchors.fill: parent
-                        visible: AppController.currentView === "board"
+                        visible: win.activeCustomPageId.length === 0 && AppController.currentView === "board"
                         active: false
                         sourceComponent: boardComp
                         onVisibleChanged: if (visible) win.fadeInView(boardLoader)
@@ -1559,7 +1648,7 @@ ApplicationWindow {
                     Loader {
                         id: notesLoader
                         anchors.fill: parent
-                        visible: AppController.currentView === "notes" || AppController.currentView === "docs"
+                        visible: win.activeCustomPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
                         active: false
                         sourceComponent: notesComp
                         onVisibleChanged: if (visible) win.fadeInView(notesLoader)
@@ -1569,7 +1658,7 @@ ApplicationWindow {
                     Loader {
                         id: settingsLoader
                         anchors.fill: parent
-                        visible: AppController.currentView === "settings"
+                        visible: win.activeCustomPageId.length === 0 && AppController.currentView === "settings"
                         active: false
                         sourceComponent: settingsComp
                         onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
@@ -1584,7 +1673,7 @@ ApplicationWindow {
                     Loader {
                         id: viewLoader
                         anchors.fill: parent
-                        visible: !boardLoader.visible && !notesLoader.visible && !settingsLoader.visible
+                        visible: win.activeCustomPageId.length === 0 && !boardLoader.visible && !notesLoader.visible && !settingsLoader.visible
                         onVisibleChanged: if (visible) win.fadeInView(viewLoader)
                         onLoaded: if (visible) win.fadeInView(viewLoader)
                         sourceComponent: {
@@ -1593,6 +1682,34 @@ ApplicationWindow {
                             if (["day", "week", "month"].indexOf(AppController.currentView) >= 0) return calendarComp;
                             return null;
                         }
+                    }
+
+                    Loader {
+                        id: customPageLoader
+                        anchors.fill: parent
+                        active: win.activeCustomPageId.length > 0
+                        visible: active
+                        sourceComponent: customPageComp
+                        onVisibleChanged: if (visible) win.fadeInView(customPageLoader)
+                    }
+                    Connections {
+                        target: customPageLoader.item as CustomDashboardView
+                        ignoreUnknownSignals: true
+                        function onOpenTaskRequested(taskId) { win.openTask(taskId); }
+                        function onOpenNoteRequested(noteId) {
+                            win.activeCustomPageId = "";
+                            AppController.activeNoteId = noteId;
+                            AppController.currentView = "notes";
+                        }
+                        function onNewTaskInStatusRequested(statusId) { win.newTask(statusId); }
+                        function onOpenCustomizerRequested() { Workspace.enterEdit(); }
+                        function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
+                    }
+                    Binding {
+                        when: customPageLoader.active
+                        target: customPageLoader.item
+                        property: "pageId"
+                        value: win.activeCustomPageId
                     }
 
                     // The list (APP-263) gets the window's query from here,
@@ -1645,6 +1762,8 @@ ApplicationWindow {
                         function onPeopleRequested(id) { peopleDialog.showFor(id); }
                         function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
                         function onPersonAddRequested() { personPicker.open_(); }
+                        function onOpenCustomizerRequested() { Workspace.enterEdit(); }
+                        function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
                     }
 
                     // First visit to one of the kept-alive views builds it.
@@ -1654,7 +1773,9 @@ ApplicationWindow {
                     // ReferenceError, and the two views would never activate.
                     Connections {
                         target: AppController
+                        function onCurrentSectionChanged() { win.activeCustomPageId = ""; }
                         function onCurrentViewChanged() {
+                            win.activeCustomPageId = "";
                             // Into Settings: where to come back to on Esc,
                             // taken before the document closes below
                             // (dogfood 2026-10-22 #4).
@@ -1781,6 +1902,10 @@ ApplicationWindow {
                 Component {
                     id: todayComp
                     TodayView {}
+                }
+                Component {
+                    id: customPageComp
+                    CustomDashboardView {}
                 }
                 Component {
                     id: listComp
@@ -2285,11 +2410,16 @@ ApplicationWindow {
         }
     }
     function openLens(id) {
+        win.activeCustomPageId = "";
         if (id === "list") AppController.currentView = "list";
         else if (id === "calendar") AppController.currentView = win._calendarView;
         else AppController.currentView = id;
     }
     function runCommand(id) {
+        if (id.indexOf("settings:") === 0 || id.indexOf("view.") === 0
+                || id.indexOf("section.") === 0 || id.indexOf("savedview:") === 0) {
+            win.activeCustomPageId = "";
+        }
         // The palette's "Отменить: …" (dogfood 2026-10-30): that step,
         // whatever was done after it.
         if (id.indexOf("undo:") === 0) {
@@ -2405,6 +2535,7 @@ ApplicationWindow {
         case "sync.all":             AppController.syncNow(); break;
         // The Tweaks popover is gone (APP-270): its key opens Appearance.
         case "tweaks.open":          win.runCommand("settings:appearance"); break;
+        case "workspace.customize":    Workspace.enterEdit(); break;
         case "hotkeys.open":         win.openCheatSheet(); break;
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
@@ -3542,7 +3673,7 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         // Not with a panel open: the panel's own Esc below takes it, and two
         // enabled Escape shortcuts are ambiguous to Qt — neither ran (VERIFY-A-1).
-        enabled: win._focusOnControl && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen
+        enabled: !Workspace.editMode && win._focusOnControl && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen
                  && !hotkeys.isCapturing && !splash.waiting
         onActivated: win.focusActiveView()
     }
@@ -3557,10 +3688,19 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
-        enabled: AppController.currentView === "settings" && !win._focusInSettings && !win._focusOnControl
+        enabled: !Workspace.editMode && AppController.currentView === "settings" && !win._focusInSettings && !win._focusOnControl
                  && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen && !win._modalOpen
                  && !win._dimmerShown && !hotkeys.isCapturing && !splash.waiting && AppController.selectionCount === 0
         onActivated: win.leaveSettings()
+    }
+    // Esc in Workspace Studio Edit Mode cancels the unsaved draft (1-click rollback).
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.ApplicationShortcut
+        enabled: Workspace.editMode && !win._typing && !win._focusInPopup && !win._overlayOpen
+                 && !win._panelOpen && !win._modalOpen && !win._dimmerShown
+                 && !hotkeys.isCapturing && !splash.waiting && !AppController.immersion
+        onActivated: Workspace.cancelDraft()
     }
     // A panel is open and the keyboard is somewhere else, with nothing on
     // top: Esc brings it back into the panel, whose own Esc then closes it.
@@ -4383,6 +4523,21 @@ ApplicationWindow {
         target: timeMachineMark._card
         ignoreUnknownSignals: true
         function onOpenTimeMachine() { timeMachine.showNow(); }
+    }
+
+    CustomizeDrawer {
+        id: customizeDrawer
+        width: Math.min(Theme.px(370), Math.max(Theme.px(280), Math.round(win.width * 0.4)))
+        x: Workspace.sidebarRight ? 0 : (parent.width - width)
+        y: Workspace.editMode ? wsEditBanner.height : 0
+        height: parent.height - y
+        z: 92
+        visible: Workspace.editMode
+        activeCustomPageId: win.activeCustomPageId
+        onCustomPageCreated: (pid) => { win.activeCustomPageId = pid; }
+        onCustomPageSelected: (pid) => { win.activeCustomPageId = pid; }
+        onNavigateViewRequested: (vw) => { win.activeCustomPageId = ""; AppController.currentView = vw; }
+        onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
     }
 
     // Launch splash (R3-017, Review 2): leaves as soon as the window has

@@ -20,7 +20,10 @@ var notes = {
                       ru: "мягкий таймбокс 25/50 мин и чек-лист в пилюле фокуса, смена задачи и перенос чек-листа в Компаньоне, двусторонняя синхронизация галочек между заметками и задачами, переменные в сниппетах" } },
             { title: { en: "Git Sync & CLI 2.0", ru: "Git-синхронизация и CLI 2.0" },
               body: { en: "background Git auto-sync, branch templates and switch prompts, plus `tabless now --format bar`, `status`, `standup`, `focus`, and `sync` in the CLI",
-                      ru: "фоновая автосинхронизация по Git, шаблон ветки и запрос при переключении, а также `tabless now --format bar`, `status`, `standup`, `focus` и `sync` в CLI" } }
+                      ru: "фоновая автосинхронизация по Git, шаблон ветки и запрос при переключении, а также `tabless now --format bar`, `status`, `standup`, `focus` и `sync` в CLI" } },
+            { title: { en: "Workspace Studio", ru: "Конструктор пространства" },
+              body: { en: "customize sidebar tabs & blocks, board card fields, list columns, custom 12-column widget screens, and background wallpaper with blur — with instant Save/Cancel preview and one-click Reset to default",
+                      ru: "гибкая настройка боковой панели, полей карточек, столбцов списка, собственных 12-колоночных экранов с виджетами и фоновой картинки с размытием — с живым предпросмотром, кнопкой «Сохранить», откатом в 1 клик и защитой от пустого экрана" } }
         ]
     },
     "0.10": {

@@ -53,6 +53,19 @@ FocusScope {
     signal personEditRequested(string id)
     // "+ Добавить человека" under the list: a new person to write to.
     signal personAddRequested()
+    signal openCustomizerRequested()
+    signal openSettingsRequested()
+
+    readonly property bool _oneCol: root.stacked || Workspace.todayLayout === "single"
+    readonly property bool _reversed: !root._oneCol && Workspace.todayLayout === "splitReversed"
+    readonly property bool _anySideWidget: Workspace.todayWidgetVisible("inProgress")
+        || Workspace.todayWidgetVisible("deadlines")
+        || Workspace.todayWidgetVisible("people")
+        || Workspace.todayWidgetVisible("undated")
+        || Workspace.todayWidgetVisible("scratchpad")
+        || Workspace.todayWidgetVisible("waits")
+        || Workspace.todayWidgetVisible("pulse")
+    readonly property bool _allHidden: !Workspace.todayShowTimeline && !root._anySideWidget
 
     // Every profile's tasks (A1-17, a setting): another profile's rows are
     // labelled with its name and colour and read-only here; Enter opens one
@@ -765,20 +778,85 @@ FocusScope {
         }
         Item { visible: root.firstRun; Layout.fillHeight: true }
 
+        Item {
+            objectName: "today-empty-recovery"
+            visible: !root.firstRun && root._allHidden
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - Theme.sp2xl, Theme.px(460))
+                implicitHeight: todayEmptyCol.implicitHeight + 2 * Theme.sp2xl
+                radius: Theme.radiusXl
+                color: Workspace.hasBackground ? Theme.withAlpha(Theme.surfaceCard, 0.88) : Theme.surfaceCard
+                border.width: 1
+                border.color: Theme.border
+                ColumnLayout {
+                    id: todayEmptyCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.sp2xl
+                    spacing: Theme.spMd
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        text: I18n.t("ws.empty.title")
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsLg
+                        font.weight: Theme.fwHeading
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        text: I18n.t("ws.empty.desc")
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        PillButton {
+                            objectName: "today-recovery-customize"
+                            primary: true
+                            solid: Style.fills
+                            text: I18n.t("ws.customizeBtn")
+                            onClicked: root.openCustomizerRequested()
+                        }
+                        PillButton {
+                            objectName: "today-recovery-default"
+                            text: I18n.t("ws.resetDefault")
+                            onClicked: Workspace.resetToDefault(false)
+                        }
+                        PillButton {
+                            objectName: "today-recovery-settings"
+                            text: I18n.t("sidebar.settings")
+                            onClicked: root.openSettingsRequested()
+                        }
+                    }
+                }
+            }
+        }
+
         GridLayout {
-            visible: !root.firstRun
+            visible: !root.firstRun && !root._allHidden
             Layout.fillWidth: true
             Layout.fillHeight: !root.stacked
-            columns: root.stacked ? 1 : 3
+            columns: root._oneCol ? 1 : 3
             rowSpacing: Theme.sp2xl
             columnSpacing: root.plain ? Theme.sp3xl + Theme.spXl : Theme.sp3xl
 
             // ── the day ──
             ColumnLayout {
+                visible: Workspace.todayShowTimeline
+                Layout.row: 0
+                Layout.column: root._reversed ? 2 : 0
                 Layout.fillWidth: true
                 Layout.fillHeight: !root.stacked
-                Layout.maximumWidth: root.plain && !root.stacked ? Theme.px(680) : -1
-                Layout.preferredWidth: root.plain && !root.stacked ? Theme.px(680) : -1
+                Layout.maximumWidth: root.plain && !root._oneCol ? Theme.px(680) : -1
+                Layout.preferredWidth: root.plain && !root._oneCol ? Theme.px(680) : -1
                 Layout.preferredHeight: root.stacked ? dayList.contentHeight + Theme.spSm : -1
                 spacing: 0
 
@@ -922,7 +1000,9 @@ FocusScope {
 
             // A hairline between the day and the side once it is under it.
             Rectangle {
-                visible: root.stacked
+                visible: root._oneCol && Workspace.todayShowTimeline && sideFlick.visible
+                Layout.row: 1
+                Layout.column: 0
                 Layout.fillWidth: true
                 implicitHeight: 1
                 color: Theme.border
@@ -930,12 +1010,16 @@ FocusScope {
 
             // ── the side ──
             Flickable {
+                id: sideFlick
                 objectName: "today-side"
+                visible: root._anySideWidget
+                Layout.row: root._oneCol ? 2 : 0
+                Layout.column: root._reversed ? 0 : (Workspace.todayShowTimeline ? 1 : 0)
                 Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: root.stacked ? -1
+                Layout.preferredWidth: root._oneCol || !Workspace.todayShowTimeline ? -1
                                      : root.plain ? Math.min(Theme.px(320), root.width * 0.3)
                                      : Math.min(Theme.px(470), root.width * 0.38)
-                Layout.fillWidth: root.stacked
+                Layout.fillWidth: root._oneCol || !Workspace.todayShowTimeline
                 Layout.fillHeight: !root.stacked
                 Layout.preferredHeight: root.stacked ? side.implicitHeight : -1
                 Layout.topMargin: root.plain && !root.stacked ? Theme.spSm : 0
@@ -959,7 +1043,7 @@ FocusScope {
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
                         Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
                         Layout.fillWidth: !root.stacked || root.veryNarrow
-                        visible: root.inProgress.length > 0
+                        visible: Workspace.todayWidgetVisible("inProgress") && root.inProgress.length > 0
                         spacing: root.cards ? Theme.spMd : Theme.spSm
                         SideHead { text: I18n.t(root.cards ? "today.inProgress" : "today.q.inProgress") }
 
@@ -1103,7 +1187,7 @@ FocusScope {
                         Layout.fillWidth: !root.stacked || root.veryNarrow
                         // Shown while either tab has something, so an empty
                         // tab is never a dead end: the other one is a Tab away.
-                        visible: (root.dayData.deadlines || []).length > 0 || (root.dayData.overdue || []).length > 0
+                        visible: Workspace.todayWidgetVisible("deadlines") && ((root.dayData.deadlines || []).length > 0 || (root.dayData.overdue || []).length > 0)
                         spacing: root.cards ? 0 : Theme.spSm
                         Accessible.role: Accessible.Grouping
                         Accessible.name: I18n.t("today.deadlines")
@@ -1323,7 +1407,7 @@ FocusScope {
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
                         Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
                         Layout.fillWidth: !root.stacked || root.veryNarrow
-                        visible: Style.todayExtras !== "hidden"
+                        visible: Workspace.todayWidgetVisible("people") && Style.todayExtras !== "hidden"
                         spacing: root.cards ? 0 : Theme.spSm
                         property bool open: Style.todayExtras === "open" && !root.stacked
                         readonly property bool folding: !root.cards && root.people.length > 0
@@ -1458,7 +1542,7 @@ FocusScope {
                     FooterLink {
                         objectName: "today-undated"
                         // Quiet shows it too while the cursor is on it (A1-2).
-                        visible: (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
+                        visible: Workspace.todayWidgetVisible("undated") && (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
                         FocusRing {
                             objectName: "today-undated-cursor"
                             visible: root.cursorVisible && root.cursorKey === "undated"
@@ -1473,15 +1557,93 @@ FocusScope {
                         text: I18n.t("today.recap")
                         onActivated: root.recapRequested()
                     }
+                    // Optional Studio widgets (hidden by default)
+                    ColumnLayout {
+                        objectName: "today-ws-scratchpad"
+                        visible: Workspace.todayWidgetVisible("scratchpad")
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideHead { text: I18n.t("ws.today.w.scratchpad") }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.px(96)
+                            radius: Theme.radiusMd
+                            color: Theme.panel2
+                            border.width: 1
+                            border.color: Theme.border
+                            QQC.TextArea {
+                                anchors.fill: parent
+                                anchors.margins: Theme.spXs
+                                wrapMode: TextEdit.Wrap
+                                placeholderText: I18n.t("companion.scratchpad.hint")
+                                color: Theme.text
+                                placeholderTextColor: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                background: null
+                                Component.onCompleted: text = AppController.scratchpadText()
+                                onTextChanged: {
+                                    if (text !== AppController.scratchpadText())
+                                        AppController.setScratchpadText(text);
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        objectName: "today-ws-waits"
+                        visible: Workspace.todayWidgetVisible("waits")
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideHead { text: I18n.t("ws.today.w.waits") }
+                        Repeater {
+                            model: (AppController.mrWaitRows() || []).slice(0, 5)
+                            delegate: RowLayout {
+                                id: twWaitRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: String(twWaitRow.modelData.title || twWaitRow.modelData.ref || "")
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsSm
+                                }
+                                ClickArea {
+                                    label: String(twWaitRow.modelData.title || "")
+                                    onActivated: {
+                                        if (twWaitRow.modelData.taskId) root.taskClicked(String(twWaitRow.modelData.taskId));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        objectName: "today-ws-pulse"
+                        visible: Workspace.todayWidgetVisible("pulse")
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideHead { text: I18n.t("ws.today.w.pulse") }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.inProgress.length + " " + I18n.t("ws.pulse.active").toLowerCase()
+                                  + " · " + root.deadlines.length + " " + I18n.t("ws.today.w.deadlines").toLowerCase()
+                            color: Theme.textMuted
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fsSm
+                        }
+                    }
+
                     Item { visible: !root.stacked; Layout.fillHeight: true }
                 }
             }
             // Quiet: the side stands right after the day (max 680 px), the
             // rest of the width stays empty (H2-Today-Calm).
             Item {
-                visible: !root.stacked && root.plain
-                Layout.fillWidth: true
-                Layout.preferredWidth: 0
+                visible: !root.stacked && root.plain && Workspace.todayShowTimeline && !root._reversed
+                Layout.row: 0
+                Layout.column: 2
             }
         }
         // Small: the day and the side keep to the top.

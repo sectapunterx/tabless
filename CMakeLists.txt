@@ -398,6 +398,7 @@ set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
     # is a property read again (6.10+ is fast either way).
     QT_QML_SKIP_CACHEGEN TRUE)
 set_source_files_properties(qml/IntegrationActivity.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Workspace.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 # URI stays "TodoCpp" so existing `import TodoCpp` statements throughout qml/
 # don't have to be touched. The user-facing app name is heap.
@@ -422,6 +423,10 @@ qt_add_qml_module(heap_core
         qml/ThemePresets.js
         # heap 2 design system (APP-259) and the two styles (APP-275)
         qml/Style.qml
+        qml/WorkspacePresets.js
+        qml/Workspace.qml
+        qml/CustomDashboardView.qml
+        qml/CustomizeDrawer.qml
         qml/StatusRing.qml
         qml/DashedRect.qml
         qml/PropertyChip.qml

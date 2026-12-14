@@ -654,7 +654,7 @@ Rectangle {
         // Quick 1-click presets in Bold style (Tasks lens only).
         Flow {
             objectName: "view-header-presets"
-            visible: root.queryShown && root._boxed && root.lens !== "calendar"
+            visible: root.queryShown && root._boxed && root.lens !== "calendar" && Workspace.tasksShowPresets
             Layout.fillWidth: true
             spacing: Theme.spSm
             Repeater {

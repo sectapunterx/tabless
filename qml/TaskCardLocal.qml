@@ -57,7 +57,7 @@ ColumnLayout {
         objectName: "tc-next-step"
         readonly property string nextId: String(root._cl.nextId || "")
         Layout.fillWidth: true
-        visible: root.nextStep.length > 0
+        visible: root.nextStep.length > 0 && Workspace.cardField("nextStep")
         text: (nextId.length > 0 && nextHover.hovered ? "☐ " : "→ ") + root.nextStep
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -81,7 +81,7 @@ ColumnLayout {
 
     Flow {
         Layout.fillWidth: true
-        visible: root._marks
+        visible: root._marks && Workspace.cardField("marks")
         spacing: Theme.spMd
         Text {
             objectName: "tc-has-notes"

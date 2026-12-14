@@ -462,7 +462,7 @@ Item {
                         // Bold: key before the title; quiet: after it (Q-List).
                         Text {
                             objectName: "list-row-key"
-                            visible: Style.chipFill && !root._archive
+                            visible: Style.chipFill && !root._archive && Workspace.listCol("key")
                             Layout.preferredWidth: Theme.px(68)
                             text: row.isGroup ? "" : row.modelData.key
                             textFormat: Text.PlainText
@@ -504,7 +504,7 @@ Item {
                         Rectangle {
                             objectName: "list-row-label"
                             visible: Style.chipFill && !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
-                                     && root.width >= Theme.px(560)
+                                     && root.width >= Theme.px(560) && Workspace.listCol("label")
                             radius: Theme.radiusSm
                             color: Theme.chipBg
                             implicitWidth: Math.min(Theme.px(120), labelT.implicitWidth + 2 * Theme.spSm)
@@ -523,7 +523,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-key-quiet"
-                            visible: !Style.chipFill && !root._archive
+                            visible: !Style.chipFill && !root._archive && Workspace.listCol("key")
                             text: row.isGroup ? "" : row.modelData.key
                             textFormat: Text.PlainText
                             color: Theme.textDim
@@ -532,7 +532,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-priority"
-                            visible: !root._archive
+                            visible: !root._archive && Workspace.listCol("priority")
                             readonly property string pri: row.isGroup ? "" : String(row.modelData.priority || "")
                             Layout.preferredWidth: Theme.px(24)
                             textFormat: Text.PlainText
@@ -556,7 +556,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-date"
-                            visible: !root._archive
+                            visible: !root._archive && Workspace.listCol("date")
                             // A fixed column, as the sheet's 92 px: a long date
                             // ("сегодня · 10:00 · срок 16 окт") widened its own
                             // row and pushed the label and P out of line. It ends

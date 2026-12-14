@@ -15,7 +15,7 @@ import "SidebarWidth.js" as SidebarWidth
 Rectangle {
     id: root
     objectName: "sidebar"
-    color: Theme.surfaceNav
+    color: Workspace.hasBackground ? Theme.withAlpha(Theme.surfaceNav, 0.86) : Theme.surfaceNav
 
     property bool expanded: true
     // The first run (H2-First, R4-006): no key hints, no "Ctrl K" footer and
@@ -81,6 +81,12 @@ Rectangle {
     property string updateVersion: ""
     property alias profileSwitcher: profile
 
+    // ── Workspace Studio ──
+    property string activeCustomPageId: ""
+    signal customPageRequested(string pageId)
+    signal sectionActivated()
+    signal customizeRequested()
+
     // ── My views ──
     // The list is AppController.savedViews; which one is active and whether
     // the filters have moved off it is Main's (SavedViewsHost), handed in.
@@ -101,10 +107,11 @@ Rectangle {
     property alias tweaksAnchor: settingsRow
     property alias hotkeysAnchor: settingsRow
 
-    // A section is active only while no saved view is: one row lit at a time.
-    readonly property string _section: activeSavedViewId.length > 0
-                                       && (AppController.currentSection === "tasks" || AppController.currentSection === "calendar")
-                                       ? "" : AppController.currentSection
+    // A section is active only while no saved view or custom page is: one row lit at a time.
+    readonly property string _section: root.activeCustomPageId.length > 0 ? ""
+                                       : activeSavedViewId.length > 0
+                                         && (AppController.currentSection === "tasks" || AppController.currentSection === "calendar")
+                                         ? "" : AppController.currentSection
 
     // "Ctrl+N" as keymap.md writes it: "Ctrl N".
     function prettyKeys(seq) {
@@ -281,6 +288,7 @@ Rectangle {
         // "New task…" — a field to look at, a button underneath.
         Rectangle {
             id: newTask
+            visible: Workspace.sidebarBlock("newTask")
             Layout.fillWidth: true
             Layout.preferredHeight: Theme.chipH + Theme.spSm
             Layout.bottomMargin: Theme.px(14)
@@ -348,10 +356,10 @@ Rectangle {
                 function onModelReset() { timerLine.refresh(); }
             }
             readonly property bool on: !!timerLine.timer.id
-            visible: on
+            visible: on && Workspace.sidebarBlock("timer")
             Layout.fillWidth: true
-            Layout.preferredHeight: on ? Theme.chipH + Theme.spXs : 0
-            Layout.bottomMargin: on ? Theme.spLg : 0
+            Layout.preferredHeight: visible ? Theme.chipH + Theme.spXs : 0
+            Layout.bottomMargin: visible ? Theme.spLg : 0
             readonly property string clock: {
                 // m:ss, h:mm:ss past an hour: the focus mode's clock, so one
                 // running timer reads the same everywhere (A1-13).
@@ -453,43 +461,90 @@ Rectangle {
             }
         }
 
-        NavRow {
-            objectName: "sidebar-section-today"
-            section: "today"
-            label: I18n.t("sidebar.today")
-            iconName: "today"
-            shortcutId: "section.today"
+        Repeater {
+            model: Workspace.sidebarSections
+            delegate: NavRow {
+                id: stdNav
+                required property var modelData
+                readonly property string sid: String(modelData.id)
+                readonly property var _meta: ({
+                    "today":    { obj: "sidebar-section-today",     sec: "today",     vw: "",      defLabel: I18n.t("sidebar.today"),    defIcon: "today",    key: "section.today" },
+                    "tasks":    { obj: "sidebar-section-tasks",     sec: "tasks",     vw: "",      defLabel: I18n.t("sidebar.tasks"),    defIcon: "list",     key: "section.tasks" },
+                    "notes":    { obj: "sidebar-section-knowledge", sec: "knowledge", vw: "notes", defLabel: I18n.t("siderail.notes"),    defIcon: "pen",      key: "section.knowledge" },
+                    "calendar": { obj: "sidebar-section-calendar",  sec: "calendar",  vw: "",      defLabel: I18n.t("sidebar.calendar"), defIcon: "calendar", key: "section.calendar" },
+                    "docs":     { obj: "sidebar-section-docs",      sec: "knowledge", vw: "docs",  defLabel: I18n.t("siderail.docs"),     defIcon: "doc",      key: "view.docs" }
+                })[stdNav.sid] || ({ obj: "", sec: stdNav.sid, vw: "", defLabel: stdNav.sid, defIcon: "today", key: "" })
+                objectName: stdNav._meta.obj
+                visible: !!stdNav.modelData.visible
+                section: stdNav._meta.sec
+                view: stdNav._meta.vw
+                label: (stdNav.modelData.label && String(stdNav.modelData.label).length > 0)
+                    ? String(stdNav.modelData.label) : stdNav._meta.defLabel
+                iconName: (stdNav.modelData.icon && String(stdNav.modelData.icon).length > 0)
+                    ? String(stdNav.modelData.icon) : stdNav._meta.defIcon
+                shortcutId: stdNav._meta.key
+            }
         }
-        NavRow {
-            objectName: "sidebar-section-tasks"
-            section: "tasks"
-            label: I18n.t("sidebar.tasks")
-            iconName: "list"
-            shortcutId: "section.tasks"
-        }
-        // Order strictly matches Ctrl+1..Ctrl+5 (Today, Tasks, Notes, Calendar, Docs).
-        NavRow {
-            objectName: "sidebar-section-knowledge"
-            section: "knowledge"
-            view: "notes"
-            label: I18n.t("siderail.notes")
-            iconName: "pen"
-            shortcutId: "section.knowledge"
-        }
-        NavRow {
-            objectName: "sidebar-section-calendar"
-            section: "calendar"
-            label: I18n.t("sidebar.calendar")
-            iconName: "calendar"
-            shortcutId: "section.calendar"
-        }
-        NavRow {
-            objectName: "sidebar-section-docs"
-            section: "knowledge"
-            view: "docs"
-            label: I18n.t("siderail.docs")
-            iconName: "doc"
-            shortcutId: "view.docs"
+        Repeater {
+            model: Workspace.customPages
+            delegate: Item {
+                id: cpNav
+                required property var modelData
+                readonly property string pageId: String(cpNav.modelData.id || "")
+                readonly property bool active: root.activeCustomPageId === cpNav.pageId
+                objectName: "sidebar-custom-page-" + cpNav.pageId
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.chipH + Theme.sp2xs
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    color: cpCA.hovered && !cpNav.active ? Theme.panel2 : "transparent"
+                }
+                Rectangle {
+                    visible: !root.wide && cpNav.active
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width, Theme.px(34))
+                    height: width
+                    radius: Theme.radiusMd
+                    color: Theme.panel2
+                }
+                Icon {
+                    visible: !root.wide
+                    anchors.centerIn: parent
+                    name: String(cpNav.modelData.icon || "columns")
+                    size: Theme.px(16)
+                    color: cpNav.active ? Theme.text : Theme.textMuted
+                }
+                Text {
+                    id: cpLabel
+                    visible: root.wide
+                    anchors.left: parent.left; anchors.leftMargin: Theme.spMd
+                    anchors.right: parent.right; anchors.rightMargin: Theme.spSm
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: String(cpNav.modelData.title || "")
+                    elide: Text.ElideRight
+                    color: cpNav.active || cpCA.hovered ? Theme.text : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    font.weight: cpNav.active && Style.fills ? Theme.fwHeading : Theme.fwBody
+                }
+                CursorBar {
+                    shown: cpNav.active && root.wide
+                    anchors.left: cpLabel.left
+                    anchors.top: cpLabel.bottom
+                    anchors.topMargin: 1
+                }
+                ClickArea {
+                    id: cpCA
+                    label: String(cpNav.modelData.title || "")
+                    role: Accessible.PageTab
+                    checkable: true
+                    checked: cpNav.active
+                    showTip: !root.wide
+                    onActivated: root.customPageRequested(cpNav.pageId)
+                }
+            }
         }
         // The Calendar's layers under the places, while it is open (sheet
         // "Календарь"): what its grid shows. Kept in the calendar settings.
@@ -528,14 +583,20 @@ Rectangle {
             LayerRow { layerKey: "deadlines"; label: I18n.t("calendar.layer.deadlines"); ink: Theme.danger }
         }
 
-        // ── My views ──
+        // ── Workspace Studio ──
+    property string activeCustomPageId: ""
+    signal customPageRequested(string pageId)
+    signal sectionActivated()
+    signal customizeRequested()
+
+    // ── My views ──
         // Empty, bold shows the head and "Появятся, когда сохраните фильтр";
         // quiet shows no block at all (H2-First / Q-First, R2-058).
         // Folded shows only the sections (N/X-Oth-Small, R3-015); the views
         // stay on their Alt keys and in Ctrl K. On the first run the empty
         // head goes with its empty line: a bare heading over nothing.
         Item {
-            visible: root.wide && (root._savedViews.length > 0 || (!Style.plainRows && AppController.welcomeSeen))
+            visible: Workspace.sidebarBlock("views") && root.wide && (root._savedViews.length > 0 || (!Style.plainRows && AppController.welcomeSeen))
             Layout.fillWidth: true
             Layout.topMargin: Theme.sp2xl
             Layout.preferredHeight: viewsHead.implicitHeight + Theme.spXs
@@ -557,7 +618,7 @@ Rectangle {
             objectName: "sidebar-views-empty"
             // Not on the first run, next to the hero: no explainer for a
             // feature not used yet (EYES-3).
-            visible: root._savedViews.length === 0 && root.wide && !Style.plainRows && AppController.welcomeSeen
+            visible: Workspace.sidebarBlock("views") && root._savedViews.length === 0 && root.wide && !Style.plainRows && AppController.welcomeSeen
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spMd
             textFormat: Text.PlainText
@@ -571,7 +632,7 @@ Rectangle {
         ListView {
             id: viewsList
             objectName: "sidebar-views-list"
-            visible: root.wide
+            visible: Workspace.sidebarBlock("views") && root.wide
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -598,7 +659,7 @@ Rectangle {
         // 2026-10-21): above "Кому написать", oldest wait first.
         SidebarWaits {
             id: sidebarWaits
-            visible: root.wide && sidebarWaits.hasAny
+            visible: Workspace.sidebarBlock("waits") && root.wide && sidebarWaits.hasAny
             narrow: root.narrow
             Layout.fillWidth: true
             Layout.topMargin: Theme.spLg
@@ -620,7 +681,7 @@ Rectangle {
         }
         SidebarPings {
             id: sidebarPings
-            visible: root.wide && sidebarPings.hasAny
+            visible: Workspace.sidebarBlock("pings") && root.wide && sidebarPings.hasAny
             narrow: root.narrow
             Layout.fillWidth: true
             Layout.topMargin: sidebarWaits.visible ? Theme.spSm : Theme.spLg
@@ -633,7 +694,7 @@ Rectangle {
         Text {
             id: waitsEmpty
             objectName: "sidebar-waits-empty"
-            visible: root.wide && !sidebarWaits.hasAny && !sidebarPings.hasAny && root._waitsWatching
+            visible: (Workspace.sidebarBlock("waits") || Workspace.sidebarBlock("pings")) && root.wide && !sidebarWaits.hasAny && !sidebarPings.hasAny && root._waitsWatching
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spMd
             Layout.rightMargin: Theme.spMd
@@ -749,37 +810,78 @@ Rectangle {
             color: Theme.border
         }
 
-        NavRow {
-            id: settingsRow
-            objectName: "sidebar-section-settings"
-            section: "settings"
-            label: I18n.t("sidebar.settings")
-            iconName: "settings"
-            shortcutId: "view.settings"
-            Rectangle {
-                id: gitSyncDot
-                objectName: "sidebar-sync-dot"
-                property int _syncRev: 0
-                Connections {
-                    target: AppController
-                    function onGitSyncChanged() { gitSyncDot._syncRev++; }
+        // Un-hideable Workspace Studio entry paired beside Settings in expanded
+        // mode (0 extra height) and stacked above Settings in collapsed rail.
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.wide ? 2 : 1
+            columnSpacing: Theme.sp2xs
+            rowSpacing: Theme.sp2xs
+
+            NavRow {
+                id: settingsRow
+                objectName: "sidebar-section-settings"
+                Layout.row: root.wide ? 0 : 1
+                Layout.column: 0
+                Layout.fillWidth: true
+                section: "settings"
+                label: I18n.t("sidebar.settings")
+                iconName: "settings"
+                shortcutId: "view.settings"
+                Rectangle {
+                    id: gitSyncDot
+                    objectName: "sidebar-sync-dot"
+                    property int _syncRev: 0
+                    Connections {
+                        target: AppController
+                        function onGitSyncChanged() { gitSyncDot._syncRev++; }
+                    }
+                    readonly property var _st: gitSyncDot._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
+                    readonly property string _err: String(gitSyncDot._st.lastError || "")
+                    readonly property bool _busy: !!gitSyncDot._st.syncing
+                    visible: String(gitSyncDot._st.remote || "").length > 0
+                    anchors.right: parent.right
+                    anchors.rightMargin: root.wide ? Theme.spMd : Theme.spXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 6; height: 6; radius: 3
+                    color: gitSyncDot._busy ? Theme.accent
+                         : (gitSyncDot._err.length > 0 ? Theme.danger : Theme.success)
+                    HoverHandler { id: syncDotHover }
+                    ToolTip.visible: syncDotHover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: gitSyncDot._busy ? I18n.t("sidebar.sync.syncing")
+                                : (gitSyncDot._err.length > 0 ? I18n.t("sidebar.sync.err").arg(gitSyncDot._err)
+                                                              : I18n.t("sidebar.sync.ok"))
                 }
-                readonly property var _st: gitSyncDot._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
-                readonly property string _err: String(gitSyncDot._st.lastError || "")
-                readonly property bool _busy: !!gitSyncDot._st.syncing
-                visible: String(gitSyncDot._st.remote || "").length > 0
-                anchors.right: parent.right
-                anchors.rightMargin: root.wide ? Theme.spMd : Theme.spXs
-                anchors.verticalCenter: parent.verticalCenter
-                width: 6; height: 6; radius: 3
-                color: gitSyncDot._busy ? Theme.accent
-                     : (gitSyncDot._err.length > 0 ? Theme.danger : Theme.success)
-                HoverHandler { id: syncDotHover }
-                ToolTip.visible: syncDotHover.hovered
-                ToolTip.delay: 400
-                ToolTip.text: gitSyncDot._busy ? I18n.t("sidebar.sync.syncing")
-                            : (gitSyncDot._err.length > 0 ? I18n.t("sidebar.sync.err").arg(gitSyncDot._err)
-                                                          : I18n.t("sidebar.sync.ok"))
+            }
+
+            Item {
+                id: customizeRow
+                objectName: "sidebar-customize"
+                Layout.row: 0
+                Layout.column: root.wide ? 1 : 0
+                Layout.fillWidth: !root.wide
+                Layout.preferredWidth: root.wide ? (Theme.chipH + Theme.sp2xs) : -1
+                Layout.preferredHeight: Theme.chipH + Theme.sp2xs
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    color: custCA.hovered && !Workspace.editMode ? Theme.panel2
+                         : Workspace.editMode ? Theme.accentSoft : "transparent"
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "bolt"
+                    size: Theme.px(16)
+                    color: Workspace.editMode ? Theme.accentStrong : (custCA.hovered ? Theme.text : Theme.textMuted)
+                }
+                ClickArea {
+                    id: custCA
+                    objectName: "sidebar-customize-btn"
+                    label: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
+                    showTip: true
+                    onActivated: root.customizeRequested()
+                }
             }
         }
         // A newer release (X/N-Ntf-OS, R2-053): one quiet line at the bottom
@@ -971,7 +1073,7 @@ Rectangle {
     Item {
         id: edge
         objectName: "sidebar-edge"
-        anchors.right: parent.right
+        x: Workspace.sidebarRight ? 0 : (parent.width - width)
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         width: Theme.px(5)
@@ -988,7 +1090,8 @@ Rectangle {
 
         // The width under the pointer, unscaled.
         function _raw(sceneX: real): real {
-            return (edge._startW + sceneX - edge._startX) / Theme.scale;
+            const deltaX = Workspace.sidebarRight ? (edge._startX - sceneX) : (sceneX - edge._startX);
+            return (edge._startW + deltaX) / Theme.scale;
         }
         function begin(sceneX: real) {
             edge._startX = sceneX;
@@ -1054,7 +1157,7 @@ Rectangle {
         // The border's x in the grip's parent; Sidebar sits at a fixed place,
         // its width is what moves.
         readonly property point _right: {
-            const w = root.width;
+            const w = Workspace.sidebarRight ? 0 : root.width;
             const h = root.gripHost;
             return h ? root.mapToItem(h, w, 0) : Qt.point(w, 0);
         }
@@ -1296,6 +1399,7 @@ Rectangle {
             shortcutId: nav.shortcutId
             showTip: !root.wide
             onActivated: {
+                root.sectionActivated();
                 if (nav.shortcutId.length > 0) AppController.noteMouseAction(nav.shortcutId);
                 if (nav.view.length > 0) AppController.currentView = nav.view;
                 else AppController.openSection(nav.section);
