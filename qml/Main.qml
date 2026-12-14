@@ -1338,7 +1338,7 @@ ApplicationWindow {
         objectName: "ws-bg-scrim"
         anchors.fill: parent
         visible: Workspace.hasBackground
-        color: Theme.dark ? "#000000" : "#ffffff"
+        color: Theme.bg
         opacity: Workspace.bgDim
         z: -1
     }

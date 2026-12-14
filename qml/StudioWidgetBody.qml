@@ -398,7 +398,7 @@ Item {
         ColumnLayout {
             anchors.centerIn: parent
             width: parent.width
-            spacing: 2
+            spacing: Theme.sp2xs
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
@@ -520,7 +520,7 @@ Item {
                 border.width: 1
                 border.color: dayCell.isToday ? root.widgetAccent : Theme.border
                 Column {
-                    anchors.centerIn: parent; spacing: 2
+                    anchors.centerIn: parent; spacing: Theme.sp2xs
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         textFormat: Text.PlainText
@@ -620,7 +620,7 @@ Item {
                 }
             }
             ColumnLayout {
-                spacing: 2
+                spacing: Theme.sp2xs
                 Text { textFormat: Text.PlainText; text: ringItem.currentVal + " / " + ringItem.targetVal; color: root.widgetAccent; font.family: Theme.fontMono; font.pixelSize: root.fs(Theme.fsLg); font.weight: Theme.fwHeading }
                 Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.m." + (String(root.wCfg.metric || "doneToday") === "p0p1Open" ? "p0p1" : String(root.wCfg.metric || "doneToday"))); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
             }
@@ -871,8 +871,8 @@ Item {
                 visible: String(root.wCfg.caption || "").length > 0
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                 height: capT.implicitHeight + 2 * Theme.spXs
-                color: Theme.withAlpha("#000000", 0.55)
-                Text { id: capT; anchors.centerIn: parent; textFormat: Text.PlainText; text: String(root.wCfg.caption || ""); color: "#ffffff"; font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
+                color: Theme.withAlpha(Theme.scrim, 0.65)
+                Text { id: capT; anchors.centerIn: parent; textFormat: Text.PlainText; text: String(root.wCfg.caption || ""); color: Theme.textOn(Theme.scrim); font.family: Theme.fontUi; font.pixelSize: root.fs(Theme.fsXs) }
             }
         }
     }

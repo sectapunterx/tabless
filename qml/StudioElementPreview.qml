@@ -59,10 +59,10 @@ Rectangle {
     Component {
         id: pvStatusColumn
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: Theme.spXs
                 Rectangle { Layout.preferredWidth: 6; Layout.preferredHeight: 6; radius: 3; color: Theme.accent }
                 Rectangle { Layout.preferredWidth: 48; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                 Item { Layout.fillWidth: true }
@@ -80,7 +80,7 @@ Rectangle {
                     border.width: 1
                     border.color: Theme.border
                     RowLayout {
-                        anchors.fill: parent; anchors.margins: 4; spacing: 5
+                        anchors.fill: parent; anchors.margins: Theme.spXs; spacing: Theme.px(5)
                         Rectangle { Layout.preferredWidth: 4; Layout.preferredHeight: 4; radius: 2; color: stCard.index === 0 ? Theme.warning : Theme.accent }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 4; radius: 2; color: root.lineStrong }
                         Rectangle { Layout.preferredWidth: 18; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
@@ -93,16 +93,16 @@ Rectangle {
     Component {
         id: pvQueryList
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 14; radius: 4
                 color: root.cardFill; border.width: 1; border.color: root.tintMid
                 RowLayout {
-                    anchors.fill: parent; anchors.leftMargin: 5; anchors.rightMargin: 5; spacing: 4
+                    anchors.fill: parent; anchors.leftMargin: Theme.px(5); anchors.rightMargin: Theme.px(5); spacing: Theme.spXs
                     Icon { name: "search"; size: 9; color: Theme.accentStrong }
                     Text {
                         textFormat: Text.PlainText; text: "is:open p0"
-                        color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: 8
+                        color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8)
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -112,7 +112,7 @@ Rectangle {
                 delegate: RowLayout {
                     id: qRow
                     required property int index
-                    Layout.fillWidth: true; spacing: 5
+                    Layout.fillWidth: true; spacing: Theme.px(5)
                     Rectangle { Layout.preferredWidth: 5; Layout.preferredHeight: 5; radius: 2; color: qRow.index === 0 ? Theme.danger : Theme.accent }
                     Rectangle { Layout.preferredWidth: qRow.index === 1 ? 66 : 92; Layout.preferredHeight: 4; radius: 2; color: root.lineStrong }
                     Item { Layout.fillWidth: true }
@@ -125,7 +125,7 @@ Rectangle {
     Component {
         id: pvMiniBoard
         RowLayout {
-            spacing: 4
+            spacing: Theme.spXs
             Repeater {
                 model: 3
                 delegate: Rectangle {
@@ -134,7 +134,7 @@ Rectangle {
                     Layout.fillWidth: true; Layout.fillHeight: true
                     radius: 4; color: root.cardFill; border.width: 1; border.color: Theme.border
                     ColumnLayout {
-                        anchors.fill: parent; anchors.margins: 4; spacing: 3
+                        anchors.fill: parent; anchors.margins: Theme.spXs; spacing: Theme.px(3)
                         Rectangle {
                             Layout.preferredWidth: 24; Layout.preferredHeight: 4; radius: 2
                             color: mbCol.index === 1 ? Theme.accent : (mbCol.index === 2 ? Theme.success : Theme.textDim)
@@ -153,23 +153,23 @@ Rectangle {
         Rectangle {
             radius: 5; color: root.cardFill; border.width: 1; border.color: root.tintMid
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: 6; spacing: 4
+                anchors.fill: parent; anchors.margins: Theme.spSm; spacing: Theme.spXs
                 RowLayout {
-                    Layout.fillWidth: true; spacing: 4
+                    Layout.fillWidth: true; spacing: Theme.spXs
                     Rectangle {
                         Layout.preferredWidth: 28; Layout.preferredHeight: 10; radius: 3; color: root.tintSoft
-                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "APP-42"; color: Theme.accentStrong; font.family: Theme.fontMono; font.pixelSize: 7 }
+                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "APP-42"; color: Theme.accentStrong; font.family: Theme.fontMono; font.pixelSize: Theme.px(7) }
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                     Icon { name: "flag"; size: 10; color: Theme.warning }
                 }
                 RowLayout {
-                    Layout.fillWidth: true; spacing: 4
+                    Layout.fillWidth: true; spacing: Theme.spXs
                     Rectangle { Layout.preferredWidth: 52; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
                     Item { Layout.fillWidth: true }
                     Rectangle {
                         Layout.preferredWidth: 34; Layout.preferredHeight: 13; radius: 6; color: Theme.accent
-                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "00:24"; color: Theme.bg; font.family: Theme.fontMono; font.pixelSize: 7; font.weight: Theme.fwHeading }
+                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "00:24"; color: Theme.bg; font.family: Theme.fontMono; font.pixelSize: Theme.px(7); font.weight: Theme.fwHeading }
                     }
                 }
             }
@@ -179,20 +179,20 @@ Rectangle {
     Component {
         id: pvQuickAdd
         ColumnLayout {
-            spacing: 5
+            spacing: Theme.px(5)
             Item { Layout.fillHeight: true }
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 22; radius: 5
                 color: root.cardFill; border.width: 1; border.color: Theme.border
                 RowLayout {
-                    anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 4; spacing: 5
+                    anchors.fill: parent; anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spXs; spacing: Theme.px(5)
                     Icon { name: "plus"; size: 10; color: Theme.accent }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
                     Rectangle { Layout.preferredWidth: 20; Layout.preferredHeight: 12; radius: 3; color: Theme.accent }
                 }
             }
             RowLayout {
-                spacing: 4
+                spacing: Theme.spXs
                 Rectangle { Layout.preferredWidth: 22; Layout.preferredHeight: 8; radius: 3; color: root.tintSoft }
                 Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 8; radius: 3; color: root.lineSoft }
                 Item { Layout.fillWidth: true }
@@ -204,9 +204,9 @@ Rectangle {
     Component {
         id: pvInProgress
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             RowLayout {
-                Layout.fillWidth: true; spacing: 4
+                Layout.fillWidth: true; spacing: Theme.spXs
                 Icon { name: "bolt"; size: 10; color: Theme.accent }
                 Rectangle { Layout.preferredWidth: 52; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                 Item { Layout.fillWidth: true }
@@ -216,7 +216,7 @@ Rectangle {
                 delegate: RowLayout {
                     id: ipRow
                     required property int index
-                    Layout.fillWidth: true; spacing: 5
+                    Layout.fillWidth: true; spacing: Theme.px(5)
                     Rectangle { Layout.preferredWidth: 3; Layout.preferredHeight: 14; radius: 1.5; color: ipRow.index === 0 ? Theme.accent : Theme.success }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 12; radius: 3; color: root.cardFill; border.width: 1; border.color: Theme.border }
                 }
@@ -227,9 +227,9 @@ Rectangle {
     Component {
         id: pvDeadlines
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             RowLayout {
-                Layout.fillWidth: true; spacing: 4
+                Layout.fillWidth: true; spacing: Theme.spXs
                 Icon { name: "bell"; size: 10; color: Theme.danger }
                 Rectangle { Layout.preferredWidth: 44; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                 Item { Layout.fillWidth: true }
@@ -239,7 +239,7 @@ Rectangle {
                 delegate: RowLayout {
                     id: dlRow
                     required property int index
-                    Layout.fillWidth: true; spacing: 5
+                    Layout.fillWidth: true; spacing: Theme.px(5)
                     Rectangle {
                         Layout.preferredWidth: 24; Layout.preferredHeight: 10; radius: 3
                         color: dlRow.index === 0 ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.22) : Qt.rgba(Theme.warning.r, Theme.warning.g, Theme.warning.b, 0.22)
@@ -253,20 +253,20 @@ Rectangle {
     Component {
         id: pvDayPlan
         ColumnLayout {
-            spacing: 3
+            spacing: Theme.px(3)
             RowLayout {
-                Layout.fillWidth: true; spacing: 5
-                Text { textFormat: Text.PlainText; text: "09:30"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: 8 }
+                Layout.fillWidth: true; spacing: Theme.px(5)
+                Text { textFormat: Text.PlainText; text: "09:30"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 12; radius: 3; color: root.tintSoft; border.width: 1; border.color: root.tintMid }
             }
             RowLayout {
-                Layout.fillWidth: true; spacing: 5
-                Text { textFormat: Text.PlainText; text: "11:00"; color: Theme.accentStrong; font.family: Theme.fontMono; font.pixelSize: 8 }
+                Layout.fillWidth: true; spacing: Theme.px(5)
+                Text { textFormat: Text.PlainText; text: "11:00"; color: Theme.accentStrong; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 15; radius: 3; color: root.cardFill; border.width: 1; border.color: Theme.accent }
             }
             RowLayout {
-                Layout.fillWidth: true; spacing: 5
-                Text { textFormat: Text.PlainText; text: "14:00"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: 8 }
+                Layout.fillWidth: true; spacing: Theme.px(5)
+                Text { textFormat: Text.PlainText; text: "14:00"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 10; radius: 3; color: root.lineSoft }
             }
         }
@@ -275,7 +275,7 @@ Rectangle {
     Component {
         id: pvClock
         ColumnLayout {
-            spacing: 2
+            spacing: Theme.sp2xs
             Item { Layout.fillHeight: true }
             Text {
                 Layout.alignment: Qt.AlignHCenter
@@ -283,7 +283,7 @@ Rectangle {
                 text: "14:25"
                 color: Theme.text
                 font.family: Theme.fontMono
-                font.pixelSize: 20
+                font.pixelSize: Theme.px(20)
                 font.weight: Theme.fwHeading
             }
             Rectangle { Layout.alignment: Qt.AlignHCenter; Layout.preferredWidth: 54; Layout.preferredHeight: 4; radius: 2; color: root.tintMid }
@@ -294,15 +294,15 @@ Rectangle {
     Component {
         id: pvFocusTimer
         RowLayout {
-            spacing: 8
+            spacing: Theme.spMd
             Rectangle {
                 Layout.preferredWidth: 34; Layout.preferredHeight: 34; radius: 17
                 color: "transparent"; border.width: 3; border.color: Theme.accent
                 Icon { anchors.centerIn: parent; name: "timer"; size: 14; color: Theme.accentStrong }
             }
             ColumnLayout {
-                Layout.fillWidth: true; spacing: 3
-                Text { textFormat: Text.PlainText; text: "00:25:00"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 12; font.weight: Theme.fwHeading }
+                Layout.fillWidth: true; spacing: Theme.px(3)
+                Text { textFormat: Text.PlainText; text: "00:25:00"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.fsXs; font.weight: Theme.fwHeading }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
             }
         }
@@ -311,7 +311,7 @@ Rectangle {
     Component {
         id: pvMiniCalendar
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             RowLayout {
                 Layout.fillWidth: true
                 Rectangle { Layout.preferredWidth: 42; Layout.preferredHeight: 4; radius: 2; color: root.lineStrong }
@@ -319,7 +319,7 @@ Rectangle {
                 Rectangle { Layout.preferredWidth: 12; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
             }
             RowLayout {
-                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 3
+                Layout.fillWidth: true; Layout.fillHeight: true; spacing: Theme.px(3)
                 Repeater {
                     model: 7
                     delegate: Rectangle {
@@ -341,7 +341,7 @@ Rectangle {
     Component {
         id: pvPulse
         RowLayout {
-            spacing: 4
+            spacing: Theme.spXs
             Repeater {
                 model: [
                     { v: "3", c: Theme.accent },
@@ -354,8 +354,8 @@ Rectangle {
                     Layout.fillWidth: true; Layout.fillHeight: true; radius: 4
                     color: root.cardFill; border.width: 1; border.color: Theme.border
                     ColumnLayout {
-                        anchors.centerIn: parent; spacing: 2
-                        Text { textFormat: Text.PlainText; text: String(pStat.modelData.v); color: pStat.modelData.c; font.family: Theme.fontMono; font.pixelSize: 11; font.weight: Theme.fwHeading; Layout.alignment: Qt.AlignHCenter }
+                        anchors.centerIn: parent; spacing: Theme.sp2xs
+                        Text { textFormat: Text.PlainText; text: String(pStat.modelData.v); color: pStat.modelData.c; font.family: Theme.fontMono; font.pixelSize: Theme.px(11); font.weight: Theme.fwHeading; Layout.alignment: Qt.AlignHCenter }
                         Rectangle { Layout.preferredWidth: 18; Layout.preferredHeight: 3; radius: 1.5; color: root.lineSoft; Layout.alignment: Qt.AlignHCenter }
                     }
                 }
@@ -366,7 +366,7 @@ Rectangle {
     Component {
         id: pvProgressRing
         RowLayout {
-            spacing: 8
+            spacing: Theme.spMd
             Item {
                 Layout.preferredWidth: 38; Layout.preferredHeight: 38
                 Rectangle { anchors.fill: parent; radius: 19; color: "transparent"; border.width: 4; border.color: root.lineSoft }
@@ -375,10 +375,10 @@ Rectangle {
                     color: "transparent"; border.width: 4; border.color: Theme.success
                     opacity: 0.9
                 }
-                Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "4/5"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 9; font.weight: Theme.fwHeading }
+                Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "4/5"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.px(9); font.weight: Theme.fwHeading }
             }
             ColumnLayout {
-                Layout.fillWidth: true; spacing: 4
+                Layout.fillWidth: true; spacing: Theme.spXs
                 Rectangle { Layout.preferredWidth: 52; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                 Rectangle { Layout.preferredWidth: 34; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
             }
@@ -388,11 +388,11 @@ Rectangle {
     Component {
         id: pvGitStatus
         RowLayout {
-            spacing: 6
+            spacing: Theme.spSm
             Icon { name: "branch"; size: 14; color: Theme.success }
             ColumnLayout {
-                Layout.fillWidth: true; spacing: 3
-                Text { textFormat: Text.PlainText; text: "main • synced"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: 10; font.weight: Theme.fwTitle }
+                Layout.fillWidth: true; spacing: Theme.px(3)
+                Text { textFormat: Text.PlainText; text: "main • synced"; color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.px(10); font.weight: Theme.fwTitle }
                 Rectangle { Layout.preferredWidth: 64; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
             }
             Rectangle { Layout.preferredWidth: 22; Layout.preferredHeight: 14; radius: 4; color: root.tintSoft }
@@ -404,7 +404,7 @@ Rectangle {
         Rectangle {
             radius: 4; color: root.cardFill; border.width: 1; border.color: Theme.border
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: 6; spacing: 4
+                anchors.fill: parent; anchors.margins: Theme.spSm; spacing: Theme.spXs
                 Rectangle { Layout.preferredWidth: 70; Layout.preferredHeight: 4; radius: 2; color: root.lineStrong }
                 Rectangle { Layout.preferredWidth: 98; Layout.preferredHeight: 4; radius: 2; color: root.lineSoft }
                 Rectangle { Layout.preferredWidth: 52; Layout.preferredHeight: 4; radius: 2; color: root.tintMid }
@@ -416,9 +416,9 @@ Rectangle {
     Component {
         id: pvNote
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             RowLayout {
-                spacing: 4
+                spacing: Theme.spXs
                 Icon { name: "doc"; size: 10; color: Theme.accent }
                 Rectangle { Layout.preferredWidth: 64; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                 Item { Layout.fillWidth: true }
@@ -432,16 +432,16 @@ Rectangle {
     Component {
         id: pvWaits
         ColumnLayout {
-            spacing: 4
+            spacing: Theme.spXs
             Repeater {
                 model: 2
                 delegate: RowLayout {
                     id: wRow
                     required property int index
-                    Layout.fillWidth: true; spacing: 4
+                    Layout.fillWidth: true; spacing: Theme.spXs
                     Icon { name: "clock"; size: 9; color: Theme.warning }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
-                    Text { textFormat: Text.PlainText; text: wRow.index === 0 ? "3d" : "1d"; color: Theme.warning; font.family: Theme.fontMono; font.pixelSize: 8 }
+                    Text { textFormat: Text.PlainText; text: wRow.index === 0 ? "3d" : "1d"; color: Theme.warning; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 }
             }
         }
@@ -450,13 +450,13 @@ Rectangle {
     Component {
         id: pvPeople
         ColumnLayout {
-            spacing: 5
+            spacing: Theme.px(5)
             Repeater {
                 model: 2
                 delegate: RowLayout {
                     id: pplRow
                     required property int index
-                    Layout.fillWidth: true; spacing: 6
+                    Layout.fillWidth: true; spacing: Theme.spSm
                     Rectangle { Layout.preferredWidth: 14; Layout.preferredHeight: 14; radius: 7; color: pplRow.index === 0 ? root.tintMid : root.lineSoft }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 5; radius: 2; color: root.lineStrong }
                     Rectangle { Layout.preferredWidth: 16; Layout.preferredHeight: 9; radius: 4; color: root.tintSoft }
@@ -473,9 +473,9 @@ Rectangle {
                 width: Math.min(parent.width, Theme.px(110)); height: 24; radius: 6
                 color: Theme.accent
                 RowLayout {
-                    anchors.centerIn: parent; spacing: 5
+                    anchors.centerIn: parent; spacing: Theme.px(5)
                     Icon { name: "bolt"; size: 11; color: Theme.bg }
-                    Text { textFormat: Text.PlainText; text: "Action"; color: Theme.bg; font.family: Theme.fontUi; font.pixelSize: 10; font.weight: Theme.fwHeading }
+                    Text { textFormat: Text.PlainText; text: "Action"; color: Theme.bg; font.family: Theme.fontUi; font.pixelSize: Theme.px(10); font.weight: Theme.fwHeading }
                 }
             }
         }
@@ -484,7 +484,7 @@ Rectangle {
     Component {
         id: pvQuickLinks
         Flow {
-            spacing: 4
+            spacing: Theme.spXs
             Repeater {
                 model: ["Today", "Board", "Notes", "Docs"]
                 delegate: Rectangle {
@@ -498,7 +498,7 @@ Rectangle {
                         textFormat: Text.PlainText
                         text: qlChip.modelData
                         color: Theme.accentStrong
-                        font.family: Theme.fontUi; font.pixelSize: 9
+                        font.family: Theme.fontUi; font.pixelSize: Theme.px(9)
                     }
                 }
             }
@@ -510,7 +510,7 @@ Rectangle {
         Rectangle {
             radius: 4; color: root.tintSoft; border.width: 1; border.color: root.tintMid
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: 7; spacing: 4
+                anchors.fill: parent; anchors.margins: Theme.px(7); spacing: Theme.spXs
                 Rectangle { Layout.preferredWidth: 76; Layout.preferredHeight: 6; radius: 3; color: Theme.accentStrong }
                 Rectangle { Layout.preferredWidth: 104; Layout.preferredHeight: 4; radius: 2; color: root.lineStrong }
             }
@@ -537,9 +537,9 @@ Rectangle {
         Item {
             RowLayout {
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width; spacing: 6
+                width: parent.width; spacing: Theme.spSm
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 2; color: root.lineSoft }
-                Text { textFormat: Text.PlainText; text: "SECTION"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: 8 }
+                Text { textFormat: Text.PlainText; text: "SECTION"; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.px(8) }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 2; color: root.lineSoft }
             }
         }

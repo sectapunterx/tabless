@@ -743,7 +743,7 @@ FocusScope {
                             RowLayout {
                                 id: selToolRow
                                 anchors.centerIn: parent
-                                spacing: 2
+                                spacing: Theme.sp2xs
                                 Text {
                                     textFormat: Text.PlainText
                                     text: I18n.t("ws.widget." + String(card.wData.type)) + (card.wStyle.locked ? " 🔒" : "")

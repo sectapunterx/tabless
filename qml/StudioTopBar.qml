@@ -608,13 +608,13 @@ Rectangle {
                 }
                 ColumnLayout {
                     visible: Workspace.hasBackground
-                    Layout.fillWidth: true; spacing: 2
+                    Layout.fillWidth: true; spacing: Theme.sp2xs
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.look.opacity") + ": " + Math.round(Workspace.bgOpacity * 100) + "%"; color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     QQC.Slider { Layout.fillWidth: true; from: 0.05; to: 1.0; stepSize: 0.05; value: Workspace.bgOpacity; onMoved: Workspace.setShell("bgOpacity", Math.round(value * 100) / 100) }
                 }
                 ColumnLayout {
                     visible: Workspace.hasBackground
-                    Layout.fillWidth: true; spacing: 2
+                    Layout.fillWidth: true; spacing: Theme.sp2xs
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.look.dim") + ": " + Math.round(Workspace.bgDim * 100) + "%"; color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     QQC.Slider { Layout.fillWidth: true; from: 0.0; to: 0.85; stepSize: 0.05; value: Workspace.bgDim; onMoved: Workspace.setShell("bgDim", Math.round(value * 100) / 100) }
                 }
@@ -707,7 +707,7 @@ Rectangle {
                         radius: Theme.radiusMd; color: pCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard; border.width: 1; border.color: Theme.border
                         ColumnLayout {
                             id: pCol
-                            anchors.fill: parent; anchors.margins: Theme.spSm; spacing: 2
+                            anchors.fill: parent; anchors.margins: Theme.spSm; spacing: Theme.sp2xs
                             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t(pCard.modelData.titleKey); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle }
                             Text { Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.WordWrap; text: I18n.t(pCard.modelData.descKey); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                         }

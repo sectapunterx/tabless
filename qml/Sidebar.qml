@@ -508,7 +508,7 @@ Rectangle {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.sp2xs
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 2
+                    spacing: Theme.sp2xs
                     z: 20
 
                     Rectangle {
@@ -659,7 +659,7 @@ Rectangle {
                     anchors.right: parent.right
                     anchors.rightMargin: Theme.sp2xs
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 2
+                    spacing: Theme.sp2xs
                     z: 20
 
                     Rectangle {

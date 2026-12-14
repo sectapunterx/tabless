@@ -221,6 +221,10 @@ TestCase {
         compare(WhatsNew.lineOf("0.9.2"), "0.9");
         compare(WhatsNew.lineOf("0.10.0"), "0.10");
         verify(WhatsNew.forVersion("0.10.0") !== null);
+        compare(WhatsNew.lineOf("0.11.0"), "0.11");
+        verify(WhatsNew.forVersion("0.11.0") !== null);
+        compare(WhatsNew.lineOf("0.12.2"), "0.12");
+        verify(WhatsNew.forVersion("0.12.2") !== null);
         const dlg = createTemporaryQmlObject('import TodoCpp; WhatsNewDialog { }', host);
         // The release's date and time beside the version (dogfood 2026-10-23 #13):
         // at least the build's own time is always known.

@@ -1140,7 +1140,7 @@ Rectangle {
                     // Card opacity
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        spacing: Theme.sp2xs
                         Text {
                             textFormat: Text.PlainText
                             text: I18n.t("ws.insp.cardOpacity") + ": " + Math.round(Number(root.wStyle.opacity !== undefined ? root.wStyle.opacity : 1.0) * 100) + "%"
