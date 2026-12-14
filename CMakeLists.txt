@@ -426,7 +426,10 @@ qt_add_qml_module(heap_core
         qml/WorkspacePresets.js
         qml/Workspace.qml
         qml/CustomDashboardView.qml
-        qml/CustomizeDrawer.qml
+        qml/StudioWidgetBody.qml
+        qml/StudioTopBar.qml
+        qml/StudioElementsPopover.qml
+        qml/ElementInspector.qml
         qml/StatusRing.qml
         qml/DashedRect.qml
         qml/PropertyChip.qml

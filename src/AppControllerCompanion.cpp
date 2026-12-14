@@ -394,34 +394,52 @@ QImage fastBlurredImage(const QImage& input) {
   return small.scaledToWidth(qMin(1280, qMax(640, input.width())), Qt::SmoothTransformation);
 }
 
-}  // namespace
-
-QVariantMap AppController::importWorkspaceBackground(const QString& sourceUrlOrPath) {
-  QVariantMap out{{QStringLiteral("ok"), false}};
+bool loadAndScaleWorkspaceImage(const QString& dataDirPath,
+                                 const QString& sourceUrlOrPath,
+                                 int maxDim,
+                                 QImage* outImg,
+                                 QDir* outWsDir,
+                                 QString* outError) {
   const QString raw = sourceUrlOrPath.trimmed();
   if(raw.isEmpty()) {
-    out[QStringLiteral("error")] = QStringLiteral("Empty path");
-    return out;
+    *outError = QStringLiteral("Empty path");
+    return false;
   }
   const QUrl url = QUrl::fromUserInput(raw);
   const QString localPath = url.isLocalFile() ? url.toLocalFile() : raw;
   QImage img(localPath);
   if(img.isNull()) {
-    out[QStringLiteral("error")] = QStringLiteral("Cannot read image");
-    return out;
+    *outError = QStringLiteral("Cannot read image");
+    return false;
   }
   img = img.convertToFormat(QImage::Format_ARGB32);
-  if(img.width() > 2560 || img.height() > 2560) {
-    img = img.scaled(2560, 2560, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  if(img.width() > maxDim || img.height() > maxDim) {
+    img = img.scaled(maxDim, maxDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
   }
-  const QDir baseDir(dataDir());
+  const QDir baseDir(dataDirPath);
   if(!baseDir.mkpath(QStringLiteral("workspace"))) {
-    out[QStringLiteral("error")] = QStringLiteral("Cannot create workspace directory");
+    *outError = QStringLiteral("Cannot create workspace directory");
+    return false;
+  }
+  *outImg = img;
+  *outWsDir = QDir(baseDir.filePath(QStringLiteral("workspace")));
+  return true;
+}
+
+}  // namespace
+
+QVariantMap AppController::importWorkspaceBackground(const QString& sourceUrlOrPath) {
+  QVariantMap out{{QStringLiteral("ok"), false}};
+  QImage img;
+  QDir wsDir;
+  QString err;
+  if(!loadAndScaleWorkspaceImage(dataDir(), sourceUrlOrPath, 2560, &img, &wsDir, &err)) {
+    out[QStringLiteral("error")] = err;
     return out;
   }
   const qint64 rev = QDateTime::currentMSecsSinceEpoch();
-  const QString bgPath = baseDir.filePath(QStringLiteral("workspace/bg_%1.png").arg(rev));
-  const QString blurPath = baseDir.filePath(QStringLiteral("workspace/bg_%1_blur.png").arg(rev));
+  const QString bgPath = wsDir.filePath(QStringLiteral("bg_%1.png").arg(rev));
+  const QString blurPath = wsDir.filePath(QStringLiteral("bg_%1_blur.png").arg(rev));
   if(!img.save(bgPath, "PNG")) {
     out[QStringLiteral("error")] = QStringLiteral("Failed to write background image");
     return out;
@@ -434,6 +452,27 @@ QVariantMap AppController::importWorkspaceBackground(const QString& sourceUrlOrP
   out[QStringLiteral("ok")] = true;
   out[QStringLiteral("imageUrl")] = QUrl::fromLocalFile(bgPath).toString();
   out[QStringLiteral("blurUrl")] = QUrl::fromLocalFile(blurPath).toString();
+  out[QStringLiteral("rev")] = rev;
+  return out;
+}
+
+QVariantMap AppController::importWorkspaceAsset(const QString& sourceUrlOrPath) {
+  QVariantMap out{{QStringLiteral("ok"), false}};
+  QImage img;
+  QDir wsDir;
+  QString err;
+  if(!loadAndScaleWorkspaceImage(dataDir(), sourceUrlOrPath, 1600, &img, &wsDir, &err)) {
+    out[QStringLiteral("error")] = err;
+    return out;
+  }
+  const qint64 rev = QDateTime::currentMSecsSinceEpoch();
+  const QString assetPath = wsDir.filePath(QStringLiteral("asset_%1.png").arg(rev));
+  if(!img.save(assetPath, "PNG")) {
+    out[QStringLiteral("error")] = QStringLiteral("Failed to write workspace asset");
+    return out;
+  }
+  out[QStringLiteral("ok")] = true;
+  out[QStringLiteral("imageUrl")] = QUrl::fromLocalFile(assetPath).toString();
   out[QStringLiteral("rev")] = rev;
   return out;
 }

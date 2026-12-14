@@ -1,6 +1,6 @@
 .pragma library
 
-// Workspace Studio schema, built-in presets, widget catalog and safe normalizer.
+// Workspace Studio schema, built-in presets, 23-element categorized catalog and safe normalizer.
 // No `??` operator (Qt 6.9 qmlcachegen singleton guard, same as ThemePresets.js).
 
 var DEFAULT_SECTION_IDS = ["today", "tasks", "notes", "calendar", "docs"];
@@ -11,6 +11,12 @@ var ICONS = [
     "clock", "sun", "archive", "person", "search"
 ];
 
+var ELEMENT_ICONS = [
+    "", "columns", "list", "today", "clock", "timer", "progress",
+    "flag", "branch", "pen", "doc", "person", "bolt", "calendar",
+    "link", "plus", "bell", "sun"
+];
+
 var CARD_FIELD_KEYS = [
     "key", "priority", "due", "timer", "desc",
     "checklist", "nextStep", "branchPr", "labels", "marks"
@@ -18,18 +24,93 @@ var CARD_FIELD_KEYS = [
 
 var LIST_COL_KEYS = ["key", "label", "priority", "date"];
 
+var ACCENT_SWATCHES = [
+    "", "#6366f1", "#8b5cf6", "#3b82f6", "#06b6d4",
+    "#10b981", "#f59e0b", "#ef4444", "#ec4899", "#f8fafc", "#18181b"
+];
+
+var WIDGET_CATEGORIES = [
+    { id: "all",     titleKey: "ws.cat.all",     icon: "columns" },
+    { id: "tasks",   titleKey: "ws.cat.tasks",   icon: "list" },
+    { id: "time",    titleKey: "ws.cat.time",    icon: "clock" },
+    { id: "metrics", titleKey: "ws.cat.metrics", icon: "progress" },
+    { id: "notes",   titleKey: "ws.cat.notes",   icon: "pen" },
+    { id: "actions", titleKey: "ws.cat.actions", icon: "bolt" },
+    { id: "decor",   titleKey: "ws.cat.decor",   icon: "sun" }
+];
+
+var DEFAULT_WIDGET_STYLE = {
+    surface: "theme",       // "theme" | "filled" | "glass" | "outlined" | "transparent"
+    opacity: 1.0,           // 0.0 .. 1.0
+    accentColor: "",        // "" or "#rrggbb"
+    accentBar: false,       // subtle left accent stripe
+    radiusMode: "theme",    // "theme" | "sharp" | "normal" | "soft" | "pill"
+    paddingMode: "normal",  // "compact" | "normal" | "spacious"
+    textScale: "md",        // "sm" | "md" | "lg" | "xl"
+    showHeader: true,
+    title: "",
+    icon: "",
+    locked: false
+};
+
 var WIDGET_CATALOG = [
-    { type: "statusColumn", w: 4, h: 6, titleKey: "ws.widget.statusColumn", descKey: "ws.widget.statusColumn.desc", defaultConfig: { statusId: "prog", title: "" } },
-    { type: "dayPlan",      w: 6, h: 6, titleKey: "ws.widget.dayPlan",      descKey: "ws.widget.dayPlan.desc",      defaultConfig: { title: "" } },
-    { type: "inProgress",   w: 4, h: 4, titleKey: "ws.widget.inProgress",   descKey: "ws.widget.inProgress.desc",   defaultConfig: {} },
-    { type: "deadlines",    w: 4, h: 4, titleKey: "ws.widget.deadlines",    descKey: "ws.widget.deadlines.desc",    defaultConfig: {} },
-    { type: "queryList",    w: 6, h: 4, titleKey: "ws.widget.queryList",    descKey: "ws.widget.queryList.desc",    defaultConfig: { query: "is:open priority:p0,p1", title: "" } },
-    { type: "scratchpad",   w: 4, h: 4, titleKey: "ws.widget.scratchpad",   descKey: "ws.widget.scratchpad.desc",   defaultConfig: {} },
-    { type: "note",         w: 6, h: 5, titleKey: "ws.widget.note",         descKey: "ws.widget.note.desc",         defaultConfig: { noteId: "" } },
-    { type: "waits",        w: 4, h: 4, titleKey: "ws.widget.waits",        descKey: "ws.widget.waits.desc",        defaultConfig: {} },
-    { type: "people",       w: 4, h: 3, titleKey: "ws.widget.people",       descKey: "ws.widget.people.desc",       defaultConfig: {} },
-    { type: "pulse",        w: 4, h: 3, titleKey: "ws.widget.pulse",        descKey: "ws.widget.pulse.desc",        defaultConfig: {} },
-    { type: "banner",       w: 6, h: 2, titleKey: "ws.widget.banner",       descKey: "ws.widget.banner.desc",       defaultConfig: { heading: "Focus", body: "" } }
+    // ── Tasks ──
+    { type: "statusColumn", category: "tasks", icon: "columns", w: 8, h: 10, titleKey: "ws.widget.statusColumn", descKey: "ws.widget.statusColumn.desc",
+      defaultConfig: { statusId: "prog", title: "", sortBy: "manual", maxItems: 12, showKey: true, showPriority: true, showDue: true, showBranch: true, showChecklist: true, showQuickAdd: true } },
+    { type: "queryList", category: "tasks", icon: "search", w: 10, h: 8, titleKey: "ws.widget.queryList", descKey: "ws.widget.queryList.desc",
+      defaultConfig: { query: "is:open priority:p0,p1", title: "", sortBy: "priority", maxItems: 12, showKey: true, showPriority: true, showDue: true, showBranch: true } },
+    { type: "miniBoard", category: "tasks", icon: "type-task", w: 16, h: 10, titleKey: "ws.widget.miniBoard", descKey: "ws.widget.miniBoard.desc",
+      defaultConfig: { statuses: ["todo", "prog", "rev"], maxPerCol: 6 } },
+    { type: "pinnedTask", category: "tasks", icon: "flag", w: 8, h: 5, titleKey: "ws.widget.pinnedTask", descKey: "ws.widget.pinnedTask.desc",
+      defaultConfig: { taskId: "", showTimer: true, showChecklist: true, showBranch: true } },
+    { type: "quickAdd", category: "tasks", icon: "plus", w: 8, h: 3, titleKey: "ws.widget.quickAdd", descKey: "ws.widget.quickAdd.desc",
+      defaultConfig: { defaultStatus: "todo", defaultPriority: "", placeholder: "" } },
+    { type: "inProgress", category: "tasks", icon: "bolt", w: 8, h: 7, titleKey: "ws.widget.inProgress", descKey: "ws.widget.inProgress.desc",
+      defaultConfig: { maxItems: 10, showKey: true, showPriority: true, showDue: false } },
+    { type: "deadlines", category: "tasks", icon: "bell", w: 8, h: 7, titleKey: "ws.widget.deadlines", descKey: "ws.widget.deadlines.desc",
+      defaultConfig: { maxItems: 10, showKey: true, showDue: true } },
+
+    // ── Time & Schedule ──
+    { type: "dayPlan", category: "time", icon: "today", w: 10, h: 10, titleKey: "ws.widget.dayPlan", descKey: "ws.widget.dayPlan.desc",
+      defaultConfig: { title: "", dayOffset: 0, showMeetings: true, showTasks: true, showFreeSlots: true } },
+    { type: "clock", category: "time", icon: "clock", w: 6, h: 4, titleKey: "ws.widget.clock", descKey: "ws.widget.clock.desc",
+      defaultConfig: { hour24: true, showSeconds: false, showDate: true, greeting: "", align: "left" } },
+    { type: "focusTimer", category: "time", icon: "timer", w: 8, h: 5, titleKey: "ws.widget.focusTimer", descKey: "ws.widget.focusTimer.desc",
+      defaultConfig: { showChecklist: true, showIdlePicker: true } },
+    { type: "miniCalendar", category: "time", icon: "calendar", w: 10, h: 4, titleKey: "ws.widget.miniCalendar", descKey: "ws.widget.miniCalendar.desc",
+      defaultConfig: { showDots: true, mondayFirst: true } },
+
+    // ── Metrics & Code ──
+    { type: "pulse", category: "metrics", icon: "type-epic", w: 10, h: 4, titleKey: "ws.widget.pulse", descKey: "ws.widget.pulse.desc",
+      defaultConfig: { showProg: true, showOpen: true, showDone: true, showOverdue: false, showMins: true, layoutMode: "grid" } },
+    { type: "progressRing", category: "metrics", icon: "progress", w: 6, h: 5, titleKey: "ws.widget.progressRing", descKey: "ws.widget.progressRing.desc",
+      defaultConfig: { metric: "doneToday", target: 5, subtitle: "" } },
+    { type: "gitStatus", category: "metrics", icon: "branch", w: 8, h: 4, titleKey: "ws.widget.gitStatus", descKey: "ws.widget.gitStatus.desc",
+      defaultConfig: { showSyncBtn: true, showBranchCount: true } },
+
+    // ── Notes & Comms ──
+    { type: "scratchpad", category: "notes", icon: "pen", w: 8, h: 7, titleKey: "ws.widget.scratchpad", descKey: "ws.widget.scratchpad.desc",
+      defaultConfig: { monoFont: true, showExtract: true } },
+    { type: "note", category: "notes", icon: "doc", w: 10, h: 8, titleKey: "ws.widget.note", descKey: "ws.widget.note.desc",
+      defaultConfig: { noteId: "", editable: false } },
+    { type: "waits", category: "notes", icon: "clock", w: 8, h: 6, titleKey: "ws.widget.waits", descKey: "ws.widget.waits.desc",
+      defaultConfig: { maxItems: 8, showAge: true } },
+    { type: "people", category: "notes", icon: "person", w: 8, h: 6, titleKey: "ws.widget.people", descKey: "ws.widget.people.desc",
+      defaultConfig: { filterMode: "todo", showWroteBtn: true } },
+
+    // ── Actions ──
+    { type: "actionButton", category: "actions", icon: "bolt", w: 5, h: 2, titleKey: "ws.widget.actionButton", descKey: "ws.widget.actionButton.desc",
+      defaultConfig: { label: "", action: "task.new", target: "", buttonStyle: "primary" } },
+    { type: "quickLinks", category: "actions", icon: "link", w: 8, h: 4, titleKey: "ws.widget.quickLinks", descKey: "ws.widget.quickLinks.desc",
+      defaultConfig: { items: [{ label: "Today", target: "view:today" }, { label: "Board", target: "view:board" }, { label: "Notes", target: "view:notes" }] } },
+
+    // ── Decor & Layout ──
+    { type: "banner", category: "decor", icon: "type-story", w: 12, h: 3, titleKey: "ws.widget.banner", descKey: "ws.widget.banner.desc",
+      defaultConfig: { heading: "Focus", body: "", align: "left" } },
+    { type: "imageWidget", category: "decor", icon: "sun", w: 8, h: 6, titleKey: "ws.widget.imageWidget", descKey: "ws.widget.imageWidget.desc",
+      defaultConfig: { imageUrl: "", fit: "cover", caption: "", circleFrame: false } },
+    { type: "divider", category: "decor", icon: "columns", w: 12, h: 1, titleKey: "ws.widget.divider", descKey: "ws.widget.divider.desc",
+      defaultConfig: { orientation: "horizontal", label: "", thickness: 1 } }
 ];
 
 function cloneObj(o) {
@@ -38,7 +119,7 @@ function cloneObj(o) {
 
 function defaultConfig() {
     return {
-        version: 1,
+        version: 2,
         shell: {
             sidebarPosition: "left",
             cornerStyle: "normal",
@@ -125,16 +206,39 @@ function catalogEntry(type) {
     return WIDGET_CATALOG[0];
 }
 
-function normalizeWidget(raw, idx) {
+function normalizeStyle(rawStyle, legacyCfg) {
+    const s = Object.assign({}, DEFAULT_WIDGET_STYLE, (rawStyle && typeof rawStyle === "object") ? rawStyle : {});
+    if (["theme", "filled", "glass", "outlined", "transparent"].indexOf(s.surface) < 0) s.surface = "theme";
+    s.opacity = _num(s.opacity, 1.0, 0.0, 1.0);
+    s.accentColor = _str(s.accentColor, "");
+    s.accentBar = _bool(s.accentBar, false);
+    if (["theme", "sharp", "normal", "soft", "pill"].indexOf(s.radiusMode) < 0) s.radiusMode = "theme";
+    if (["compact", "normal", "spacious"].indexOf(s.paddingMode) < 0) s.paddingMode = "normal";
+    if (["sm", "md", "lg", "xl"].indexOf(s.textScale) < 0) s.textScale = "md";
+    s.showHeader = _bool(s.showHeader, true);
+    s.title = _str(s.title, (legacyCfg && typeof legacyCfg.title === "string") ? legacyCfg.title : "");
+    s.icon = _str(s.icon, "");
+    s.locked = _bool(s.locked, false);
+    return s;
+}
+
+function normalizeWidget(raw, idx, gridCols) {
+    const cols = gridCols === 12 ? 12 : 24;
     const type = _str(raw && raw.type, "banner");
     const cat = catalogEntry(type);
     const id = _str(raw && raw.id, "w_" + type + "_" + idx);
-    const col = Math.round(_num(raw && raw.col, 0, 0, 11));
-    const w = Math.round(_num(raw && raw.w, cat.w, 2, 12));
-    const clampedCol = Math.min(col, Math.max(0, 12 - w));
-    const row = Math.max(0, Math.round(_num(raw && raw.row, 0, 0, 100)));
-    const h = Math.round(_num(raw && raw.h, cat.h, 2, 12));
-    const cfg = Object.assign({}, cat.defaultConfig || {}, (raw && raw.config && typeof raw.config === "object") ? raw.config : {});
+    const col = Math.round(_num(raw && raw.col, 0, 0, cols - 1));
+    const minH = (cat.type === "divider" || cat.type === "actionButton" || cat.type === "banner") ? 1 : 2;
+    const w = Math.round(_num(raw && raw.w, cat.w, 2, cols));
+    const clampedCol = Math.min(col, Math.max(0, cols - w));
+    const row = Math.max(0, Math.round(_num(raw && raw.row, 0, 0, 140)));
+    const h = Math.round(_num(raw && raw.h, cat.h, minH, 24));
+    const z = Math.round(_num(raw && raw.z, idx + 1, 1, 500));
+    const cfg = cloneObj(cat.defaultConfig || {});
+    if (raw && raw.config && typeof raw.config === "object") {
+        for (const k in raw.config) cfg[k] = raw.config[k];
+    }
+    const style = normalizeStyle(raw && raw.style, cfg);
     return {
         id: id,
         type: cat.type,
@@ -142,7 +246,9 @@ function normalizeWidget(raw, idx) {
         row: row,
         w: w,
         h: h,
-        config: cfg
+        z: z,
+        config: cfg,
+        style: style
     };
 }
 
@@ -231,11 +337,20 @@ function normalize(raw) {
             const pid = _str(p.id, "page_" + (i + 1)).replace(/[^A-Za-z0-9_-]/g, "_");
             if (!pid.length || pSeen[pid]) continue;
             pSeen[pid] = true;
+            let cols = (p.gridCols === 12 || p.gridCols === 24) ? p.gridCols : 24;
+            if (p.gridCols === undefined && Array.isArray(p.widgets) && p.widgets.length > 0) {
+                let maxSpan = 0;
+                for (let j = 0; j < p.widgets.length; j++) {
+                    const rw = p.widgets[j];
+                    if (rw) maxSpan = Math.max(maxSpan, Number(rw.col || 0) + Number(rw.w || 4));
+                }
+                if (maxSpan <= 12) cols = 12;
+            }
             const ws = [];
             if (Array.isArray(p.widgets)) {
                 for (let j = 0; j < p.widgets.length; j++) {
                     if (p.widgets[j] && typeof p.widgets[j] === "object") {
-                        ws.push(normalizeWidget(p.widgets[j], j + 1));
+                        ws.push(normalizeWidget(p.widgets[j], j + 1, cols));
                     }
                 }
             }
@@ -243,6 +358,7 @@ function normalize(raw) {
                 id: pid,
                 title: _str(p.title, "Screen"),
                 icon: ICONS.indexOf(_str(p.icon, "columns")) >= 0 ? _str(p.icon, "columns") : "columns",
+                gridCols: cols,
                 widgets: ws
             });
         }
@@ -253,10 +369,21 @@ function normalize(raw) {
 
 function dashboardStarterWidgets(ru) {
     return [
-        { id: "w_prog", type: "statusColumn", col: 0, row: 0, w: 4, h: 7, config: { statusId: "prog", title: "" } },
-        { id: "w_day",  type: "dayPlan",      col: 4, row: 0, w: 5, h: 7, config: { title: "" } },
-        { id: "w_due",  type: "deadlines",    col: 9, row: 0, w: 3, h: 4, config: {} },
-        { id: "w_note", type: "scratchpad",   col: 9, row: 4, w: 3, h: 3, config: {} }
+        { id: "w_prog",  type: "statusColumn", col: 0,  row: 0, w: 8,  h: 11, z: 1, config: { statusId: "prog" }, style: { surface: "theme" } },
+        { id: "w_day",   type: "dayPlan",      col: 8,  row: 0, w: 10, h: 11, z: 2, config: {}, style: { surface: "theme" } },
+        { id: "w_clock", type: "clock",        col: 18, row: 0, w: 6,  h: 4,  z: 3, config: { hour24: true, showDate: true }, style: { surface: "glass" } },
+        { id: "w_note",  type: "scratchpad",   col: 18, row: 4, w: 6,  h: 7,  z: 4, config: {}, style: { surface: "theme" } }
+    ];
+}
+
+function todayConvertedWidgets() {
+    return [
+        { id: "w_td_day",   type: "dayPlan",      col: 0,  row: 0, w: 12, h: 12, z: 1, config: {} },
+        { id: "w_td_prog",  type: "statusColumn", col: 12, row: 0, w: 6,  h: 7,  z: 2, config: { statusId: "prog" } },
+        { id: "w_td_due",   type: "deadlines",    col: 18, row: 0, w: 6,  h: 7,  z: 3, config: {} },
+        { id: "w_td_clock", type: "clock",        col: 12, row: 7, w: 6,  h: 5,  z: 4, config: { hour24: true, showDate: true } },
+        { id: "w_td_ppl",   type: "people",       col: 18, row: 7, w: 6,  h: 5,  z: 5, config: {} },
+        { id: "w_td_pulse", type: "pulse",        col: 0,  row: 12, w: 12, h: 4, z: 6, config: {} }
     ];
 }
 
@@ -322,6 +449,7 @@ function buildPreset(presetId, ru) {
             id: "focus-desk",
             title: ru ? "Рабочий пульт" : "Focus Desk",
             icon: "bolt",
+            gridCols: 24,
             widgets: dashboardStarterWidgets(ru)
         }];
         return cfg;

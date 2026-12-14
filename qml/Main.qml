@@ -1429,53 +1429,26 @@ ApplicationWindow {
                 anchors.fill: parent
                 spacing: 0
 
-                // Workspace Studio live Edit Mode banner
-                Rectangle {
+                // Workspace Studio built-in top toolbar (unobstructed free-canvas editing)
+                StudioTopBar {
                     id: wsEditBanner
-                    objectName: "ws-edit-banner"
-                    visible: Workspace.editMode
                     Layout.fillWidth: true
-                    implicitHeight: editBannerRow.implicitHeight + 2 * Theme.spXs
-                    color: Theme.accentSoft
-                    Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.border }
-                    RowLayout {
-                        id: editBannerRow
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spLg
-                        anchors.rightMargin: Theme.spLg
-                        spacing: Theme.spMd
-                        Icon { name: "bolt"; size: Theme.iconSize; color: Theme.accentStrong }
-                        Text {
-                            Layout.fillWidth: true
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            text: I18n.t("ws.editBanner.hint")
-                            color: Theme.text
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsSm
-                            font.weight: Theme.fwTitle
+                    visible: Workspace.editMode
+                    activeCustomPageId: win.activeCustomPageId
+                    onElementPicked: (elType) => {
+                        let pid = win.activeCustomPageId;
+                        if (!pid.length) {
+                            pid = AppController.currentView === "today"
+                                ? Workspace.convertTodayToCustomPage()
+                                : Workspace.addCustomPage("", "columns", "");
+                            win.activeCustomPageId = pid;
                         }
-                        PillButton {
-                            objectName: "ws-banner-save"
-                            small: true
-                            primary: true
-                            solid: Style.fills
-                            text: I18n.t("common.save")
-                            onClicked: Workspace.saveDraft()
-                        }
-                        PillButton {
-                            objectName: "ws-banner-cancel"
-                            small: true
-                            text: I18n.t("common.cancel")
-                            onClicked: Workspace.cancelDraft()
-                        }
-                        PillButton {
-                            objectName: "ws-banner-default"
-                            small: true
-                            text: I18n.t("ws.resetDefault")
-                            onClicked: Workspace.resetToDefault(false)
-                        }
+                        Workspace.addWidget(pid, elType, {});
                     }
+                    onCustomPageCreated: (pid) => { win.activeCustomPageId = pid; }
+                    onCustomPageSelected: (pid) => { win.activeCustomPageId = pid; }
+                    onNavigateViewRequested: (vw) => { win.activeCustomPageId = ""; AppController.currentView = vw; }
+                    onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
                 }
 
                 // state.json unreadable / from a newer heap / not saving.
@@ -1704,6 +1677,8 @@ ApplicationWindow {
                         function onNewTaskInStatusRequested(statusId) { win.newTask(statusId); }
                         function onOpenCustomizerRequested() { Workspace.enterEdit(); }
                         function onOpenSettingsRequested() { win.runCommand("settings:appearance"); }
+                        function onRunCommandRequested(cmd) { win.runCommand(cmd); }
+                        function onOpenCustomPageRequested(pid) { win.activeCustomPageId = pid; }
                     }
                     Binding {
                         when: customPageLoader.active
@@ -3700,7 +3675,10 @@ ApplicationWindow {
         enabled: Workspace.editMode && !win._typing && !win._focusInPopup && !win._overlayOpen
                  && !win._panelOpen && !win._modalOpen && !win._dimmerShown
                  && !hotkeys.isCapturing && !splash.waiting && !AppController.immersion
-        onActivated: Workspace.cancelDraft()
+        onActivated: {
+            if (Workspace.selectedWidgetId.length > 0) Workspace.selectWidget("");
+            else Workspace.cancelDraft();
+        }
     }
     // A panel is open and the keyboard is somewhere else, with nothing on
     // top: Esc brings it back into the panel, whose own Esc then closes it.
@@ -4523,21 +4501,6 @@ ApplicationWindow {
         target: timeMachineMark._card
         ignoreUnknownSignals: true
         function onOpenTimeMachine() { timeMachine.showNow(); }
-    }
-
-    CustomizeDrawer {
-        id: customizeDrawer
-        width: Math.min(Theme.px(370), Math.max(Theme.px(280), Math.round(win.width * 0.4)))
-        x: Workspace.sidebarRight ? 0 : (parent.width - width)
-        y: Workspace.editMode ? wsEditBanner.height : 0
-        height: parent.height - y
-        z: 92
-        visible: Workspace.editMode
-        activeCustomPageId: win.activeCustomPageId
-        onCustomPageCreated: (pid) => { win.activeCustomPageId = pid; }
-        onCustomPageSelected: (pid) => { win.activeCustomPageId = pid; }
-        onNavigateViewRequested: (vw) => { win.activeCustomPageId = ""; AppController.currentView = vw; }
-        onOpenAppearanceSettingsRequested: win.runCommand("settings:appearance")
     }
 
     // Launch splash (R3-017, Review 2): leaves as soon as the window has

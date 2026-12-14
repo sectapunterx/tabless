@@ -47,7 +47,7 @@ TestCase {
         return find(tc.win.contentItem, function (it) { return it.objectName === name; });
     }
 
-    function test_01_default_parity() {
+    function test_01_default_parity_and_topbar_hidden() {
         compare(Workspace.editMode, false);
         compare(Workspace.dirty, false);
         compare(Workspace.sidebarRight, false);
@@ -63,12 +63,16 @@ TestCase {
         verify(sb.x < mc.x);
         verify(byName("sidebar-customize") !== null);
         verify(byName("sidebar-section-settings") !== null);
+        verify(byName("ws-studio-bar") !== null);
+        verify(!byName("ws-studio-bar").visible);
+        verify(byName("customize-drawer") === null);
     }
 
     function test_02_transactional_cancel_reverts_cleanly() {
         Workspace.enterEdit();
         compare(Workspace.editMode, true);
-        verify(byName("ws-edit-banner") !== null && byName("ws-edit-banner").visible);
+        verify(byName("ws-studio-bar").visible);
+        verify(byName("ws-btn-elements").visible);
 
         Workspace.setShell("sidebarPosition", "right");
         Workspace.setShell("cornerStyle", "soft");
@@ -88,42 +92,81 @@ TestCase {
         tryVerify(function () { return byName("sidebar").x < byName("main-column").x; }, 2000);
     }
 
-    function test_03_custom_page_save_and_persistence() {
+    function test_03_elements_inspector_styles_layers_and_save() {
         Workspace.enterEdit();
         const pid = Workspace.addCustomPage("Ops Desk", "bolt", "dashboard");
-        verify(pid.length > 0);
+        tc.win.activeCustomPageId = pid;
+        wait(100);
+        verify(byName("custom-dashboard-view") !== null);
+        verify(!byName("custom-page-empty-recovery").visible);
+
+        // Add rich elements: clock + progressRing + actionButton + imageWidget
+        const cId = Workspace.addWidget(pid, "clock", {});
+        const rId = Workspace.addWidget(pid, "progressRing", {});
+        const aId = Workspace.addWidget(pid, "actionButton", {});
+        const iId = Workspace.addWidget(pid, "imageWidget", {});
+        verify(cId.length > 0 && rId.length > 0 && aId.length > 0 && iId.length > 0);
+
+        // Adding a widget auto-selects it and opens ElementInspector without occluding the canvas
+        compare(Workspace.selectedWidgetId, iId);
+        tryVerify(function () {
+            const insp = byName("ws-element-inspector");
+            return insp !== null && insp.visible;
+        }, 2000);
+
+        // Customize deep style & layers
+        Workspace.selectWidget(cId);
+        compare(Workspace.selectedWidgetId, cId);
+        Workspace.updateWidgetStyle(pid, cId, {
+            surface: "glass",
+            opacity: 0.75,
+            accentColor: "#6366f1",
+            accentBar: true,
+            radiusMode: "soft",
+            textScale: "lg",
+            title: "Local Clock"
+        });
+        Workspace.setWidgetLayer(pid, cId, "front");
+        const dupId = Workspace.duplicateWidget(pid, cId);
+        verify(dupId.length > 0);
+        compare(Workspace.selectedWidgetId, dupId);
+
+        // Test 12 <-> 24 grid scaling
+        Workspace.setPageGridCols(pid, 12);
+        compare(Number(Workspace.customPageById(pid).gridCols), 12);
+        Workspace.setPageGridCols(pid, 24);
+        compare(Number(Workspace.customPageById(pid).gridCols), 24);
+
         Workspace.setShell("bgBlur", false);
         Workspace.setShell("bgDim", 0.6);
         Workspace.saveDraft();
 
         compare(Workspace.editMode, false);
         compare(Workspace.dirty, false);
+        compare(Workspace.selectedWidgetId, "");
         compare(Workspace.customPages.length, 1);
+        compare(Workspace.customPages[0].widgets.length, 9);
         compare(Workspace.bgBlur, false);
         compare(Workspace.bgDim, 0.6);
 
         const parsed = JSON.parse(AppController.appSettingsJson || "{}");
         verify(!!parsed.workspace);
-        compare(parsed.workspace.customPages.length, 1);
         compare(parsed.workspace.customPages[0].title, "Ops Desk");
-        compare(parsed.workspace.customPages[0].widgets.length, 4);
-
-        const navRow = byName("sidebar-custom-page-" + pid);
-        verify(navRow !== null);
-        tc.win.activeCustomPageId = pid;
-        wait(100);
-        verify(byName("custom-dashboard-view") !== null);
-        verify(!byName("custom-page-empty-recovery").visible);
+        compare(parsed.workspace.customPages[0].widgets.length, 9);
     }
 
-    function test_04_empty_custom_page_and_today_recovery_never_lock_out() {
-        verify(Workspace.customPages.length > 0);
-        const pid = Workspace.customPages[0].id;
-        tc.win.activeCustomPageId = pid;
+    function test_04_convert_today_and_empty_recovery_never_lock_out() {
+        Workspace.enterEdit();
+        const convId = Workspace.convertTodayToCustomPage();
+        verify(convId.length > 0);
+        const convPage = Workspace.customPageById(convId);
+        verify(convPage !== null && convPage.widgets.length === 6);
+        tc.win.activeCustomPageId = convId;
+        Workspace.saveDraft();
         wait(80);
 
         Workspace.enterEdit();
-        Workspace.clearPageWidgets(pid);
+        Workspace.clearPageWidgets(convId);
         Workspace.saveDraft();
         wait(80);
 

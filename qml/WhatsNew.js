@@ -22,8 +22,8 @@ var notes = {
               body: { en: "background Git auto-sync, branch templates and switch prompts, plus `tabless now --format bar`, `status`, `standup`, `focus`, and `sync` in the CLI",
                       ru: "фоновая автосинхронизация по Git, шаблон ветки и запрос при переключении, а также `tabless now --format bar`, `status`, `standup`, `focus` и `sync` в CLI" } },
             { title: { en: "Workspace Studio", ru: "Конструктор пространства" },
-              body: { en: "customize sidebar tabs & blocks, board card fields, list columns, custom 12-column widget screens, and background wallpaper with blur — with instant Save/Cancel preview and one-click Reset to default",
-                      ru: "гибкая настройка боковой панели, полей карточек, столбцов списка, собственных 12-колоночных экранов с виджетами и фоновой картинки с размытием — с живым предпросмотром, кнопкой «Сохранить», откатом в 1 клик и защитой от пустого экрана" } }
+              body: { en: "built-in top Studio bar with categorized elements catalog, free 24-column layered canvas, click-to-select Element Inspector (surface, opacity, accent, size, layers), and background wallpaper with blur — with instant Save/Cancel preview and zero-lockout recovery",
+                      ru: "встроенная верхняя панель конструктора с каталогом всех элементов по категориям, свободный холст 24 колонок со слоями, инспектор характеристик по клику (поверхность, прозрачность, акцент, размер, слой) и фон с размытием — с живым предпросмотром, кнопкой «Сохранить» и защитой от пустого экрана" } }
         ]
     },
     "0.10": {

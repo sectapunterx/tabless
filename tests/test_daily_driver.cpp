@@ -334,9 +334,15 @@ TEST(DailyDriverCliAndController, NewVerbsAndMeetingNotesFlow) {
   const QString blurLocal = QUrl(bgRes.value(QStringLiteral("blurUrl")).toString()).toLocalFile();
   EXPECT_TRUE(QFile::exists(imgLocal));
   EXPECT_TRUE(QFile::exists(blurLocal));
+  const QVariantMap assetRes = c.importWorkspaceAsset(srcImgPath);
+  ASSERT_TRUE(assetRes.value(QStringLiteral("ok")).toBool()) << qPrintable(assetRes.value(QStringLiteral("error")).toString());
+  const QString assetLocal = QUrl(assetRes.value(QStringLiteral("imageUrl")).toString()).toLocalFile();
+  EXPECT_TRUE(QFile::exists(assetLocal));
+
   c.clearWorkspaceBackground();
   EXPECT_FALSE(QFile::exists(imgLocal));
   EXPECT_FALSE(QFile::exists(blurLocal));
+  EXPECT_TRUE(QFile::exists(assetLocal));
 
   QVariantMap p1Draft = c.newTaskDraft(QStringLiteral("prog"));
   p1Draft.insert(QStringLiteral("title"), QStringLiteral("Urgent hotfix"));

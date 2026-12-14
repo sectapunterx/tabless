@@ -13,6 +13,7 @@ QtObject {
     property bool editMode: false
     property var _draft: null
     property int _rev: 0
+    property string selectedWidgetId: ""
 
     readonly property var _persisted: {
         void(ws._rev);
@@ -97,6 +98,21 @@ QtObject {
         return null;
     }
 
+    function selectedWidget(pageId: string) : var {
+        if (!ws.selectedWidgetId.length) return null;
+        const p = ws.customPageById(pageId);
+        if (!p || !p.widgets) return null;
+        for (let i = 0; i < p.widgets.length; i++) {
+            if (p.widgets[i].id === ws.selectedWidgetId) return p.widgets[i];
+        }
+        return null;
+    }
+
+    function selectWidget(widgetId: string) : void {
+        const next = String(widgetId || "");
+        if (ws.selectedWidgetId !== next) ws.selectedWidgetId = next;
+    }
+
     function _ensureDraft() : var {
         if (!ws.editMode) ws.editMode = true;
         if (ws._draft === null) ws._draft = WP.cloneObj(ws._persisted);
@@ -123,11 +139,13 @@ QtObject {
 
     function enterEdit() : void {
         ws._draft = WP.cloneObj(ws._persisted);
+        ws.selectedWidgetId = "";
         ws.editMode = true;
         ws._rev++;
     }
 
     function saveDraft() : void {
+        ws.selectedWidgetId = "";
         if (ws._draft === null) {
             ws.editMode = false;
             return;
@@ -143,12 +161,14 @@ QtObject {
     }
 
     function cancelDraft() : void {
+        ws.selectedWidgetId = "";
         ws._draft = null;
         ws.editMode = false;
         ws._rev++;
     }
 
     function resetToDefault(commitNow: bool) : void {
+        ws.selectedWidgetId = "";
         const def = WP.defaultConfig();
         if (commitNow) {
             AppController.clearWorkspaceBackground();
@@ -321,15 +341,46 @@ QtObject {
         const has = (id) => d.customPages.some(p => p.id === id);
         while (has(pid)) { seq++; pid = "screen_" + seq; }
         const ru = I18n.lang === "ru";
-        const widgets = templateId === "dashboard" ? WP.dashboardStarterWidgets(ru) : [];
+        let widgets = [];
+        if (templateId === "dashboard") widgets = WP.dashboardStarterWidgets(ru);
+        else if (templateId === "today") widgets = WP.todayConvertedWidgets();
         d.customPages.push({
             id: pid,
             title: (title && title.trim().length > 0) ? title.trim() : (ru ? ("Экран " + seq) : ("Screen " + seq)),
-            icon: icon || (templateId === "dashboard" ? "bolt" : "columns"),
+            icon: icon || (templateId === "dashboard" ? "bolt" : (templateId === "today" ? "today" : "columns")),
+            gridCols: 24,
             widgets: widgets
         });
+        ws.selectedWidgetId = "";
         ws._commitDraftObject(d);
         return pid;
+    }
+
+    function convertTodayToCustomPage() : string {
+        const ru = I18n.lang === "ru";
+        return ws.addCustomPage(ru ? "Мой день" : "My Today", "today", "today");
+    }
+
+    function setPageGridCols(pageId: string, cols: int) : void {
+        const target = cols === 12 ? 12 : 24;
+        const d = ws._ensureDraft();
+        for (let i = 0; i < d.customPages.length; i++) {
+            const p = d.customPages[i];
+            if (p.id !== pageId) continue;
+            const prev = p.gridCols === 12 ? 12 : 24;
+            if (prev === target) return;
+            const scale = target / prev;
+            for (let j = 0; j < p.widgets.length; j++) {
+                const w = p.widgets[j];
+                w.col = Math.round(Number(w.col || 0) * scale);
+                w.w = Math.max(2, Math.round(Number(w.w || 4) * scale));
+                w.row = Math.round(Number(w.row || 0) * scale);
+                w.h = Math.max(1, Math.round(Number(w.h || 4) * scale));
+            }
+            p.gridCols = target;
+            break;
+        }
+        ws._commitDraftObject(d);
     }
 
     function updateCustomPage(pageId: string, patch) : void {
@@ -345,6 +396,7 @@ QtObject {
     }
 
     function deleteCustomPage(pageId: string) : void {
+        ws.selectedWidgetId = "";
         const d = ws._ensureDraft();
         d.customPages = d.customPages.filter(p => p.id !== pageId);
         ws._commitDraftObject(d);
@@ -368,11 +420,16 @@ QtObject {
         for (let i = 0; i < d.customPages.length; i++) {
             const p = d.customPages[i];
             if (p.id !== pageId) continue;
+            const cols = p.gridCols === 12 ? 12 : 24;
             const cat = WP.catalogEntry(type);
             let maxRow = 0;
+            let maxZ = 0;
             for (let j = 0; j < p.widgets.length; j++) {
                 maxRow = Math.max(maxRow, Number(p.widgets[j].row || 0) + Number(p.widgets[j].h || 4));
+                maxZ = Math.max(maxZ, Number(p.widgets[j].z || j + 1));
             }
+            const defW = cols === 12 ? Math.max(2, Math.round(cat.w / 2)) : cat.w;
+            const defH = cols === 12 ? Math.max(1, Math.round(cat.h / 2)) : cat.h;
             const wid = "w_" + type + "_" + Date.now() + "_" + (p.widgets.length + 1);
             const cfg = Object.assign({}, cat.defaultConfig || {}, extraConfig || {});
             p.widgets.push({
@@ -380,10 +437,13 @@ QtObject {
                 type: cat.type,
                 col: 0,
                 row: maxRow,
-                w: cat.w,
-                h: cat.h,
-                config: cfg
+                w: defW,
+                h: defH,
+                z: maxZ + 1,
+                config: cfg,
+                style: WP.normalizeStyle(null, cfg)
             });
+            ws.selectedWidgetId = wid;
             ws._commitDraftObject(d);
             return wid;
         }
@@ -402,8 +462,12 @@ QtObject {
                 if (patch.row !== undefined) w.row = patch.row;
                 if (patch.w !== undefined) w.w = patch.w;
                 if (patch.h !== undefined) w.h = patch.h;
+                if (patch.z !== undefined) w.z = patch.z;
                 if (patch.config && typeof patch.config === "object") {
                     w.config = Object.assign({}, w.config || {}, patch.config);
+                }
+                if (patch.style && typeof patch.style === "object") {
+                    w.style = Object.assign({}, w.style || WP.normalizeStyle(null, null), patch.style);
                 }
                 break;
             }
@@ -412,7 +476,64 @@ QtObject {
         ws._commitDraftObject(d);
     }
 
+    function updateWidgetStyle(pageId: string, widgetId: string, stylePatch) : void {
+        ws.updateWidget(pageId, widgetId, { style: stylePatch });
+    }
+
+    function duplicateWidget(pageId: string, widgetId: string) : string {
+        const d = ws._ensureDraft();
+        for (let i = 0; i < d.customPages.length; i++) {
+            const p = d.customPages[i];
+            if (p.id !== pageId) continue;
+            const cols = p.gridCols === 12 ? 12 : 24;
+            let src = null;
+            let maxZ = 0;
+            for (let j = 0; j < p.widgets.length; j++) {
+                if (p.widgets[j].id === widgetId) src = p.widgets[j];
+                maxZ = Math.max(maxZ, Number(p.widgets[j].z || j + 1));
+            }
+            if (!src) return "";
+            const clone = WP.cloneObj(src);
+            clone.id = "w_" + clone.type + "_" + Date.now() + "_" + (p.widgets.length + 1);
+            clone.col = Math.min(Math.max(0, cols - Number(clone.w || 4)), Number(src.col || 0) + 1);
+            clone.row = Number(src.row || 0) + 1;
+            clone.z = maxZ + 1;
+            if (clone.style) clone.style.locked = false;
+            p.widgets.push(clone);
+            ws.selectedWidgetId = clone.id;
+            ws._commitDraftObject(d);
+            return clone.id;
+        }
+        return "";
+    }
+
+    function setWidgetLayer(pageId: string, widgetId: string, mode: string) : void {
+        const d = ws._ensureDraft();
+        for (let i = 0; i < d.customPages.length; i++) {
+            const p = d.customPages[i];
+            if (p.id !== pageId) continue;
+            let target = null;
+            let minZ = 999;
+            let maxZ = 1;
+            for (let j = 0; j < p.widgets.length; j++) {
+                const zVal = Number(p.widgets[j].z || j + 1);
+                minZ = Math.min(minZ, zVal);
+                maxZ = Math.max(maxZ, zVal);
+                if (p.widgets[j].id === widgetId) target = p.widgets[j];
+            }
+            if (!target) return;
+            const cur = Number(target.z || 1);
+            if (mode === "front") target.z = maxZ + 1;
+            else if (mode === "back") target.z = Math.max(1, minZ - 1);
+            else if (mode === "up") target.z = cur + 1;
+            else if (mode === "down") target.z = Math.max(1, cur - 1);
+            break;
+        }
+        ws._commitDraftObject(d);
+    }
+
     function removeWidget(pageId: string, widgetId: string) : void {
+        if (ws.selectedWidgetId === widgetId) ws.selectedWidgetId = "";
         const d = ws._ensureDraft();
         for (let i = 0; i < d.customPages.length; i++) {
             if (d.customPages[i].id === pageId) {
@@ -424,6 +545,7 @@ QtObject {
     }
 
     function clearPageWidgets(pageId: string) : void {
+        ws.selectedWidgetId = "";
         const d = ws._ensureDraft();
         for (let i = 0; i < d.customPages.length; i++) {
             if (d.customPages[i].id === pageId) {

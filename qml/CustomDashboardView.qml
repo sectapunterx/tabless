@@ -5,19 +5,19 @@ import QtQuick.Controls.Basic as QQC
 import TodoCpp
 import "WorkspacePresets.js" as WP
 
-// User-defined screen with a responsive 12-column Bento grid: drag widgets
-// anywhere on the grid, resize their span in Edit Mode, or recover cleanly
-// if all widgets were removed.
-Item {
+// User-defined screen with a responsive 24-col (or legacy 12-col) free canvas:
+// click any widget to select it and edit its characteristics in the floating
+// ElementInspector, drag to move, resize with E / S / SE handles, or recover
+// cleanly if all widgets were removed.
+FocusScope {
     id: root
     objectName: "custom-dashboard-view"
 
     property string pageId: ""
     property int _rev: 0
-    property int _dragWidgetIdx: -1
     property int _previewCol: 0
     property int _previewRow: 0
-    property int _previewW: 4
+    property int _previewW: 6
     property int _previewH: 4
     property bool _dragActive: false
 
@@ -27,6 +27,8 @@ Item {
     signal openCustomizerRequested()
     signal openSettingsRequested()
     signal newTaskInStatusRequested(string statusId)
+    signal runCommandRequested(string cmd)
+    signal openCustomPageRequested(string pageId)
 
     Timer {
         interval: 30000
@@ -57,20 +59,22 @@ Item {
 
     readonly property var page: Workspace.customPageById(root.pageId)
     readonly property var widgets: root.page && root.page.widgets ? root.page.widgets : []
-    readonly property bool singleCol: root.width < Theme.px(700)
-    readonly property int gap: Theme.spMd
-    readonly property int rowH: Theme.px(72)
+    readonly property var selectedWidget: Workspace.selectedWidget(root.pageId)
+    readonly property int gridCols: root.page && Number(root.page.gridCols) === 12 ? 12 : 24
+    readonly property bool singleCol: root.width < Theme.px(680)
+    readonly property int gap: root.gridCols >= 24 ? Theme.spSm : Theme.spMd
+    readonly property int rowH: root.gridCols >= 24 ? Theme.px(44) : Theme.px(72)
     readonly property int pad: Theme.sp2xl
     readonly property real gridW: Math.max(Theme.px(240), root.width - 2 * root.pad)
-    readonly property real colW: root.singleCol ? root.gridW : (root.gridW - 11 * root.gap) / 12.0
+    readonly property real colW: root.singleCol ? root.gridW : (root.gridW - (root.gridCols - 1) * root.gap) / root.gridCols
 
     readonly property int maxRow: {
-        let m = Workspace.editMode ? 8 : 4;
+        let m = Workspace.editMode ? (root.gridCols >= 24 ? 14 : 8) : 6;
         for (let i = 0; i < root.widgets.length; i++) {
             const w = root.widgets[i];
             m = Math.max(m, Number(w.row || 0) + Number(w.h || 4));
         }
-        return Workspace.editMode ? m + 2 : m;
+        return Workspace.editMode ? m + 3 : m;
     }
 
     readonly property var sortedWidgets: {
@@ -90,21 +94,101 @@ Item {
         return id;
     }
 
-    function _surfaceColor() : color {
+    function _widgetSurfaceColor(st) : color {
+        const surf = String(st && st.surface ? st.surface : "theme");
+        if (surf === "transparent") return "transparent";
+        const alpha = (st && st.opacity !== undefined) ? Number(st.opacity) : 1.0;
+        let base;
+        if (surf === "glass") {
+            base = Theme.surfaceCard;
+            return Theme.withAlpha(base, Math.min(alpha, Workspace.hasBackground ? 0.68 : 0.78));
+        }
+        if (surf === "outlined") {
+            return Workspace.hasBackground ? Theme.withAlpha(Theme.bg, 0.35 * alpha) : "transparent";
+        }
+        if (surf === "filled") {
+            base = Theme.surfaceCard;
+            return alpha < 0.99 || Workspace.hasBackground ? Theme.withAlpha(base, alpha * (Workspace.hasBackground ? 0.9 : 1.0)) : base;
+        }
+        // "theme": follow global Workspace.surfaceStyle
         if (Workspace.surfaceStyle === "minimal") {
-            return Workspace.hasBackground ? Theme.withAlpha(Theme.bg, 0.72) : "transparent";
+            return Workspace.hasBackground ? Theme.withAlpha(Theme.bg, 0.68 * alpha) : "transparent";
         }
         if (Workspace.surfaceStyle === "outlined") {
-            return Workspace.hasBackground ? Theme.withAlpha(Theme.bg, 0.78) : "transparent";
+            return Workspace.hasBackground ? Theme.withAlpha(Theme.bg, 0.55 * alpha) : "transparent";
         }
-        return Workspace.hasBackground ? Theme.withAlpha(Theme.surfaceCard, 0.88) : Theme.surfaceCard;
+        const tAlpha = alpha * (Workspace.hasBackground ? 0.88 : 1.0);
+        return tAlpha < 0.99 ? Theme.withAlpha(Theme.surfaceCard, tAlpha) : Theme.surfaceCard;
     }
 
-    function _borderWidth() : int {
+    function _widgetBorderWidth(st, isSelected: bool) : int {
+        if (isSelected && Workspace.editMode) return 2;
         if (Workspace.editMode) return 1;
+        const surf = String(st && st.surface ? st.surface : "theme");
+        if (surf === "transparent") return 0;
+        if (surf === "outlined" || surf === "glass") return 1;
+        if (surf === "filled") return Style.fills ? 0 : 1;
         if (Workspace.surfaceStyle === "outlined") return 1;
         if (Workspace.surfaceStyle === "minimal") return 0;
         return Style.fills ? 0 : 1;
+    }
+
+    function _widgetRadius(st) : int {
+        const rm = String(st && st.radiusMode ? st.radiusMode : "theme");
+        if (rm === "sharp") return 3;
+        if (rm === "normal") return 10;
+        if (rm === "soft") return 18;
+        if (rm === "pill") return 26;
+        return Theme.radiusXl;
+    }
+
+    function _widgetMargin(st) : int {
+        const pm = String(st && st.paddingMode ? st.paddingMode : "normal");
+        if (pm === "compact") return Theme.spSm;
+        if (pm === "spacious") return Theme.spXl;
+        return Theme.spMd;
+    }
+
+    function _fontScaleVal(st) : real {
+        const ts = String(st && st.textScale ? st.textScale : "md");
+        if (ts === "sm") return 0.88;
+        if (ts === "lg") return 1.18;
+        if (ts === "xl") return 1.4;
+        return 1.0;
+    }
+
+    function _nudgeSelected(dx: int, dy: int, resizeMode: bool) : void {
+        const w = root.selectedWidget;
+        if (!w || !Workspace.editMode) return;
+        const st = w.style || WP.DEFAULT_WIDGET_STYLE;
+        if (st.locked && !resizeMode) return;
+        if (resizeMode) {
+            const minH = (w.type === "divider" || w.type === "actionButton" || w.type === "banner") ? 1 : 2;
+            const nw = Math.max(2, Math.min(root.gridCols - Number(w.col || 0), Number(w.w || 4) + dx));
+            const nh = Math.max(minH, Math.min(24, Number(w.h || 4) + dy));
+            Workspace.updateWidget(root.pageId, String(w.id), { w: nw, h: nh });
+        } else {
+            const nc = Math.max(0, Math.min(root.gridCols - Number(w.w || 4), Number(w.col || 0) + dx));
+            const nr = Math.max(0, Number(w.row || 0) + dy);
+            Workspace.updateWidget(root.pageId, String(w.id), { col: nc, row: nr });
+        }
+    }
+
+    Keys.onPressed: (e) => {
+        if (!Workspace.editMode || !root.selectedWidget) return;
+        const shift = (e.modifiers & Qt.ShiftModifier) !== 0;
+        const ctrl = (e.modifiers & Qt.ControlModifier) !== 0;
+        if (e.key === Qt.Key_Left) { root._nudgeSelected(-1, 0, shift); e.accepted = true; }
+        else if (e.key === Qt.Key_Right) { root._nudgeSelected(1, 0, shift); e.accepted = true; }
+        else if (e.key === Qt.Key_Up) { root._nudgeSelected(0, -1, shift); e.accepted = true; }
+        else if (e.key === Qt.Key_Down) { root._nudgeSelected(0, 1, shift); e.accepted = true; }
+        else if (e.key === Qt.Key_Delete || e.key === Qt.Key_Backspace) {
+            Workspace.removeWidget(root.pageId, String(root.selectedWidget.id));
+            e.accepted = true;
+        } else if (ctrl && e.key === Qt.Key_D) {
+            Workspace.duplicateWidget(root.pageId, String(root.selectedWidget.id));
+            e.accepted = true;
+        }
     }
 
     ColumnLayout {
@@ -136,7 +220,10 @@ Item {
                 text: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
                 primary: Workspace.editMode
                 solid: Workspace.editMode && Style.fills
-                onClicked: root.openCustomizerRequested()
+                onClicked: {
+                    if (Workspace.editMode) Workspace.cancelDraft();
+                    else root.openCustomizerRequested();
+                }
             }
         }
 
@@ -151,60 +238,35 @@ Item {
                 width: Math.min(parent.width - Theme.sp2xl, Theme.px(460))
                 implicitHeight: emptyCol.implicitHeight + 2 * Theme.sp2xl
                 radius: Theme.radiusXl
-                color: root._surfaceColor()
+                color: root._widgetSurfaceColor(WP.DEFAULT_WIDGET_STYLE)
                 border.width: 1
-                border.color: Theme.border
+                border.color: Theme.borderStrong
                 ColumnLayout {
                     id: emptyCol
                     anchors.fill: parent
                     anchors.margins: Theme.sp2xl
                     spacing: Theme.spMd
                     Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
+                        Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.WordWrap
                         text: I18n.t("ws.empty.title")
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsLg
-                        font.weight: Theme.fwHeading
-                        wrapMode: Text.WordWrap
+                        color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading
                     }
                     Text {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
+                        Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.WordWrap
                         text: I18n.t("ws.empty.desc")
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
-                        wrapMode: Text.WordWrap
+                        color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm
                     }
                     Flow {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Theme.spXs
-                        spacing: Theme.spSm
-                        PillButton {
-                            objectName: "ws-recovery-customize"
-                            primary: true
-                            solid: Style.fills
-                            text: I18n.t("ws.customizeBtn")
-                            onClicked: root.openCustomizerRequested()
-                        }
-                        PillButton {
-                            objectName: "ws-recovery-default"
-                            text: I18n.t("ws.resetDefault")
-                            onClicked: Workspace.resetToDefault(!Workspace.editMode)
-                        }
-                        PillButton {
-                            objectName: "ws-recovery-settings"
-                            text: I18n.t("sidebar.settings")
-                            onClicked: root.openSettingsRequested()
-                        }
+                        Layout.fillWidth: true; Layout.topMargin: Theme.spXs; spacing: Theme.spSm
+                        PillButton { objectName: "ws-recovery-customize"; primary: true; solid: Style.fills; text: I18n.t("ws.customizeBtn"); onClicked: root.openCustomizerRequested() }
+                        PillButton { objectName: "ws-recovery-default"; text: I18n.t("ws.resetDefault"); onClicked: Workspace.resetToDefault(!Workspace.editMode) }
+                        PillButton { objectName: "ws-recovery-settings"; text: I18n.t("sidebar.settings"); onClicked: root.openSettingsRequested() }
                     }
                 }
             }
         }
 
-        // Scrollable 12-col grid (or stacked column on narrow windows)
+        // Scrollable 24-col / 12-col free studio canvas
         QQC.ScrollView {
             id: gridScroll
             visible: root.widgets.length > 0
@@ -220,29 +282,40 @@ Item {
                         ? Math.max(gridScroll.height, stackCol.implicitHeight + Theme.sp2xl)
                         : Math.max(gridScroll.height, root.maxRow * (root.rowH + root.gap))
 
-                // Subtle 12-column guide overlay in Edit Mode
+                // Background tap deselects active widget
+                MouseArea {
+                    anchors.fill: parent
+                    z: 0
+                    enabled: Workspace.editMode
+                    onClicked: {
+                        Workspace.selectWidget("");
+                        root.forceActiveFocus();
+                    }
+                }
+
+                // Subtle column guide overlay in Edit Mode
                 Row {
                     visible: Workspace.editMode && !root.singleCol
                     anchors.fill: parent
                     spacing: root.gap
                     Repeater {
-                        model: 12
+                        model: root.gridCols
                         delegate: Rectangle {
                             width: root.colW
                             height: gridCanvas.height
-                            radius: Theme.radiusSm
+                            radius: Theme.radiusXs
                             color: "transparent"
                             border.width: 1
-                            border.color: Theme.withAlpha(Theme.border, 0.35)
+                            border.color: Theme.withAlpha(Theme.border, 0.28)
                         }
                     }
                 }
 
-                // Live snap drop/resize highlight
+                // Live snap drop/resize highlight with geometry readout
                 Rectangle {
                     id: dropPreview
                     visible: root._dragActive && !root.singleCol
-                    z: 20
+                    z: 900
                     x: root._previewCol * (root.colW + root.gap)
                     y: root._previewRow * (root.rowH + root.gap)
                     width: root._previewW * root.colW + (root._previewW - 1) * root.gap
@@ -251,9 +324,18 @@ Item {
                     color: Theme.withAlpha(Theme.accent, 0.14)
                     border.width: 2
                     border.color: Theme.accent
+                    Rectangle {
+                        anchors.top: parent.top; anchors.right: parent.right; anchors.margins: Theme.spXs
+                        implicitWidth: prevT.implicitWidth + Theme.spSm; implicitHeight: prevT.implicitHeight + 4
+                        radius: Theme.radiusSm; color: Theme.accent
+                        Text {
+                            id: prevT; anchors.centerIn: parent; textFormat: Text.PlainText
+                            text: root._previewCol + "," + root._previewRow + " · " + root._previewW + "×" + root._previewH
+                            color: Theme.textOnAccent; font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
+                        }
+                    }
                 }
 
-                // Narrow fallback stack
                 ColumnLayout {
                     id: stackCol
                     visible: root.singleCol
@@ -261,7 +343,7 @@ Item {
                     spacing: root.gap
                 }
 
-                // Placed widgets
+                // Placed widgets (free layered placement + selection + E/S/SE resize)
                 Repeater {
                     model: root.singleCol ? root.sortedWidgets : root.widgets
                     delegate: Rectangle {
@@ -270,710 +352,282 @@ Item {
                         required property int index
                         readonly property var wData: card.modelData
                         readonly property var wCfg: card.wData.config || ({})
-                        readonly property int colSpan: Math.max(2, Math.min(12, Number(card.wData.w || 4)))
-                        readonly property int rowSpan: Math.max(2, Math.min(12, Number(card.wData.h || 4)))
+                        readonly property var wStyle: card.wData.style || WP.DEFAULT_WIDGET_STYLE
+                        readonly property bool isSelected: Workspace.editMode && Workspace.selectedWidgetId === String(card.wData.id || "")
+                        readonly property int colSpan: Math.max(2, Math.min(root.gridCols, Number(card.wData.w || 6)))
+                        readonly property int minH: (card.wData.type === "divider" || card.wData.type === "actionButton" || card.wData.type === "banner") ? 1 : 2
+                        readonly property int rowSpan: Math.max(card.minH, Math.min(24, Number(card.wData.h || 4)))
+                        readonly property color effAccent: (card.wStyle.accentColor && String(card.wStyle.accentColor).length > 0)
+                            ? String(card.wStyle.accentColor) : Theme.accentStrong
 
                         objectName: "ws-widget-" + card.wData.type
                         parent: root.singleCol ? stackCol : gridCanvas
                         Layout.fillWidth: root.singleCol
-                        Layout.preferredHeight: root.singleCol ? Math.max(Theme.px(200), card.rowSpan * root.rowH) : -1
+                        Layout.preferredHeight: root.singleCol ? Math.max(Theme.px(160), card.rowSpan * Theme.px(36)) : -1
                         x: root.singleCol ? 0 : Number(card.wData.col || 0) * (root.colW + root.gap)
                         y: root.singleCol ? 0 : Number(card.wData.row || 0) * (root.rowH + root.gap)
                         width: root.singleCol ? stackCol.width : (card.colSpan * root.colW + (card.colSpan - 1) * root.gap)
-                        height: root.singleCol ? Math.max(Theme.px(200), card.rowSpan * root.rowH) : (card.rowSpan * root.rowH + (card.rowSpan - 1) * root.gap)
-                        radius: Theme.radiusXl
-                        color: root._surfaceColor()
-                        border.width: Workspace.editMode ? 1 : root._borderWidth()
-                        border.color: Workspace.editMode ? Theme.borderStrong : Theme.border
-                        clip: true
+                        height: root.singleCol ? Math.max(Theme.px(160), card.rowSpan * Theme.px(36)) : (card.rowSpan * root.rowH + (card.rowSpan - 1) * root.gap)
+                        z: root.singleCol ? 1 : (Number(card.wData.z || (card.index + 1)) + (card.isSelected ? 500 : 0))
+                        radius: root._widgetRadius(card.wStyle)
+                        color: root._widgetSurfaceColor(card.wStyle)
+                        border.width: root._widgetBorderWidth(card.wStyle, card.isSelected)
+                        border.color: card.isSelected ? Theme.accent
+                            : (Workspace.editMode ? Theme.borderStrong
+                            : (card.wStyle.accentColor && String(card.wStyle.accentColor).length > 0 && String(card.wStyle.surface || "") === "outlined"
+                                ? String(card.wStyle.accentColor) : Theme.border))
+                        clip: false
 
-                        ColumnLayout {
+                        // Subtle accent tint when accentColor set & surface isn't transparent
+                        Rectangle {
                             anchors.fill: parent
-                            anchors.margins: Theme.spLg
-                            spacing: Theme.spSm
+                            radius: parent.radius
+                            visible: !!(card.wStyle.accentColor && String(card.wStyle.accentColor).length > 0)
+                                     && String(card.wStyle.surface || "") !== "transparent"
+                            color: card.wStyle.accentColor || "transparent"
+                            opacity: 0.08
+                        }
 
-                            // Widget header (always shows title; in Edit Mode also drag handle + config + remove)
+                        // Optional left accent stripe
+                        Rectangle {
+                            visible: !!card.wStyle.accentBar
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            anchors.margins: Theme.px(4)
+                            width: Theme.px(3); radius: 2
+                            color: card.effAccent
+                        }
+
+                        // Floating selection pill bar above selected widget
+                        Rectangle {
+                            visible: card.isSelected
+                            anchors.bottom: parent.top
+                            anchors.bottomMargin: Theme.sp2xs
+                            anchors.left: parent.left
+                            z: 60
+                            implicitWidth: selToolRow.implicitWidth + 2 * Theme.spXs
+                            implicitHeight: selToolRow.implicitHeight + 4
+                            radius: Theme.radiusMd
+                            color: Theme.panel
+                            border.width: 1
+                            border.color: Theme.accent
                             RowLayout {
-                                id: wHead
-                                Layout.fillWidth: true
+                                id: selToolRow
+                                anchors.centerIn: parent
+                                spacing: 2
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: I18n.t("ws.widget." + String(card.wData.type)) + (card.wStyle.locked ? " 🔒" : "")
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    font.weight: Theme.fwTitle
+                                }
+                                PillButton { small: true; text: "↑"; onClicked: Workspace.setWidgetLayer(root.pageId, String(card.wData.id), "up") }
+                                PillButton { small: true; text: "↓"; onClicked: Workspace.setWidgetLayer(root.pageId, String(card.wData.id), "down") }
+                                PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: Workspace.duplicateWidget(root.pageId, String(card.wData.id)) }
+                                PillButton { objectName: "ws-widget-remove"; small: true; text: "×"; onClicked: Workspace.removeWidget(root.pageId, String(card.wData.id)) }
+                            }
+                        }
+
+                        // Clipped content container
+                        Item {
+                            anchors.fill: parent
+                            clip: true
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: root._widgetMargin(card.wStyle)
+                                anchors.leftMargin: root._widgetMargin(card.wStyle) + (card.wStyle.accentBar ? Theme.px(6) : 0)
                                 spacing: Theme.spSm
 
-                                Item {
-                                    id: dragGrip
-                                    visible: Workspace.editMode && !root.singleCol
-                                    implicitWidth: Theme.px(20)
-                                    implicitHeight: Theme.px(20)
-                                    Text {
-                                        anchors.centerIn: parent
-                                        textFormat: Text.PlainText
-                                        text: "⋮⋮"
-                                        color: dragMA.containsMouse || dragMA.pressed ? Theme.accent : Theme.textDim
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: Theme.fsSm
-                                    }
-                                    MouseArea {
-                                        id: dragMA
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                                        property real startPxX: 0
-                                        property real startPxY: 0
-                                        property int origCol: 0
-                                        property int origRow: 0
-                                        onPressed: (m) => {
-                                            const pt = dragMA.mapToItem(gridCanvas, m.x, m.y);
-                                            dragMA.startPxX = pt.x;
-                                            dragMA.startPxY = pt.y;
-                                            dragMA.origCol = Number(card.wData.col || 0);
-                                            dragMA.origRow = Number(card.wData.row || 0);
-                                            root._previewCol = dragMA.origCol;
-                                            root._previewRow = dragMA.origRow;
-                                            root._previewW = card.colSpan;
-                                            root._previewH = card.rowSpan;
-                                            root._dragActive = true;
-                                        }
-                                        onPositionChanged: (m) => {
-                                            if (!pressed) return;
-                                            const pt = dragMA.mapToItem(gridCanvas, m.x, m.y);
-                                            const dx = pt.x - dragMA.startPxX;
-                                            const dy = pt.y - dragMA.startPxY;
-                                            const dc = Math.round(dx / (root.colW + root.gap));
-                                            const dr = Math.round(dy / (root.rowH + root.gap));
-                                            root._previewCol = Math.max(0, Math.min(12 - card.colSpan, dragMA.origCol + dc));
-                                            root._previewRow = Math.max(0, dragMA.origRow + dr);
-                                        }
-                                        onReleased: {
-                                            root._dragActive = false;
-                                            Workspace.updateWidget(root.pageId, card.wData.id, {
-                                                col: root._previewCol,
-                                                row: root._previewRow
-                                            });
-                                        }
-                                        onCanceled: root._dragActive = false
-                                    }
-                                }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    text: {
-                                        if (card.wCfg.title && String(card.wCfg.title).length > 0) return String(card.wCfg.title);
-                                        if (card.wData.type === "statusColumn") return root._statusName(String(card.wCfg.statusId || "prog"));
-                                        if (card.wData.type === "banner") return String(card.wCfg.heading || I18n.t("ws.widget.banner"));
-                                        return I18n.t("ws.widget." + card.wData.type);
-                                    }
-                                    color: Theme.text
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsMd
-                                    font.weight: Theme.fwHeading
-                                }
-
-                                // Status picker in Edit Mode for statusColumn
-                                PillButton {
-                                    visible: Workspace.editMode && card.wData.type === "statusColumn"
-                                    small: true
-                                    text: I18n.t("ws.widget.cycleStatus")
-                                    onClicked: {
-                                        const st = AppController.statuses || [];
-                                        if (st.length === 0) return;
-                                        const cur = String(card.wCfg.statusId || "prog");
-                                        let idx = 0;
-                                        for (let i = 0; i < st.length; i++) {
-                                            if (String(st[i].id) === cur) { idx = (i + 1) % st.length; break; }
-                                        }
-                                        Workspace.updateWidget(root.pageId, card.wData.id, { config: { statusId: String(st[idx].id) } });
-                                    }
-                                }
-
-                                // Add task shortcut in live mode for statusColumn
-                                PillButton {
-                                    visible: !Workspace.editMode && card.wData.type === "statusColumn"
-                                    small: true
-                                    text: "+"
-                                    onClicked: root.newTaskInStatusRequested(String(card.wCfg.statusId || "prog"))
-                                }
-
-                                PillButton {
-                                    visible: Workspace.editMode
-                                    objectName: "ws-widget-remove"
-                                    small: true
-                                    text: "×"
-                                    onClicked: Workspace.removeWidget(root.pageId, card.wData.id)
-                                }
-                            }
-
-                            // Inline config row in Edit Mode for queryList / banner
-                            RowLayout {
-                                visible: Workspace.editMode && (card.wData.type === "queryList" || card.wData.type === "banner")
-                                Layout.fillWidth: true
-                                spacing: Theme.spXs
-                                QQC.TextField {
-                                    id: cfgField
-                                    Layout.fillWidth: true
-                                    implicitHeight: Theme.px(28)
-                                    text: card.wData.type === "queryList"
-                                          ? String(card.wCfg.query || "")
-                                          : String(card.wCfg.heading || "")
-                                    placeholderText: card.wData.type === "queryList" ? "is:open priority:p0,p1" : I18n.t("ws.widget.banner.headingPh")
-                                    color: Theme.text
-                                    placeholderTextColor: Theme.textDim
-                                    font.family: card.wData.type === "queryList" ? Theme.fontMono : Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                    background: FieldFrame {}
-                                    onEditingFinished: {
-                                        if (card.wData.type === "queryList") {
-                                            Workspace.updateWidget(root.pageId, card.wData.id, { config: { query: cfgField.text } });
-                                        } else {
-                                            Workspace.updateWidget(root.pageId, card.wData.id, { config: { heading: cfgField.text } });
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ── 1. statusColumn & 5. queryList & 3. inProgress & 4. deadlines ──
-                            QQC.ScrollView {
-                                visible: card.wData.type === "statusColumn"
-                                         || card.wData.type === "queryList"
-                                         || card.wData.type === "inProgress"
-                                         || card.wData.type === "deadlines"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-                                ColumnLayout {
-                                    width: parent.width
-                                    spacing: Theme.spXs
-                                    readonly property var taskRows: {
-                                        void(root._rev);
-                                        if (card.wData.type === "statusColumn") {
-                                            return AppController.queryTasksForWidget("is:open status:" + String(card.wCfg.statusId || "prog"), 30);
-                                        }
-                                        if (card.wData.type === "inProgress") {
-                                            return AppController.queryTasksForWidget("is:open status:prog", 15);
-                                        }
-                                        if (card.wData.type === "deadlines") {
-                                            return AppController.queryTasksForWidget("is:open due:overdue", 12)
-                                                .concat(AppController.queryTasksForWidget("is:open due:today", 12));
-                                        }
-                                        return AppController.queryTasksForWidget(String(card.wCfg.query || "is:open"), 30);
-                                    }
-                                    Text {
-                                        visible: parent.taskRows.length === 0
-                                        textFormat: Text.PlainText
-                                        text: I18n.t("ws.widget.emptyTasks")
-                                        color: Theme.textDim
-                                        font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsSm
-                                    }
-                                    Repeater {
-                                        model: parent.taskRows
-                                        delegate: Rectangle {
-                                            id: tItem
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            implicitHeight: tRow.implicitHeight + 2 * Theme.spSm
-                                            radius: Theme.radiusMd
-                                            color: tCA.hovered ? Theme.surfaceCardHover : Theme.bg2
-                                            border.width: 1
-                                            border.color: tCA.hovered ? Theme.borderStrong : Theme.border
-                                            RowLayout {
-                                                id: tRow
-                                                anchors.fill: parent
-                                                anchors.margins: Theme.spSm
-                                                spacing: Theme.spSm
-                                                StatusRing {
-                                                    category: tItem.modelData.category || "todo"
-                                                    subject: tItem.modelData.id
-                                                }
-                                                ColumnLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 1
-                                                    Text {
-                                                        Layout.fillWidth: true
-                                                        textFormat: Text.PlainText
-                                                        text: tItem.modelData.title || ""
-                                                        color: Theme.text
-                                                        font.family: Theme.fontUi
-                                                        font.pixelSize: Theme.fsSm
-                                                        font.weight: Theme.fwTitle
-                                                        elide: Text.ElideRight
-                                                    }
-                                                    Text {
-                                                        Layout.fillWidth: true
-                                                        textFormat: Text.PlainText
-                                                        text: {
-                                                            const p = [String(tItem.modelData.key || tItem.modelData.id)];
-                                                            if (tItem.modelData.priority) p.push(tItem.modelData.priority);
-                                                            if (tItem.modelData.branch) p.push(tItem.modelData.branch);
-                                                            if (Number(tItem.modelData.checklistTotal || 0) > 0) {
-                                                                p.push(tItem.modelData.checklistDone + "/" + tItem.modelData.checklistTotal);
-                                                            }
-                                                            return p.join(" · ");
-                                                        }
-                                                        color: Theme.textDim
-                                                        font.family: Theme.fontMono
-                                                        font.pixelSize: Theme.fsXs
-                                                        elide: Text.ElideRight
-                                                    }
-                                                }
-                                                PillButton {
-                                                    z: 2
-                                                    visible: card.wData.type === "inProgress"
-                                                    small: true
-                                                    text: tItem.modelData.isTiming ? "⏸" : "▶"
-                                                    onClicked: {
-                                                        if (tItem.modelData.isTiming) AppController.stopTaskTimer(tItem.modelData.id);
-                                                        else AppController.startTaskTimer(tItem.modelData.id);
-                                                        root._rev++;
-                                                    }
-                                                }
-                                            }
-                                            ClickArea {
-                                                id: tCA
-                                                label: tItem.modelData.title || ""
-                                                onActivated: root.openTaskRequested(tItem.modelData.id)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ── 2. dayPlan ──
-                            QQC.ScrollView {
-                                visible: card.wData.type === "dayPlan"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-                                ColumnLayout {
-                                    width: parent.width
-                                    spacing: Theme.spXs
-                                    readonly property var blocks: {
-                                        void(root._rev);
-                                        const day = AppController.today;
-                                        const evs = AppController.eventOccurrences(day, day) || [];
-                                        const out = [];
-                                        for (let i = 0; i < evs.length; i++) {
-                                            const e = evs[i];
-                                            if (e.allDay) continue;
-                                            out.push({
-                                                kind: "event",
-                                                id: e.id,
-                                                occ: e.occurrence || null,
-                                                start: Number(e.start || 0),
-                                                title: e.title || "",
-                                                url: AppController.meetingJoinUrl(e.id),
-                                                cat: "prog"
-                                            });
-                                        }
-                                        const tasks = AppController.queryTasksForWidget("is:open scheduled:today", 20);
-                                        for (let j = 0; j < tasks.length; j++) {
-                                            const t = tasks[j];
-                                            const dt = t.scheduledAt ? new Date(t.scheduledAt) : null;
-                                            const hr = (dt && t.scheduledHasTime) ? (dt.getHours() + dt.getMinutes() / 60.0) : 24.0;
-                                            out.push({
-                                                kind: "task",
-                                                id: t.id,
-                                                occ: null,
-                                                start: hr,
-                                                title: t.title || t.id,
-                                                url: "",
-                                                cat: t.category || "todo"
-                                            });
-                                        }
-                                        out.sort((a, b) => a.start - b.start);
-                                        return out;
-                                    }
-                                    Text {
-                                        visible: parent.blocks.length === 0
-                                        textFormat: Text.PlainText
-                                        text: I18n.t("ws.widget.dayEmpty")
-                                        color: Theme.textDim
-                                        font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsSm
-                                    }
-                                    Repeater {
-                                        model: parent.blocks
-                                        delegate: Rectangle {
-                                            id: dRow
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            implicitHeight: Theme.px(36)
-                                            radius: Theme.radiusMd
-                                            color: dRow.modelData.kind === "event" ? Theme.meetingFill : (dCA.hovered ? Theme.surfaceCardHover : Theme.bg2)
-                                            border.width: 1
-                                            border.color: Theme.border
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
-                                                spacing: Theme.spSm
-                                                Text {
-                                                    textFormat: Text.PlainText
-                                                    text: dRow.modelData.start < 24.0 ? Theme.fmtHour(dRow.modelData.start) : "—"
-                                                    color: Theme.textDim
-                                                    font.family: Theme.fontMono
-                                                    font.pixelSize: Theme.fsXs
-                                                }
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    textFormat: Text.PlainText
-                                                    text: dRow.modelData.title
-                                                    color: Theme.text
-                                                    font.family: Theme.fontUi
-                                                    font.pixelSize: Theme.fsSm
-                                                    elide: Text.ElideRight
-                                                }
-                                                PillButton {
-                                                    z: 2
-                                                    visible: dRow.modelData.kind === "event" && String(dRow.modelData.url || "").length > 0
-                                                    small: true
-                                                    text: I18n.t("today.join")
-                                                    onClicked: AppController.openExternalLink(dRow.modelData.url)
-                                                }
-                                            }
-                                            ClickArea {
-                                                id: dCA
-                                                label: dRow.modelData.title
-                                                onActivated: {
-                                                    if (dRow.modelData.kind === "event") root.openEventRequested(dRow.modelData.id, dRow.modelData.occ);
-                                                    else root.openTaskRequested(dRow.modelData.id);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ── 6. scratchpad ──
-                            ColumnLayout {
-                                visible: card.wData.type === "scratchpad"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: Theme.spXs
-                                QQC.ScrollView {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    clip: true
-                                    QQC.TextArea {
-                                        id: wScratch
-                                        background: Rectangle { radius: Theme.radiusMd; color: Theme.bg2; border.width: 1; border.color: Theme.border }
-                                        color: Theme.text
-                                        placeholderText: I18n.t("companion.scratchpad.hint")
-                                        placeholderTextColor: Theme.textDim
-                                        font.family: Theme.fontMono
-                                        font.pixelSize: Theme.fsXs
-                                        wrapMode: TextEdit.Wrap
-                                        selectByMouse: true
-                                        Component.onCompleted: wScratch.text = AppController.scratchpadText()
-                                        onTextChanged: wScratchSave.restart()
-                                        Timer {
-                                            id: wScratchSave
-                                            interval: 450
-                                            onTriggered: AppController.setScratchpadText(wScratch.text)
-                                        }
-                                    }
-                                }
+                                // Optional widget header
                                 RowLayout {
+                                    visible: card.wStyle.showHeader !== false && card.wData.type !== "divider" && card.wData.type !== "actionButton"
                                     Layout.fillWidth: true
-                                    PillButton {
-                                        small: true
-                                        text: I18n.t("companion.extractTasks")
-                                        onClicked: {
-                                            AppController.setScratchpadText(wScratch.text);
-                                            const nid = AppController.scratchpadNoteId();
-                                            const n = AppController.extractNoteActionItems(nid);
-                                            wScratch.text = AppController.scratchpadText();
-                                            AppController.showToast(n > 0 ? I18n.t("companion.extracted").arg(n) : I18n.t("companion.extractNone"));
-                                        }
+                                    spacing: Theme.spXs
+                                    Icon {
+                                        visible: !!(card.wStyle.icon && String(card.wStyle.icon).length > 0)
+                                        name: String(card.wStyle.icon || "")
+                                        size: Theme.fsMd
+                                        color: card.effAccent
                                     }
-                                }
-                            }
-
-                            // ── 7. note ──
-                            ColumnLayout {
-                                id: noteWidgetCol
-                                visible: card.wData.type === "note"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: Theme.spXs
-                                readonly property string targetNoteId: String(card.wCfg.noteId || AppController.activeNoteId || "")
-                                QQC.ScrollView {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    clip: true
                                     Text {
-                                        width: parent.width
+                                        Layout.fillWidth: true
                                         textFormat: Text.PlainText
-                                        wrapMode: Text.Wrap
+                                        elide: Text.ElideRight
                                         text: {
-                                            void(root._rev);
-                                            const nid = noteWidgetCol.targetNoteId;
-                                            return nid ? AppController.noteBody(nid) : I18n.t("ws.widget.noNote");
+                                            if (card.wStyle.title && String(card.wStyle.title).length > 0) return String(card.wStyle.title);
+                                            if (card.wCfg.title && String(card.wCfg.title).length > 0) return String(card.wCfg.title);
+                                            if (card.wData.type === "statusColumn") return root._statusName(String(card.wCfg.statusId || "prog"));
+                                            if (card.wData.type === "banner") return String(card.wCfg.heading || I18n.t("ws.widget.banner"));
+                                            return I18n.t("ws.widget." + card.wData.type);
                                         }
-                                        color: Theme.textMuted
+                                        color: Theme.text
                                         font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsSm
+                                        font.pixelSize: Math.round(Theme.fsMd * root._fontScaleVal(card.wStyle))
+                                        font.weight: Theme.fwHeading
+                                    }
+                                    PillButton {
+                                        visible: !Workspace.editMode && card.wData.type === "statusColumn" && card.wCfg.showQuickAdd !== false
+                                        small: true
+                                        text: "+"
+                                        onClicked: root.newTaskInStatusRequested(String(card.wCfg.statusId || "prog"))
                                     }
                                 }
-                                PillButton {
-                                    small: true
-                                    text: I18n.t("companion.openInNotes")
-                                    onClicked: {
-                                        const nid = String(card.wCfg.noteId || AppController.activeNoteId || "");
-                                        if (nid) root.openNoteRequested(nid);
-                                    }
-                                }
-                            }
 
-                            // ── 8. waits ──
-                            QQC.ScrollView {
-                                visible: card.wData.type === "waits"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-                                ColumnLayout {
-                                    width: parent.width
-                                    spacing: Theme.spXs
-                                    readonly property var rows: {
-                                        void(root._rev);
-                                        return (AppController.mrWaitRows() || []).slice(0, 8);
-                                    }
-                                    Text {
-                                        visible: parent.rows.length === 0
-                                        textFormat: Text.PlainText
-                                        text: I18n.t("waits.empty")
-                                        color: Theme.textDim
-                                        font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsSm
-                                    }
-                                    Repeater {
-                                        model: parent.rows
-                                        delegate: Rectangle {
-                                            id: wr
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            implicitHeight: Theme.px(32)
-                                            radius: Theme.radiusMd
-                                            color: wrCA.hovered ? Theme.surfaceCardHover : Theme.bg2
-                                            border.width: 1
-                                            border.color: Theme.border
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                anchors.margins: Theme.spSm
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    textFormat: Text.PlainText
-                                                    text: String(wr.modelData.title || "")
-                                                    color: Theme.text
-                                                    font.family: Theme.fontUi
-                                                    font.pixelSize: Theme.fsXs
-                                                    elide: Text.ElideRight
-                                                }
-                                                Text {
-                                                    textFormat: Text.PlainText
-                                                    text: String(wr.modelData.age || "")
-                                                    color: Theme.textDim
-                                                    font.family: Theme.fontMono
-                                                    font.pixelSize: Theme.fsXs
-                                                }
-                                            }
-                                            ClickArea {
-                                                id: wrCA
-                                                label: String(wr.modelData.title || "")
-                                                onActivated: {
-                                                    const tid = String(wr.modelData.taskId || "");
-                                                    const url = String(wr.modelData.url || "");
-                                                    if (tid) root.openTaskRequested(tid);
-                                                    else if (url) AppController.openExternalLink(url);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ── 9. people ──
-                            QQC.ScrollView {
-                                visible: card.wData.type === "people"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-                                ColumnLayout {
-                                    width: parent.width
-                                    spacing: Theme.spXs
-                                    readonly property var peopleRows: {
-                                        void(root._rev);
-                                        const m = AppController.people;
-                                        const out = [];
-                                        for (let i = 0; i < m.rowCount(); i++) {
-                                            const idx = m.index(i, 0);
-                                            const id = String(m.data(idx, Qt.UserRole + 1) || "");
-                                            const nm = String(m.data(idx, Qt.UserRole + 2) || "");
-                                            const q = String(m.data(idx, Qt.UserRole + 5) || "");
-                                            const st = String(m.data(idx, Qt.UserRole + 6) || "");
-                                            if (st === "todo") out.push({ id: id, name: nm, question: q });
-                                        }
-                                        return out;
-                                    }
-                                    Text {
-                                        visible: parent.peopleRows.length === 0
-                                        textFormat: Text.PlainText
-                                        text: I18n.t("ws.widget.noPings")
-                                        color: Theme.textDim
-                                        font.family: Theme.fontUi
-                                        font.pixelSize: Theme.fsSm
-                                    }
-                                    Repeater {
-                                        model: parent.peopleRows
-                                        delegate: RowLayout {
-                                            id: prRow
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            spacing: Theme.spSm
-                                            Text {
-                                                Layout.fillWidth: true
-                                                textFormat: Text.PlainText
-                                                text: prRow.modelData.name + (prRow.modelData.question ? " — " + prRow.modelData.question : "")
-                                                color: Theme.text
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: Theme.fsXs
-                                                elide: Text.ElideRight
-                                            }
-                                            PillButton {
-                                                small: true
-                                                text: I18n.t("today.wrote")
-                                                onClicked: {
-                                                    const d = AppController.personById(prRow.modelData.id);
-                                                    if (d && d.id) {
-                                                        d.state = "idle";
-                                                        AppController.savePerson(d);
-                                                        root._rev++;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // ── 10. pulse ──
-                            GridLayout {
-                                id: pulseGrid
-                                visible: card.wData.type === "pulse"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                columns: 2
-                                columnSpacing: Theme.spMd
-                                rowSpacing: Theme.spSm
-                                readonly property var summary: {
-                                    void(root._rev);
-                                    const m = AppController.tasks;
-                                    const rCat = m.roleOf("category"), rArch = m.roleOf("archived"), rTime = m.roleOf("trackedSeconds");
-                                    let open = 0, prog = 0, done = 0, secs = 0;
-                                    for (let i = 0; i < m.rowCount(); i++) {
-                                        const idx = m.index(i, 0);
-                                        if (m.data(idx, rArch)) continue;
-                                        const c = String(m.data(idx, rCat) || "");
-                                        if (c === "done") done++;
-                                        else { open++; if (c === "doing") prog++; }
-                                        secs += Number(m.data(idx, rTime) || 0);
-                                    }
-                                    return { open: open, prog: prog, done: done, mins: Math.round(secs / 60) };
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: Theme.px(48); radius: Theme.radiusMd; color: Theme.bg2
-                                    Column { anchors.centerIn: parent; Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: String(pulseGrid.summary.prog); color: Theme.accentStrong; font.family: Theme.fontMono; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading } Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: I18n.t("ws.pulse.active"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs } }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: Theme.px(48); radius: Theme.radiusMd; color: Theme.bg2
-                                    Column { anchors.centerIn: parent; Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: String(pulseGrid.summary.open); color: Theme.text; font.family: Theme.fontMono; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading } Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: I18n.t("ws.pulse.open"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs } }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: Theme.px(48); radius: Theme.radiusMd; color: Theme.bg2
-                                    Column { anchors.centerIn: parent; Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: String(pulseGrid.summary.done); color: Theme.success; font.family: Theme.fontMono; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading } Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: I18n.t("ws.pulse.done"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs } }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: Theme.px(48); radius: Theme.radiusMd; color: Theme.bg2
-                                    Column { anchors.centerIn: parent; Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: I18n.fmtMinutes(pulseGrid.summary.mins); color: Theme.signalNow; font.family: Theme.fontMono; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading } Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: I18n.t("ws.pulse.tracked"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs } }
-                                }
-                            }
-
-                            // ── 11. banner ──
-                            ColumnLayout {
-                                visible: card.wData.type === "banner"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                QQC.TextArea {
-                                    id: bannerBodyField
+                                StudioWidgetBody {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    readOnly: !Workspace.editMode
-                                    text: String(card.wCfg.body || "")
-                                    placeholderText: Workspace.editMode ? I18n.t("ws.widget.banner.bodyPh") : ""
-                                    placeholderTextColor: Theme.textDim
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsMd
-                                    wrapMode: TextEdit.Wrap
-                                    background: Item {}
-                                    onEditingFinished: Workspace.updateWidget(root.pageId, card.wData.id, { config: { body: bannerBodyField.text } })
+                                    pageId: root.pageId
+                                    widget: card.wData
+                                    rev: root._rev
+                                    fontScale: root._fontScaleVal(card.wStyle)
+                                    widgetAccent: card.effAccent
+                                    onOpenTaskRequested: (tid) => root.openTaskRequested(tid)
+                                    onOpenEventRequested: (eid, occ) => root.openEventRequested(eid, occ)
+                                    onOpenNoteRequested: (nid) => root.openNoteRequested(nid)
+                                    onNewTaskInStatusRequested: (sid) => root.newTaskInStatusRequested(sid)
+                                    onRunCommandRequested: (cmd) => root.runCommandRequested(cmd)
+                                    onOpenCustomPageRequested: (pid) => root.openCustomPageRequested(pid)
+                                    onRevBump: root._rev++
                                 }
                             }
                         }
 
-                        // Bottom-right corner resize grip (Edit Mode)
-                        Rectangle {
-                            id: resizeGrip
-                            visible: Workspace.editMode && !root.singleCol
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.margins: Theme.spXs
-                            width: Theme.px(16)
-                            height: Theme.px(16)
-                            radius: Theme.radiusXs
-                            color: resizeMA.containsMouse || resizeMA.pressed ? Theme.accentSoft : "transparent"
-                            Text {
-                                anchors.centerIn: parent
-                                textFormat: Text.PlainText
-                                text: "◢"
-                                color: resizeMA.containsMouse || resizeMA.pressed ? Theme.accent : Theme.textDim
-                                font.pixelSize: Theme.fsXs
+                        // Whole-card Select + Drag overlay in Edit Mode (Dota-style direct canvas manipulation)
+                        MouseArea {
+                            id: selectDragMA
+                            objectName: "ws-card-select-" + card.wData.type
+                            anchors.fill: parent
+                            z: 20
+                            visible: Workspace.editMode
+                            cursorShape: card.wStyle.locked ? Qt.PointingHandCursor : (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                            property real startPxX: 0
+                            property real startPxY: 0
+                            property int origCol: 0
+                            property int origRow: 0
+                            property bool moved: false
+                            onPressed: (m) => {
+                                Workspace.selectWidget(String(card.wData.id || ""));
+                                root.forceActiveFocus();
+                                const pt = selectDragMA.mapToItem(gridCanvas, m.x, m.y);
+                                selectDragMA.startPxX = pt.x;
+                                selectDragMA.startPxY = pt.y;
+                                selectDragMA.origCol = Number(card.wData.col || 0);
+                                selectDragMA.origRow = Number(card.wData.row || 0);
+                                selectDragMA.moved = false;
+                                if (!card.wStyle.locked && !root.singleCol) {
+                                    root._previewCol = selectDragMA.origCol;
+                                    root._previewRow = selectDragMA.origRow;
+                                    root._previewW = card.colSpan;
+                                    root._previewH = card.rowSpan;
+                                }
                             }
+                            onPositionChanged: (m) => {
+                                if (!pressed || card.wStyle.locked || root.singleCol) return;
+                                const pt = selectDragMA.mapToItem(gridCanvas, m.x, m.y);
+                                const dx = pt.x - selectDragMA.startPxX;
+                                const dy = pt.y - selectDragMA.startPxY;
+                                if (!selectDragMA.moved && Math.abs(dx) < Theme.px(5) && Math.abs(dy) < Theme.px(5)) return;
+                                selectDragMA.moved = true;
+                                root._dragActive = true;
+                                const dc = Math.round(dx / (root.colW + root.gap));
+                                const dr = Math.round(dy / (root.rowH + root.gap));
+                                root._previewCol = Math.max(0, Math.min(root.gridCols - card.colSpan, selectDragMA.origCol + dc));
+                                root._previewRow = Math.max(0, selectDragMA.origRow + dr);
+                            }
+                            onReleased: {
+                                if (selectDragMA.moved) {
+                                    root._dragActive = false;
+                                    Workspace.updateWidget(root.pageId, String(card.wData.id), {
+                                        col: root._previewCol,
+                                        row: root._previewRow
+                                    });
+                                }
+                                selectDragMA.moved = false;
+                            }
+                            onCanceled: { root._dragActive = false; selectDragMA.moved = false; }
+                        }
+
+                        // ── 3 Direct Resize Handles (Right Edge, Bottom Edge, Bottom-Right Corner) ──
+                        // East (width)
+                        Rectangle {
+                            visible: card.isSelected && !root.singleCol && !card.wStyle.locked
+                            z: 35
+                            anchors.right: parent.right; anchors.rightMargin: -Theme.px(4)
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Theme.px(8); height: Math.min(parent.height * 0.5, Theme.px(32)); radius: 4
+                            color: eastMA.containsMouse || eastMA.pressed ? Theme.accent : Theme.panel
+                            border.width: 1; border.color: Theme.accent
                             MouseArea {
-                                id: resizeMA
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.SizeFDiagCursor
-                                property real startPxX: 0
-                                property real startPxY: 0
-                                property int origW: 4
-                                property int origH: 4
+                                id: eastMA; anchors.fill: parent; anchors.margins: -3; hoverEnabled: true; cursorShape: Qt.SizeHorCursor
+                                property real sx: 0; property int ow: 6
                                 onPressed: (m) => {
-                                    const pt = resizeMA.mapToItem(gridCanvas, m.x, m.y);
-                                    resizeMA.startPxX = pt.x;
-                                    resizeMA.startPxY = pt.y;
-                                    resizeMA.origW = card.colSpan;
-                                    resizeMA.origH = card.rowSpan;
-                                    root._previewCol = Number(card.wData.col || 0);
-                                    root._previewRow = Number(card.wData.row || 0);
-                                    root._previewW = resizeMA.origW;
-                                    root._previewH = resizeMA.origH;
-                                    root._dragActive = true;
+                                    sx = eastMA.mapToItem(gridCanvas, m.x, m.y).x; ow = card.colSpan;
+                                    root._previewCol = Number(card.wData.col || 0); root._previewRow = Number(card.wData.row || 0);
+                                    root._previewW = ow; root._previewH = card.rowSpan; root._dragActive = true;
                                 }
                                 onPositionChanged: (m) => {
                                     if (!pressed) return;
-                                    const pt = resizeMA.mapToItem(gridCanvas, m.x, m.y);
-                                    const dw = Math.round((pt.x - resizeMA.startPxX) / (root.colW + root.gap));
-                                    const dh = Math.round((pt.y - resizeMA.startPxY) / (root.rowH + root.gap));
-                                    root._previewW = Math.max(2, Math.min(12 - root._previewCol, resizeMA.origW + dw));
-                                    root._previewH = Math.max(2, Math.min(12, resizeMA.origH + dh));
+                                    const dw = Math.round((eastMA.mapToItem(gridCanvas, m.x, m.y).x - sx) / (root.colW + root.gap));
+                                    root._previewW = Math.max(2, Math.min(root.gridCols - root._previewCol, ow + dw));
                                 }
-                                onReleased: {
-                                    root._dragActive = false;
-                                    Workspace.updateWidget(root.pageId, card.wData.id, {
-                                        w: root._previewW,
-                                        h: root._previewH
-                                    });
+                                onReleased: { root._dragActive = false; Workspace.updateWidget(root.pageId, String(card.wData.id), { w: root._previewW }); }
+                                onCanceled: root._dragActive = false
+                            }
+                        }
+                        // South (height)
+                        Rectangle {
+                            visible: card.isSelected && !root.singleCol && !card.wStyle.locked
+                            z: 35
+                            anchors.bottom: parent.bottom; anchors.bottomMargin: -Theme.px(4)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.min(parent.width * 0.5, Theme.px(32)); height: Theme.px(8); radius: 4
+                            color: southMA.containsMouse || southMA.pressed ? Theme.accent : Theme.panel
+                            border.width: 1; border.color: Theme.accent
+                            MouseArea {
+                                id: southMA; anchors.fill: parent; anchors.margins: -3; hoverEnabled: true; cursorShape: Qt.SizeVerCursor
+                                property real sy: 0; property int oh: 4
+                                onPressed: (m) => {
+                                    sy = southMA.mapToItem(gridCanvas, m.x, m.y).y; oh = card.rowSpan;
+                                    root._previewCol = Number(card.wData.col || 0); root._previewRow = Number(card.wData.row || 0);
+                                    root._previewW = card.colSpan; root._previewH = oh; root._dragActive = true;
                                 }
+                                onPositionChanged: (m) => {
+                                    if (!pressed) return;
+                                    const dh = Math.round((southMA.mapToItem(gridCanvas, m.x, m.y).y - sy) / (root.rowH + root.gap));
+                                    root._previewH = Math.max(card.minH, Math.min(24, oh + dh));
+                                }
+                                onReleased: { root._dragActive = false; Workspace.updateWidget(root.pageId, String(card.wData.id), { h: root._previewH }); }
+                                onCanceled: root._dragActive = false
+                            }
+                        }
+                        // South-East corner (width + height)
+                        Rectangle {
+                            visible: card.isSelected && !root.singleCol && !card.wStyle.locked
+                            z: 36
+                            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: -Theme.px(5)
+                            width: Theme.px(12); height: Theme.px(12); radius: 6
+                            color: seMA.containsMouse || seMA.pressed ? Theme.accent : Theme.panel
+                            border.width: 2; border.color: Theme.accent
+                            MouseArea {
+                                id: seMA; anchors.fill: parent; anchors.margins: -3; hoverEnabled: true; cursorShape: Qt.SizeFDiagCursor
+                                property real sx: 0; property real sy: 0; property int ow: 6; property int oh: 4
+                                onPressed: (m) => {
+                                    const pt = seMA.mapToItem(gridCanvas, m.x, m.y);
+                                    sx = pt.x; sy = pt.y; ow = card.colSpan; oh = card.rowSpan;
+                                    root._previewCol = Number(card.wData.col || 0); root._previewRow = Number(card.wData.row || 0);
+                                    root._previewW = ow; root._previewH = oh; root._dragActive = true;
+                                }
+                                onPositionChanged: (m) => {
+                                    if (!pressed) return;
+                                    const pt = seMA.mapToItem(gridCanvas, m.x, m.y);
+                                    const dw = Math.round((pt.x - sx) / (root.colW + root.gap));
+                                    const dh = Math.round((pt.y - sy) / (root.rowH + root.gap));
+                                    root._previewW = Math.max(2, Math.min(root.gridCols - root._previewCol, ow + dw));
+                                    root._previewH = Math.max(card.minH, Math.min(24, oh + dh));
+                                }
+                                onReleased: { root._dragActive = false; Workspace.updateWidget(root.pageId, String(card.wData.id), { w: root._previewW, h: root._previewH }); }
                                 onCanceled: root._dragActive = false
                             }
                         }
@@ -981,5 +635,15 @@ Item {
                 }
             }
         }
+    }
+
+    // Floating Characteristics Inspector (appears when user clicks a widget in Edit Mode)
+    ElementInspector {
+        pageId: root.pageId
+        widget: root.selectedWidget
+        gridCols: root.gridCols
+        anchorCenterX: root.selectedWidget
+            ? root.pad + (Number(root.selectedWidget.col || 0) + Number(root.selectedWidget.w || 4) * 0.5) * (root.colW + root.gap)
+            : 0
     }
 }

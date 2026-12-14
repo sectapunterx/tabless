@@ -1773,6 +1773,7 @@ class AppController : public QObject {
   Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
   Q_INVOKABLE QString expandSnippet(const QString& text) const;
   Q_INVOKABLE QVariantMap importWorkspaceBackground(const QString& sourceUrlOrPath);
+  Q_INVOKABLE QVariantMap importWorkspaceAsset(const QString& sourceUrlOrPath);
   Q_INVOKABLE void clearWorkspaceBackground();
   Q_INVOKABLE QVariantList queryTasksForWidget(const QString& query, int limit = 24) const;
   Q_INVOKABLE QVariantMap gitSyncStatus() const;
