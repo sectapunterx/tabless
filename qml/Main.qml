@@ -1418,6 +1418,7 @@ ApplicationWindow {
                 if (eventEditor.opened) eventEditor.close();
             }
             onSectionActivated: win.activeCustomPageId = ""
+            onPaletteRequested: cmdPalette.open()
             onCustomizeRequested: Workspace.editMode ? Workspace.cancelDraft() : Workspace.enterEdit()
         }
 
@@ -2565,7 +2566,7 @@ ApplicationWindow {
         case "sync.all":             AppController.syncNow(); break;
         // The Tweaks popover is gone (APP-270): its key opens Appearance.
         case "tweaks.open":          win.runCommand("settings:appearance"); break;
-        case "workspace.customize":    Workspace.enterEdit(); break;
+        case "workspace.customize":    if (Workspace.editMode) Workspace.cancelDraft(); else Workspace.enterEdit(); break;
         case "hotkeys.open":         win.openCheatSheet(); break;
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
@@ -2686,7 +2687,7 @@ ApplicationWindow {
         "view.timeline", "view.week", "view.month", "view.docs", "view.notes", "view.settings", "view.archive",
         "theme.toggle", "person.new", "profile.new", "profile.next", "profile.prev", "profile.exportMd",
         "profile.weeklyReport", "sync.all", "focus.immersion", "timeMachine.open", "standup.draft", "recap.open",
-        "endOfDay.open", "welcome.replay", "example.open", "zoom.in", "zoom.out", "zoom.reset", "tweaks.open", "log.open",
+        "endOfDay.open", "welcome.replay", "example.open", "zoom.in", "zoom.out", "zoom.reset", "tweaks.open", "workspace.customize", "log.open",
         "hotkeys.open", "undo", "redo", "search.focus", "selection.selectAll", "selection.clearSel",
         "selection.deleteSel", "cal.today", "cal.prevDay", "cal.nextDay", "cal.newEvent", "cal.prev", "cal.next", "cal.prev.alt", "cal.next.alt",
         "cal.goToDate", "cal.taskEarlier", "cal.taskLater", "cal.taskEarlierWeek", "cal.taskLaterWeek",
@@ -3617,6 +3618,12 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("settings:appearance")
+    }
+    Shortcut {
+        sequence: win._kbd("workspace.customize")
+        context: Qt.ApplicationShortcut
+        enabled: sequence.length > 0 && win._globalKeysOn
+        onActivated: win.runCommand("workspace.customize")
     }
     // The event log (APP-187).
     Shortcut {

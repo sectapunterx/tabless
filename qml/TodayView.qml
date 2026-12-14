@@ -747,20 +747,43 @@ FocusScope {
                 PillButton {
                     objectName: "today-daily-note"
                     visible: root.isToday
+                    small: true
                     text: I18n.t("today.dailyNote")
                     onClicked: root.dailyNoteRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("today.dailyNote")
                 }
                 PillButton {
                     objectName: "today-standup-btn"
                     visible: root.isToday
+                    small: true
                     text: I18n.t("today.standupBtn")
                     onClicked: root.standupRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("today.standupBtn")
+                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("standup.draft").length > 0
+                           ? " · " + AppController.shortcutText("standup.draft") : "")
                 }
                 PillButton {
                     objectName: "today-eod-btn"
                     visible: root.isToday
+                    small: true
                     text: I18n.t("today.eodBtn")
                     onClicked: root.endOfDayRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("today.eodBtn")
+                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("endOfDay.open").length > 0
+                           ? " · " + AppController.shortcutText("endOfDay.open") : "")
+                }
+                Rectangle {
+                    visible: root.isToday
+                    width: 1
+                    height: Theme.px(16)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.border
                 }
                 NavBtn { objectName: "today-prev"; icon: "chevron-left"; label: I18n.t("today.prevDay"); shortcutId: "cal.prevDay"; onActivated: root._step(-1) }
                 NavBtn { objectName: "today-next"; icon: "chevron-right"; label: I18n.t("today.nextDay"); shortcutId: "cal.nextDay"; onActivated: root._step(1) }

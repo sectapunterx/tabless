@@ -38,7 +38,12 @@ Rectangle {
         property bool active: false
         property bool accent: false
         property bool compact: false
+        property string tip: ""
         signal clicked()
+
+        QQC.ToolTip.visible: tbCA.hovered && tb.tip.length > 0
+        QQC.ToolTip.delay: 500
+        QQC.ToolTip.text: tb.tip
 
         implicitHeight: Theme.px(36)
         implicitWidth: tbRow.implicitWidth + (tb.compact ? Theme.spMd : Theme.spLg)
@@ -184,11 +189,12 @@ Rectangle {
             iconName: "expand"
             compact: true
             label: Workspace.snapEnabled ? I18n.t("ws.bar.snapOn") : I18n.t("ws.bar.snapOff")
+            tip: I18n.t("ws.bar.snapTip")
             active: Workspace.snapEnabled
             onClicked: Workspace.setSnapEnabled(!Workspace.snapEnabled)
         }
 
-        // Context hint / active selection controls
+        // Context hint / active selection status strip (actions live on the element itself & Inspector)
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: Theme.px(32)
@@ -207,7 +213,7 @@ Rectangle {
                     elide: Text.ElideRight
                     text: {
                         if (root._selWidget) {
-                            return I18n.t("ws.bar.selected") + ": " + I18n.t("ws.widget." + String(root._selWidget.type));
+                            return I18n.t("ws.bar.selected") + ": " + I18n.t("ws.widget." + String(root._selWidget.type)) + " • Esc";
                         }
                         if (Workspace.selectedTarget.length > 0) {
                             return I18n.t("ws.bar.selectedBlock") + " • Esc";
@@ -218,30 +224,6 @@ Rectangle {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                     font.weight: Workspace.selectedTarget.length > 0 ? Theme.fwTitle : Theme.fwBody
-                }
-                PillButton {
-                    visible: !!root._selWidget
-                    small: true
-                    text: "↓"
-                    onClicked: if (root._selWidget) Workspace.setWidgetLayer(root.effectiveCanvasId, String(root._selWidget.id), "down")
-                }
-                PillButton {
-                    visible: !!root._selWidget
-                    small: true
-                    text: "↑"
-                    onClicked: if (root._selWidget) Workspace.setWidgetLayer(root.effectiveCanvasId, String(root._selWidget.id), "up")
-                }
-                PillButton {
-                    visible: !!root._selWidget
-                    small: true
-                    text: I18n.t("ws.insp.dupShort")
-                    onClicked: if (root._selWidget) Workspace.duplicateWidget(root.effectiveCanvasId, String(root._selWidget.id))
-                }
-                PillButton {
-                    visible: !!root._selWidget
-                    small: true
-                    text: "×"
-                    onClicked: if (root._selWidget) Workspace.removeWidget(root.effectiveCanvasId, String(root._selWidget.id))
                 }
             }
         }
@@ -264,6 +246,7 @@ Rectangle {
             iconName: "close"
             compact: true
             label: I18n.t("common.cancel")
+            tip: I18n.t("common.cancel") + " · Esc"
             onClicked: Workspace.cancelDraft()
         }
         TopBarBtn {

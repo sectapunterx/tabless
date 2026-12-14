@@ -1055,6 +1055,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
         "Копирует Markdown-отчёт задач, завершённых за последние 7 дней, с учётом времени."}},
       {"shortcut.tweaks.open.label", {"Appearance settings", "Настройки внешнего вида"}},
       {"shortcut.tweaks.open.desc", {"Settings, scrolled to Appearance.", "Настройки на разделе «Внешний вид»."}},
+      {"shortcut.workspace.customize.label", {"Workspace Studio", "Конструктор интерфейса"}},
+      {"shortcut.workspace.customize.desc",
+       {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
       {"shortcut.hotkeys.open.label", {"Keyboard cheat sheet", "Шпаргалка клавиш"}},
       {"shortcut.hotkeys.open.desc", {"Every key by area, with a search.", "Все клавиши по разделам, с поиском."}},
       {"shortcut.hotkeys.edit.label", {"Change shortcuts…", "Изменить сочетания…"}},
@@ -18664,6 +18667,7 @@ void AppController::seedShortcutCatalog() {
   add("quick-capture-notes", "Ctrl+Shift+N", "Ctrl+Shift+N");
   add("companion.open", "Ctrl+Alt+Space", "Ctrl+Alt+Space");
   add("theme.toggle", "Ctrl+Shift+T", "Ctrl+Shift+T");
+  add("workspace.customize", "Ctrl+Alt+C", "Ctrl+Alt+C");
   // The legacy right panel is gone (DG-002); its people have a dialog.
   add("people.open", "", "");
   add("rail.toggle", "Ctrl+Shift+B", "Ctrl+Shift+B");

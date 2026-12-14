@@ -499,13 +499,9 @@ FocusScope {
             }
             PillButton {
                 objectName: "custom-page-customize"
-                text: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
-                primary: Workspace.editMode
-                solid: Workspace.editMode && Style.fills
-                onClicked: {
-                    if (Workspace.editMode) Workspace.cancelDraft();
-                    else root.openCustomizerRequested();
-                }
+                visible: !Workspace.editMode
+                text: I18n.t("ws.customizeBtn")
+                onClicked: root.openCustomizerRequested()
             }
         }
 

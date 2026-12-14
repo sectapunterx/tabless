@@ -125,6 +125,7 @@ Keys go to the innermost thing that holds the keyboard:
 | Cheat sheet | `?` or `Ctrl+/` |
 | Settings | `Ctrl+,` |
 | Toggle light / dark | `Ctrl+Shift+T` |
+| Workspace Studio (customize layout) | `Ctrl+Alt+C` |
 | New contact | `Ctrl+Shift+U` |
 | Event log | `Ctrl+Shift+L` |
 

@@ -255,11 +255,6 @@ QtObject {
 
             // ── ArchiveView ──
             "archive.title": "Archive",
-            "archive.count": "archived tickets",
-            "archive.selectAll": "Select all",
-            "archive.restoreSelected": "Restore selected",
-            "archive.empty.title": "Archive is empty",
-            "archive.empty.hint": "Archived tasks show up here. On the board, %1 archives the task under the cursor.",
 
             // ── FilterBar ──
             "filter.all": "All",
@@ -582,13 +577,6 @@ QtObject {
             "hotkeys.resetAll": "Reset all hotkeys",
             "hotkeys.conflict": "Conflicts with",
             "hotkeys.edit": "Change shortcut",
-
-            // ── TweaksPanel ──
-            "tweaks.title": "Tweaks",
-            "tweaks.theme": "Theme",
-            "tweaks.density": "Density",
-            "tweaks.workday": "Working hours",
-            "tweaks.close": "Close",
 
             // ── Timeline / Week / DayCalendar ──
             "timeline.overdue": "Overdue",
@@ -1605,6 +1593,9 @@ QtObject {
             "settings.section.git.heading": "Git watcher",
             "settings.more.open": "More settings",
             "settings.more.close": "Fewer settings",
+            "settings.group.workspace": "Workspace",
+            "settings.group.integrations": "Integrations & Git",
+            "settings.group.system": "System & Data",
             "settings.section.general.title": "General",
             "settings.section.general.sub": "What people change most",
             "settings.tip.what": "What is this",
@@ -2864,6 +2855,7 @@ QtObject {
             "ws.bar.toCanvas": "Free Canvas",
             "ws.bar.snapOn": "Snap: On",
             "ws.bar.snapOff": "Snap: Off",
+            "ws.bar.snapTip": "Snap edges to sibling blocks & 8px grid (hold Alt to suspend)",
             "ws.bar.needCanvasHint": "Switch Today to Free Canvas or create a new screen with '+ Screen' to place elements.",
             "ws.today.w.timeline": "Day Schedule",
             "ws.today.backClassic": "Classic Today",
@@ -4157,11 +4149,6 @@ QtObject {
 
             // ── ArchiveView ──
             "archive.title": "Архив",
-            "archive.count": "архивных тикетов",
-            "archive.selectAll": "Выделить все",
-            "archive.restoreSelected": "Вернуть выделенные",
-            "archive.empty.title": "Архив пуст",
-            "archive.empty.hint": "Здесь появляются задачи из архива. На доске %1 отправляет в архив задачу под курсором.",
 
             "filter.all": "Все",
             "filter.mine": "Мои",
@@ -4478,12 +4465,6 @@ QtObject {
             "hotkeys.resetAll": "Сбросить все хоткеи",
             "hotkeys.conflict": "Конфликт с",
             "hotkeys.edit": "Изменить сочетание",
-
-            "tweaks.title": "Твики",
-            "tweaks.theme": "Тема",
-            "tweaks.density": "Плотность",
-            "tweaks.workday": "Рабочие часы",
-            "tweaks.close": "Закрыть",
 
             "timeline.overdue": "Просрочено",
             "timeline.today": "Сегодня",
@@ -5494,6 +5475,9 @@ QtObject {
             "settings.section.git.heading": "Слежение за Git",
             "settings.more.open": "Ещё настройки",
             "settings.more.close": "Свернуть",
+            "settings.group.workspace": "Интерфейс и работа",
+            "settings.group.integrations": "Интеграции и Git",
+            "settings.group.system": "Система и данные",
             "settings.section.general.title": "Основное",
             "settings.section.general.sub": "То, что меняют чаще всего",
             "settings.tip.what": "Что это",
@@ -6738,6 +6722,7 @@ QtObject {
             "ws.bar.toCanvas": "В свободный холст",
             "ws.bar.snapOn": "Магнит: Вкл",
             "ws.bar.snapOff": "Магнит: Выкл",
+            "ws.bar.snapTip": "Прилипание к блокам и сетке 8px (удерживайте Alt для точного сдвига)",
             "ws.bar.needCanvasHint": "Переключите «Сегодня» в свободный холст или создайте новый экран, чтобы добавлять элементы.",
             "ws.today.w.timeline": "План дня",
             "ws.today.backClassic": "Классический вид",

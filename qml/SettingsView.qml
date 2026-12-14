@@ -570,6 +570,31 @@ Item {
                                 visible: root._sectionMatches(modelData)
                                 property int searchCount: 0
                                 readonly property bool current: root.activeSection === navRow.modelData.id
+                                readonly property string groupHeading: {
+                                    const sid = String(navRow.modelData.id || "");
+                                    if (sid === "general") return I18n.t("settings.group.workspace");
+                                    if (sid === "integrations") return I18n.t("settings.group.integrations");
+                                    if (sid === "network") return I18n.t("settings.group.system");
+                                    return "";
+                                }
+                                readonly property bool showGroup: !root.searching && navRow.groupHeading.length > 0
+                                Layout.topMargin: navRow.showGroup ? (navRow.index === 0 ? Theme.px(20) : Theme.px(26)) : 0
+
+                                Text {
+                                    visible: navRow.showGroup
+                                    anchors.bottom: parent.top
+                                    anchors.bottomMargin: Theme.spXs
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: Theme.spMd
+                                    anchors.right: parent.right
+                                    textFormat: Text.PlainText
+                                    text: navRow.groupHeading
+                                    color: Theme.textDim
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    font.weight: Theme.fwTitle
+                                    elide: Text.ElideRight
+                                }
                                 Accessible.role: Accessible.PageTab
                                 Accessible.name: modelData.title
                                 Keys.onUpPressed: root._focusNav(index - 1, -1)

@@ -176,6 +176,7 @@ FocusScope {
           title: ["Appearance", "Внешний вид"],
           line: ["Theme, accent, density, contrast and motion.", "Тема, акцент, плотность, контраст и анимации."],
           keys: [ { id: "tweaks.open", w: ["settings", "настройки"] },
+                  { id: "workspace.customize", w: ["studio", "конструктор"] },
                   { id: "theme.toggle", w: ["light / dark", "светлая / тёмная"] } ],
           bullets: [ ["Changes apply at once, no restart.", "Меняется сразу, без перезапуска."],
                      ["Minimum turns animations off.", "«Минимум» выключает анимации."] ] },

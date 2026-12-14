@@ -1823,9 +1823,10 @@ Item {
                                 ScrollBar.vertical: ThinScrollBar {}
 
                                 // The empty part of a column, like the empty
-                                // board around it.
+                                // board around it (double-click creates a task here).
                                 TapHandler {
                                     onTapped: root.clearSelectionAndCursor()
+                                    onDoubleTapped: if (!col.isDone && col.board) col.board.createInStatus(col.statusId)
                                 }
 
                                 // The wheel scrolls this column (ScrollFeel). Only a

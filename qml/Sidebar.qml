@@ -54,6 +54,7 @@ Rectangle {
 
     signal toggleRequested()
     signal newTaskRequested()
+    signal paletteRequested()
     signal openHotkeys(Item anchor)
 
     // ── Profile (forwarded from the switcher) ──
@@ -104,7 +105,6 @@ Rectangle {
     readonly property var _savedCounts: AppController.savedViewCounts
 
     // Popovers opened from the keyboard sit by the Settings row.
-    property alias tweaksAnchor: settingsRow
     property alias hotkeysAnchor: settingsRow
 
     // A section is active only while no saved view or custom page is: one row lit at a time.
@@ -1073,7 +1073,7 @@ Rectangle {
                 }
                 Icon {
                     anchors.centerIn: parent
-                    name: "bolt"
+                    name: "layout"
                     size: Theme.px(16)
                     color: Workspace.editMode ? Theme.accentStrong : (custCA.hovered ? Theme.text : Theme.textMuted)
                 }
@@ -1081,6 +1081,7 @@ Rectangle {
                     id: custCA
                     objectName: "sidebar-customize-btn"
                     label: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
+                    shortcutId: "workspace.customize"
                     showTip: true
                     onActivated: root.customizeRequested()
                 }
@@ -1173,28 +1174,44 @@ Rectangle {
                 }
             }
         }
-        // The rest is in the command line.
-        Row {
+        // The rest is in the command line (clickable button on hover).
+        Item {
             objectName: "sidebar-palette-hint"
             // Under the pointer only (dogfood 2026-10-23 #11): the palette
             // is in the command list too, the footer stays one plaque.
             visible: root.wide && root._hints && sidebarHover.hovered && paletteKey.keys.length > 0
-            Layout.leftMargin: Theme.spMd
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spSm
+            Layout.rightMargin: Theme.spSm
             Layout.topMargin: Theme.spMd
-            spacing: Theme.spXs
-            KeyHint {
-                id: paletteKey
-                objectName: "sidebar-palette-key"
-                keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
-                font.weight: Theme.fwTitle
-                color: Theme.textMuted
+            implicitHeight: visible ? palHintRow.implicitHeight + Theme.spXs : 0
+            Row {
+                id: palHintRow
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spXs
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Theme.spXs
+                KeyHint {
+                    id: paletteKey
+                    objectName: "sidebar-palette-key"
+                    keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
+                    font.weight: Theme.fwTitle
+                    color: palHintCA.hovered ? Theme.text : Theme.textMuted
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    text: I18n.t("sidebar.everythingElse")
+                    color: palHintCA.hovered ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                }
             }
-            Text {
-                textFormat: Text.PlainText
-                text: I18n.t("sidebar.everythingElse")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
+            ClickArea {
+                id: palHintCA
+                label: I18n.t("sidebar.everythingElse")
+                shortcutId: "palette.open"
+                showTip: false
+                onActivated: root.paletteRequested()
             }
         }
         // A channel build, always in sight (dogfood 2026-10-20 #10): a framed
