@@ -147,10 +147,16 @@ Window {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spSm
-                BrandLogo {
-                    height: Theme.fsSm
-                    variant: "mark"
-                    theme: Theme.dark ? "dark" : "light"
+                Item {
+                    Layout.preferredWidth: cwLogo.implicitWidth
+                    Layout.preferredHeight: cwLogo.height
+                    BrandLogo {
+                        id: cwLogo
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: Theme.fsSm
+                        variant: "mark"
+                        theme: Theme.dark ? "dark" : "light"
+                    }
                 }
                 PillButton {
                     objectName: "companion-tab-now"

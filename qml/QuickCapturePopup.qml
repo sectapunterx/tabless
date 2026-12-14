@@ -36,6 +36,9 @@ Popup {
     // Tab: the task document with what was typed (APP-266). Only in the app;
     // the standalone capture keeps Tab for moving on.
     signal openFullRequested(var draft)
+    // Mode switcher: flip Ctrl+N from quick capture to the full task form,
+    // carrying over typed text, chosen column, and target profile.
+    signal switchToFullRequested(string text, string statusId, string pickedProfileId)
     // "APP-101 is already there — open it?"
     signal openTaskRequested(string id)
 
@@ -572,9 +575,26 @@ Popup {
     // The command line's "nothing found · create «…»" (APP-267): the input
     // opens with those words in it.
     property string _openText: ""
+    property string _openProfileId: ""
     function openWithText(text) {
         root._openText = text || "";
         root.open();
+    }
+    function openWithCarry(text, statusId, pickedProfileId) {
+        root._draft = "";
+        root._openText = text || "";
+        root._openStatus = statusId || "";
+        root._openProfileId = pickedProfileId || "";
+        root.open();
+    }
+    function _requestSwitchToFull() {
+        const text = inputField.text;
+        const st = root._status;
+        const prof = root._pickedProfileId;
+        inputField.text = "";
+        root._draft = "";
+        root.close();
+        root.switchToFullRequested(text, st, prof);
     }
     // Kept unless the close made something: _finish clears the field first.
     onAboutToHide: root._draft = inputField.text.trim().length > 0 ? inputField.text : ""
@@ -587,7 +607,8 @@ Popup {
         _rejected = [];
         _status = _openStatus.length > 0 ? _openStatus : "todo";
         _openStatus = "";
-        _pickedProfileId = "";
+        _pickedProfileId = _openProfileId;
+        _openProfileId = "";
         _pastedLines = false;
         _askLines = false;
         _prevNewlines = 0;
@@ -635,12 +656,119 @@ Popup {
                 }
             }
             Text {
+                visible: root.standalone
                 textFormat: Text.PlainText
                 text: I18n.t("capture.title")
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 font.weight: Theme.fwTitle
+            }
+            // Segmented mode switch (Quick | Form) when opened inside the app.
+            Rectangle {
+                objectName: "qc-mode-switch"
+                visible: !root.standalone
+                implicitWidth: qcModeRow.implicitWidth + (Style.fills ? 2 * Theme.sp2xs : 0)
+                implicitHeight: Theme.px(26)
+                radius: Theme.radiusMd
+                color: Style.fills ? Theme.panel : "transparent"
+                border.width: Style.fills ? 1 : 0
+                border.color: Theme.border
+                Row {
+                    id: qcModeRow
+                    anchors.centerIn: parent
+                    spacing: Style.fills ? Theme.sp2xs : Theme.spMd
+                    Item {
+                        id: qcModeQuick
+                        objectName: "qc-mode-quick"
+                        implicitWidth: qcQuickRow.implicitWidth + (Style.fills ? 2 * Theme.spSm : Theme.spXs)
+                        implicitHeight: Theme.px(22)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: Style.fills
+                            radius: Theme.radiusSm
+                            color: Theme.panel3
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+                        Row {
+                            id: qcQuickRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "bolt"
+                                size: Theme.iconSize - 4
+                                color: Theme.accent
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("capture.mode.quick")
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwTitle
+                            }
+                        }
+                        Rectangle {
+                            visible: !Style.fills
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            height: 2; radius: 1
+                            color: Theme.accent
+                        }
+                        ClickArea {
+                            label: I18n.t("capture.mode.quick")
+                            tip: I18n.t("capture.mode.quickTip")
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: true
+                            onActivated: inputField.forceActiveFocus()
+                        }
+                    }
+                    Item {
+                        id: qcModeFull
+                        objectName: "qc-mode-full"
+                        implicitWidth: qcFullRow.implicitWidth + (Style.fills ? 2 * Theme.spSm : Theme.spXs)
+                        implicitHeight: Theme.px(22)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: Style.fills && qcFullCA.hovered
+                            radius: Theme.radiusSm
+                            color: Theme.surfaceCardHover
+                        }
+                        Row {
+                            id: qcFullRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "doc"
+                                size: Theme.iconSize - 4
+                                color: qcFullCA.hovered ? Theme.text : Theme.textDim
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("capture.mode.form")
+                                color: qcFullCA.hovered ? Theme.text : Theme.textMuted
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwBody
+                            }
+                        }
+                        ClickArea {
+                            id: qcFullCA
+                            label: I18n.t("capture.mode.form")
+                            tip: I18n.t("capture.mode.formTip")
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: false
+                            onActivated: root._requestSwitchToFull()
+                        }
+                    }
+                }
             }
             Item { Layout.fillWidth: true }
             // "в Example ▾": the profile the task goes to; the menu opens
@@ -851,6 +979,13 @@ Popup {
                         }
                         at.dismiss();
                         root._submitFromKey(ctrl && shift);
+                        return;
+                    }
+                    // Ctrl+Tab: switch to the standard task form keeping the text.
+                    if (e.key === Qt.Key_Tab && (e.modifiers & Qt.ControlModifier) && !root.standalone) {
+                        e.accepted = true;
+                        at.dismiss();
+                        root._requestSwitchToFull();
                         return;
                     }
                     // Tab: the task document with what was typed; outside the
@@ -1182,7 +1317,10 @@ Popup {
                         const keys = I18n.t("capture.hints").split(" · ");
                         const extra = [];
                         if (meetingBox.visible) extra.push(I18n.t("capture.hint.meeting"));
-                        if (!root.standalone) extra.push(I18n.t("capture.hint.tab"));
+                        if (!root.standalone) {
+                            extra.push(I18n.t("capture.hint.tab"));
+                            extra.push(I18n.t("capture.hint.switch"));
+                        }
                         return keys.slice(0, keys.length - 1).concat(extra).concat(keys.slice(keys.length - 1));
                     }
                     delegate: Text {

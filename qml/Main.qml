@@ -99,14 +99,53 @@ ApplicationWindow {
         });
     }
 
-    // Unified task creation: "New task" inside the app opens the fast
-    // NLP quick capture popup (Tab expands to full TaskDocument).
+    // Unified task creation (Ctrl+N): honours the user's preferred mode
+    // ("quick" NLP popup or "full" modernized task form) and lets them
+    // switch seamlessly between both while carrying over typed text.
+    function _newTaskMode() {
+        try {
+            const s = JSON.parse(AppController.appSettingsJson || "{}");
+            return (s && s.tasks && s.tasks.newTaskMode === "full") ? "full" : "quick";
+        } catch (e) { return "quick"; }
+    }
+    function _setNewTaskMode(mode) {
+        const next = mode === "full" ? "full" : "quick";
+        try {
+            const s = JSON.parse(AppController.appSettingsJson || "{}");
+            const tasks = Object.assign({}, s.tasks || {}, { newTaskMode: next });
+            s.tasks = tasks;
+            AppController.appSettingsJson = JSON.stringify(s);
+        } catch (e) {}
+    }
     function newTask(statusId) {
+        if (win._newTaskMode() === "full") {
+            win.newTaskFull(statusId || "");
+            return;
+        }
         if (statusId && statusId.length > 0) quickCapture.openIn(statusId);
         else quickCapture.open();
     }
     function newTaskFull(statusId) {
         taskEditor.showFor(AppController.newTaskDraft(statusId || ""));
+    }
+    function switchNewTaskMode(targetMode, carryText, statusId, pickedProfileId) {
+        win._setNewTaskMode(targetMode);
+        if (targetMode === "full") {
+            const draft = AppController.newTaskDraft(statusId || "");
+            const raw = String(carryText || "");
+            if (raw.length > 0) {
+                const nl = raw.indexOf("\n");
+                if (nl >= 0) {
+                    draft.title = raw.slice(0, nl).trim();
+                    draft.desc = raw.slice(nl + 1).trim();
+                } else {
+                    draft.title = raw;
+                }
+            }
+            taskEditor.showFor(draft, pickedProfileId || "");
+        } else {
+            quickCapture.openWithCarry(carryText || "", statusId || "", pickedProfileId || "");
+        }
     }
 
     function followMdLink(kind, target) {
@@ -1801,6 +1840,9 @@ ApplicationWindow {
     TaskEditor    {
         id: taskEditor
         objectName: "task-editor"
+        canSwitchToQuick: true
+        onSwitchToQuickRequested: (text, statusId, pickedProfileId) =>
+            win.switchNewTaskMode("quick", text, statusId, pickedProfileId)
         onSeenBeforeActivated: (hit) => win.openSeenBefore(hit)
         // Ctrl+click on a note, a task, a tag in the description.
         onDescLinkActivated: (kind, target) => win.followMdLink(kind, target)
@@ -1888,6 +1930,8 @@ ApplicationWindow {
         // Open / Undo; a task the filters on screen hide says so.
         onCaptured: (title, body, taskId) => win._toastCaptured(title, taskId)
         onOpenFullRequested: (draft) => win.showTask(draft)
+        onSwitchToFullRequested: (text, statusId, pickedProfileId) =>
+            win.switchNewTaskMode("full", text, statusId, pickedProfileId)
         onOpenTaskRequested: (id) => win.openTask(id)
         onSeenBeforeActivated: (hit) => {
             quickCapture.close();
