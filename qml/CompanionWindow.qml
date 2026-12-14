@@ -28,7 +28,28 @@ Window {
     signal openTaskRequested(string taskId)
     signal openCommandLineRequested()
     signal openMeetingNoteRequested(string eventId, var date)
+    signal openNotesRequested()
     signal captured(string title, string body, string taskId)
+
+    function _switchCandidates() {
+        const out = [];
+        const m = AppController.tasks;
+        const rId = m.roleOf("id"), rTitle = m.roleOf("title"),
+              rCat = m.roleOf("category"), rArch = m.roleOf("archived"),
+              rKey = m.roleOf("externalId");
+        const curId = root.activeTask ? String(root.activeTask.id || "") : "";
+        for (let i = 0; i < m.rowCount(); i++) {
+            const idx = m.index(i, 0);
+            if (m.data(idx, rArch)) continue;
+            if (String(m.data(idx, rCat)) === "done") continue;
+            const id = String(m.data(idx, rId));
+            if (id === curId) continue;
+            const key = String(m.data(idx, rKey) || "");
+            out.push({ id: id, key: key || id, title: String(m.data(idx, rTitle) || id) });
+            if (out.length >= 8) break;
+        }
+        return out;
+    }
 
     Timer {
         interval: 1000
@@ -287,6 +308,24 @@ Window {
                             }
                             PillButton {
                                 visible: !!root.activeTask
+                                objectName: "companion-done-btn"
+                                text: I18n.t("taskmenu.done")
+                                onClicked: {
+                                    if (!root.activeTask) return;
+                                    AppController.toggleDone([root.activeTask.id]);
+                                    root._rev++;
+                                }
+                            }
+                            PillButton {
+                                objectName: "companion-switch-btn"
+                                text: I18n.t("companion.switch")
+                                onClicked: {
+                                    switchTaskPopup.candidates = root._switchCandidates();
+                                    switchTaskPopup.open();
+                                }
+                            }
+                            PillButton {
+                                visible: !!root.activeTask
                                 objectName: "companion-timer-btn"
                                 text: root.activeTask && root.activeTask.isTiming ? I18n.t("today.stopTimer") : I18n.t("today.startTimer")
                                 onClicked: {
@@ -332,7 +371,10 @@ Window {
                             }
                             Text {
                                 textFormat: Text.PlainText
-                                text: root.activeTask ? String(root.activeTask.key || root.activeTask.id || "") : ""
+                                text: root.activeTask
+                                      ? (String(root.activeTask.key || root.activeTask.id || "")
+                                         + (String(root.activeTask.branch || "").length > 0 ? " · " + String(root.activeTask.branch) : ""))
+                                      : ""
                                 color: Theme.textDim
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsXs
@@ -595,6 +637,107 @@ Window {
                     id: scratchSaveTimer
                     interval: 400
                     onTriggered: AppController.setScratchpadText(scratchField.text)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    PillButton {
+                        objectName: "companion-extract-tasks"
+                        text: I18n.t("companion.extractTasks")
+                        onClicked: {
+                            AppController.setScratchpadText(scratchField.text);
+                            const nid = AppController.scratchpadNoteId();
+                            const n = AppController.extractNoteActionItems(nid);
+                            root._syncScratch();
+                            root._rev++;
+                            AppController.showToast(n > 0 ? I18n.t("companion.extracted").arg(n) : I18n.t("companion.extractNone"));
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    PillButton {
+                        objectName: "companion-open-notes"
+                        text: I18n.t("companion.openInNotes")
+                        onClicked: {
+                            AppController.setScratchpadText(scratchField.text);
+                            const nid = AppController.scratchpadNoteId();
+                            if (nid) AppController.activeNoteId = nid;
+                            root.hide();
+                            root.openNotesRequested();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    QQC.Popup {
+        id: switchTaskPopup
+        objectName: "companion-switch-popup"
+        property var candidates: []
+        x: Theme.spLg
+        y: Theme.px(88)
+        width: root.width - 2 * Theme.spLg
+        padding: Theme.spSm
+        modal: false
+        focus: true
+        closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: Theme.radiusMd
+            color: Theme.bg
+            border.width: 1
+            border.color: Theme.borderStrong
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.sp2xs
+            Text {
+                visible: switchTaskPopup.candidates.length === 0
+                Layout.fillWidth: true
+                padding: Theme.spSm
+                textFormat: Text.PlainText
+                text: I18n.t("companion.switchEmpty")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+            Repeater {
+                model: switchTaskPopup.candidates
+                delegate: Rectangle {
+                    id: swRow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.px(28)
+                    radius: Theme.radiusSm
+                    color: swCA.hovered ? Theme.surfaceCardHover : "transparent"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
+                        spacing: Theme.spSm
+                        Text {
+                            textFormat: Text.PlainText
+                            text: swRow.modelData.key
+                            color: Theme.textDim
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: swRow.modelData.title
+                            elide: Text.ElideRight
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
+                    }
+                    ClickArea {
+                        id: swCA
+                        label: swRow.modelData.title
+                        onActivated: {
+                            AppController.startTaskTimer(swRow.modelData.id);
+                            root._rev++;
+                            switchTaskPopup.close();
+                        }
+                    }
                 }
             }
         }

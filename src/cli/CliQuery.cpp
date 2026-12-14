@@ -21,7 +21,7 @@ constexpr int kRequestTimeoutMs = 10000;
 
 bool changesData(Verb v) {
   return v == Verb::Add || v == Verb::Done || v == Verb::Sched || v == Verb::Due || v == Verb::Est || v == Verb::Someday ||
-         v == Verb::Timer || v == Verb::Note;
+         v == Verb::Timer || v == Verb::Focus || v == Verb::Note || v == Verb::Sync;
 }
 
 std::optional<Snapshot> readSnapshot(QString* error) {
@@ -89,7 +89,7 @@ std::optional<int> runQuery(Request request) {
   if(changesData(request.verb) || request.verb == Verb::Open || request.verb == Verb::Waits || request.verb == Verb::Next) {
     return std::nullopt;
   }
-  if(request.verb == Verb::Now) {
+  if(request.verb == Verb::Now || request.verb == Verb::Status) {
     // Read where the command runs: the window's own working directory is
     // somewhere else.
     request.branch = branchAt(QDir::currentPath());

@@ -30,7 +30,7 @@ TestCase {
         verify(!te.historyOpen, "history must start folded");
         const n = te._history.length;
         verify(n >= 2, "created + moved, got " + n);
-        compare(findChild(te, "te-history-head").text, "▸  " + I18n.t("editor.history").arg(n));
+        compare(findChild(te, "te-history-head").text, I18n.t("editor.history").arg(n));
 
         te.historyOpen = true;
         verify(findChild(te, "te-history").visible);

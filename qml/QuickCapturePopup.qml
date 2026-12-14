@@ -55,6 +55,7 @@ Popup {
     // leaves the app where it was (F1-new-7).
     property string _pickedProfileId: ""
     property string _openStatus: ""
+    property string _overridePriority: ""
     // "+" on a column: the input, already pointed at that column.
     function openIn(statusId) {
         root._openStatus = statusId || "";
@@ -302,6 +303,7 @@ Popup {
 
     function _finish(summary) {
         inputField.clear();
+        root._overridePriority = "";
         root._hint = "";
         if (root.keepOpen) {
             root._lastAdded = summary ? summary.title + " — " + String(summary.body || "").split("\n")[0] : "";
@@ -399,6 +401,7 @@ Popup {
         // same draft `heap add` saves from the command line (APP-173).
         const draft = root._capTitle(AppController.quickTaskDraft(inputField.text, new Date(), root._rejected));
         draft.status = root._status;
+        if (root._overridePriority.length > 0) draft.priority = root._overridePriority;
         if (root.linkBranch && root._branch.length > 0) draft.branch = root._branch;
         // Before the undo group: the step is recorded in the profile it lands in.
         root._goToTarget(draft);
@@ -609,6 +612,7 @@ Popup {
         _openStatus = "";
         _pickedProfileId = _openProfileId;
         _openProfileId = "";
+        _overridePriority = "";
         _pastedLines = false;
         _askLines = false;
         _prevNewlines = 0;
@@ -1151,12 +1155,30 @@ Popup {
             PropertyChip {
                 outlined: true
                 objectName: "qc-priority"
-                visible: !!(root._parsed && root._parsed.priority)
+                visible: root._overridePriority.length > 0 || !!(root._parsed && root._parsed.priority)
                 small: false
                 key: I18n.t("capture.priority")
-                value: visible ? root._parsed.priority : ""
+                value: root._overridePriority.length > 0
+                       ? root._overridePriority
+                       : (visible && root._parsed && root._parsed.priority ? root._parsed.priority : "")
                 // Plain, as the sheet writes "приоритет P1" (R3-098).
                 valueColor: Theme.text
+                onClicked: qcPriMenu.open()
+                Menu {
+                    id: qcPriMenu
+                    objectName: "qc-pri-menu"
+                    y: parent.height + Theme.spXs
+                    MenuItem { text: "P0"; onTriggered: root._overridePriority = "P0" }
+                    MenuItem { text: "P1"; onTriggered: root._overridePriority = "P1" }
+                    MenuItem { text: "P2"; onTriggered: root._overridePriority = "P2" }
+                    MenuItem { text: "P3"; onTriggered: root._overridePriority = "P3" }
+                    MenuSeparator { visible: root._overridePriority.length > 0 }
+                    MenuItem {
+                        visible: root._overridePriority.length > 0
+                        text: I18n.t("capture.priorityClear")
+                        onTriggered: root._overridePriority = ""
+                    }
+                }
             }
             // "+Side project" (A5-21): the profile the task goes to.
             PropertyChip {

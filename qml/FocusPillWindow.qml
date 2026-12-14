@@ -13,17 +13,48 @@ Window {
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     transientParent: null
     color: "transparent"
-    width: Math.max(Theme.px(320), Math.min(Theme.px(560), pillRow.implicitWidth + 2 * Theme.spLg))
-    height: Theme.px(44)
+    width: Math.max(Theme.px(360), Math.min(Theme.px(640), pillRow.implicitWidth + 2 * Theme.spLg))
+    height: root.checklistOpen && root.checklist.length > 0
+            ? Theme.px(44) + pillCkCol.implicitHeight + Theme.spMd
+            : Theme.px(44)
     visible: false
     title: Brand.name
 
     property var hostScreen: null
     property int _tick: 0
+    property int timeboxMinutes: 0
+    property double timeboxStartedMs: 0
+    property bool timeboxAlerted: false
+    property bool checklistOpen: false
     signal expandRequested()
     signal exitRequested()
 
-    Timer { interval: 1000; repeat: true; running: root.visible; onTriggered: root._tick++ }
+    Timer {
+        interval: 1000; repeat: true; running: root.visible
+        onTriggered: {
+            root._tick++;
+            if (root.timeboxFinished && !root.timeboxAlerted) {
+                root.timeboxAlerted = true;
+                AppController.showToast(I18n.t("focus.timebox.done"));
+            }
+        }
+    }
+
+    readonly property var _comp: {
+        void(root._tick);
+        return root.visible ? AppController.companionData() : ({});
+    }
+    readonly property var nextMeeting: root._comp.nextMeeting || null
+    readonly property bool nextSoon: !!root.nextMeeting && (!!root.nextMeeting.ongoing || Number(root.nextMeeting.inMinutes || 999) <= 15)
+    readonly property int timeboxElapsedSec: {
+        void(root._tick);
+        if (root.timeboxMinutes <= 0 || root.timeboxStartedMs <= 0) return 0;
+        return Math.max(0, Math.round((Date.now() - root.timeboxStartedMs) / 1000));
+    }
+    readonly property real timeboxProgress: root.timeboxMinutes > 0
+                                            ? Math.min(1.0, Math.max(0.0, root.timeboxElapsedSec / (root.timeboxMinutes * 60.0)))
+                                            : 0.0
+    readonly property bool timeboxFinished: root.timeboxMinutes > 0 && root.timeboxElapsedSec >= root.timeboxMinutes * 60
 
     readonly property string taskId: {
         root._tick;
@@ -66,10 +97,10 @@ Window {
 
     Rectangle {
         anchors.fill: parent
-        radius: height / 2
+        radius: root.checklistOpen && root.checklist.length > 0 ? Theme.radiusLg : height / 2
         color: Theme.bg
         border.width: 1
-        border.color: Theme.borderStrong
+        border.color: root.timeboxFinished ? Theme.signalNow : Theme.borderStrong
 
         // Draggable pill background
         DragHandler {
@@ -77,71 +108,165 @@ Window {
             onActiveChanged: if (active) root.startSystemMove()
         }
 
-        RowLayout {
-            id: pillRow
+        ColumnLayout {
             anchors.fill: parent
-            anchors.leftMargin: Theme.spLg
-            anchors.rightMargin: Theme.spMd
-            spacing: Theme.spMd
+            spacing: 0
 
-            StatusRing { category: "prog" }
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.px(42)
+                RowLayout {
+                    id: pillRow
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spLg
+                    anchors.rightMargin: Theme.spMd
+                    spacing: Theme.spMd
 
-            Text {
-                Layout.maximumWidth: Theme.px(220)
-                textFormat: Text.PlainText
-                text: {
-                    if (root.hasTask) return root.task.title || root.task.id;
-                    const h = I18n.t("immersion.head");
-                    return h.length > 0 ? h.charAt(0).toUpperCase() + h.slice(1) : h;
+                    StatusRing { category: "prog" }
+
+                    Text {
+                        Layout.maximumWidth: Theme.px(200)
+                        textFormat: Text.PlainText
+                        text: {
+                            if (root.hasTask) return root.task.title || root.task.id;
+                            const h = I18n.t("immersion.head");
+                            return h.length > 0 ? h.charAt(0).toUpperCase() + h.slice(1) : h;
+                        }
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwTitle
+                    }
+
+                    Text {
+                        id: pillCkText
+                        visible: root.checklist.length > 0
+                        textFormat: Text.PlainText
+                        text: root.ckDone + "/" + root.checklist.length
+                        color: pillCkCA.hovered ? Theme.text : Theme.textDim
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsXs
+                        ClickArea {
+                            id: pillCkCA
+                            label: I18n.t("focus.pill.checklist")
+                            onActivated: root.checklistOpen = !root.checklistOpen
+                        }
+                    }
+
+                    Text {
+                        visible: !!root.nextMeeting && !root.nextSoon
+                        textFormat: Text.PlainText
+                        text: root.nextMeeting ? I18n.t("focus.pill.nextIn").arg(I18n.fmtMinutes(Number(root.nextMeeting.inMinutes || 0))) : ""
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+
+                    PillButton {
+                        visible: root.nextSoon && !!root.nextMeeting && String(root.nextMeeting.url || "").length > 0
+                        small: true
+                        primary: true
+                        solid: Style.fills
+                        text: I18n.t("today.join")
+                        onClicked: if (root.nextMeeting && root.nextMeeting.url) AppController.openExternalLink(root.nextMeeting.url)
+                    }
+
+                    Text {
+                        objectName: "focus-pill-clock"
+                        textFormat: Text.PlainText
+                        text: root.elapsedText()
+                        color: Theme.signalNow
+                        font.family: Theme.fontMono
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsSm
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-timer"
+                        visible: root.hasTask
+                        text: root.task.isTiming ? "⏸" : "▶"
+                        onClicked: {
+                            if (!root.hasTask) return;
+                            if (root.task.isTiming) AppController.stopTaskTimer(root.taskId);
+                            else AppController.startTaskTimer(root.taskId);
+                            root._tick++;
+                        }
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-expand"
+                        text: "⤢"
+                        onClicked: root.expandRequested()
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-exit"
+                        text: "×"
+                        onClicked: root.exitRequested()
+                    }
                 }
-                elide: Text.ElideRight
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.weight: Theme.fwTitle
             }
 
-            Text {
-                visible: root.checklist.length > 0
-                textFormat: Text.PlainText
-                text: root.ckDone + "/" + root.checklist.length
-                color: Theme.textDim
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsXs
-            }
-
-            Text {
-                objectName: "focus-pill-clock"
-                textFormat: Text.PlainText
-                text: root.elapsedText()
-                color: Theme.signalNow
-                font.family: Theme.fontMono
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsSm
-            }
-
-            PillButton {
-                objectName: "focus-pill-timer"
-                visible: root.hasTask
-                text: root.task.isTiming ? "⏸" : "▶"
-                onClicked: {
-                    if (!root.hasTask) return;
-                    if (root.task.isTiming) AppController.stopTaskTimer(root.taskId);
-                    else AppController.startTaskTimer(root.taskId);
-                    root._tick++;
+            // Optional expandable inline checklist inside floating pill
+            ColumnLayout {
+                id: pillCkCol
+                visible: root.checklistOpen && root.checklist.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
+                Layout.bottomMargin: Theme.spSm
+                spacing: Theme.sp2xs
+                Repeater {
+                    model: root.checklist.slice(0, 5)
+                    delegate: Item {
+                        id: pCk
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(22)
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: pCk.modelData.done ? "☑" : "☐"
+                                color: pCk.modelData.done ? Theme.accent : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: pCk.modelData.text || pCk.modelData.title || ""
+                                elide: Text.ElideRight
+                                color: pCk.modelData.done ? Theme.textDim : Theme.text
+                                font.strikeout: !!pCk.modelData.done
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                        }
+                        ClickArea {
+                            label: pCk.modelData.text || ""
+                            onActivated: {
+                                AppController.toggleChecklistItem(root.taskId, pCk.modelData.id);
+                                root._tick++;
+                            }
+                        }
+                    }
                 }
             }
 
-            PillButton {
-                objectName: "focus-pill-expand"
-                text: "⤢"
-                onClicked: root.expandRequested()
-            }
-
-            PillButton {
-                objectName: "focus-pill-exit"
-                text: "×"
-                onClicked: root.exitRequested()
+            // Thin timebox progress bar along the bottom edge of the pill
+            Rectangle {
+                visible: root.timeboxMinutes > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
+                Layout.preferredHeight: 2
+                color: Theme.border
+                Rectangle {
+                    width: Math.round(parent.width * root.timeboxProgress)
+                    height: parent.height
+                    color: root.timeboxFinished ? Theme.signalNow : Theme.accent
+                }
             }
         }
     }

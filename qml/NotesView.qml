@@ -1546,6 +1546,113 @@ Item {
                         placeholderTextColor: Theme.textDim
                         color: Theme.text
                         cursorDelegate: TextCaret { field: editor }
+                        // Starter templates & quick-return pill when opening Notes on a fresh empty draft.
+                        Flow {
+                            id: notesStarterBar
+                            objectName: "notes-starter-bar"
+                            visible: root._noteShown && root.viewMode === "rich"
+                                     && AppController.isFreshNote(AppController.activeNoteId)
+                                     && editor.text.length === 0
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.topMargin: Theme.px(44)
+                            anchors.leftMargin: Theme.spXs
+                            spacing: Theme.spSm
+                            readonly property var _lastNonFresh: {
+                                if (!notesStarterBar.visible) return null;
+                                const list = AppController.recentNotes(6);
+                                for (let i = 0; i < list.length; i++) {
+                                    if (!list[i].fresh && list[i].id !== AppController.activeNoteId)
+                                        return list[i];
+                                }
+                                return null;
+                            }
+                            Text {
+                                height: Theme.px(24)
+                                verticalAlignment: Text.AlignVCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("notes.tpl.label") + ":"
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Repeater {
+                                readonly property bool ru: I18n.lang === "ru"
+                                model: [
+                                    { id: "meeting", label: I18n.t("notes.tpl.meeting"), body: "# " + I18n.t("notes.tpl.meeting") + " · " + I18n.fmtDate(new Date(), "weekdayDay") + (ru ? "\n\n## Повестка\n- \n\n## Решения\n- \n\n## Задачи\n- [ ] \n" : "\n\n## Agenda\n- \n\n## Decisions\n- \n\n## Action items\n- [ ] \n") },
+                                    { id: "bug", label: I18n.t("notes.tpl.bug"), body: "# " + I18n.t("notes.tpl.bug") + (ru ? "\n\n## Симптомы\n- \n\n## Причина\n- \n\n## Фикс и проверка\n- [ ] Воспроизвести\n- [ ] Исправить\n- [ ] Добавить тест\n" : "\n\n## Symptoms\n- \n\n## Root cause\n- \n\n## Fix & Verification\n- [ ] Reproduce\n- [ ] Fix\n- [ ] Add test\n") },
+                                    { id: "rfc", label: I18n.t("notes.tpl.rfc"), body: "# RFC: " + (ru ? "\n\n## Контекст\n\n## Предложение\n\n## Риски и альтернативы\n\n## План\n- [ ] \n" : "\n\n## Context\n\n## Proposal\n\n## Risks & Alternatives\n\n## Plan\n- [ ] \n") },
+                                    { id: "daily", label: I18n.t("notes.tpl.daily"), body: "" }
+                                ]
+                                delegate: Rectangle {
+                                    id: tplBtn
+                                    required property var modelData
+                                    objectName: "notes-tpl-" + tplBtn.modelData.id
+                                    implicitWidth: tplT.implicitWidth + 2 * Theme.spMd
+                                    implicitHeight: Theme.px(24)
+                                    radius: Theme.radiusPill
+                                    color: tplCA.hovered ? Theme.surfaceCardHover : (Style.fills ? Theme.panel2 : "transparent")
+                                    border.width: 1
+                                    border.color: tplCA.hovered ? Theme.borderStrong : Theme.border
+                                    Text {
+                                        id: tplT
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: tplBtn.modelData.label
+                                        color: tplCA.hovered ? Theme.text : Theme.textMuted
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    ClickArea {
+                                        id: tplCA
+                                        label: tplBtn.modelData.label
+                                        activeFocusOnTab: false
+                                        onActivated: {
+                                            if (tplBtn.modelData.id === "daily") {
+                                                const dId = AppController.openDailyNote();
+                                                if (dId) AppController.activeNoteId = dId;
+                                            } else {
+                                                editor.text = tplBtn.modelData.body;
+                                                editor.forceActiveFocus();
+                                                editor.cursorPosition = Math.min(2, editor.length);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: !!notesStarterBar._lastNonFresh
+                                implicitWidth: contT.implicitWidth + 2 * Theme.spMd
+                                implicitHeight: Theme.px(24)
+                                radius: Theme.radiusPill
+                                color: contCA.hovered ? Theme.accentSoft : "transparent"
+                                border.width: 1
+                                border.color: Theme.withAlpha(Theme.accent, 0.45)
+                                Text {
+                                    id: contT
+                                    anchors.centerIn: parent
+                                    width: Math.min(implicitWidth, Theme.px(220))
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: notesStarterBar._lastNonFresh ? I18n.t("notes.continueLast").arg(notesStarterBar._lastNonFresh.title) : ""
+                                    color: Theme.accentStrong
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                }
+                                ClickArea {
+                                    id: contCA
+                                    label: contT.text
+                                    activeFocusOnTab: false
+                                    onActivated: {
+                                        if (notesStarterBar._lastNonFresh) {
+                                            AppController.activeNoteId = notesStarterBar._lastNonFresh.id;
+                                            Qt.callLater(() => editor.forceActiveFocus());
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // The note's own face in rich, where it reads as drawn;
                         // the source in mono in split and edit.
                         font.family: root.viewMode === "rich" ? Theme.fontUi : Theme.fontMono

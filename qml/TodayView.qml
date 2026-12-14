@@ -39,6 +39,8 @@ FocusScope {
     signal recapRequested()
     signal standupRequested()
     signal endOfDayRequested()
+    signal dailyNoteRequested()
+    signal focusInlineAddRequested()
     // The first-run screen (APP-271): a task made from its line, and where
     // tasks from elsewhere come in.
     signal firstTaskCreated(string id)
@@ -409,6 +411,69 @@ FocusScope {
 
     Keys.onPressed: (e) => {
         if (e.modifiers & Qt.AltModifier && (e.key === Qt.Key_Left || e.key === Qt.Key_Right)) return;
+        if (!root.firstRun && (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0) {
+            if (e.text === "n" || e.text === "N" || e.text === "т" || e.text === "Т") {
+                if (dayList.footerItem) {
+                    dayList.positionViewAtEnd();
+                    root.focusInlineAddRequested();
+                    e.accepted = true;
+                }
+            }
+        }
+    }
+
+    function _freeSlotCandidates() {
+        const out = [];
+        const m = AppController.tasks;
+        const rId = m.roleOf("id"), rTitle = m.roleOf("title"), rPri = m.roleOf("priority"),
+              rCat = m.roleOf("category"), rArch = m.roleOf("archived"), rSched = m.roleOf("scheduledHasTime");
+        for (let i = 0; i < m.rowCount(); i++) {
+            const idx = m.index(i, 0);
+            if (m.data(idx, rArch)) continue;
+            const cat = String(m.data(idx, rCat) || "");
+            if (cat === "done") continue;
+            const pri = String(m.data(idx, rPri) || "P2");
+            const timed = !!m.data(idx, rSched);
+            out.push({
+                id: String(m.data(idx, rId) || ""),
+                title: String(m.data(idx, rTitle) || ""),
+                priority: pri,
+                score: (pri === "P0" ? 0 : pri === "P1" ? 1 : pri === "P2" ? 2 : 3) + (timed ? 10 : 0)
+            });
+        }
+        out.sort((a, b) => a.score - b.score);
+        return out.slice(0, 8);
+    }
+    property real _freeSlotHour: -1
+    property var _freeCandidates: []
+    function openFreeSlotMenu(anchor, startHour) {
+        root._freeSlotHour = startHour;
+        root._freeCandidates = root._freeSlotCandidates();
+        freeSlotMenu.popup(anchor, 0, anchor.height + Theme.spXs);
+    }
+    AppMenu {
+        id: freeSlotMenu
+        objectName: "today-free-menu"
+        AppMenuItem {
+            enabled: false
+            visible: root._freeCandidates.length === 0
+            text: I18n.t("today.free.empty")
+        }
+        Instantiator {
+            model: root._freeCandidates
+            delegate: AppMenuItem {
+                id: freeCandItem
+                required property var modelData
+                text: (freeCandItem.modelData.priority ? "[" + freeCandItem.modelData.priority + "] " : "")
+                      + freeCandItem.modelData.title
+                onTriggered: {
+                    if (AppController.placeTaskAt(freeCandItem.modelData.id, root.day, root._freeSlotHour))
+                        root._rev++;
+                }
+            }
+            onObjectAdded: (idx, obj) => freeSlotMenu.insertItem(idx + 1, obj)
+            onObjectRemoved: (idx, obj) => freeSlotMenu.removeItem(obj)
+        }
     }
 
     // ── The keyboard cursor (APP-276) ────────────────────────────────
@@ -660,11 +725,17 @@ FocusScope {
                 font.underline: backCA.hovered
                 ClickArea { id: backCA; label: I18n.t("today.backToToday"); shortcutId: "cal.today"; onActivated: AppController.selectedDate = AppController.today }
             }
-            // Contextual daily rituals right on Today (Standup / End of day) + ‹ ›
+            // Contextual daily rituals right on Today (Daily note / Standup / End of day) + ‹ ›
             Row {
                 Layout.alignment: root.plain ? Qt.AlignTop : Qt.AlignBottom
                 visible: !root.firstRun && !root.stacked
                 spacing: root.plain ? Theme.spXs : Theme.spSm
+                PillButton {
+                    objectName: "today-daily-note"
+                    visible: root.isToday
+                    text: I18n.t("today.dailyNote")
+                    onClicked: root.dailyNoteRequested()
+                }
                 PillButton {
                     objectName: "today-standup-btn"
                     visible: root.isToday
@@ -784,6 +855,10 @@ FocusScope {
                             width: dayList.width
                             height: root.firstRun ? 0 : inlineAddBox.implicitHeight + Theme.spLg
                             visible: !root.firstRun
+                            Connections {
+                                target: root
+                                function onFocusInlineAddRequested() { inlineAddInput.forceActiveFocus(); }
+                            }
                             Rectangle {
                                 id: inlineAddBox
                                 objectName: "today-inline-add-box"
@@ -1928,15 +2003,28 @@ FocusScope {
                 font.pixelSize: Theme.fsMd
                 font.weight: Theme.fwTitle
             }
-            // "идёт · ещё 43 мин" on the right, as the bold card says it.
-            Text {
-                visible: dr.ongoing && !root.stacked
+            // "идёт · ещё 43 мин" on the right, and quick Join on imminent meetings.
+            Row {
+                id: plainOngoingRow
                 Layout.alignment: Qt.AlignTop
-                textFormat: Text.PlainText
-                text: root._onLeft(dr.b)
-                color: Theme.signalNowText
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                spacing: Theme.spSm
+                readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
+                readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
+                Text {
+                    visible: dr.ongoing && !root.stacked
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root._onLeft(dr.b)
+                    color: Theme.signalNowText
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                }
+                PillButton {
+                    visible: plainOngoingRow.soon && plainOngoingRow.joinUrl.length > 0 && !root.stacked
+                    small: true
+                    text: I18n.t("today.join")
+                    onClicked: AppController.openExternalLink(plainOngoingRow.joinUrl)
+                }
             }
         }
 
@@ -1989,6 +2077,7 @@ FocusScope {
             }
         }
         Text {
+            id: freeEndText
             visible: !root.plain && (dr.modelData.kind === "free" || dr.modelData.kind === "end")
             anchors.left: timeT.right
             anchors.leftMargin: Theme.spLg + Theme.spLg
@@ -1997,9 +2086,18 @@ FocusScope {
             text: dr.modelData.kind === "free"
                   ? I18n.t("today.free").arg(root._len(dr.modelData.start, dr.modelData.end || dr.modelData.start))
                   : I18n.t("today.endOfDay").arg(root._hm(dr.modelData.start))
-            color: Theme.textDim
+            color: dr.modelData.kind === "free" && freeSlotCA.hovered ? Theme.accentStrong : Theme.textDim
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
+            font.underline: dr.modelData.kind === "free" && freeSlotCA.hovered
+            ClickArea {
+                id: freeSlotCA
+                visible: dr.modelData.kind === "free"
+                label: I18n.t("today.free.plan")
+                tip: I18n.t("today.free.plan")
+                onActivated: root.openFreeSlotMenu(freeEndText, dr.modelData.start)
+            }
         }
         // Now: amber with a dot in bold; a thin grey line with the time on
         // the right in quiet.

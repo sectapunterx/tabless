@@ -153,6 +153,24 @@ Popup {
     // until the box is picked by hand (EYE-10: chip P1, box still P2).
     property string _titlePriority: ""
     property bool _priorityPicked: false
+    property var _newChecklist: []
+    property int _checklistRev: 0
+    function _checklistModelRows() {
+        const rows = [];
+        for (let i = 0; i < root._newChecklist.length; i++) {
+            const idx = i;
+            rows.push({
+                label: root._newChecklist[i],
+                remove: function () {
+                    const next = root._newChecklist.slice();
+                    next.splice(idx, 1);
+                    root._newChecklist = next;
+                    root._checklistRev++;
+                }
+            });
+        }
+        return rows;
+    }
     readonly property string _targetProfileId: root._titleProfileId || root._pickedProfileId || root._profileId
     readonly property string _targetProfileName: {
         const p = AppController.profileById(root._targetProfileId);
@@ -315,6 +333,9 @@ Popup {
         draft = initialDraft || {};
         isNew = !!draft._isNew;
         _originalId = isNew ? "" : (draft.id || "");
+        _newChecklist = [];
+        _checklistRev++;
+        if (checklistAddField) checklistAddField.text = "";
         // Opening a card a sync brought in is seeing it (APP-180).
         if (_originalId.length > 0) AppController.markTaskSeen(_originalId);
         _profileId = AppController.activeProfileId;
@@ -842,6 +863,9 @@ Popup {
         if (!AppController.saveTask(d)) {
             root._error = I18n.t("editor.err.refused");
             return false;
+        }
+        if (root.isNew && root._newChecklist.length > 0 && d.id) {
+            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
         }
         // The parsed clock time now lives on the task itself, so a
         // focus block is no longer needed to keep it. A "sync" still
@@ -1730,6 +1754,71 @@ Popup {
                         FieldLabel { text: I18n.t("editor.label.desc"); topPadding: 0 }
                         Item { Layout.fillWidth: true }
                         SegChip {
+                            id: teTemplateBtn
+                            objectName: "te-template-btn"
+                            visible: root.isNew
+                            text: I18n.t("editor.tpl.button")
+                            onClicked: teTemplateMenu.open()
+                            Menu {
+                                id: teTemplateMenu
+                                objectName: "te-template-menu"
+                                readonly property bool ru: I18n.lang === "ru"
+                                function applyTpl(descMd: string, steps: list<string>) : void {
+                                    const cur = descField.text.trim();
+                                    descField.text = cur.length > 0 ? (cur + "\n\n" + descMd) : descMd;
+                                    if (steps && steps.length > 0 && root._newChecklist.length === 0) {
+                                        const arr = [];
+                                        for (let i = 0; i < steps.length; i++) arr.push(steps[i]);
+                                        root._newChecklist = arr;
+                                        root._checklistRev++;
+                                    }
+                                    descField.forceActiveFocus();
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.bug")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## Шаги воспроизведения\n1. \n\n## Ожидаемое поведение\n\n## Фактическое поведение\n"
+                                            : "## Steps to reproduce\n1. \n\n## Expected behavior\n\n## Actual behavior\n",
+                                        teTemplateMenu.ru
+                                            ? ["Воспроизвести локально", "Найти причину", "Исправить и добавить тест"]
+                                            : ["Reproduce locally", "Find root cause", "Fix and add test"]
+                                    )
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.feature")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## Цель\n\n## Критерии приёмки\n- \n"
+                                            : "## Goal\n\n## Acceptance criteria\n- \n",
+                                        teTemplateMenu.ru
+                                            ? ["Проработать API / схему", "Реализация", "Тесты и проверка UI"]
+                                            : ["Design API / schema", "Implement core change", "Tests and UI check"]
+                                    )
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.review")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## PR / Ветка\n\n## На что обратить внимание\n- Граничные случаи\n- Покрытие тестами\n"
+                                            : "## PR / Branch\n\n## Focus areas\n- Edge cases\n- Test coverage\n",
+                                        teTemplateMenu.ru
+                                            ? ["Проверить дифф", "Прогнать локально", "Оставить ревью"]
+                                            : ["Review diff", "Verify locally", "Post review feedback"]
+                                    )
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.investigation")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## Гипотезы\n- \n\n## Наблюдения / Логи\n\n## Вывод\n"
+                                            : "## Hypotheses\n- \n\n## Observations / Logs\n\n## Conclusion\n",
+                                        []
+                                    )
+                                }
+                            }
+                        }
+                        SegChip {
                             objectName: "desc-expand"
                             iconName: root.descExpanded ? "collapse" : "expand"
                             text: root.descExpanded ? I18n.t("editor.desc.collapse")
@@ -1815,6 +1904,88 @@ Popup {
                         text: descField.text
                         excludeTaskId: root._originalId
                         onActivated: (hit) => root.seenBeforeActivated(hit)
+                    }
+                }
+
+                // ── Inline checklist for new tasks ──
+                ColumnLayout {
+                    objectName: "te-new-checklist"
+                    visible: root.isNew
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    spacing: Theme.spXs
+                    FieldLabel {
+                        text: I18n.t("cmd.preview.checklist")
+                              + (root._newChecklist.length > 0 ? "  " + root._newChecklist.length : "")
+                        topPadding: 0
+                    }
+                    Repeater {
+                        model: root._checklistRev >= 0 ? root._checklistModelRows() : []
+                        delegate: RowLayout {
+                            id: stepRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "☐"
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: stepRow.modelData.label
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "×"
+                                color: rmStepCA.hovered ? Theme.text : Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsMd
+                                ClickArea {
+                                    id: rmStepCA
+                                    label: stepRow.modelData.label
+                                    activeFocusOnTab: false
+                                    onActivated: stepRow.modelData.remove()
+                                }
+                            }
+                        }
+                    }
+                    TextField {
+                        id: checklistAddField
+                        objectName: "te-checklist-add"
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(30)
+                        placeholderText: I18n.t("editor.checklist.addPh")
+                        color: Theme.text
+                        placeholderTextColor: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        leftPadding: Theme.spMd; rightPadding: Theme.spMd
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Style.fills ? Theme.panel : "transparent"
+                            border.width: checklistAddField.activeFocus ? 2 : 1
+                            border.color: checklistAddField.activeFocus ? Theme.focusRing : Theme.border
+                        }
+                        Keys.onPressed: (event) => {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
+                                const step = checklistAddField.text.trim();
+                                if (step.length > 0) {
+                                    root._newChecklist = root._newChecklist.concat([step]);
+                                    root._checklistRev++;
+                                    checklistAddField.text = "";
+                                }
+                                event.accepted = true;
+                            }
+                        }
                     }
                 }
 

@@ -1195,6 +1195,19 @@ ApplicationWindow {
                 AppController.undoSettingsReset()
             });
         }
+        function onGitBranchSwitchPrompt(taskId, key, branch) {
+            toast.showWithActions(
+                I18n.t("git.switchPrompt.title").arg(branch) + " · " + I18n.t("git.switchPrompt.body").arg(key || taskId),
+                [
+                    { label: I18n.t("git.switchPrompt.moveAndTimer"), fn: function () {
+                        AppController.moveTask(taskId, "prog");
+                        AppController.startTaskTimer(taskId);
+                    }},
+                    { label: I18n.t("git.switchPrompt.moveOnly"), fn: function () {
+                        AppController.moveTask(taskId, "prog");
+                    }}
+                ], 15, "info");
+        }
         // "Next free window" found no room (APP-253): said as a fact, with
         // the next working day's window and this evening as choices. Nothing
         // is planned until one is pressed.
@@ -1430,6 +1443,11 @@ ApplicationWindow {
                     win.searchText = topBar.searchText;
                     savedViewsHost.openSave();
                 }
+                onPresetSelected: (q) => {
+                    searchApply.stop();
+                    topBar.searchText = q;
+                    win.searchText = q;
+                }
                 profileName: rail.profileSwitcher.active.name || ""
                 onProfileChipClicked: rail.profileSwitcher.openMenu()
             }
@@ -1612,6 +1630,13 @@ ApplicationWindow {
                         function onRecapRequested() { win.runCommand("recap.open"); }
                         function onStandupRequested() { win.runCommand("standup.open"); }
                         function onEndOfDayRequested() { win.runCommand("eod.open"); }
+                        function onDailyNoteRequested() {
+                            const id = AppController.openDailyNote();
+                            if (id && id.length > 0) {
+                                AppController.activeNoteId = id;
+                                AppController.currentView = "notes";
+                            }
+                        }
                         // The first-run screen (APP-271).
                         function onFirstTaskCreated(id) { win.notice(quickCapture.headline(id)); }
                         function onConnectRequested() { win.runCommand("settings:integrations"); }
@@ -1969,6 +1994,7 @@ ApplicationWindow {
         function onOpenTaskRequested(taskId) { win._summon(); win.openTask(taskId); }
         function onOpenCommandLineRequested() { win._summon(); cmdPalette.open(); }
         function onOpenMeetingNoteRequested(eventId, date) { win._summon(); AppController.openOrCreateMeetingNote(eventId, date); }
+        function onOpenNotesRequested() { win._summon(); AppController.currentView = "notes"; }
         function onCaptured(title, body, taskId) { AppController.notifyCapture(taskId, title, body); }
     }
     Loader {
@@ -1977,13 +2003,21 @@ ApplicationWindow {
         sourceComponent: FocusPillWindow {}
         onLoaded: {
             const fp = focusPillLoader.item as FocusPillWindow;
-            if (fp) { fp.hostScreen = win.screen; fp.showNearTop(); }
+            if (fp) {
+                fp.hostScreen = win.screen;
+                fp.timeboxMinutes = immersionView.timeboxMinutes;
+                fp.timeboxStartedMs = immersionView.timeboxStartedMs;
+                fp.timeboxAlerted = immersionView.timeboxAlerted;
+                fp.showNearTop();
+            }
         }
     }
     Connections {
         target: focusPillLoader.item
         ignoreUnknownSignals: true
         function onExpandRequested() {
+            const fp = focusPillLoader.item as FocusPillWindow;
+            if (fp) immersionView.timeboxAlerted = fp.timeboxAlerted;
             immersionView.compactMode = false;
             win._summon();
         }
@@ -4296,6 +4330,11 @@ ApplicationWindow {
         // (A1-32); above the task document's Done bar too.
         anchors.bottomMargin: 24 + win._selectionBarSpace + taskDoc.toastLift
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
+        // Dim passive info toasts while a modal popup is open so they don't
+        // obscure dialog footers or buttons.
+        opacity: (taskEditor.opened || quickCapture.opened || cmdPalette.opened)
+                 && toast.kind === "info" && toast.actionLabel.length === 0 ? 0.15 : 1.0
+        Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         z: 100
     }
     // Five or more tasks deleted at once (coach mark), over the "Tasks

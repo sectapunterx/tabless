@@ -36,9 +36,45 @@ FocusScope {
     readonly property bool hasTask: !!(root.task && root.task.id)
     readonly property var checklist: root._rev >= 0 && root.hasTask ? AppController.taskChecklist(root.taskId) : []
 
+    // Soft timebox (0 = free stopwatch, 25 / 50 min), never locks or interrupts.
+    property int timeboxMinutes: 0
+    property double timeboxStartedMs: 0
+    property bool timeboxAlerted: false
+    function setTimebox(mins: int) : void {
+        root.timeboxMinutes = mins;
+        root.timeboxStartedMs = mins > 0 ? Date.now() : 0;
+        root.timeboxAlerted = false;
+    }
+    function extendTimebox(extraMins: int) : void {
+        if (root.timeboxMinutes <= 0) {
+            root.setTimebox(extraMins);
+        } else {
+            root.timeboxMinutes = root.timeboxMinutes + extraMins;
+            root.timeboxAlerted = false;
+        }
+    }
+    readonly property int timeboxElapsedSec: {
+        void(root._tick);
+        if (root.timeboxMinutes <= 0 || root.timeboxStartedMs <= 0) return 0;
+        return Math.max(0, Math.round((Date.now() - root.timeboxStartedMs) / 1000));
+    }
+    readonly property real timeboxProgress: root.timeboxMinutes > 0
+                                            ? Math.min(1.0, Math.max(0.0, root.timeboxElapsedSec / (root.timeboxMinutes * 60.0)))
+                                            : 0.0
+    readonly property bool timeboxFinished: root.timeboxMinutes > 0 && root.timeboxElapsedSec >= root.timeboxMinutes * 60
+
     // The clock: seconds on the task's timer, else since focus mode began.
     property int _tick: 0
-    Timer { interval: 1000; repeat: true; running: root.visible; onTriggered: root._tick++ }
+    Timer {
+        interval: 1000; repeat: true; running: root.visible
+        onTriggered: {
+            root._tick++;
+            if (root.timeboxFinished && !root.timeboxAlerted) {
+                root.timeboxAlerted = true;
+                AppController.showToast(I18n.t("focus.timebox.done"));
+            }
+        }
+    }
     function elapsedText() {
         root._tick;
         const secs = root.hasTask ? AppController.elapsedSecondsFor(root.taskId)
@@ -74,7 +110,17 @@ FocusScope {
         AppController.toggleDone([id]);
     }
 
-    onVisibleChanged: if (visible) Qt.callLater(root.forceActiveFocus)
+    onVisibleChanged: {
+        if (visible) {
+            if (root.timeboxMinutes > 0 && root.timeboxStartedMs <= 0)
+                root.timeboxStartedMs = Date.now();
+            Qt.callLater(root.forceActiveFocus);
+        } else if (!AppController.immersion) {
+            root.timeboxMinutes = 0;
+            root.timeboxStartedMs = 0;
+            root.timeboxAlerted = false;
+        }
+    }
     // The keymap's timer and Done keys (t / d in Vim, Ctrl T / Ctrl D in Classic).
     Keys.onPressed: (e) => {
         if (AppController.keyMatches("task.timer", e.key, e.modifiers, e.text, e.nativeScanCode)) { root.toggleTimer(); e.accepted = true; return; }
@@ -218,6 +264,23 @@ FocusScope {
         }
     }
 
+    // Soft timebox progress line above the footer
+    Rectangle {
+        visible: root.timeboxMinutes > 0
+        anchors.left: parent.left; anchors.right: parent.right
+        anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.sp3xl + Theme.px(32)
+        anchors.leftMargin: Theme.sp3xl; anchors.rightMargin: Theme.sp3xl
+        height: 2
+        radius: 1
+        color: Theme.border
+        Rectangle {
+            width: Math.round(parent.width * root.timeboxProgress)
+            height: parent.height
+            radius: 1
+            color: root.timeboxFinished ? Theme.signalNow : Theme.accent
+        }
+    }
+
     // ── the foot: the clock and the way out ──
     RowLayout {
         anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -237,9 +300,42 @@ FocusScope {
                 objectName: "immersion-timer"
                 textFormat: Text.PlainText
                 text: root.elapsedText()
-                color: Style.urgency && !!root.task.isTiming ? Theme.signalNow : Theme.text
+                color: root.timeboxFinished ? Theme.signalNow
+                     : (Style.urgency && !!root.task.isTiming ? Theme.signalNow : Theme.text)
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.px(15)
+            }
+        }
+        // Soft Pomodoro / timebox selector: Free | 25m | 50m (+10m when finished)
+        Row {
+            objectName: "immersion-timebox"
+            spacing: Theme.sp2xs
+            PillButton {
+                small: true
+                primary: root.timeboxMinutes === 0
+                solid: root.timeboxMinutes === 0 && Style.fills
+                text: I18n.t("focus.timebox.free")
+                onClicked: root.setTimebox(0)
+            }
+            PillButton {
+                small: true
+                primary: root.timeboxMinutes === 25
+                solid: root.timeboxMinutes === 25 && Style.fills
+                text: I18n.t("focus.timebox.25")
+                onClicked: root.setTimebox(25)
+            }
+            PillButton {
+                small: true
+                primary: root.timeboxMinutes === 50
+                solid: root.timeboxMinutes === 50 && Style.fills
+                text: I18n.t("focus.timebox.50")
+                onClicked: root.setTimebox(50)
+            }
+            PillButton {
+                visible: root.timeboxFinished
+                small: true
+                text: I18n.t("focus.timebox.extend")
+                onClicked: root.extendTimebox(10)
             }
         }
         // Pause / resume, with its key. The glyph is drawn (two bars or a

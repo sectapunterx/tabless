@@ -1771,8 +1771,11 @@ class AppController : public QObject {
   Q_INVOKABLE QString meetingJoinUrl(const QString& eventId) const;
   Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate());
   Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
+  Q_INVOKABLE QString expandSnippet(const QString& text) const;
   Q_INVOKABLE QVariantMap gitSyncStatus() const;
   Q_INVOKABLE void setGitSyncRemote(const QString& remoteUrl);
+  Q_INVOKABLE void setGitAutoSync(bool enabled);
+  Q_INVOKABLE QVariantMap testGitSyncRemote(const QString& remoteUrl = QString());
   Q_INVOKABLE QVariantMap runPersonalGitSync();
   // Today's "Ближайшие": how many days after the shown day its deadlines
   // reach, from settings.calendar.deadlineHorizon, snapped to the choices.
@@ -2945,6 +2948,7 @@ class AppController : public QObject {
   void deepLinkCaptureRequested(const QString& text);
   void deepLinkShowWindowRequested();
   void gitSyncChanged();
+  void gitBranchSwitchPrompt(const QString& taskId, const QString& key, const QString& branch);
   // Raised when the user asks to restore the window from the tray (tray click
   // or the tray menu's "Show" entry). QML un-hides and activates the window.
   void showWindowRequested();
@@ -2980,6 +2984,7 @@ class AppController : public QObject {
   QHash<QString, int> m_coachMarkUses;
   QDateTime m_hintClock;  // tests only; invalid = the real clock
   QDateTime hintNow() const;
+  void syncNoteChecklistsForTask(const QString& taskId, bool done);
   static QVariantMap reviewGitFacts(const QJsonObject& details, const QString& externalId, const QString& url, const QDateTime& seenAt);
 
   // The review folded into each Jira issue (APP-293), as the last pull or
@@ -3505,6 +3510,7 @@ class AppController : public QObject {
   QString m_gitSyncLastError;
   QVariantList m_gitSyncConflicts;
   bool m_gitSyncRunning = false;
+  QTimer* m_gitAutoSyncTimer = nullptr;
   // Next number to mint per task id prefix, across every profile (TASKS-1/31).
   QHash<QString, int> m_taskSeq;
   static inline bool s_headless = false;

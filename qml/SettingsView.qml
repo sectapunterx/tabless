@@ -5163,6 +5163,24 @@ Item {
                     checked: !(root.settings.git && root.settings.git.mrThreads === false)
                     onToggled: (checked) => root.set("git", "mrThreads", checked)
                 }
+                SettingsTextRow {
+                    objectName: "settings-git-branch-template"
+                    label: I18n.t("settings.git.branchTemplate")
+                    hint: I18n.t("settings.git.branchTemplate.hint")
+                    mono: true
+                    placeholder: "{type}/{id}-{slug}"
+                    value: String((root.settings.git && root.settings.git.branchTemplate)
+                                  || (root.settings.integrations && root.settings.integrations.github && root.settings.integrations.github.branchTemplate)
+                                  || "{type}/{id}-{slug}")
+                    onCommitted: (text) => root.set("git", "branchTemplate", text)
+                }
+                SwitchRow {
+                    objectName: "settings-git-prompt-switch"
+                    label: I18n.t("settings.git.promptOnSwitch")
+                    hint: I18n.t("settings.git.promptOnSwitch.hint")
+                    checked: root._get("git", "promptOnBranchSwitch", false) === true
+                    onToggled: (checked) => root.set("git", "promptOnBranchSwitch", checked)
+                }
             }
         }
     }
@@ -5282,8 +5300,17 @@ Item {
                           : (gitSyncGroup.syncState.conflictCount || 0) > 0 ? I18n.t("settings.sync.conflicts").arg(gitSyncGroup.syncState.conflictCount)
                           : String(gitSyncGroup.syncState.lastSyncedAt || "").length > 0 ? I18n.t("settings.sync.last").arg(dataRoot.whenTaken(gitSyncGroup.syncState.lastSyncedAt))
                           : I18n.t("settings.sync.never")
-                    actions: [ ({ value: "sync", label: I18n.t(gitSyncGroup.syncState.syncing ? "settings.sync.syncing" : "settings.sync.now") }) ]
-                    onTriggered: {
+                    actions: [
+                        ({ value: "test", label: I18n.t("settings.sync.test") }),
+                        ({ value: "sync", label: I18n.t(gitSyncGroup.syncState.syncing ? "settings.sync.syncing" : "settings.sync.now") })
+                    ]
+                    onTriggered: (v) => {
+                        if (v === "test") {
+                            const tr = AppController.testGitSyncRemote(String(gitSyncGroup.syncState.remote || ""));
+                            if (tr && tr.ok) AppController.showToast(I18n.t("settings.sync.testOk"));
+                            else if (tr && tr.error) AppController.showToast(I18n.t("settings.sync.failed").arg(tr.error));
+                            return;
+                        }
                         const r = AppController.runPersonalGitSync();
                         if (r && r.ok) {
                             const cc = Number(r.conflicts || 0);
@@ -5292,6 +5319,13 @@ Item {
                             AppController.showToast(I18n.t("settings.sync.failed").arg(r.error));
                         }
                     }
+                }
+                SwitchRow {
+                    objectName: "settings-sync-auto"
+                    label: I18n.t("settings.sync.auto")
+                    hint: I18n.t("settings.sync.auto.hint")
+                    checked: !!gitSyncGroup.syncState.autoSync
+                    onToggled: (checked) => AppController.setGitAutoSync(checked)
                 }
             }
             MoreBlock {

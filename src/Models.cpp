@@ -151,7 +151,8 @@ QVariantMap checklistOf(const Task& t) {
           {QStringLiteral("next"),
            nextAt >= 0           ? t.local.checklist.at(nextAt).text
            : !descNext.isEmpty() ? descNext
-                                 : smart.next}};
+                                 : smart.next},
+          {QStringLiteral("nextId"), nextAt >= 0 ? t.local.checklist.at(nextAt).id : QString()}};
 }
 
 // What a card shows of its local layer (APP-237…241, 251) in one role, so

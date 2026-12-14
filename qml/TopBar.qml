@@ -81,6 +81,7 @@ Rectangle {
     // The count under the query ("14 tasks"), from Main.
     property int resultCount: -1
     signal saveViewRequested()
+    signal presetSelected(string query)
     // Parse-only, so this costs nothing per keystroke — it never touches the
     // task list, unlike the filtering itself.
     readonly property bool searchIsQuery: AppController.searchIsQuery(root.searchText)
@@ -647,6 +648,51 @@ Rectangle {
                     font.pixelSize: Theme.fsSm
                     Layout.alignment: Qt.AlignVCenter
                     ClickArea { id: saveCA; label: parent.text; onActivated: root.saveViewRequested() }
+                }
+            }
+        }
+        // Quick 1-click presets in Bold style (Tasks lens only).
+        Flow {
+            objectName: "view-header-presets"
+            visible: root.queryShown && root._boxed && root.lens !== "calendar"
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            Repeater {
+                model: [
+                    { id: "all", label: I18n.t("query.preset.all"), query: "is:open" },
+                    { id: "overdue", label: I18n.t("query.preset.overdue"), query: "is:open due:overdue" },
+                    { id: "priority", label: I18n.t("query.preset.priority"), query: "is:open priority:p0,p1" },
+                    { id: "branch", label: I18n.t("query.preset.branch"), query: "is:open has:branch" },
+                    { id: "blocked", label: I18n.t("query.preset.blocked"), query: "is:open is:blocked" }
+                ]
+                delegate: Rectangle {
+                    id: preChip
+                    required property var modelData
+                    objectName: "query-preset-" + preChip.modelData.id
+                    readonly property bool active: root.searchText.trim().toLowerCase() === preChip.modelData.query
+                    implicitWidth: preTxt.implicitWidth + 2 * Theme.spMd
+                    implicitHeight: Theme.px(22)
+                    radius: Theme.radiusPill
+                    color: preChip.active ? Theme.accentSoft : (preCA.hovered ? Theme.surfaceCardHover : "transparent")
+                    border.width: 1
+                    border.color: preChip.active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Text {
+                        id: preTxt
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: preChip.modelData.label
+                        color: preChip.active ? Theme.accentStrong : (preCA.hovered ? Theme.text : Theme.textMuted)
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.weight: preChip.active ? Theme.fwTitle : Theme.fwBody
+                    }
+                    ClickArea {
+                        id: preCA
+                        label: preChip.modelData.label
+                        activeFocusOnTab: false
+                        onActivated: root.presetSelected(preChip.active ? "is:open" : preChip.modelData.query)
+                    }
                 }
             }
         }

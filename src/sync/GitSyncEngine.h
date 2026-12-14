@@ -43,6 +43,13 @@ struct GitSyncResult {
   QDateTime syncedAt;
 };
 
+struct GitRemoteTestResult {
+  bool ok = false;
+  QString error;
+};
+
+GitRemoteTestResult testGitRemote(const QString& gitExecutable, const QString& remoteUrl);
+
 // Synchronizes `local` state with `remoteUrl` using a local working clone at
 // `workDir` and base snapshot at `baseDir`. Runs `git` synchronously with
 // bounded timeouts (intended to be invoked on user action or background timer).

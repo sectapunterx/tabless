@@ -756,6 +756,31 @@ Rectangle {
             label: I18n.t("sidebar.settings")
             iconName: "settings"
             shortcutId: "view.settings"
+            Rectangle {
+                id: gitSyncDot
+                objectName: "sidebar-sync-dot"
+                property int _syncRev: 0
+                Connections {
+                    target: AppController
+                    function onGitSyncChanged() { gitSyncDot._syncRev++; }
+                }
+                readonly property var _st: gitSyncDot._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
+                readonly property string _err: String(gitSyncDot._st.lastError || "")
+                readonly property bool _busy: !!gitSyncDot._st.syncing
+                visible: String(gitSyncDot._st.remote || "").length > 0
+                anchors.right: parent.right
+                anchors.rightMargin: root.wide ? Theme.spMd : Theme.spXs
+                anchors.verticalCenter: parent.verticalCenter
+                width: 6; height: 6; radius: 3
+                color: gitSyncDot._busy ? Theme.accent
+                     : (gitSyncDot._err.length > 0 ? Theme.danger : Theme.success)
+                HoverHandler { id: syncDotHover }
+                ToolTip.visible: syncDotHover.hovered
+                ToolTip.delay: 400
+                ToolTip.text: gitSyncDot._busy ? I18n.t("sidebar.sync.syncing")
+                            : (gitSyncDot._err.length > 0 ? I18n.t("sidebar.sync.err").arg(gitSyncDot._err)
+                                                          : I18n.t("sidebar.sync.ok"))
+            }
         }
         // A newer release (X/N-Ntf-OS, R2-053): one quiet line at the bottom
         // instead of a toast — "0.8.1 готова · перезапустить · что нового".

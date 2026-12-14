@@ -34,8 +34,10 @@ struct VerbName {
 constexpr VerbName kVerbNames[] = {
     {"add", Verb::Add},
     {"now", Verb::Now},
+    {"status", Verb::Status},
     {"list", Verb::List},
     {"today", Verb::Today},
+    {"standup", Verb::Standup},
     {"done", Verb::Done},
     {"open", Verb::Open},
     {"sched", Verb::Sched},
@@ -45,7 +47,9 @@ constexpr VerbName kVerbNames[] = {
     {"waits", Verb::Waits},
     {"next", Verb::Next},
     {"timer", Verb::Timer},
+    {"focus", Verb::Focus},
     {"note", Verb::Note},
+    {"sync", Verb::Sync},
     {"help", Verb::Help},
 };
 
@@ -96,10 +100,12 @@ QString helpText() {
              "                                          current directory names; prints nothing\n"
              "                                          when there is none. Format fields: {id}\n"
              "                                          {key} {title} {status} {priority} {profile}\n"
-             "                                          {source} {elapsed}\n"
+             "                                          {source} {elapsed}, or \"bar\" preset\n"
+             "  status [--json] [--format \"<fmt>\"]      compact status bar line (same as now --format bar)\n"
              "  list [--profile <p>] [--status <s>] [--json]\n"
              "                                          tasks in board order (archived left out)\n"
              "  today [--profile <p>] [--json]          overdue first, then today\n"
+             "  standup [--profile <p>] [--json]        recent done, active, and blocked summary\n"
              "  done <ID>                               move a task to Done\n"
              "  open <ID>                               show the task in the window\n"
              "  sched <ID> <when>                       plan it for a day: \"tomorrow 14:00\",\n"
@@ -111,7 +117,10 @@ QString helpText() {
              "  waits [--json]                          items waiting on you (PRs, threads, tickets)\n"
              "  next [--json]                           next or ongoing meeting today\n"
              "  timer [start <ID>|stop|status] [--json] control or inspect the running timer\n"
+             "  focus [start [<ID>]|stop|status] [--json]\n"
+             "                                          control or inspect immersion focus mode\n"
              "  note \"<text>\" [--json]                  append a quick note to Inbox\n"
+             "  sync [--json]                           run personal Git state sync\n"
              "  help                                    this text\n"
              "\n"
              "<ID> is a task id or tracker key; \".\" is the task the git branch of the\n"
@@ -222,6 +231,7 @@ ParsedArgs parseArgs(const QStringList& args) {
       }
       break;
     case Verb::Now:
+    case Verb::Status:
       if(refuse(status)) {
         return notFor(QStringLiteral("status"));
       }
@@ -231,13 +241,17 @@ ParsedArgs parseArgs(const QStringList& args) {
       if(!positional.isEmpty()) {
         return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
       }
+      if(r.verb == Verb::Status && r.format.isEmpty()) {
+        r.format = QStringLiteral("bar");
+      }
       break;
     case Verb::List:
     case Verb::Today:
+    case Verb::Standup:
       if(refuse(format)) {
         return notFor(QStringLiteral("format"));
       }
-      if(r.verb == Verb::Today && refuse(status)) {
+      if(r.verb != Verb::List && refuse(status)) {
         return notFor(QStringLiteral("status"));
       }
       if(!positional.isEmpty()) {
@@ -338,6 +352,39 @@ ParsedArgs parseArgs(const QStringList& args) {
       }
       break;
     }
+    case Verb::Focus: {
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(refuse(profile)) {
+        return notFor(QStringLiteral("profile"));
+      }
+      if(positional.isEmpty()) {
+        r.value = QStringLiteral("status");
+      } else {
+        const QString sub = positional.takeFirst().trimmed().toLower();
+        if(sub == QLatin1String("status") || sub == QLatin1String("stop")) {
+          if(!positional.isEmpty()) {
+            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+          }
+          r.value = sub;
+        } else if(sub == QLatin1String("start")) {
+          if(positional.size() > 1) {
+            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.at(1)));
+          }
+          r.value = sub;
+          if(positional.size() == 1) {
+            r.taskId = positional.constFirst().trimmed();
+          }
+        } else {
+          return fail(QStringLiteral("focus expects 'start [<ID>]', 'stop' or 'status', not '%1'").arg(sub));
+        }
+      }
+      break;
+    }
     case Verb::Note:
       if(refuse(status)) {
         return notFor(QStringLiteral("status"));
@@ -348,6 +395,20 @@ ParsedArgs parseArgs(const QStringList& args) {
       r.text = positional.join(QChar(' ')).trimmed();
       if(r.text.isEmpty()) {
         return fail(QStringLiteral("note needs text, e.g. tabless note \"check staging logs\""));
+      }
+      break;
+    case Verb::Sync:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(refuse(profile)) {
+        return notFor(QStringLiteral("profile"));
+      }
+      if(!positional.isEmpty()) {
+        return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
       }
       break;
     case Verb::Help:
@@ -863,6 +924,11 @@ QString taskLines(const ProfileData& p, const QVector<int>& rows) {
 }
 
 QString formatNow(const QString& format, const ProfileData& p, const Task& t, const QString& source, const QDateTime& now) {
+  if(format == QLatin1String("bar")) {
+    const qint64 secs = trackedSecondsAt(t, now);
+    const QString marker = t.timerStartedAt.isValid() ? QStringLiteral("* ") : QString();
+    return QStringLiteral("%1%2 %3 (%4)").arg(marker, shownKey(t), t.title, humanDuration(secs));
+  }
   const QString out = format.isEmpty() ? QStringLiteral("{id} {title}") : format;
   // One pass, left to right, so a title containing "{id}" stays as typed.
   const QVector<QPair<QString, QString>> fields = {
@@ -905,7 +971,7 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
     return QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
   };
 
-  if(r.verb == Verb::Now) {
+  if(r.verb == Verb::Now || r.verb == Verb::Status) {
     const NowResult hit = resolveNow(s, r.branch);
     if(!hit.ref.found()) {
       // Nothing current is not an error: a prompt calls this on every line.
@@ -921,7 +987,101 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
       o.insert(QStringLiteral("source"), hit.source);
       resp.out = jsonText(QJsonDocument(o));
     } else {
-      resp.out = formatNow(r.format, p, t, hit.source, now) + QChar('\n');
+      const QString fmt = (r.verb == Verb::Status && r.format.isEmpty()) ? QStringLiteral("bar") : r.format;
+      resp.out = formatNow(fmt, p, t, hit.source, now) + QChar('\n');
+    }
+    return resp;
+  }
+
+  if(r.verb == Verb::Standup) {
+    if(s.profiles.isEmpty()) {
+      resp.out = r.json ? QStringLiteral("{\"done\":[],\"active\":[],\"blocked\":[]}\n") : QString();
+      return resp;
+    }
+    const int pi = findProfile(s, r.profile);
+    if(pi < 0) {
+      resp.exitCode = kExitNotFound;
+      resp.err = QStringLiteral("tabless: no profile '%1'\n").arg(r.profile);
+      return resp;
+    }
+    const ProfileData& p = s.profiles.at(pi);
+    const QDate since = now.date().addDays(-1);
+    const QString doneCol = doneStatus(p.statuses);
+    const auto statusCat = [&p, &doneCol](const QString& sid) -> QString {
+      for(const QVariant& v : p.statuses) {
+        const QVariantMap m = v.toMap();
+        if(m.value(QStringLiteral("id")).toString() == sid) {
+          const QString cat = m.value(QStringLiteral("category")).toString();
+          if(!cat.isEmpty()) {
+            return cat;
+          }
+          if(m.value(QStringLiteral("doing")).toBool()) {
+            return QStringLiteral("doing");
+          }
+          break;
+        }
+      }
+      if(sid == doneCol || sid == QLatin1String("done")) {
+        return QStringLiteral("done");
+      }
+      if(sid == QLatin1String("prog")) {
+        return QStringLiteral("doing");
+      }
+      if(sid == QLatin1String("blocked")) {
+        return QStringLiteral("blocked");
+      }
+      return {};
+    };
+    QVector<int> doneRows, activeRows, blockedRows;
+    for(qsizetype i = 0; i < p.tasks.size(); ++i) {
+      const Task& t = p.tasks.at(i);
+      if(t.archived) {
+        continue;
+      }
+      const QString cat = statusCat(t.status);
+      if(cat == QLatin1String("done")) {
+        if(!t.statusChangedAt.isValid() || t.statusChangedAt.date() >= since) {
+          doneRows << static_cast<int>(i);
+        }
+      } else if(cat == QLatin1String("doing") || isDoingStatus(p.statuses, t.status)) {
+        activeRows << static_cast<int>(i);
+      } else if(cat == QLatin1String("blocked") || t.status == QLatin1String("blocked")) {
+        blockedRows << static_cast<int>(i);
+      }
+    }
+    sortBoardOrder(p, doneRows);
+    sortBoardOrder(p, activeRows);
+    sortBoardOrder(p, blockedRows);
+    if(r.json) {
+      const auto toArr = [&](const QVector<int>& rows) {
+        QJsonArray arr;
+        for(const int row : rows) {
+          arr.append(taskJson(p, p.tasks.at(row), now));
+        }
+        return arr;
+      };
+      QJsonObject rootObj;
+      rootObj.insert(QStringLiteral("done"), toArr(doneRows));
+      rootObj.insert(QStringLiteral("active"), toArr(activeRows));
+      rootObj.insert(QStringLiteral("blocked"), toArr(blockedRows));
+      resp.out = jsonText(QJsonDocument(rootObj));
+    } else {
+      const auto appendGroup = [&](const QString& heading, const QVector<int>& rows) {
+        if(rows.isEmpty()) {
+          return;
+        }
+        if(!resp.out.isEmpty()) {
+          resp.out += QChar('\n');
+        }
+        resp.out += heading + QStringLiteral(":\n");
+        for(const int row : rows) {
+          const Task& t = p.tasks.at(row);
+          resp.out += QStringLiteral("- %1 %2\n").arg(shownKey(t), t.title);
+        }
+      };
+      appendGroup(QStringLiteral("Done"), doneRows);
+      appendGroup(QStringLiteral("Active"), activeRows);
+      appendGroup(QStringLiteral("Blocked"), blockedRows);
     }
     return resp;
   }

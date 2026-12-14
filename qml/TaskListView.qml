@@ -504,6 +504,7 @@ Item {
                         Rectangle {
                             objectName: "list-row-label"
                             visible: Style.chipFill && !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
+                                     && root.width >= Theme.px(560)
                             radius: Theme.radiusSm
                             color: Theme.chipBg
                             implicitWidth: Math.min(Theme.px(120), labelT.implicitWidth + 2 * Theme.spSm)
@@ -560,9 +561,9 @@ Item {
                             // ("сегодня · 10:00 · срок 16 окт") widened its own
                             // row and pushed the label and P out of line. It ends
                             // with "…" instead (b-03).
-                            Layout.preferredWidth: root.width > Theme.px(860) ? Theme.px(176) : Theme.px(120)
-                            Layout.minimumWidth: root.width > Theme.px(860) ? Theme.px(176) : Theme.px(120)
-                            Layout.maximumWidth: root.width > Theme.px(860) ? Theme.px(176) : Theme.px(120)
+                            Layout.preferredWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.minimumWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.maximumWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignRight
                             readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)

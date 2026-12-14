@@ -1502,6 +1502,27 @@ AppController::AppController(QObject* parent) :
   loadSnoozes();
   m_automationTimer->start();
 
+  // Periodic background personal Git sync (every 10 minutes) when enabled;
+  // skipped in headless CLI and automated tests.
+  m_gitAutoSyncTimer = new QTimer(this);
+  m_gitAutoSyncTimer->setInterval(10 * 60 * 1000);
+  connect(m_gitAutoSyncTimer, &QTimer::timeout, this, [this]() {
+    if(m_gitSyncRunning) {
+      return;
+    }
+    const QVariantMap cfg = settingsMap().value(QStringLiteral("gitSync")).toMap();
+    if(cfg.value(QStringLiteral("autoSync")).toBool() && !cfg.value(QStringLiteral("remote")).toString().trimmed().isEmpty()) {
+      runPersonalGitSync();
+    }
+  });
+  if(!s_headless && !QStandardPaths::isTestModeEnabled() && qEnvironmentVariableIsEmpty("HEAP_QML_TEST_FILE") &&
+     qEnvironmentVariableIsEmpty("HEAP_TEST_MODE")) {
+    const QVariantMap cfg = settingsMap().value(QStringLiteral("gitSync")).toMap();
+    if(cfg.value(QStringLiteral("autoSync")).toBool() && !cfg.value(QStringLiteral("remote")).toString().trimmed().isEmpty()) {
+      m_gitAutoSyncTimer->start();
+    }
+  }
+
   // An unwritable data folder (a --data-dir under Program Files, a read-only
   // share) used to look like a normal first run that silently saved nothing.
   {
@@ -3429,6 +3450,57 @@ QVariantMap AppController::toggleDone(const QStringList& ids) {
   return out;
 }
 
+void AppController::syncNoteChecklistsForTask(const QString& taskId, bool done) {
+  if(taskId.isEmpty()) {
+    return;
+  }
+  QStringList tokens{taskId};
+  const int row = m_tasks.indexOfId(taskId);
+  if(row >= 0) {
+    const QString ext = externalKeyOf(m_tasks.items().at(row));
+    if(!ext.isEmpty() && !tokens.contains(ext, Qt::CaseInsensitive)) {
+      tokens << ext;
+    }
+  }
+  QStringList escapedTokens;
+  for(const QString& tok : tokens) {
+    escapedTokens << QRegularExpression::escape(tok);
+  }
+  const QRegularExpression lineRe(
+      QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*(?:\[\[(?:%1)\]\]|\((?:%1)\)).*)$)").arg(escapedTokens.join(QLatin1Char('|'))),
+      QRegularExpression::CaseInsensitiveOption);
+
+  const QString targetMark = done ? QStringLiteral("x") : QStringLiteral(" ");
+  const QVector<Note> notes = m_notes.items();
+  for(const Note& n : notes) {
+    bool quickHit = false;
+    for(const QString& tok : tokens) {
+      if(n.body.contains(tok, Qt::CaseInsensitive)) {
+        quickHit = true;
+        break;
+      }
+    }
+    if(!quickHit) {
+      continue;
+    }
+    QStringList lines = n.body.split(QLatin1Char('\n'));
+    bool changed = false;
+    for(QString& line : lines) {
+      const QRegularExpressionMatch m = lineRe.match(line);
+      if(!m.hasMatch()) {
+        continue;
+      }
+      if(m.captured(2) != targetMark) {
+        line = m.captured(1) + targetMark + m.captured(3);
+        changed = true;
+      }
+    }
+    if(changed) {
+      setNoteBody(n.id, lines.join(QLatin1Char('\n')));
+    }
+  }
+}
+
 void AppController::moveTaskRanked(const QString& id, const QString& newStatus, std::optional<double> rank) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0) {
@@ -3493,6 +3565,9 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
     dropFutureFocusBlocks(taskId);
     // A finished task tracks no more time (IDIOT-CAL-6).
     m_tasks.stopTiming(taskId);
+  }
+  if(finished != wasFinished) {
+    syncNoteChecklistsForTask(taskId, finished);
   }
 
   // Recurring task completed → spawn the next occurrence (HEAP-77).
@@ -20771,6 +20846,10 @@ void AppController::onGitBranchChanged(const QString& repo, const QString& branc
     return;
   }
   const bool move = g.value("autoMoveToInProgress", true).toBool() && prog >= 0 && at >= 0 && at < prog;
+  if(!launchReport && g.value("promptOnBranchSwitch", false).toBool()) {
+    emit gitBranchSwitchPrompt(taskId, task.externalId.isEmpty() ? matchedId : task.externalId, branch);
+    return;
+  }
   // A switch made while heap runs: the first one says, once, why the task
   // was picked and where that is turned off (coach mark). Offered before the
   // move, which may want a coach mark of its own (trackerMove).
@@ -20905,7 +20984,11 @@ void AppController::createBranchForTask(const QString& taskId) {
     return;
   }
 
-  const QString templ = settingsMap().value("integrations").toMap().value("github").toMap().value("branchTemplate").toString();
+  const QVariantMap sm = settingsMap();
+  QString templ = sm.value("git").toMap().value("branchTemplate").toString().trimmed();
+  if(templ.isEmpty()) {
+    templ = sm.value("integrations").toMap().value("github").toMap().value("branchTemplate").toString();
+  }
   // Name the branch after the tracker's key, not the heap id. A branch called
   // `feature/jira-proj-123-…` matches nothing on the way back; `feature/proj-123`
   // resolves to this very task, which is the point of creating it from here.

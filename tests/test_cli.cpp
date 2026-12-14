@@ -979,6 +979,62 @@ TEST_F(CliHeadlessTest, DotFollowsTheBranchAndNoneClears) {
   EXPECT_EQ(execute(c, r, now).out, QStringLiteral("TASK-1: already so\n"));
 }
 
+TEST_F(CliHeadlessTest, Cli012BarStatusStandupFocusSync) {
+  const QDateTime now(QDate(2026, 10, 6), QTime(9, 0));
+  AppController c;
+
+  Request add1;
+  add1.verb = Verb::Add;
+  add1.text = QStringLiteral("ship parser fix");
+  ASSERT_EQ(execute(c, add1, now).exitCode, kExitOk);
+  c.moveTask(QStringLiteral("TASK-1"), QStringLiteral("prog"));
+
+  Request add2;
+  add2.verb = Verb::Add;
+  add2.text = QStringLiteral("verify migration");
+  ASSERT_EQ(execute(c, add2, now).exitCode, kExitOk);
+  c.moveTask(QStringLiteral("TASK-2"), QStringLiteral("done"));
+
+  // status / now --format bar
+  const ParsedArgs statusParsed = parseArgs({QStringLiteral("status")});
+  ASSERT_TRUE(statusParsed.ok) << qPrintable(statusParsed.error);
+  Request barReq = statusParsed.request;
+  barReq.branch = QStringLiteral("feature/TASK-1-parser");
+  const Response barResp = execute(c, barReq, now);
+  EXPECT_EQ(barResp.exitCode, kExitOk);
+  EXPECT_TRUE(barResp.out.contains(QStringLiteral("TASK-1"))) << qPrintable(barResp.out);
+
+  // standup (text + json)
+  const ParsedArgs stParsed = parseArgs({QStringLiteral("standup"), QStringLiteral("--json")});
+  ASSERT_TRUE(stParsed.ok) << qPrintable(stParsed.error);
+  const Response stJson = execute(c, stParsed.request, now);
+  EXPECT_EQ(stJson.exitCode, kExitOk);
+  const QJsonObject obj = QJsonDocument::fromJson(stJson.out.toUtf8()).object();
+  EXPECT_EQ(obj.value(QStringLiteral("done")).toArray().size(), 1);
+  EXPECT_EQ(obj.value(QStringLiteral("active")).toArray().size(), 1);
+
+  Request stTextReq;
+  stTextReq.verb = Verb::Standup;
+  const Response stText = execute(c, stTextReq, now);
+  EXPECT_TRUE(stText.out.contains(QStringLiteral("TASK-2")));
+  EXPECT_TRUE(stText.out.contains(QStringLiteral("TASK-1")));
+
+  // focus start / status / stop
+  const ParsedArgs fStart = parseArgs({QStringLiteral("focus"), QStringLiteral("start"), QStringLiteral("TASK-1")});
+  ASSERT_TRUE(fStart.ok);
+  EXPECT_EQ(execute(c, fStart.request, now).exitCode, kExitOk);
+  EXPECT_TRUE(c.immersion());
+  const ParsedArgs fStop = parseArgs({QStringLiteral("focus"), QStringLiteral("stop")});
+  ASSERT_TRUE(fStop.ok);
+  EXPECT_EQ(execute(c, fStop.request, now).exitCode, kExitOk);
+  EXPECT_FALSE(c.immersion());
+
+  // sync fails cleanly with kExitData when remote is not configured
+  const ParsedArgs syncParsed = parseArgs({QStringLiteral("sync")});
+  ASSERT_TRUE(syncParsed.ok);
+  EXPECT_EQ(execute(c, syncParsed.request, now).exitCode, kExitData);
+}
+
 int main(int argc, char** argv) {
   QStandardPaths::setTestModeEnabled(true);
   const QCoreApplication app(argc, argv);

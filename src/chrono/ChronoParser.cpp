@@ -861,6 +861,12 @@ class ChronoParser::Impl {
       // right after "version" / "section" / "node" names that thing.
       bool version = i >= 2 && toks[i - 1].kind == TokenKind::Dot && toks[i - 2].kind == TokenKind::Number &&
                      adjacent(toks[i - 2], toks[i - 1]) && adjacent(toks[i - 1], toks[i]);
+      // Line/port after colon ("file.cpp:12.4", ":80.80") or adjacent version
+      // prefix ("v1.2", "rc1.2", "qt6.9") are never calendar dates.
+      if(i >= 1 && adjacent(toks[i - 1], toks[i]) &&
+         (toks[i - 1].kind == TokenKind::Colon || toks[i - 1].kind == TokenKind::Word)) {
+        version = true;
+      }
       bool twoDigitYear = false;
       if(i + 4 < toks.size() && toks[i + 3].kind == TokenKind::Dot && toks[i + 4].kind == TokenKind::Number) {
         const int yearLen = toks[i + 4].len;
@@ -1202,6 +1208,15 @@ class ChronoParser::Impl {
         out.lastTok = i + 2;
         return true;
       }
+    }
+    // Russian "к вечеру" -> evening (19:00), without promoting bare noun "вечеру" elsewhere.
+    if(toks[i].lower == QString::fromUtf8("к") && i + 1 < toks.size() && toks[i + 1].kind == TokenKind::Word &&
+       toks[i + 1].lower == QString::fromUtf8("вечеру")) {
+      out = TimeMatch{};
+      out.time = QTime(19, 0);
+      out.firstTok = i;
+      out.lastTok = i + 1;
+      return true;
     }
     bool found = false;
     int minutes = lookupHashAny(toks[i].lower, primary->namedTimes, fallback->namedTimes, &found);

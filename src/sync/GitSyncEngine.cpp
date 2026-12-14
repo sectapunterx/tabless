@@ -222,6 +222,22 @@ BundleMergeResult mergeBundles(const SyncStateBundle& base, const SyncStateBundl
   return out;
 }
 
+GitRemoteTestResult testGitRemote(const QString& gitExecutable, const QString& remoteUrl) {
+  GitRemoteTestResult r;
+  const QString remote = remoteUrl.trimmed();
+  if(remote.isEmpty()) {
+    r.error = QStringLiteral("Sync repository address is empty");
+    return r;
+  }
+  const ProcOut out = runGitCmd(gitExecutable, QString(), {QStringLiteral("ls-remote"), QStringLiteral("--heads"), remote});
+  if(!out.ok) {
+    r.error = out.err.isEmpty() ? QStringLiteral("git ls-remote failed") : out.err;
+    return r;
+  }
+  r.ok = true;
+  return r;
+}
+
 GitSyncResult runGitSync(const QString& gitExecutable,
                          const QString& remoteUrl,
                          const QString& workDir,

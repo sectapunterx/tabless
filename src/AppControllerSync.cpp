@@ -15,6 +15,7 @@ QVariantMap AppController::gitSyncStatus() const {
   const QVariantMap syncCfg = settingsMap().value(QStringLiteral("gitSync")).toMap();
   QVariantMap out;
   out[QStringLiteral("remote")] = syncCfg.value(QStringLiteral("remote")).toString();
+  out[QStringLiteral("autoSync")] = syncCfg.value(QStringLiteral("autoSync")).toBool();
   out[QStringLiteral("lastSyncedAt")] =
       m_gitSyncLastAt.isValid() ? m_gitSyncLastAt.toString(Qt::ISODate) : syncCfg.value(QStringLiteral("lastSyncedAt")).toString();
   out[QStringLiteral("lastError")] = m_gitSyncLastError;
@@ -36,6 +37,42 @@ void AppController::setGitSyncRemote(const QString& remoteUrl) {
   root.insert(QStringLiteral("gitSync"), cfg);
   setAppSettingsJson(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
   emit gitSyncChanged();
+}
+
+void AppController::setGitAutoSync(bool enabled) {
+  QJsonObject root = QJsonDocument::fromJson(m_appSettingsJson.toUtf8()).object();
+  QJsonObject cfg = root.value(QStringLiteral("gitSync")).toObject();
+  cfg.insert(QStringLiteral("autoSync"), enabled);
+  root.insert(QStringLiteral("gitSync"), cfg);
+  setAppSettingsJson(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+  const QString remote = cfg.value(QStringLiteral("remote")).toString().trimmed();
+  const bool inTests = s_headless || QStandardPaths::isTestModeEnabled() || !qEnvironmentVariableIsEmpty("HEAP_QML_TEST_FILE") ||
+                       !qEnvironmentVariableIsEmpty("HEAP_TEST_MODE");
+  if(m_gitAutoSyncTimer) {
+    if(enabled && !remote.isEmpty() && !inTests) {
+      if(!m_gitAutoSyncTimer->isActive()) {
+        m_gitAutoSyncTimer->start();
+      }
+    } else {
+      m_gitAutoSyncTimer->stop();
+    }
+  }
+  emit gitSyncChanged();
+}
+
+QVariantMap AppController::testGitSyncRemote(const QString& remoteUrl) {
+  QVariantMap out;
+  QString target = remoteUrl.trimmed();
+  if(target.isEmpty()) {
+    target = settingsMap().value(QStringLiteral("gitSync")).toMap().value(QStringLiteral("remote")).toString().trimmed();
+  }
+  const QString gitExe = QStandardPaths::findExecutable(QStringLiteral("git"));
+  const heap::sync::GitRemoteTestResult res = heap::sync::testGitRemote(gitExe, target);
+  out[QStringLiteral("ok")] = res.ok;
+  if(!res.ok) {
+    out[QStringLiteral("error")] = res.error;
+  }
+  return out;
 }
 
 QVariantMap AppController::runPersonalGitSync() {

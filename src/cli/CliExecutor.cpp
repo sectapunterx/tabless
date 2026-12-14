@@ -490,6 +490,70 @@ Response noteCmd(AppController& c, const Request& req) {
   return r;
 }
 
+Response focusCmd(AppController& c, const Request& req) {
+  Response r;
+  if(req.value == QLatin1String("stop")) {
+    c.stopImmersion();
+    if(req.json) {
+      r.out = QStringLiteral("{\"active\":false}\n");
+    } else {
+      r.out = QStringLiteral("Focus stopped\n");
+    }
+    return r;
+  }
+  if(req.value == QLatin1String("start")) {
+    const Snapshot before = snapshotOf(c);
+    QString targetId;
+    if(!req.taskId.isEmpty()) {
+      QString why;
+      const TaskRef ref = resolveTaskArg(before, req.taskId, req.branch, &why);
+      if(!ref.found()) {
+        return failure(kExitNotFound, why);
+      }
+      const ProfileData& p = before.profiles.at(ref.profile);
+      targetId = p.tasks.at(ref.task).id;
+      const ProfileScope scope(c, p.id, /*restore=*/true);
+      c.startImmersion(targetId);
+    } else {
+      c.startImmersion();
+    }
+    if(req.json) {
+      QJsonObject o;
+      o.insert(QStringLiteral("active"), c.immersion());
+      o.insert(QStringLiteral("taskId"), c.immersionTaskId());
+      r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
+    } else {
+      r.out = c.immersionTaskId().isEmpty() ? QStringLiteral("Focus started\n") : QStringLiteral("Focus started on %1\n").arg(c.immersionTaskId());
+    }
+    return r;
+  }
+  if(req.json) {
+    QJsonObject o;
+    o.insert(QStringLiteral("active"), c.immersion());
+    o.insert(QStringLiteral("taskId"), c.immersionTaskId());
+    r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
+  } else if(c.immersion()) {
+    r.out = c.immersionTaskId().isEmpty() ? QStringLiteral("Focus active\n") : QStringLiteral("Focus active: %1\n").arg(c.immersionTaskId());
+  }
+  return r;
+}
+
+Response syncCmd(AppController& c, const Request& req) {
+  const QVariantMap res = c.runPersonalGitSync();
+  const bool ok = res.value(QStringLiteral("ok")).toBool();
+  if(!ok) {
+    return failure(kExitData, res.value(QStringLiteral("error")).toString());
+  }
+  Response r;
+  if(req.json) {
+    r.out = QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(res)).toJson(QJsonDocument::Indented));
+  } else {
+    const int conflicts = res.value(QStringLiteral("conflicts")).toInt();
+    r.out = conflicts > 0 ? QStringLiteral("Synced (%1 conflicts)\n").arg(conflicts) : QStringLiteral("Synced\n");
+  }
+  return r;
+}
+
 }  // namespace
 
 Response execute(AppController& controller, const Request& request, const QDateTime& now) {
@@ -511,11 +575,17 @@ Response execute(AppController& controller, const Request& request, const QDateT
       return nextCmd(controller, request);
     case Verb::Timer:
       return timerCmd(controller, request);
+    case Verb::Focus:
+      return focusCmd(controller, request);
     case Verb::Note:
       return noteCmd(controller, request);
+    case Verb::Sync:
+      return syncCmd(controller, request);
     case Verb::Now:
+    case Verb::Status:
     case Verb::List:
     case Verb::Today:
+    case Verb::Standup:
       return answer(snapshotOf(controller), request, now);
     case Verb::Help:
     case Verb::Version:

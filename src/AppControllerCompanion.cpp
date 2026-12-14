@@ -67,6 +67,7 @@ QVariantMap AppController::companionData() const {
       at[QStringLiteral("id")] = t.id;
       at[QStringLiteral("key")] = externalKeyOf(t).isEmpty() ? t.id : externalKeyOf(t);
       at[QStringLiteral("title")] = t.title;
+      at[QStringLiteral("branch")] = t.branch;
       at[QStringLiteral("isTiming")] = t.timerStartedAt.isValid();
       at[QStringLiteral("elapsed")] = elapsedSecondsFor(t.id);
       at[QStringLiteral("checklist")] = taskChecklist(t.id);
@@ -289,4 +290,29 @@ bool AppController::handleDeepLink(const QString& rawUri) {
       return true;
   }
   return false;
+}
+
+QString AppController::expandSnippet(const QString& text) const {
+  QString out = text;
+  if(!out.contains(QStringLiteral("{{"))) {
+    return out;
+  }
+  QString taskId = runningTimer().value(QStringLiteral("id")).toString();
+  if(taskId.isEmpty() && !m_focusedTaskId.isEmpty() && m_tasks.indexOfId(m_focusedTaskId) >= 0) {
+    taskId = m_focusedTaskId;
+  }
+  if(!taskId.isEmpty()) {
+    const int row = m_tasks.indexOfId(taskId);
+    if(row >= 0) {
+      const Task& t = m_tasks.items().at(row);
+      const QString ext = externalKeyOf(t);
+      const QString shown = ext.isEmpty() ? t.id : ext;
+      out.replace(QStringLiteral("{{task_id}}"), shown);
+    }
+  }
+  if(!m_focusedBranch.isEmpty()) {
+    out.replace(QStringLiteral("{{branch}}"), m_focusedBranch);
+  }
+  out.replace(QStringLiteral("{{today}}"), QDate::currentDate().toString(Qt::ISODate));
+  return out;
 }

@@ -150,6 +150,7 @@ SmallDialog {
         PillButton {
             objectName: "pe-save"
             primary: true
+            solid: Style.fills
             text: I18n.t("editor.btn.save")
             onClicked: root._save()
         }

@@ -78,7 +78,7 @@ Rectangle {
         if (!r) return;
         let text = "", what = "";
         if (r.kind === "page") { text = AppController.docPageBody(r.id); what = r.name || r.title || ""; }
-        else if (r.kind === "snippet") { text = String(r.code || ""); what = r.title || r.lang || ""; }
+        else if (r.kind === "snippet") { text = AppController.expandSnippet(String(r.code || "")); what = r.title || r.lang || ""; }
         else if (r.kind === "ref") { text = String(r.url || ""); what = text; }
         else if (r.kind === "contact") { text = String(r.handle || ""); what = text; }
         if (text.length === 0) return;
@@ -1648,7 +1648,7 @@ Rectangle {
             Layout.margins: Theme.sp2xl
             Item { Layout.fillWidth: true }
             PillButton { text: I18n.t("common.cancel"); onClicked: renamePopup.close() }
-            PillButton { text: I18n.t("editor.btn.save"); primary: true; onClicked: renamePopup.commit() }
+            PillButton { text: I18n.t("editor.btn.save"); primary: true; solid: Style.fills; onClicked: renamePopup.commit() }
         }
     }
 }
