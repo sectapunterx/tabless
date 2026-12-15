@@ -287,7 +287,8 @@ TestCase {
         const tracker = byName("task-doc-tracker-body", d);
         tryVerify(() => d._descLong, 2000, "a 40-paragraph text is not long");
         verify(d._descFolded);
-        verify(tracker.parent.height <= d._foldH + 0.5, "folded, the text shows " + tracker.parent.height);
+        tryVerify(() => tracker.parent.height > 0 && tracker.parent.height <= d._foldH + 0.5,
+                  2000, "the folded description did not reach its preview height");
         const readAll = byName("task-doc-desc-read-all", d);
         verify(readAll.visible, "no «Читать целиком»");
         mouseClick(readAll);

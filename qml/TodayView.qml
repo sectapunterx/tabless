@@ -1089,7 +1089,7 @@ FocusScope {
                 objectName: "today-side"
                 visible: root._anySideWidget
                 Layout.row: root._oneCol ? 2 : 0
-                Layout.column: root._reversed ? 0 : (Workspace.todayShowTimeline ? 1 : 0)
+                Layout.column: !root._oneCol && !root._reversed && Workspace.todayShowTimeline ? 1 : 0
                 Layout.alignment: Qt.AlignTop
                 Layout.preferredWidth: root._oneCol || !Workspace.todayShowTimeline ? -1
                                      : root.plain ? Math.min(Theme.px(320), root.width * 0.3)
@@ -1759,7 +1759,7 @@ FocusScope {
             // Quiet: the side stands right after the day (max 680 px), the
             // rest of the width stays empty (H2-Today-Calm).
             Item {
-                visible: !root.stacked && root.plain && Workspace.todayShowTimeline && !root._reversed
+                visible: !root._oneCol && root.plain && Workspace.todayShowTimeline && !root._reversed
                 Layout.row: 0
                 Layout.column: 2
             }
@@ -1988,7 +1988,7 @@ FocusScope {
         property string text: ""
         property bool divider: root.cards
         signal activated()
-        Layout.columnSpan: root.stacked ? 3 : 1
+        Layout.columnSpan: side.columns
         Layout.fillWidth: true
         implicitHeight: flRow.implicitHeight + (root.cards ? 2 * Theme.spLg : 0)
         Rectangle {
