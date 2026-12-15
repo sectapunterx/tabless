@@ -479,7 +479,7 @@ TestCase {
         b.cursorTaskId = ids[nd[1]][0];
         const cs = columns(b);
         let strip = null;
-        tryVerify(() => { strip = cs.find(c => c.autoStrip && !c.isDone); return strip !== null; }, 1000);
+        tryVerify(() => { strip = cs.find(c => c.autoStrip && !c.isDone); return !!strip; }, 1000);
         const src = column(b, AppController.statuses[nd[1]].id);
         tryVerify(() => cardIn(src, ids[nd[1]][0]) !== null);
         const card = cardIn(src, ids[nd[1]][0]);
@@ -497,7 +497,8 @@ TestCase {
         // runner), and a held pointer that does not move reports nothing. So
         // the pointer goes on to where the column is, as a hand would.
         tryVerify(() => {
-            at = moveTo(b, at, strip.mapToItem(b, strip.width / 2, strip.height - 40), 2);
+            const list = strip.taskList;
+            at = moveTo(b, at, list.mapToItem(b, list.width / 2, Math.min(120, list.height / 2)), 2);
             return strip.dragOver;
         }, 3000, "the opened strip does not take the card");
         mouseRelease(b, at.x, at.y);
