@@ -206,6 +206,7 @@ Item {
     // Copy), where g t typed "gt" into the note and Esc did nothing
     // (VB5-R1). The stop lets go, so the document itself holds it.
     function _holdView() {
+        slashMenu.cancelRefocus();
         view.forceActiveFocus();
         for (let i = 0; i < 4 && root._onStop(); i++) {
             const f = root.Window.activeFocusItem;
