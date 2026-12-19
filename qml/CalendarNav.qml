@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import TodoCpp
 
 // The Calendar's period buttons in its header (dogfood 2026-10-22, sheet
