@@ -116,8 +116,9 @@ class RestIssueProvider : public IntegrationProvider {
   void storeCi(
       int index, const QString& state, const QString& url, const QString& ref, const QString& at, const QString& sha, const QString& head);
   // A GET whose answer may be a redirect to another host (a GitHub log is
-  // served from blob storage): followed once, without the credentials.
-  void getFollowing(const QString& url, const std::function<void(QNetworkReply*)>& done);
+  // served from blob storage): web links only, without the credentials after
+  // the first request. A rejected redirect passes nullptr to done.
+  void getFollowing(const QString& url, const std::function<void(QNetworkReply*)>& done, int redirects = 0);
 
   // Fetch m_pull.url, retrying it on 429/5xx, and hand the body to onPage().
   void fetchPage();

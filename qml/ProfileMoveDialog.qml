@@ -103,6 +103,7 @@ SmallDialog {
         objectName: "profile-move-none"
         visible: root.choices.length === 0
         Layout.fillWidth: true
+        textFormat: Text.PlainText
         text: I18n.t("moveProfile.none")
         color: Theme.textDim
         font.family: Theme.fontUi
@@ -143,6 +144,7 @@ SmallDialog {
                     }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: row.modelData.name || ""
                         elide: Text.ElideRight
                         color: Theme.text
@@ -151,6 +153,7 @@ SmallDialog {
                         font.weight: row.on ? Theme.fwTitle : Theme.fwBody
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: I18n.count(row.modelData.tasks || 0, "moveProfile.count")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -171,6 +174,7 @@ SmallDialog {
         objectName: "profile-move-tracker"
         visible: root._trackerKeys.length > 0
         Layout.fillWidth: true
+        textFormat: Text.PlainText
         text: I18n.t("moveProfile.trackerNote").arg(root._trackerKeys.slice(0, 3).join(", "))
         color: Theme.textDim
         font.family: Theme.fontUi

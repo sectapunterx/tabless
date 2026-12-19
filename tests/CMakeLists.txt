@@ -271,6 +271,34 @@ target_include_directories(heap_feature_gate_tests PRIVATE ${CMAKE_CURRENT_SOURC
 target_link_libraries(heap_feature_gate_tests PRIVATE Qt6::Core Qt6::Test GTest::gtest)
 add_test(NAME heap_feature_gate_tests COMMAND heap_feature_gate_tests)
 
+# Settings → Network: proxy rules, the company CA, the client
+# certificate, and a self-signed local server refused until trusted.
+add_executable(heap_network_tests test_network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.h)
+set_target_properties(heap_network_tests PROPERTIES AUTOMOC ON)
+target_include_directories(heap_network_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_definitions(heap_network_tests PRIVATE HEAP_TLS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tls")
+target_link_libraries(heap_network_tests PRIVATE Qt6::Core Qt6::Network Qt6::Test GTest::gtest)
+add_test(NAME heap_network_tests COMMAND heap_network_tests)
+
+# CalDAV calendars: the parser on Nextcloud-shaped answers, and one
+# read end to end against FakeHttpServer — discovery, auth, refresh.
+add_executable(heap_caldav_tests test_caldav.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDav.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDav.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDavClient.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDavClient.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp)
+set_target_properties(heap_caldav_tests PROPERTIES AUTOMOC ON)
+target_include_directories(heap_caldav_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(heap_caldav_tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Network Qt6::Test GTest::gtest)
+add_test(NAME heap_caldav_tests COMMAND heap_caldav_tests)
+
 # When CI of my merge request is news (dogfood 2026-10-20): pure, header-only.
 add_executable(heap_ci_notify_tests test_ci_notify.cpp)
 target_include_directories(heap_ci_notify_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
@@ -365,6 +393,8 @@ add_executable(heap_git_remote_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/BranchTaskMatcher.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/CodeOwners.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/ForgeApi.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/ForgeApi.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/FeatureGate.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/FeatureGate.h
@@ -842,6 +872,8 @@ add_test(NAME heap_integrations_tests COMMAND heap_integrations_tests)
 add_executable(heap_update_tests
         test_update.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/update/Updater.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/update/Updater.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/update/UpdateInstall.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/update/UpdateInstall.h
@@ -893,6 +925,8 @@ add_executable(heap_jira_tests
         test_jira_status_time.cpp
         test_jira_edit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklistEdit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraContentWrite.cpp
@@ -946,6 +980,8 @@ add_test(NAME heap_gitlab_tests COMMAND heap_gitlab_tests)
 add_executable(heap_rest_providers_tests
         test_rest_providers.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/FeatureGate.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/FeatureGate.h
@@ -1081,6 +1117,8 @@ add_test(NAME heap_models_tests COMMAND heap_models_tests)
 add_executable(heap_oauth_tests
         test_oauth.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OAuthManager.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OAuthManager.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OAuthRefresh.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OAuthTypes.h
@@ -1107,6 +1145,8 @@ add_test(NAME heap_oauth_tests COMMAND heap_oauth_tests)
 add_executable(heap_mattermost_tests
         test_mattermost.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/MattermostClient.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/MattermostClient.h
 )
 set_target_properties(heap_mattermost_tests PROPERTIES AUTOMOC ON)
@@ -1202,6 +1242,7 @@ set_tests_properties(heap_md_bench_tests heap_save_bench_tests heap_filter_bench
 # optimised build without sanitizers or coverage — elsewhere the numbers are
 # meaningless as a pass/fail signal, so the table is printed and nothing fails.
 heap_add_appcontroller_test(heap_perf_tests test_perf_budget.cpp)
+heap_add_appcontroller_test(heap_daily_driver_tests test_daily_driver.cpp)
 if (NOT HEAP_ENABLE_SANITIZERS AND NOT HEAP_ENABLE_COVERAGE
         AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
     target_compile_definitions(heap_perf_tests PRIVATE HEAP_PERF_GATE=1)

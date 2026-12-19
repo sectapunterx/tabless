@@ -117,11 +117,13 @@ Rectangle {
                     spacing: Theme.spSm
                     Text {
                         objectName: "priority-mark"
+                        textFormat: Text.PlainText
                         text: Theme.priorityMark(modelData)
                         color: Theme.priorityColor(modelData)
                         font.pixelSize: Theme.fsXs
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: modelData
                         color: priChip.active ? Theme.accentStrong : Theme.textMuted
                         font.family: Theme.fontUi
@@ -161,6 +163,7 @@ Rectangle {
             Text {
                 id: clrT
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: I18n.t("filter.clear")
                 color: clrMA.containsMouse ? Theme.text : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -270,16 +273,19 @@ Rectangle {
                 anchors.centerIn: parent
                 spacing: Theme.spXs
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("filter.sortBy")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsSm
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: sortBtn.label
                     color: root.sortMode === "manual" ? Theme.textMuted : Theme.accentStrong
                     font.pixelSize: Theme.fsMd
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: "▾"
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
@@ -344,11 +350,13 @@ Rectangle {
                 anchors.centerIn: parent
                 spacing: Theme.spSm
                 Text {
+                    textFormat: Text.PlainText
                     text: "▤"
                     color: root.showArchived ? Theme.accentStrong : Theme.textDim
                     font.pixelSize: Theme.fsSm
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("filter.archived")
                     color: root.showArchived ? Theme.accentStrong : Theme.textMuted
                     font.pixelSize: Theme.fsMd
@@ -369,6 +377,7 @@ Rectangle {
         Text {
             objectName: "filter-count"
             visible: !root.slim
+            textFormat: Text.PlainText
             text: I18n.tasks(root.totalCount)
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -423,6 +432,7 @@ Rectangle {
             spacing: Theme.spXs
             Text {
                 visible: chip.glyph.length > 0
+                textFormat: Text.PlainText
                 text: chip.glyph
                 color: chip.selected ? Theme.accentStrong : Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -454,6 +464,7 @@ Rectangle {
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: chip.text
                 elide: Text.ElideRight
                 color: chip.selected ? Theme.accentStrong : Theme.textMuted
@@ -461,6 +472,7 @@ Rectangle {
             }
             Text {
                 visible: chip.trailing.length > 0
+                textFormat: Text.PlainText
                 text: chip.trailing
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm

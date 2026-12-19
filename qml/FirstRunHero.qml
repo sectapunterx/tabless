@@ -82,6 +82,7 @@ Item {
         Text {
             objectName: "first-run-title"
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("first.title")
             color: root.quiet ? Theme.textMuted : Theme.text
             font.family: Theme.fontDisplay
@@ -174,6 +175,7 @@ Item {
                 }
                 Text {
                     visible: !root.quiet
+                    textFormat: Text.PlainText
                     text: "Enter"
                     color: Theme.textDim
                     font.family: Theme.fontMono
@@ -188,6 +190,7 @@ Item {
             visible: root.quiet
             Layout.fillWidth: true
             Layout.topMargin: Theme.spLg
+            textFormat: Text.PlainText
             text: I18n.t("first.q.hintSave")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -221,6 +224,7 @@ Item {
             visible: !root.quiet
             Layout.fillWidth: true
             Layout.topMargin: Theme.sp2xl + Theme.spXl
+            textFormat: Text.PlainText
             text: I18n.t("first.keys.outside")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -257,6 +261,7 @@ Item {
                         anchors.margins: Theme.spLg + Theme.spXs
                         spacing: Theme.spSm
                         Text {
+                            textFormat: Text.PlainText
                             text: keyCard.modelData.keys
                             color: Theme.text
                             font.family: Theme.fontMono
@@ -264,6 +269,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: keyCard.modelData.text
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -290,6 +296,7 @@ Item {
             visible: root.quiet
             Layout.fillWidth: true
             Layout.topMargin: Theme.px(60)
+            textFormat: Text.PlainText
             text: I18n.t("first.elsewhere")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -303,6 +310,7 @@ Item {
             Text {
                 visible: !root.quiet
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("first.elsewhere")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -326,13 +334,27 @@ Item {
             QuietLink { visible: root.quiet; text: I18n.t("first.q.example"); onActivated: root.exampleRequested() }
             Item { visible: root.quiet; Layout.fillWidth: true }
         }
-        QuietLink {
-            objectName: "first-run-example"
+        RowLayout {
             visible: !root.quiet
             Layout.topMargin: Theme.spLg
-            text: I18n.t("first.example")
-            color: Theme.textMuted
-            onActivated: root.exampleRequested()
+            spacing: Theme.spXl
+            QuietLink {
+                objectName: "first-run-example"
+                text: I18n.t("first.example")
+                color: Theme.textMuted
+                onActivated: root.exampleRequested()
+            }
+            QuietLink {
+                objectName: "first-run-find-repos"
+                text: I18n.t("first.findRepos")
+                color: Theme.textMuted
+                onActivated: {
+                    const probe = AppController.discoverLocalRepos();
+                    const list = (probe && probe.repos) ? probe.repos.map(r => r.path) : [];
+                    const n = AppController.addDiscoveredRepos(list);
+                    AppController.showToast(n > 0 ? I18n.t("first.reposFound").arg(n) : I18n.t("first.reposNone"));
+                }
+            }
         }
     }
 

@@ -87,6 +87,7 @@ Popup {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.title
             color: Theme.text
             font.family: Theme.fontUi
@@ -99,6 +100,7 @@ Popup {
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.fact
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -135,6 +137,7 @@ Popup {
                             border.color: opt.on ? Theme.accent : Theme.textMuted
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.t("repeat.scope." + opt.modelData)
                             color: Theme.text
                             font.family: Theme.fontUi

@@ -78,6 +78,27 @@ Popup {
     property var _rows: []              // what the list shows: headers and entries
     property var _matches: []           // the entries of _rows, in order — what ↑↓ walk
     property int _selectedIdx: 0
+    property int _previewRev: 0
+    readonly property var _selectedEntry: root._selectedIdx >= 0 && root._selectedIdx < root._matches.length
+                                           ? root._matches[root._selectedIdx] : null
+    readonly property bool _showPreview: searchField.text.trim().length > 0 && root._selectedEntry !== null
+                                         && (root._selectedEntry.kind === "task" || root._selectedEntry.kind === "note")
+    function _toggleSelectedDone(taskId) {
+        if (!taskId) return;
+        const idx = root._selectedIdx;
+        AppController.toggleDone([taskId]);
+        root._entries = AppController.commandPaletteEntries().concat(root._commands());
+        root._rebuild();
+        if (idx >= 0 && idx < root._matches.length) root._selectedIdx = idx;
+        root._previewRev++;
+    }
+    function _toggleSelectedTimer(taskId) {
+        if (!taskId) return;
+        const t = AppController.taskById(taskId);
+        if (t && t.isTiming) AppController.stopTaskTimer(taskId);
+        else AppController.startTaskTimer(taskId);
+        root._previewRev++;
+    }
 
     // Conditions already turned into chips: [{kind, clause, value, words}].
     property var chips: []
@@ -219,6 +240,8 @@ Popup {
             for (const cc of ["color", "archive", "doing"])
                 out.push({ kind: "command", commandId: "column:" + cc, label: I18n.t("palette.cmd.column." + cc), sub: "",
                            keywords: root._enOf("palette.cmd.column." + cc) });
+        out.push({ kind: "command", commandId: "workspace.customize", label: I18n.t("ws.cmd.customize"),
+                   sub: "", keywords: root._enOf("ws.cmd.customize") });
         // Integrations health (APP-164) lives at the top of that section.
         out.push({ kind: "setting", commandId: "settings:integrations", label: I18n.t("palette.cmd.integrationsHealth"),
                    sub: I18n.t("health.hint"), keywords: root._enOf("palette.cmd.integrationsHealth") });
@@ -1030,6 +1053,14 @@ Popup {
                                 } else if (enter) {
                                     root.activateSelected();
                                     event.accepted = true;
+                                } else if (event.key === Qt.Key_D && (event.modifiers & Qt.ControlModifier)
+                                           && root._selectedEntry && root._selectedEntry.kind === "task") {
+                                    root._toggleSelectedDone(root._selectedEntry.taskId);
+                                    event.accepted = true;
+                                } else if (event.key === Qt.Key_T && (event.modifiers & Qt.ControlModifier)
+                                           && root._selectedEntry && root._selectedEntry.kind === "task") {
+                                    root._toggleSelectedTimer(root._selectedEntry.taskId);
+                                    event.accepted = true;
                                 } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier)) {
                                     const q = root._parse.query || "";
                                     if (q.length > 0) {
@@ -1124,6 +1155,7 @@ Popup {
                         visible: rowItem.modelData.header === true
                         anchors.left: parent.left; anchors.leftMargin: Theme.sp2xl
                         anchors.bottom: parent.bottom; anchors.bottomMargin: Theme.spXs
+                        textFormat: Text.PlainText
                         text: rowItem.modelData.header ? rowItem.modelData.label : ""
                         color: root._quiet ? Theme.textDim : Theme.textMuted
                         font.family: Theme.fontUi
@@ -1164,6 +1196,7 @@ Popup {
                             Text {
                                 visible: text.length > 0
                                 Layout.maximumWidth: Theme.px(260)
+                                textFormat: Text.PlainText
                                 text: rowItem.modelData.note || (rowItem.modelData._snippet ? "" : (rowItem.modelData.sub || ""))
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
@@ -1174,6 +1207,7 @@ Popup {
                                 visible: !!rowItem.modelData.kind && rowItem.modelData.kind !== "task"
                                          && rowItem.modelData.kind !== "action" && rowItem.modelData.kind !== "command"
                                          && rowItem.modelData.kind !== "more" && rowItem.modelData.kind !== "create"
+                                textFormat: Text.PlainText
                                 text: rowItem.modelData.kind ? root._kindLabel(rowItem.modelData.kind) : ""
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -1183,6 +1217,7 @@ Popup {
                             Text {
                                 Layout.minimumWidth: root._quiet ? 0 : Theme.px(56)
                                 horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
                                 text: root._k(rowItem.modelData.keys
                                               || (rowItem.modelData.kind === "task" && (rowItem.selected || !root._quiet)
                                                   ? AppController.keyText("Return") : ""))
@@ -1255,13 +1290,14 @@ Popup {
         }
         }
 
-        // "Один язык везде": its own card beside the line (bold only).
+        // "Один язык везде": its own card beside the line (bold only);
+        // when searching tasks or notes, turns into a live preview with quick actions.
         Item {
             objectName: "cmd-syntax"
             visible: root._cardFits
             Layout.preferredWidth: root._cardW
             Layout.alignment: Qt.AlignTop
-            Layout.preferredHeight: synCol.implicitHeight + 2 * Theme.sp2xl
+            Layout.preferredHeight: (root._showPreview ? prevCol.implicitHeight : synCol.implicitHeight) + 2 * Theme.sp2xl
             Rectangle {
                 anchors.fill: parent
                 color: Theme.panel2
@@ -1270,11 +1306,163 @@ Popup {
                 border.color: Theme.border
             }
             ColumnLayout {
+                id: prevCol
+                objectName: "cmd-preview"
+                visible: root._showPreview
+                anchors.fill: parent
+                anchors.margins: Theme.sp2xl
+                spacing: Theme.spMd
+                readonly property var entry: root._selectedEntry || ({})
+                readonly property bool isTask: entry.kind === "task"
+                readonly property bool isNote: entry.kind === "note"
+                readonly property var taskData: {
+                    void(root._previewRev);
+                    return isTask && entry.taskId ? (AppController.taskById(entry.taskId) || ({})) : ({});
+                }
+                readonly property var checklistItems: {
+                    void(root._previewRev);
+                    return isTask && entry.taskId ? AppController.taskChecklist(entry.taskId) : [];
+                }
+                readonly property string noteContent: {
+                    void(root._previewRev);
+                    return isNote && entry.noteId ? AppController.noteBody(entry.noteId) : "";
+                }
+                readonly property bool isDone: isTask && taskData.id
+                                               ? AppController.statusCategory(taskData.status || "") === "done"
+                                               : false
+                Text {
+                    textFormat: Text.PlainText
+                    text: prevCol.isTask ? I18n.t("cmd.preview.task") : I18n.t("cmd.preview.note")
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                }
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: prevCol.isTask
+                          ? ((prevCol.taskData.key || prevCol.taskData.id || "") + (prevCol.taskData.title ? " · " + prevCol.taskData.title : ""))
+                          : (prevCol.entry.label || "")
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    font.weight: Theme.fwHeading
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    visible: prevCol.isTask && !!prevCol.taskData.id
+                    spacing: Theme.spXs
+                    PropertyChip {
+                        small: true
+                        visible: !!(prevCol.taskData.status)
+                        key: I18n.t("query.key.status")
+                        value: prevCol.taskData.status ? AppController.statusName(prevCol.taskData.status) : ""
+                    }
+                    PropertyChip {
+                        small: true
+                        visible: !!(prevCol.taskData.priority)
+                        key: I18n.t("query.key.priority")
+                        value: prevCol.taskData.priority || ""
+                    }
+                    PropertyChip {
+                        small: true
+                        visible: !!(prevCol.taskData.branch)
+                        key: I18n.t("cmd.preview.branch")
+                        value: prevCol.taskData.branch || ""
+                    }
+                    PropertyChip {
+                        small: true
+                        visible: !!(prevCol.taskData.dueAt)
+                        key: I18n.t("cmd.preview.due")
+                        value: prevCol.taskData.dueAt ? I18n.fmtDate(new Date(prevCol.taskData.dueAt), "short") : ""
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: prevCol.isTask && String(prevCol.taskData.desc || "").trim().length > 0
+                    textFormat: Text.PlainText
+                    text: String(prevCol.taskData.desc || "").trim().slice(0, 220)
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: prevCol.isTask && prevCol.checklistItems.length > 0
+                    spacing: Theme.sp2xs
+                    Text {
+                        textFormat: Text.PlainText
+                        text: I18n.t("cmd.preview.checklist")
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+                    Repeater {
+                        model: prevCol.checklistItems.slice(0, 3)
+                        delegate: Text {
+                            id: pvStep
+                            required property var modelData
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: (pvStep.modelData.done ? "☑ " : "☐ ") + (pvStep.modelData.title || "")
+                            color: pvStep.modelData.done ? Theme.textDim : Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: prevCol.isNote && prevCol.noteContent.trim().length > 0
+                    textFormat: Text.PlainText
+                    text: prevCol.noteContent.trim().slice(0, 320)
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 8
+                    elide: Text.ElideRight
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spXs
+                    spacing: Theme.spXs
+                    PillButton {
+                        primary: true
+                        solid: Style.fills
+                        small: true
+                        text: I18n.t("cmd.preview.open")
+                        onClicked: root.activateSelected()
+                    }
+                    PillButton {
+                        visible: prevCol.isTask
+                        small: true
+                        text: prevCol.isDone ? I18n.t("cmd.preview.reopen") : I18n.t("cmd.preview.done")
+                        onClicked: root._toggleSelectedDone(prevCol.entry.taskId)
+                    }
+                    PillButton {
+                        visible: prevCol.isTask
+                        small: true
+                        text: prevCol.taskData.isTiming ? I18n.t("cmd.preview.timerStop") : I18n.t("cmd.preview.timerStart")
+                        onClicked: root._toggleSelectedTimer(prevCol.entry.taskId)
+                    }
+                }
+            }
+            ColumnLayout {
                 id: synCol
+                visible: !root._showPreview
                 anchors.fill: parent
                 anchors.margins: Theme.sp2xl
                 spacing: 0
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("cmd.syntax.title")
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -1285,6 +1473,7 @@ Popup {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXs
                     Layout.bottomMargin: Theme.spLg
+                    textFormat: Text.PlainText
                     text: I18n.t("cmd.syntax.intro")
                     wrapMode: Text.WordWrap
                     color: Theme.textMuted
@@ -1305,6 +1494,7 @@ Popup {
                             spacing: Theme.spLg
                             Text {
                                 Layout.preferredWidth: Theme.px(120)
+                                textFormat: Text.PlainText
                                 text: I18n.t("cmd.syntax." + syn.modelData + ".example")
                                 color: Theme.text
                                 font.family: Theme.fontMono
@@ -1312,6 +1502,7 @@ Popup {
                             }
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: I18n.t("cmd.syntax." + syn.modelData)
                                 wrapMode: Text.WordWrap
                                 color: Theme.textMuted

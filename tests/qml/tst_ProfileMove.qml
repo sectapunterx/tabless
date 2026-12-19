@@ -251,7 +251,7 @@ TestCase {
 
     function test_the_editor_names_its_profile_and_takes_another() {
         const pB = tc.other("Editor target");
-        tc.win.newTask("");
+        tc.win.newTaskFull("");
         const ed = findChild(tc.win, "task-editor");
         tryVerify(() => ed.opened);
         const label = findChild(ed, "te-profile-name");

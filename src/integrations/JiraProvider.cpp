@@ -7,6 +7,7 @@
 #include "integrations/SmartChecklistEdit.h"
 #include "integrations/StatusMap.h"
 #include "integrations/TrackerFields.h"
+#include "net/Network.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -1122,7 +1123,7 @@ QJsonObject parseJiraTimeTracking(const QByteArray& json) {
   return out;
 }
 
-JiraProvider::JiraProvider(QObject* parent) : IntegrationProvider(parent), m_nam(new QNetworkAccessManager(this)) {
+JiraProvider::JiraProvider(QObject* parent) : IntegrationProvider(parent), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 JiraProvider::~JiraProvider() = default;

@@ -200,6 +200,7 @@ ColumnLayout {
                 Text {
                     id: actT
                     objectName: "tracker-strip-action"
+                    textFormat: Text.PlainText
                     text: line.modelData.actionText
                     color: actCA.hovered ? Theme.textMuted : Theme.text
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -221,6 +222,7 @@ ColumnLayout {
                     id: act2T
                     objectName: "tracker-strip-action2"
                     visible: !!line.modelData.action2
+                    textFormat: Text.PlainText
                     text: line.modelData.actionText2 || ""
                     color: act2CA.hovered ? Theme.textMuted : Theme.text
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -326,6 +328,7 @@ ColumnLayout {
                 }
                 Text {
                     Layout.topMargin: Theme.spMd
+                    textFormat: Text.PlainText
                     text: I18n.t("trk.first.note")
                     color: Theme.textMuted
                     font.family: Theme.fontUi

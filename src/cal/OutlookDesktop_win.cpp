@@ -302,6 +302,7 @@ OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to) {
       it.allDay = getBool(item.get(), L"AllDayEvent");
       it.location = getString(item.get(), L"Location");
       it.body = getString(item.get(), L"Body");
+      it.responseStatus = getInt(item.get(), L"ResponseStatus");
       QString gid = getString(item.get(), L"GlobalAppointmentID");
       if(gid.isEmpty()) {
         gid = getString(item.get(), L"EntryID");

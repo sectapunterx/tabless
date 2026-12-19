@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.11.0 LANGUAGES C CXX)
+project(heap VERSION 0.12.4 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -25,6 +25,24 @@ set(CMAKE_AUTORCC ON)
 # Emit compile_commands.json so clang-tidy / clangd / IDEs work out of the box
 # (CI's clang-tidy job depends on this).
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# ── Compiler caching for fast local rebuilds ───────────────────────
+option(HEAP_USE_CCACHE "Use ccache compiler launcher when available" ON)
+if(HEAP_USE_CCACHE)
+    find_program(HEAP_CCACHE_PROGRAM ccache)
+    if(HEAP_CCACHE_PROGRAM)
+        message(STATUS "heap: ccache enabled (${HEAP_CCACHE_PROGRAM})")
+        set(CMAKE_C_COMPILER_LAUNCHER "${HEAP_CCACHE_PROGRAM}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${HEAP_CCACHE_PROGRAM}")
+    endif()
+endif()
+
+# ── Fast QML mode — skip AOT compilation during local iterations ──
+option(HEAP_FAST_QML "Skip QML AOT cachegen for instant local QML rebuilds" OFF)
+if(HEAP_FAST_QML)
+    message(STATUS "heap: fast QML mode ON (skipping qmlcachegen AOT compilation)")
+    set(QT_QML_NO_CACHEGEN ON)
+endif()
 
 # ── Optional build modes — toggled by CI ──────────────────────────
 option(HEAP_ENABLE_COVERAGE   "Instrument heap for gcov coverage"          OFF)
@@ -230,6 +248,18 @@ qt_add_library(heap_core STATIC
     src/net/Backoff.h
     src/net/FeatureGate.cpp
     src/net/FeatureGate.h
+    # Every request goes through one place: proxy, CA, client cert, trust.
+    src/net/NetworkConfig.cpp
+    src/net/NetworkConfig.h
+    src/net/Network.cpp
+    src/net/Network.h
+    src/net/QmlNetworkFactory.cpp
+    src/net/QmlNetworkFactory.h
+    # CalDAV calendars, read-only.
+    src/cal/CalDav.cpp
+    src/cal/CalDav.h
+    src/cal/CalDavClient.cpp
+    src/cal/CalDavClient.h
     src/AppControllerPause.cpp
     src/AppControllerTrackerEdit.cpp
     src/git/GitRunner.cpp
@@ -300,7 +330,16 @@ qt_add_library(heap_core STATIC
     src/storage/Attachments.cpp
     src/AppControllerAttachments.cpp
     src/AppControllerPresence.cpp
+    src/AppControllerNetwork.cpp
     src/AppControllerCalendar.cpp
+    src/AppControllerCompanion.cpp
+    src/AppControllerMeetingNotes.cpp
+    src/AppControllerSync.cpp
+    src/platform/DeepLink.cpp
+    src/notes/MeetingNotes.cpp
+    src/git/TicketWaits.cpp
+    src/git/RepoDiscovery.cpp
+    src/sync/GitSyncEngine.cpp
     # ── audit-know: end ──
     # ── audit-ux: begin ──
     # ── audit-ux: end ──
@@ -377,6 +416,7 @@ set_source_files_properties(qml/I18n.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE
     # is a property read again (6.10+ is fast either way).
     QT_QML_SKIP_CACHEGEN TRUE)
 set_source_files_properties(qml/IntegrationActivity.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Workspace.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 # URI stays "TodoCpp" so existing `import TodoCpp` statements throughout qml/
 # don't have to be touched. The user-facing app name is heap.
@@ -401,6 +441,14 @@ qt_add_qml_module(heap_core
         qml/ThemePresets.js
         # heap 2 design system (APP-259) and the two styles (APP-275)
         qml/Style.qml
+        qml/WorkspacePresets.js
+        qml/Workspace.qml
+        qml/CustomDashboardView.qml
+        qml/StudioWidgetBody.qml
+        qml/StudioTopBar.qml
+        qml/StudioElementsPopover.qml
+        qml/StudioElementPreview.qml
+        qml/ElementInspector.qml
         qml/StatusRing.qml
         qml/DashedRect.qml
         qml/PropertyChip.qml
@@ -594,6 +642,8 @@ qt_add_qml_module(heap_core
         qml/QuickCapturePopup.qml
         qml/ReminderCapture.qml
         qml/CaptureWindow.qml
+        qml/CompanionWindow.qml
+        qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
         qml/DocsStarter.js
@@ -690,6 +740,11 @@ qt_add_qml_module(heap_core
         src/integrations/MattermostClient.h
         src/sync/SyncSerializer.h
         src/sync/JsonMerger.h
+        src/sync/GitSyncEngine.h
+        src/platform/DeepLink.h
+        src/notes/MeetingNotes.h
+        src/git/TicketWaits.h
+        src/git/RepoDiscovery.h
         src/update/Updater.h
         src/update/FeatureBuild.h
         src/update/UpdateInstall.h
@@ -699,6 +754,12 @@ qt_add_qml_module(heap_core
 # each QML-exposed header by its bare name.
 target_include_directories(heap_core PUBLIC src src/markdown src/capture src/keys)
 target_compile_options(heap_core PRIVATE "${HEAP_WARNING_OPTIONS}")
+if (MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # The controller and generated QML can exceed COFF's 32768-section limit
+    # in Debug builds; ordinary objects then lose symbols during linking.
+    target_compile_options(heap_core PRIVATE -Wa,-mbig-obj)
+endif ()
+
 target_link_libraries(heap_core PUBLIC
     heap_markdown
     Qt6::Core

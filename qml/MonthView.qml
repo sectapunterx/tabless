@@ -531,6 +531,7 @@ Item {
             }
 
             Text {
+                textFormat: Text.PlainText
                 text: root.rangeTitle()
                 color: Theme.text; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading
                 Layout.preferredWidth: 240
@@ -624,6 +625,7 @@ Item {
                     horizontalAlignment: Text.AlignLeft
                     // App language, not the system locale: MonthView used to say
                     // "Mon" while the MiniWeek right next to it said "ПН".
+                    textFormat: Text.PlainText
                     text: I18n.dayName(new Date(root.gridStart.getFullYear(),
                                                 root.gridStart.getMonth(),
                                                 root.gridStart.getDate() + index).getDay())
@@ -793,6 +795,7 @@ Item {
                         Text {
                             id: dayNum
                             objectName: "month-day-number"
+                            textFormat: Text.PlainText
                             text: cell.date.getDate()
                             color: _today ? (Style.urgency ? Theme.signalNow : Theme.text)
                                  : _inMonth ? Theme.textDim : Theme.withAlpha(Theme.textDim, 0.4)
@@ -857,6 +860,7 @@ Item {
                                         Text {
                                             anchors.centerIn: parent
                                             visible: taskChip.ghost
+                                            textFormat: Text.PlainText
                                             text: "↻"
                                             color: Theme.textDim
                                             font.family: Theme.fontUi
@@ -868,6 +872,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: parent.width - taskSign.width - Theme.spXs
                                         elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: {
                                             const t = dayCell.cell.tasks[taskChip.index];
                                             return t.remindChip && t.remindHour >= 0 ? Theme.fmtHour(t.remindHour) + " " + t.title : t.title;
@@ -972,6 +977,7 @@ Item {
                                     }
                                     Text {
                                         anchors.verticalCenter: parent.verticalCenter; width: parent.width - evSign.width - Theme.spXs; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: dayCell.cell.events[eventChip.index].title
                                         color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs
                                     }
@@ -1004,6 +1010,7 @@ Item {
                             // narrow for it, and what is left still elides:
                             // at 1280px it was cut at the edge (F3-EYES-9).
                             // The column's width, not its own: that follows the text.
+                            textFormat: Text.PlainText
                             text: moreFm.advanceWidth(_long) <= parent.width ? _long : _short
                             Layout.fillWidth: true
                             elide: Text.ElideRight

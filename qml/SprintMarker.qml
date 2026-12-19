@@ -63,6 +63,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             x: Theme.spMd
             width: parent.width - Theme.spMd * 2
+            textFormat: Text.PlainText
             text: I18n.t("sprint.marker").replace("%1", root.sprintName)
             color: Theme.text
             font.pixelSize: Theme.fsXs

@@ -2,7 +2,6 @@
 // line says where it will appear and its key; Name and Query (mono) are the
 // fields. Enter saves, Esc cancels — a saved view costs nothing to make.
 import QtQuick
-import QtQuick.Layouts
 import TodoCpp
 
 SmallDialog {

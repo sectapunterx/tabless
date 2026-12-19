@@ -126,6 +126,7 @@ class NotificationCenter : public QObject {
   // uses them to run windowless: restore the window on a tray click / "Show",
   // and exit for real on "Quit". Backends without a tray never emit them.
   void showWindowRequested();
+  void companionRequested();
   void quitRequested();
   // The tray menu is about to open (refresh it now), or one of the app's own
   // items in it was picked.

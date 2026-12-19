@@ -181,6 +181,7 @@ ColumnLayout {
 
     // ── Slot ─────────────────────────────────────────────────────────
     Text {
+        textFormat: Text.PlainText
         text: I18n.t("settings.theme.slotHint")
         color: Theme.textMuted
         font.pixelSize: Theme.fsSm
@@ -204,12 +205,14 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spMd
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.theme.cat." + catCol.modelData)
                     color: Theme.textDim
                     font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
                 }
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: I18n.t("settings.theme.cat." + catCol.modelData + ".hint")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsXs
@@ -228,38 +231,70 @@ ColumnLayout {
                         readonly property var t: Presets.resolve(card.modelData.id, ts.customs, ts.slot)
                         readonly property bool selected: card.modelData.id === ts.currentId
                         objectName: "theme-card-" + modelData.id
-                        width: 150; height: 92
+                        width: 158; height: 96
                         radius: Theme.radius
                         color: t.colors.bg
                         border.color: selected ? Theme.accent : (cardMA.hovered ? Theme.borderStrong : Theme.border)
                         Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                         border.width: selected ? 2 : 1
+                        scale: cardMA.pressed && !Theme.reducedMotion ? 0.98 : (cardMA.hovered && !Theme.reducedMotion ? 1.02 : 1.0)
+                        Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
-                        // A miniature of the theme: a panel, a line of text, accent
-                        // and the alert / priority colours.
+                        // A miniature of the theme: sidebar strip, card surface,
+                        // crisp lines of text, accent pill, and status dots.
                         Rectangle {
-                            x: 8; y: 8; width: parent.width - 16; height: 44
+                            x: 8; y: 8; width: parent.width - 16; height: 46
                             radius: Theme.radiusSm
                             color: card.t.colors.panel
                             border.color: card.t.colors.border; border.width: 1
-                            Rectangle { x: 8; y: 8; width: 60; height: 5; radius: 2; color: card.t.colors.text }
-                            Rectangle { x: 8; y: 18; width: 40; height: 4; radius: 2; color: card.t.colors.textMuted }
-                            Rectangle { x: parent.width - 34; y: 8; width: 26; height: 12; radius: Theme.radiusXs; color: card.t.colors.accent }
-                            Row {
-                                x: 8; y: 30; spacing: Theme.spXs
-                                Repeater {
-                                    model: ["danger", "warning", "success", "info", "p2", "p3", "stReview"]
-                                    Rectangle {
-                                        required property string modelData
-                                        width: 8; height: 8; radius: 4
-                                        color: card.t.colors[modelData]
+                            clip: true
+                            // Mini sidebar strip
+                            Rectangle {
+                                x: 0; y: 0; width: 22; height: parent.height
+                                color: card.t.colors.nav || card.t.colors.bg2
+                                Rectangle { x: 4; y: 8; width: 14; height: 4; radius: 2; color: card.t.colors.accent }
+                                Rectangle { x: 4; y: 15; width: 10; height: 3; radius: 1; color: card.t.colors.textDim }
+                                Rectangle { x: 4; y: 21; width: 12; height: 3; radius: 1; color: card.t.colors.textDim }
+                            }
+                            // Mini card surface
+                            Rectangle {
+                                x: 27; y: 6; width: parent.width - 33; height: 34
+                                radius: Theme.radiusXs
+                                color: card.t.colors.card || card.t.colors.panel2
+                                border.color: card.t.base === "light" ? card.t.colors.border : "transparent"; border.width: 1
+                                Rectangle { x: 6; y: 6; width: 48; height: 5; radius: 2; color: card.t.colors.text }
+                                Rectangle { x: 6; y: 14; width: 32; height: 3; radius: 1; color: card.t.colors.textMuted }
+                                Rectangle { x: parent.width - 22; y: 6; width: 16; height: 9; radius: Theme.radiusXs; color: card.t.colors.accent }
+                                Row {
+                                    x: 6; y: 22; spacing: Theme.sp2xs
+                                    Repeater {
+                                        model: ["danger", "warning", "success", "info"]
+                                        Rectangle {
+                                            required property string modelData
+                                            width: 6; height: 6; radius: 3
+                                            color: card.t.colors[modelData]
+                                        }
                                     }
                                 }
                             }
                         }
+                        // Active checkmark badge
+                        Rectangle {
+                            visible: card.selected
+                            x: parent.width - 22; y: 12
+                            width: 14; height: 14; radius: 7
+                            color: card.t.colors.accent
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "check"
+                                size: Theme.px(9)
+                                color: card.t.colors.textOnAccent
+                            }
+                        }
                         Text {
-                            x: 10; y: 58
+                            x: 10; y: 60
                             width: parent.width - 20
+                            textFormat: Text.PlainText
                             text: ts.nameOf(card.t)
                             color: card.t.colors.text
                             elide: Text.ElideRight
@@ -267,7 +302,8 @@ ColumnLayout {
                             font.weight: Theme.fwTitle
                         }
                         Text {
-                            x: 10; y: 74
+                            x: 10; y: 76
+                            textFormat: Text.PlainText
                             text: (card.t.builtin ? I18n.t("settings.theme.builtin") : I18n.t("settings.theme.custom"))
                                   + " · " + I18n.t(card.t.base === "light" ? "settings.appearance.theme.light"
                                                                           : "settings.appearance.theme.dark")
@@ -385,6 +421,7 @@ ColumnLayout {
         }
         Text {
             visible: ts.importError.length > 0
+            textFormat: Text.PlainText
             text: ts.importError
             color: Theme.danger
             font.pixelSize: Theme.fsXs
@@ -410,17 +447,20 @@ ColumnLayout {
             anchors.leftMargin: Theme.spLg; anchors.rightMargin: Theme.spLg
             spacing: Theme.spMd
             Text {
+                textFormat: Text.PlainText
                 text: ts.colorsOpen ? "▾" : "▸"
                 color: Theme.textDim
                 font.pixelSize: Theme.fsMd
             }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("settings.theme.colors")
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("settings.theme.colorsHint").arg(Presets.TOKENS.length)
                 color: Theme.textDim
                 font.pixelSize: Theme.fsXs
@@ -454,6 +494,7 @@ ColumnLayout {
     }
     Text {
         visible: ts.colorsOpen && ts.currentIsBuiltin
+        textFormat: Text.PlainText
         text: I18n.t("settings.theme.builtinHint")
         color: Theme.textDim
         font.pixelSize: Theme.fsXs
@@ -477,6 +518,7 @@ ColumnLayout {
             spacing: Theme.spXs
 
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("theme.group." + grp.modelData)
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle
@@ -525,6 +567,7 @@ ColumnLayout {
                         }
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: I18n.t("theme.token." + tokRow.key)
                             color: Theme.text
                             font.pixelSize: Theme.fsSm
@@ -550,6 +593,7 @@ ColumnLayout {
                         }
                         Text {
                             objectName: "theme-reset-" + tokRow.key
+                            textFormat: Text.PlainText
                             text: "↺"
                             opacity: tokRow.changed ? 1 : 0
                             color: resetMA.hovered ? Theme.accentStrong : Theme.textMuted

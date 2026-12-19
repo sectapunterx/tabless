@@ -256,6 +256,7 @@ Popup {
             Layout.topMargin: Theme.sp2xl
             spacing: Theme.spMd
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("keys.sheet.title")
                 color: Theme.text
                 font.family: Theme.fontDisplay
@@ -266,6 +267,7 @@ Popup {
                 Layout.fillWidth: true
                 // The sheet wraps it at ~900px, not the panel's width (R4-082).
                 Layout.maximumWidth: Theme.px(900)
+                textFormat: Text.PlainText
                 text: I18n.t(root.vim ? "keys.sheet.intro" : "keys.sheet.intro.classic")
                 wrapMode: Text.WordWrap
                 color: Theme.textMuted
@@ -295,6 +297,7 @@ Popup {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t(root.vim ? "keys.sheet.searchHint" : "keys.sheet.searchHint.classic")
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -351,6 +354,7 @@ Popup {
                                 Text {
                                     Layout.bottomMargin: Theme.spSm
                                     // The Vim keymap names its prefixes ("Go to — g").
+                                    textFormat: Text.PlainText
                                     text: root.groupTitle(group.modelData.id)
                                     color: Theme.textMuted
                                     font.family: Theme.fontUi
@@ -405,6 +409,7 @@ Popup {
                                                     Text {
                                                         id: capText
                                                         anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
                                                         text: cap.modelData
                                                         color: Theme.text
                                                         font.family: Theme.fontMono
@@ -449,6 +454,7 @@ Popup {
             spacing: Theme.spXs
             Text {
                 objectName: "key-sheet-edit"
+                textFormat: Text.PlainText
                 text: I18n.t("keys.sheet.edit")
                 color: editCA.hovered ? Theme.text : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -466,6 +472,7 @@ Popup {
             Text {
                 objectName: "key-sheet-footer"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: "· " + I18n.t("keys.sheet.footer").arg(AppController.shortcuts.length >= 0 ? AppController.shortcutText("hotkeys.open") : "")
                 color: Theme.textDim
                 font.family: Theme.fontUi

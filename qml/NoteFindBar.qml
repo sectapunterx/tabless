@@ -165,6 +165,7 @@ Rectangle {
         Text {
             objectName: "note-find-count"
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: root.query.length === 0 ? ""
                 : root.matches.length === 0 ? I18n.t("notes.find.none")
                 : I18n.t("notes.find.count").arg(root.current + 1).arg(root.matches.length)
@@ -187,6 +188,7 @@ Rectangle {
                 opacity: root.matches.length > 0 ? 1 : 0.5
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: stepButton.modelData.glyph
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -212,6 +214,7 @@ Rectangle {
             Text {
                 id: caseText
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: I18n.t("notes.find.caseGlyph")
                 color: root.caseSensitive ? Theme.accentStrong : Theme.textMuted
                 font.family: Theme.fontUi

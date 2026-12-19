@@ -17,11 +17,12 @@ See [`docs/DATA.md`](DATA.md) for what does get persisted.
 The app reads from trackers; it writes to one only where the user switched that
 write on. **Every write to an external system sits behind its own switch, per
 tracker, and the switch is off by default** — on a new install and on an
-updated one alike. Today there is exactly one such write:
+updated one alike. Today there are two such writes:
 
 | Write | Switch | Default |
 |-------|--------|---------|
 | Change an issue's status when its card moves between columns (GitHub, GitLab, Gitea, Forgejo, Jira) | Settings → Integrations → *tracker* → **Change the status in …** (`integrations.<id>.writeStatus`) | off |
+| Edit a Jira issue's title, description, due date, assignee and Smart Checklist from the task (Jira only) | Settings → Integrations → Jira → **Edit the description, checklist and fields** (`integrations.<id>.writeContent`) | off |
 | Comments | — never sent, there is no switch | — |
 
 A contributor adding any new write (a comment, a label, a PR/MR action, an
@@ -69,6 +70,21 @@ prevent.
 
 Updating from 0.7.x turns the write off for every tracker, and the first launch
 says so once: "The status in … no longer changes by itself".
+
+### Editing a Jira issue from the task
+
+With **Edit the description, checklist and fields** on for a Jira card, the
+task document can change the issue's title, description, due date, assignee
+and Smart Checklist items. Only an issue — not a merge or pull request — that
+is still in the filter, on a connected and switched-on tracker, can be edited.
+
+Every edit first reads the issue as Jira holds it now. If the field is no
+longer what the card last saw, nothing is sent and the card shows a conflict
+with Jira's value. A description is written block by block: blocks the user
+left as they were go back exactly as Jira sent them (mentions, panels, files);
+an edit that would turn one of those into plain text is refused with the
+reason, so it can be made in Jira instead. The card shows the new value at
+once and goes back if Jira does not take it. Comments are still never sent.
 
 ## Connecting a tracker (users)
 

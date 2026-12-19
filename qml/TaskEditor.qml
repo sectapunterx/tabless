@@ -36,6 +36,10 @@ Popup {
     property string _error: ""
     readonly property bool _archived: !!(root.draft && root.draft.archived)
     property bool isNew: false
+    // Shown when opened via Ctrl+N inside the app: lets the user switch back
+    // to Quick Capture while keeping what they typed.
+    property bool canSwitchToQuick: false
+    signal switchToQuickRequested(string text, string statusId, string pickedProfileId)
     // The "seen this before" hint under the description was clicked (APP-159).
     signal seenBeforeActivated(var hit)
     // Ctrl+click on a note, a task, a tag in the drawn description.
@@ -149,6 +153,24 @@ Popup {
     // until the box is picked by hand (EYE-10: chip P1, box still P2).
     property string _titlePriority: ""
     property bool _priorityPicked: false
+    property var _newChecklist: []
+    property int _checklistRev: 0
+    function _checklistModelRows() {
+        const rows = [];
+        for (let i = 0; i < root._newChecklist.length; i++) {
+            const idx = i;
+            rows.push({
+                label: root._newChecklist[i],
+                remove: function () {
+                    const next = root._newChecklist.slice();
+                    next.splice(idx, 1);
+                    root._newChecklist = next;
+                    root._checklistRev++;
+                }
+            });
+        }
+        return rows;
+    }
     readonly property string _targetProfileId: root._titleProfileId || root._pickedProfileId || root._profileId
     readonly property string _targetProfileName: {
         const p = AppController.profileById(root._targetProfileId);
@@ -300,7 +322,7 @@ Popup {
         }
     }
 
-    function showFor(initialDraft) {
+    function showFor(initialDraft, initialProfileId) {
         // Never carry one ticket's comments over to the next.
         _comments = [];
         _commentsError = "";
@@ -311,10 +333,13 @@ Popup {
         draft = initialDraft || {};
         isNew = !!draft._isNew;
         _originalId = isNew ? "" : (draft.id || "");
+        _newChecklist = [];
+        _checklistRev++;
+        if (checklistAddField) checklistAddField.text = "";
         // Opening a card a sync brought in is seeing it (APP-180).
         if (_originalId.length > 0) AppController.markTaskSeen(_originalId);
         _profileId = AppController.activeProfileId;
-        _pickedProfileId = "";
+        _pickedProfileId = initialProfileId || "";
         _titleProfileId = "";
         // New tasks: leave idField empty with a TODO hint — real id is
         // assigned on save. Edit: pre-fill with existing id (editable).
@@ -347,12 +372,41 @@ Popup {
         // transition, so the first keystroke is not lost either. An existing
         // task opens with the caret at the end of its title.
         titleField.forceActiveFocus();
-        if (isNew) titleField.selectAll();
+        if (isNew && titleField.text.length === 0) titleField.selectAll();
         else titleField.cursorPosition = titleField.text.length;
         // Kick a one-shot PR/state refresh for this task's branch across all
         // watched repos. Result lands on TaskModel via repoStateUpdated and
         // chips on the underlying TaskCard update without re-opening.
         if (draft.id && !isNew) AppController.refreshGitForTaskBranch(draft.id);
+    }
+
+    function _requestSwitchToQuick() {
+        const head = titleField.text.trim();
+        const body = descField.text.trim();
+        const carry = body.length > 0 ? (head + "\n" + body) : titleField.text;
+        const st = statusList()[statusBox.currentIndex] || "todo";
+        const prof = root._pickedProfileId;
+        root.close();
+        root.switchToQuickRequested(carry, st, prof);
+    }
+
+    function _selectedStatusCategory() {
+        const sts = AppController.statuses || [];
+        const st = sts[statusBox.currentIndex];
+        return st && st.category ? String(st.category) : "todo";
+    }
+
+    function _setDueDays(days) {
+        const base = AppController.today || new Date();
+        const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + days);
+        deadlineField.text = root.formatDate(d);
+        root._refreshDeadlinePreview();
+    }
+
+    function _setDueNextWeek() {
+        const base = AppController.today || new Date();
+        const delta = ((8 - base.getDay()) % 7) || 7;
+        root._setDueDays(delta);
     }
 
     // Everything the user can change, as one comparable string.
@@ -810,6 +864,9 @@ Popup {
             root._error = I18n.t("editor.err.refused");
             return false;
         }
+        if (root.isNew && root._newChecklist.length > 0 && d.id) {
+            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
+        }
         // The parsed clock time now lives on the task itself, so a
         // focus block is no longer needed to keep it. A "sync" still
         // means a meeting, and a meeting is a calendar event.
@@ -862,6 +919,11 @@ Popup {
         enabled: root.opened && !discardPrompt.opened
         onActivated: attachDialog.open()
     }
+    Shortcut {
+        sequence: "Ctrl+Tab"
+        enabled: root.opened && root.isNew && root.canSwitchToQuick && !discardPrompt.opened && !descField.activeFocus
+        onActivated: root._requestSwitchToQuick()
+    }
 
     background: ModalSurface {
         border.color: fileDrop.containsDrag ? Theme.accent : Theme.modalBorder
@@ -889,35 +951,176 @@ Popup {
         // Esc from any field bubbles up to here (text fields do not take it).
         Keys.onEscapePressed: (e) => { e.accepted = true; root.requestClose(); }
 
-        // ── Header: what this is, and where it lives ──
+        // ── Header: brand + Quick/Form switcher (when creating) or task badge (when editing) ──
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.topMargin: Theme.inset; Layout.bottomMargin: Theme.spXl
+            Layout.topMargin: Theme.sp2xl; Layout.bottomMargin: Theme.spLg
             spacing: Theme.spMd
-            Text {
-                text: root.isNew ? I18n.t("editor.new.task") : I18n.t("editor.edit.task")
-                color: Theme.text
-                font.pixelSize: Theme.fsLg
-                font.weight: Theme.fwHeading
+            Item {
+                visible: root.isNew
+                Layout.preferredWidth: teLogo.implicitWidth
+                Layout.preferredHeight: teLogo.height
+                BrandLogo {
+                    id: teLogo
+                    anchors.verticalCenter: parent.verticalCenter
+                    variant: "wordmark"
+                    theme: Theme.dark ? "dark" : "light"
+                    height: Theme.fsSm
+                }
+            }
+            // Segmented mode switcher (Quick | Form) matching QuickCapturePopup.
+            Rectangle {
+                objectName: "te-mode-switch"
+                visible: root.isNew && root.canSwitchToQuick
+                implicitWidth: teModeRow.implicitWidth + (Style.fills ? 2 * Theme.sp2xs : 0)
+                implicitHeight: Theme.px(26)
+                radius: Theme.radiusMd
+                color: Style.fills ? Theme.panel : "transparent"
+                border.width: Style.fills ? 1 : 0
+                border.color: Theme.border
+                Row {
+                    id: teModeRow
+                    anchors.centerIn: parent
+                    spacing: Style.fills ? Theme.sp2xs : Theme.spMd
+                    Item {
+                        id: teModeQuick
+                        objectName: "te-mode-quick"
+                        implicitWidth: teQuickRow.implicitWidth + (Style.fills ? 2 * Theme.spSm : Theme.spXs)
+                        implicitHeight: Theme.px(22)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: Style.fills && teQuickCA.hovered
+                            radius: Theme.radiusSm
+                            color: Theme.surfaceCardHover
+                        }
+                        Row {
+                            id: teQuickRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "bolt"
+                                size: Theme.iconSize - 4
+                                color: teQuickCA.hovered ? Theme.text : Theme.textDim
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("capture.mode.quick")
+                                color: teQuickCA.hovered ? Theme.text : Theme.textMuted
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwBody
+                            }
+                        }
+                        ClickArea {
+                            id: teQuickCA
+                            label: I18n.t("capture.mode.quick")
+                            tip: I18n.t("capture.mode.quickTip")
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: false
+                            onActivated: root._requestSwitchToQuick()
+                        }
+                    }
+                    Item {
+                        id: teModeFull
+                        objectName: "te-mode-full"
+                        implicitWidth: teFullRow.implicitWidth + (Style.fills ? 2 * Theme.spSm : Theme.spXs)
+                        implicitHeight: Theme.px(22)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: Style.fills
+                            radius: Theme.radiusSm
+                            color: Theme.panel3
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+                        Row {
+                            id: teFullRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "doc"
+                                size: Theme.iconSize - 4
+                                color: Theme.accent
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("capture.mode.form")
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwTitle
+                            }
+                        }
+                        Rectangle {
+                            visible: !Style.fills
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            height: 2; radius: 1
+                            color: Theme.accent
+                        }
+                        ClickArea {
+                            label: I18n.t("capture.mode.form")
+                            tip: I18n.t("capture.mode.formTip")
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: true
+                            onActivated: titleField.forceActiveFocus()
+                        }
+                    }
+                }
             }
             Text {
-                visible: !root.isNew
-                // A mirrored issue is known by its tracker key, not the id the
-                // merge invented for it (HEAP-117).
-                text: root._isTicket ? (root._ticket.key || "") : idField.text
+                visible: root.isNew && !root.canSwitchToQuick
                 textFormat: Text.PlainText
-                color: Theme.accentStrong
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsMd
+                text: I18n.t("editor.new.task")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
                 font.weight: Theme.fwTitle
+            }
+            // Existing task: sleek mono key chip + edit title.
+            Rectangle {
+                visible: !root.isNew
+                implicitWidth: teIdText.implicitWidth + 2 * Theme.spSm
+                implicitHeight: teIdText.implicitHeight + Theme.spXs
+                radius: Theme.radiusSm
+                color: Style.fills ? Theme.accentSoft : "transparent"
+                border.width: Style.fills ? 0 : 1
+                border.color: Theme.border
+                Text {
+                    id: teIdText
+                    anchors.centerIn: parent
+                    // A mirrored issue is known by its tracker key, not the id the
+                    // merge invented for it (HEAP-117).
+                    text: root._isTicket ? (root._ticket.key || "") : idField.text
+                    textFormat: Text.PlainText
+                    color: Theme.accentStrong
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fsSm
+                    font.weight: Theme.fwTitle
+                }
                 ClickArea {
                     objectName: "te-id-copy"
                     label: I18n.t("taskcard.copyId")
                     tip: I18n.t("taskcard.copyId.tip")
                     activeFocusOnTab: false
-                    onActivated: AppController.copyTaskKey(parent.text)
+                    onActivated: AppController.copyTaskKey(teIdText.text)
                 }
+            }
+            Text {
+                visible: !root.isNew
+                textFormat: Text.PlainText
+                text: I18n.t("editor.edit.task")
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
             }
             Item { Layout.fillWidth: true }
             // "в Работа ▾" (A5-14): where a new task goes, as quick capture
@@ -934,6 +1137,7 @@ Popup {
                     Text {
                         objectName: "te-profile-name"
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.t("capture.inProfile").arg(root._targetProfileName)
                         color: teProfCA.hovered ? Theme.text : Theme.textMuted
                         font.family: Theme.fontUi
@@ -986,6 +1190,25 @@ Popup {
                 visible: root._isTicket && String(root._ticket.url || "").length > 0
                 text: "↗  " + I18n.t("ticket.open")
                 onClicked: AppController.openTaskExternal(root._originalId || (root.draft.id || ""))
+            }
+            Rectangle {
+                implicitWidth: Theme.px(26)
+                implicitHeight: Theme.px(26)
+                radius: Theme.radiusSm
+                color: teCloseCA.hovered ? Theme.surfaceCardHover : "transparent"
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "close"
+                    size: Theme.iconSize - 2
+                    color: teCloseCA.hovered ? Theme.text : Theme.textDim
+                }
+                ClickArea {
+                    id: teCloseCA
+                    label: I18n.t("editor.a11y.close")
+                    activeFocusOnTab: false
+                    onActivated: root.requestClose()
+                }
             }
         }
 
@@ -1099,12 +1322,7 @@ Popup {
                     }
                 }
 
-                // ── Title ──
-                // Wraps instead of scrolling sideways: a long title opened
-                // scrolled to its end, the start off to the left and its first
-                // visible letter cut (SCALE-6). Still one line of text — Enter
-                // does not break it, a pasted newline becomes a space, and Tab
-                // moves on.
+                // ── Title: clean document-style heading input matching QuickCapture & TaskDocument ──
                 TextArea {
                     id: titleField
                     ContextMenu.menu: TextEditMenu { editor: titleField }
@@ -1114,12 +1332,32 @@ Popup {
                     placeholderText: I18n.t("editor.ph.titleShort")
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true
+                    font.family: Theme.fontUi
                     font.pixelSize: Theme.fsLg
-                    font.weight: Theme.fwTitle
-                    background: FieldBg {}
+                    font.weight: Theme.fwHeading
+                    leftPadding: Theme.sp2xs
+                    rightPadding: Theme.sp2xs
+                    topPadding: Theme.spXs
+                    bottomPadding: Theme.spMd
+                    background: Item {
+                        Rectangle {
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            height: titleField.activeFocus ? 2 : 1
+                            color: titleField.activeFocus ? Theme.accent : Theme.border
+                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                        }
+                    }
                     color: Theme.text
                     placeholderTextColor: Theme.textDim
                     Keys.onPressed: (event) => {
+                        // Ctrl+Tab: switch back to Quick Capture seamlessly.
+                        if (event.key === Qt.Key_Tab && (event.modifiers & Qt.ControlModifier)
+                                && root.isNew && root.canSwitchToQuick) {
+                            titleAc.dismiss();
+                            event.accepted = true;
+                            root._requestSwitchToQuick();
+                            return;
+                        }
                         // "+Na…" offers the profiles (A5-21): arrows walk the
                         // list, Tab takes one, Enter only once one is picked.
                         if (titleAc.isOpen) {
@@ -1216,152 +1454,291 @@ Popup {
                     }
                 }
 
-                // ── Status · priority · deadline: what a developer reads first ──
-                GridLayout {
+                // ── Properties Card: Status · Priority (1-click pills) · Due date + quick picks ──
+                Rectangle {
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    columns: 3
-                    columnSpacing: Theme.spLg
-                    rowSpacing: Theme.spXs
-                    FieldLabel { text: I18n.t("editor.label.status") }
-                    FieldLabel { text: I18n.t("editor.label.priority") }
-                    FieldLabel { text: I18n.t("editor.label.deadline") }
-                    AppComboBox {
-                        id: statusBox
-                        objectName: "te-status"
-                        // The label above is a separate Text; a screen
-                        // reader only had "combo box" (APP-168).
-                        Accessible.name: I18n.t("editor.label.status")
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        // Never narrower than its longest column name: "In
-                        // Progress" read "In Prog…" (UX-25).
-                        Layout.minimumWidth: Math.min(240, statusMetrics.widest + 2 * Theme.spLg + 24)
-                        FontMetrics { id: statusMetricsFont; font.pixelSize: Theme.fsMd }
-                        QtObject {
-                            id: statusMetrics
-                            readonly property real widest: {
-                                let w = 0;
-                                const names = root.statusNames();
-                                for (let i = 0; i < names.length; i++)
-                                    w = Math.max(w, statusMetricsFont.advanceWidth(names[i]));
-                                return Math.ceil(w);
-                            }
-                        }
-                        model: root.statusNames()
-                    }
-                    AppComboBox {
-                        id: priBox
-                        objectName: "te-priority"
-                        Accessible.name: I18n.t("editor.label.priority")
-                        Layout.preferredWidth: 88
-                        model: ["P0", "P1", "P2", "P3"]
-                        displayText: root._titlePriority.length > 0 ? root._titlePriority : currentText
-                        onActivated: { root._priorityPicked = true; root._refreshTitleChips(); }
-                        textColor: Theme.priorityColor(priBox.displayText)
-                        textWeight: Theme.fwTitle
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 2
-                        Layout.minimumWidth: 160
-                        spacing: Theme.spSm
-                        TextField {
-                            id: deadlineField
-                            objectName: "te-deadline"
-                            ContextMenu.menu: TextEditMenu { editor: deadlineField }
+                    implicitHeight: propsCol.implicitHeight + 2 * Theme.spLg
+                    radius: Theme.radiusLg
+                    color: Style.fills ? Theme.panel : "transparent"
+                    border.width: 1
+                    border.color: Theme.border
+
+                    ColumnLayout {
+                        id: propsCol
+                        anchors.fill: parent
+                        anchors.margins: Theme.spLg
+                        spacing: Theme.spMd
+
+                        // Row 1: Status (with live StatusRing) + Priority (segmented P0-P3 pills)
+                        RowLayout {
                             Layout.fillWidth: true
-                            placeholderText: I18n.t("editor.ph.deadline")
-                            font.family: Theme.fontUi
-                            font.features: Theme.tabularNums
-                            background: Rectangle {
-                                radius: Theme.radiusMd
-                                color: Theme.panel2
-                                border.color: deadlineField.text.length === 0
-                                    ? (deadlineField.activeFocus ? Theme.focusRing : Theme.fieldBorder)
-                                    : (root._deadlinePreview && root._deadlinePreview.ok
-                                        ? Theme.accent
-                                        : Theme.danger)
-                                border.width: deadlineField.activeFocus ? 2 : 1
-                            }
-                            color: Theme.text
-                            placeholderTextColor: Theme.textDim
-                            onTextChanged: deadlinePreviewTimer.restart()
-                            onEditingFinished: {
-                                if (root._deadlinePreview && root._deadlinePreview.ok &&
-                                    root._deadlinePreview.start) {
-                                    text = root.formatWhen(root._deadlinePreview.start,
-                                                           root._deadlinePreview.hasTime);
+                            spacing: Theme.spXl
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spXs
+                                FieldLabel { text: I18n.t("editor.label.status"); topPadding: 0 }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spSm
+                                    StatusRing {
+                                        category: root._selectedStatusCategory()
+                                        size: Theme.iconSize - 1
+                                    }
+                                    AppComboBox {
+                                        id: statusBox
+                                        objectName: "te-status"
+                                        Accessible.name: I18n.t("editor.label.status")
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: Math.min(240, statusMetrics.widest + 2 * Theme.spLg + 24)
+                                        FontMetrics { id: statusMetricsFont; font.pixelSize: Theme.fsMd }
+                                        QtObject {
+                                            id: statusMetrics
+                                            readonly property real widest: {
+                                                let w = 0;
+                                                const names = root.statusNames();
+                                                for (let i = 0; i < names.length; i++)
+                                                    w = Math.max(w, statusMetricsFont.advanceWidth(names[i]));
+                                                return Math.ceil(w);
+                                            }
+                                        }
+                                        model: root.statusNames()
+                                    }
                                 }
                             }
-                            ToolTip.visible: (hovered || activeFocus) && text.length > 0 &&
-                                root._deadlinePreview && !root._deadlinePreview.ok
-                            ToolTip.text: I18n.t("editor.tip.unrecognized")
+
+                            ColumnLayout {
+                                spacing: Theme.spXs
+                                FieldLabel { text: I18n.t("editor.label.priority"); topPadding: 0 }
+                                // Inline 1-click P0–P3 segmented bar (API-compatible with ComboBox tests).
+                                Rectangle {
+                                    id: priBox
+                                    objectName: "te-priority"
+                                    property int currentIndex: 2
+                                    readonly property var _items: ["P0", "P1", "P2", "P3"]
+                                    readonly property string currentText: _items[currentIndex] || "P2"
+                                    readonly property string displayText: root._titlePriority.length > 0 ? root._titlePriority : currentText
+                                    signal activated(int index)
+                                    onActivated: (i) => {
+                                        if (i >= 0 && i < _items.length) priBox.currentIndex = i;
+                                        root._priorityPicked = true;
+                                        root._refreshTitleChips();
+                                    }
+                                    implicitWidth: priRow.implicitWidth + 2 * Theme.sp2xs
+                                    implicitHeight: Theme.px(32)
+                                    radius: Theme.radiusMd
+                                    color: Style.fills ? Theme.panel2 : "transparent"
+                                    border.width: 1
+                                    border.color: Theme.border
+                                    Row {
+                                        id: priRow
+                                        anchors.centerIn: parent
+                                        spacing: Theme.sp2xs
+                                        Repeater {
+                                            model: priBox._items
+                                            delegate: Rectangle {
+                                                id: priPill
+                                                required property string modelData
+                                                required property int index
+                                                readonly property bool active: priBox.displayText === modelData
+                                                readonly property color priCol: Theme.priorityColor(modelData)
+                                                implicitWidth: Theme.px(38)
+                                                implicitHeight: Theme.px(26)
+                                                radius: Theme.radiusSm
+                                                color: active
+                                                    ? (Style.fills ? Theme.withAlpha(priCol, 0.20) : Theme.panel2)
+                                                    : (priCA.hovered ? Theme.surfaceCardHover : "transparent")
+                                                border.width: active ? 1 : 0
+                                                border.color: Style.fills ? Theme.withAlpha(priCol, 0.55) : Theme.borderStrong
+                                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: priPill.modelData
+                                                    color: priPill.active ? priPill.priCol
+                                                         : (priCA.hovered ? Theme.text : Theme.textDim)
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: Theme.fsXs
+                                                    font.weight: priPill.active ? Theme.fwHeading : Theme.fwBody
+                                                }
+                                                ClickArea {
+                                                    id: priCA
+                                                    label: I18n.t("editor.label.priority") + " " + priPill.modelData
+                                                    role: Accessible.RadioButton
+                                                    checkable: true
+                                                    checked: priPill.active
+                                                    onActivated: priBox.activated(priPill.index)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Timer {
-                            id: deadlinePreviewTimer
-                            interval: 80
-                            repeat: false
-                            onTriggered: root._refreshDeadlinePreview()
-                        }
-                        // Calendar picker — fills the deadline field with a chosen date.
+
+                        // Hairline divider
                         Rectangle {
-                            id: deadlineCalBtn
-                            Layout.preferredWidth: 32
-                            Layout.preferredHeight: 32
-                            radius: Theme.radiusMd
-                            color: deadlineCalMA.hovered ? Theme.panel3 : Theme.panel2
-                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                            border.color: Theme.border; border.width: 1
-                            Rectangle {   // mini calendar glyph
-                                anchors.centerIn: parent
-                                width: 15; height: 14; radius: Theme.radiusXs
-                                color: "transparent"
-                                border.color: Theme.textMuted; border.width: 1
-                                Rectangle { width: parent.width; height: 3; color: Theme.textMuted; anchors.top: parent.top }
-                            }
-                            ClickArea {
-                                id: deadlineCalMA
-                                objectName: "te-deadline-pick"
-                                label: I18n.t("editor.a11y.pickDeadline")
-                                onActivated: {
-                                    const seed = (root._deadlinePreview && root._deadlinePreview.ok && root._deadlinePreview.start)
-                                        ? root._deadlinePreview.start : null;
-                                    deadlinePicker.openAt(seed, deadlineCalBtn);
-                                }
-                            }
-                            DatePickerPopup {
-                                id: deadlinePicker
-                                y: parent.height + 4
-                                onPicked: (value) => {
-                                    deadlineField.text = root.formatDate(value);
-                                    root._refreshDeadlinePreview();
-                                }
-                            }
+                            Layout.fillWidth: true
+                            implicitHeight: 1
+                            color: Theme.border
+                            opacity: 0.65
                         }
-                    }
-                    Item { Layout.columnSpan: 2; implicitHeight: 1 }
-                    // What the deadline field was read as.
-                    Text {
-                        id: chipLabel
-                        objectName: "te-deadline-read"
-                        visible: text.length > 0
-                        Layout.fillWidth: true
-                        font.family: Theme.fontUi
-                        font.features: Theme.tabularNums
-                        font.pixelSize: Theme.fsXs
-                        color: Theme.textMuted
-                        text: {
-                            if (!root._deadlinePreview || !root._deadlinePreview.ok ||
-                                !root._deadlinePreview.start) return "";
-                            const d = root._deadlinePreview.start;
-                            const when = "↑ " + (root._deadlinePreview.hasTime ? I18n.fmtDateTime(d, "weekdayDayYear")
-                                                                                : I18n.fmtDate(d, "weekdayDayYear"));
-                            // With no plan of its own, the task is planned at its
-                            // deadline too; say so, the plan field is folded away (A5-23).
-                            const planned = scheduledField.text.trim().length > 0
-                                            || root._titleChips.some(c => c.kind === "when");
-                            return planned ? when : when + " · " + I18n.t("editor.deadline.alsoPlanned");
+
+                        // Row 2: Due date + 1-click quick picks (Today / Tomorrow / Next week) + Calendar
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spSm
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spSm
+                                FieldLabel { text: I18n.t("editor.label.deadline"); topPadding: 0 }
+                                Item { Layout.fillWidth: true }
+                                // Live parsed date preview right beside the label.
+                                Text {
+                                    id: chipLabel
+                                    objectName: "te-deadline-read"
+                                    visible: text.length > 0
+                                    font.family: Theme.fontUi
+                                    font.features: Theme.tabularNums
+                                    font.pixelSize: Theme.fsXs
+                                    color: Theme.accentStrong
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: {
+                                        if (!root._deadlinePreview || !root._deadlinePreview.ok ||
+                                            !root._deadlinePreview.start) return "";
+                                        const d = root._deadlinePreview.start;
+                                        const when = "↑ " + (root._deadlinePreview.hasTime ? I18n.fmtDateTime(d, "weekdayDayYear")
+                                                                                            : I18n.fmtDate(d, "weekdayDayYear"));
+                                        const planned = scheduledField.text.trim().length > 0
+                                                        || root._titleChips.some(c => c.kind === "when");
+                                        return planned ? when : when + " · " + I18n.t("editor.deadline.alsoPlanned");
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spSm
+                                TextField {
+                                    id: deadlineField
+                                    objectName: "te-deadline"
+                                    ContextMenu.menu: TextEditMenu { editor: deadlineField }
+                                    Layout.fillWidth: true
+                                    placeholderText: I18n.t("editor.ph.deadline")
+                                    font.family: Theme.fontUi
+                                    font.features: Theme.tabularNums
+                                    rightPadding: deadlineField.text.length > 0 ? Theme.px(28) : Theme.spMd
+                                    background: Rectangle {
+                                        radius: Theme.radiusMd
+                                        color: Theme.panel2
+                                        border.color: deadlineField.text.length === 0
+                                            ? (deadlineField.activeFocus ? Theme.focusRing : Theme.fieldBorder)
+                                            : (root._deadlinePreview && root._deadlinePreview.ok
+                                                ? Theme.accent
+                                                : Theme.danger)
+                                        border.width: deadlineField.activeFocus ? 2 : 1
+                                    }
+                                    color: Theme.text
+                                    placeholderTextColor: Theme.textDim
+                                    onTextChanged: deadlinePreviewTimer.restart()
+                                    onEditingFinished: {
+                                        if (root._deadlinePreview && root._deadlinePreview.ok &&
+                                            root._deadlinePreview.start) {
+                                            text = root.formatWhen(root._deadlinePreview.start,
+                                                                   root._deadlinePreview.hasTime);
+                                        }
+                                    }
+                                    ToolTip.visible: (hovered || activeFocus) && text.length > 0 &&
+                                        root._deadlinePreview && !root._deadlinePreview.ok
+                                    ToolTip.text: I18n.t("editor.tip.unrecognized")
+                                    // Clear due date button inside the field.
+                                    Item {
+                                        visible: deadlineField.text.length > 0
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: Theme.spXs
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Theme.px(20); height: Theme.px(20)
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            name: "close"
+                                            size: Theme.iconSize - 4
+                                            color: clearDueCA.hovered ? Theme.text : Theme.textDim
+                                        }
+                                        ClickArea {
+                                            id: clearDueCA
+                                            label: I18n.t("editor.due.clear")
+                                            activeFocusOnTab: false
+                                            onActivated: {
+                                                deadlineField.text = "";
+                                                root._refreshDeadlinePreview();
+                                            }
+                                        }
+                                    }
+                                }
+                                Timer {
+                                    id: deadlinePreviewTimer
+                                    interval: 80
+                                    repeat: false
+                                    onTriggered: root._refreshDeadlinePreview()
+                                }
+                                // Calendar picker — crisp vector Icon, preserves pickerNextTo(ca.parent).
+                                Rectangle {
+                                    id: deadlineCalBtn
+                                    Layout.preferredWidth: Theme.px(32)
+                                    Layout.preferredHeight: Theme.px(32)
+                                    radius: Theme.radiusMd
+                                    color: deadlineCalMA.hovered ? Theme.panel3 : Theme.panel2
+                                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                    border.color: deadlineCalMA.hovered ? Theme.borderStrong : Theme.border
+                                    border.width: 1
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: "calendar"
+                                        size: Theme.iconSize - 1
+                                        color: deadlineCalMA.hovered ? Theme.text : Theme.textMuted
+                                    }
+                                    ClickArea {
+                                        id: deadlineCalMA
+                                        objectName: "te-deadline-pick"
+                                        label: I18n.t("editor.a11y.pickDeadline")
+                                        onActivated: {
+                                            const seed = (root._deadlinePreview && root._deadlinePreview.ok && root._deadlinePreview.start)
+                                                ? root._deadlinePreview.start : null;
+                                            deadlinePicker.openAt(seed, deadlineCalBtn);
+                                        }
+                                    }
+                                    DatePickerPopup {
+                                        id: deadlinePicker
+                                        y: parent.height + 4
+                                        onPicked: (value) => {
+                                            deadlineField.text = root.formatDate(value);
+                                            root._refreshDeadlinePreview();
+                                        }
+                                    }
+                                }
+                            }
+                            // 1-click quick date pills
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spSm
+                                SegChip {
+                                    objectName: "te-due-today"
+                                    text: I18n.t("editor.due.today")
+                                    onClicked: root._setDueDays(0)
+                                }
+                                SegChip {
+                                    objectName: "te-due-tomorrow"
+                                    text: I18n.t("editor.due.tomorrow")
+                                    onClicked: root._setDueDays(1)
+                                }
+                                SegChip {
+                                    objectName: "te-due-nextweek"
+                                    text: I18n.t("editor.due.nextWeek")
+                                    onClicked: root._setDueNextWeek()
+                                }
+                                Item { Layout.fillWidth: true }
+                            }
                         }
                     }
                 }
@@ -1374,13 +1751,79 @@ Popup {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spXs
-                        FieldLabel { text: I18n.t("editor.label.desc") }
+                        FieldLabel { text: I18n.t("editor.label.desc"); topPadding: 0 }
                         Item { Layout.fillWidth: true }
                         SegChip {
+                            id: teTemplateBtn
+                            objectName: "te-template-btn"
+                            visible: root.isNew
+                            text: I18n.t("editor.tpl.button")
+                            onClicked: teTemplateMenu.open()
+                            Menu {
+                                id: teTemplateMenu
+                                objectName: "te-template-menu"
+                                readonly property bool ru: I18n.lang === "ru"
+                                function applyTpl(descMd: string, steps: list<string>) : void {
+                                    const cur = descField.text.trim();
+                                    descField.text = cur.length > 0 ? (cur + "\n\n" + descMd) : descMd;
+                                    if (steps && steps.length > 0 && root._newChecklist.length === 0) {
+                                        const arr = [];
+                                        for (let i = 0; i < steps.length; i++) arr.push(steps[i]);
+                                        root._newChecklist = arr;
+                                        root._checklistRev++;
+                                    }
+                                    descField.forceActiveFocus();
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.bug")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## Шаги воспроизведения\n1. \n\n## Ожидаемое поведение\n\n## Фактическое поведение\n"
+                                            : "## Steps to reproduce\n1. \n\n## Expected behavior\n\n## Actual behavior\n",
+                                        teTemplateMenu.ru
+                                            ? ["Воспроизвести локально", "Найти причину", "Исправить и добавить тест"]
+                                            : ["Reproduce locally", "Find root cause", "Fix and add test"]
+                                    )
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.feature")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## Цель\n\n## Критерии приёмки\n- \n"
+                                            : "## Goal\n\n## Acceptance criteria\n- \n",
+                                        teTemplateMenu.ru
+                                            ? ["Проработать API / схему", "Реализация", "Тесты и проверка UI"]
+                                            : ["Design API / schema", "Implement core change", "Tests and UI check"]
+                                    )
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.review")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## PR / Ветка\n\n## На что обратить внимание\n- Граничные случаи\n- Покрытие тестами\n"
+                                            : "## PR / Branch\n\n## Focus areas\n- Edge cases\n- Test coverage\n",
+                                        teTemplateMenu.ru
+                                            ? ["Проверить дифф", "Прогнать локально", "Оставить ревью"]
+                                            : ["Review diff", "Verify locally", "Post review feedback"]
+                                    )
+                                }
+                                MenuItem {
+                                    text: I18n.t("editor.tpl.investigation")
+                                    onTriggered: teTemplateMenu.applyTpl(
+                                        teTemplateMenu.ru
+                                            ? "## Гипотезы\n- \n\n## Наблюдения / Логи\n\n## Вывод\n"
+                                            : "## Hypotheses\n- \n\n## Observations / Logs\n\n## Conclusion\n",
+                                        []
+                                    )
+                                }
+                            }
+                        }
+                        SegChip {
                             objectName: "desc-expand"
-                            text: root.descExpanded ? "⤡  " + I18n.t("editor.desc.collapse")
-                                                    : "⤢  " + I18n.t("editor.desc.expand")
-                            active: false
+                            iconName: root.descExpanded ? "collapse" : "expand"
+                            text: root.descExpanded ? I18n.t("editor.desc.collapse")
+                                                    : I18n.t("editor.desc.expand")
+                            active: root.descExpanded
                             onClicked: root.descExpanded = !root.descExpanded
                         }
                     }
@@ -1395,13 +1838,19 @@ Popup {
                         clip: true
                         // The frame on the scroll, not the text: the code box of
                         // rich drawing sits under the text and over this.
-                        background: FieldBg { control: descField }
+                        background: Rectangle {
+                            radius: Theme.radiusLg
+                            color: Style.fills ? Theme.panel : "transparent"
+                            border.color: descField.activeFocus ? Theme.focusRing : Theme.border
+                            border.width: descField.activeFocus ? 2 : 1
+                        }
                         TextArea {
                             id: descField
                             ContextMenu.menu: TextEditMenu { editor: descField }
                             objectName: "te-desc"
                             placeholderText: I18n.t("editor.ph.desc")
                             wrapMode: TextEdit.Wrap
+                            font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
                             topPadding: Theme.spLg; bottomPadding: Theme.spLg
                             leftPadding: Theme.spLg; rightPadding: Theme.spLg
@@ -1458,6 +1907,88 @@ Popup {
                     }
                 }
 
+                // ── Inline checklist for new tasks ──
+                ColumnLayout {
+                    objectName: "te-new-checklist"
+                    visible: root.isNew
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                    spacing: Theme.spXs
+                    FieldLabel {
+                        text: I18n.t("cmd.preview.checklist")
+                              + (root._newChecklist.length > 0 ? "  " + root._newChecklist.length : "")
+                        topPadding: 0
+                    }
+                    Repeater {
+                        model: root._checklistRev >= 0 ? root._checklistModelRows() : []
+                        delegate: RowLayout {
+                            id: stepRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "☐"
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: stepRow.modelData.label
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "×"
+                                color: rmStepCA.hovered ? Theme.text : Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsMd
+                                ClickArea {
+                                    id: rmStepCA
+                                    label: stepRow.modelData.label
+                                    activeFocusOnTab: false
+                                    onActivated: stepRow.modelData.remove()
+                                }
+                            }
+                        }
+                    }
+                    TextField {
+                        id: checklistAddField
+                        objectName: "te-checklist-add"
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(30)
+                        placeholderText: I18n.t("editor.checklist.addPh")
+                        color: Theme.text
+                        placeholderTextColor: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        leftPadding: Theme.spMd; rightPadding: Theme.spMd
+                        background: Rectangle {
+                            radius: Theme.radiusMd
+                            color: Style.fills ? Theme.panel : "transparent"
+                            border.width: checklistAddField.activeFocus ? 2 : 1
+                            border.color: checklistAddField.activeFocus ? Theme.focusRing : Theme.border
+                        }
+                        Keys.onPressed: (event) => {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
+                                const step = checklistAddField.text.trim();
+                                if (step.length > 0) {
+                                    root._newChecklist = root._newChecklist.concat([step]);
+                                    root._checklistRev++;
+                                    checklistAddField.text = "";
+                                }
+                                event.accepted = true;
+                            }
+                        }
+                    }
+                }
+
                 // ── Attachments ──
                 ColumnLayout {
                     objectName: "te-attachments"
@@ -1474,6 +2005,7 @@ Popup {
                         Text {
                             Layout.fillWidth: true
                             visible: root._attachments.length === 0
+                            textFormat: Text.PlainText
                             text: I18n.t("att.hint.task")
                             color: Theme.textDim
                             font.pixelSize: Theme.fsXs
@@ -1484,11 +2016,12 @@ Popup {
                             elide: Text.ElideRight
                         }
                         Item { Layout.fillWidth: root._attachments.length > 0 }
-                        PillButton {
+                        SegChip {
                             objectName: "te-attach"
-                            text: "📎  " + I18n.t("att.button")
+                            iconName: "attachment"
+                            text: I18n.t("att.button")
                             onClicked: attachDialog.open()
-                            ToolTip.visible: hovered || visualFocus
+                            ToolTip.visible: hovered || activeFocus
                             ToolTip.delay: 400
                             ToolTip.text: I18n.t("att.button.tip")
                         }
@@ -1575,18 +2108,31 @@ Popup {
                         anchors.left: parent.left; anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Theme.spMd
-                        Text {
-                            text: (root.detailsOpen ? "▾  " : "▸  ") + I18n.t("editor.details")
-                            color: detailsMA.containsMouse ? Theme.text : Theme.textMuted
-                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                            font.pixelSize: Theme.fsMd
-                            font.weight: Theme.fwTitle
+                        Row {
+                            spacing: Theme.spSm
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: root.detailsOpen ? "chevron-down" : "chevron-right"
+                                size: Theme.iconSize - 3
+                                color: detailsMA.containsMouse ? Theme.text : Theme.textMuted
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("editor.details")
+                                color: detailsMA.containsMouse ? Theme.text : Theme.textMuted
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsMd
+                                font.weight: Theme.fwTitle
+                            }
                         }
                         // What is filled in behind the fold, so a closed Details
                         // still says whether there is anything to look at.
                         Text {
                             visible: !root.detailsOpen
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: root._detailsSummary
                             color: Theme.textDim
                             font.pixelSize: Theme.fsSm
@@ -1639,16 +2185,27 @@ Popup {
                             if (up !== text) text = up;
                         }
                     }
-                    TextField {
-                        id: branchField
-                        ContextMenu.menu: TextEditMenu { editor: branchField }
+                    RowLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        placeholderText: "fix/..."
-                        font.family: Theme.fontMono
-                        background: FieldBg {}
-                        color: Theme.text
-                        placeholderTextColor: Theme.textDim
+                        spacing: Theme.spXs
+                        TextField {
+                            id: branchField
+                            ContextMenu.menu: TextEditMenu { editor: branchField }
+                            Layout.fillWidth: true
+                            placeholderText: "fix/..."
+                            font.family: Theme.fontMono
+                            background: FieldBg {}
+                            color: Theme.text
+                            placeholderTextColor: Theme.textDim
+                        }
+                        SegChip {
+                            objectName: "te-branch-current"
+                            visible: AppController.focusedBranch.length > 0 && branchField.text.length === 0
+                            iconName: "branch"
+                            text: I18n.t("editor.branch.useCurrent").arg(AppController.focusedBranch)
+                            onClicked: branchField.text = AppController.focusedBranch
+                        }
                     }
 
                     FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.scheduled") }
@@ -1774,14 +2331,14 @@ Popup {
                         spacing: Theme.spMd
                         TextField {
                             id: estimateField
-                        onTextChanged: titleReadTimer.restart()
+                            onTextChanged: titleReadTimer.restart()
                             ContextMenu.menu: TextEditMenu { editor: estimateField }
                             Layout.fillWidth: true
                             placeholderText: "45"
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
                             validator: IntValidator { bottom: 0; top: 100000 }
-                            background: Item {}
+                            background: FieldBg {}
                             color: Theme.text
                             placeholderTextColor: Theme.textDim
                         }
@@ -1792,7 +2349,7 @@ Popup {
                             objectName: "te-someday"
                             checkable: true
                             selected: checked
-                            text: (checked ? "☾  " : "☽  ") + I18n.t("editor.someday")
+                            text: I18n.t("editor.someday")
                             // Parking a task as "someday" files it under Backlog. Reflect
                             // that in the status box immediately; saveTask enforces it too.
                             onCheckedChanged: if (checked) {
@@ -1882,6 +2439,7 @@ Popup {
                                 Text {
                                     objectName: "te-comment-link"
                                     visible: String(modelData.url || "").length > 0
+                                    textFormat: Text.PlainText
                                     text: "↗ " + I18n.t("ticket.openComment")
                                     // Hover underlines rather than turning
                                     // to `accent`, which is 3.7:1 on heap.
@@ -1895,7 +2453,7 @@ Popup {
                                         label: I18n.t("ticket.a11y.openComment").arg(String(commentRow.modelData.author || ""))
                                         onActivated: {
                                             const url = String(commentRow.modelData.url || "");
-                                            if (AppController.isSafeLink(url)) Qt.openUrlExternally(url);
+                                            if (AppController.isSafeLink(url)) AppController.openExternalLink(url);
                                         }
                                     }
                                 }
@@ -1941,16 +2499,29 @@ Popup {
                         anchors.margins: -Theme.sp2xs
                         radius: Theme.radiusSm
                     }
-                    Text {
-                        id: historyHead
-                        objectName: "te-history-head"
+                    Row {
+                        id: historyHeadRow
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        text: (root.historyOpen ? "▾  " : "▸  ") + I18n.t("editor.history").arg(root._history.length)
-                        color: historyMA.containsMouse ? Theme.text : Theme.textMuted
-                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                        font.pixelSize: Theme.fsMd
-                        font.weight: Theme.fwTitle
+                        spacing: Theme.spSm
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: root.historyOpen ? "chevron-down" : "chevron-right"
+                            size: Theme.iconSize - 3
+                            color: historyMA.containsMouse ? Theme.text : Theme.textMuted
+                        }
+                        Text {
+                            id: historyHead
+                            objectName: "te-history-head"
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: I18n.t("editor.history").arg(root._history.length)
+                            color: historyMA.containsMouse ? Theme.text : Theme.textMuted
+                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            font.weight: Theme.fwTitle
+                        }
                     }
                     MouseArea {
                         id: historyMA
@@ -1974,6 +2545,7 @@ Popup {
                             Layout.fillWidth: true
                             spacing: Theme.spMd
                             Text {
+                                textFormat: Text.PlainText
                                 text: histRow.modelData.when
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -2051,8 +2623,18 @@ Popup {
                     root.close();
                 }
             }
+            Text {
+                visible: root.isNew && root.canSwitchToQuick
+                textFormat: Text.PlainText
+                text: I18n.t("editor.hint.switch")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.features: Theme.tabularNums
+                font.pixelSize: Theme.fsXs
+            }
             Item { Layout.fillWidth: true }
             Text {
+                textFormat: Text.PlainText
                 text: "Ctrl+Enter"
                 color: Theme.textDim
                 font.family: Theme.fontMono
@@ -2065,6 +2647,7 @@ Popup {
             PillButton {
                 text: root.isNew ? I18n.t("editor.btn.create") : I18n.t("editor.btn.save")
                 primary: true
+                solid: Style.fills
                 onClicked: root._save()
             }
         }
@@ -2108,6 +2691,7 @@ Popup {
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("editor.dirty.title")
                 color: Theme.text
                 font.pixelSize: Theme.fsLg
@@ -2116,6 +2700,7 @@ Popup {
             }
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("editor.dirty.body")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsMd
@@ -2146,31 +2731,48 @@ Popup {
         }
     }
 
-    // A small toggle chip for the description's mode row.
+    // A small toggle / action chip matching Tabless 2 surfaces.
     component SegChip: Rectangle {
         id: seg
         property string text
+        property string iconName: ""
         property bool active: false
+        readonly property bool hovered: segMA.containsMouse
         signal clicked()
-        radius: Theme.radiusPill
-        color: active ? Theme.accentSoft : (segMA.containsMouse ? Theme.panel3 : "transparent")
+        radius: Theme.radiusMd
+        color: active ? Theme.accentSoft : (segMA.containsMouse ? Theme.surfaceCardHover : (Style.fills ? Theme.panel2 : "transparent"))
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        border.color: activeFocus ? Theme.focusRing : active ? Theme.withAlpha(Theme.accent, 0.5) : "transparent"
+        border.color: activeFocus ? Theme.focusRing : active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
         border.width: activeFocus ? 2 : 1
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: seg.text
         Keys.onSpacePressed: seg.clicked()
         Keys.onReturnPressed: seg.clicked()
-        implicitWidth: segT.implicitWidth + 16
-        implicitHeight: segT.implicitHeight + 6
-        Text {
-            id: segT
+        implicitWidth: segRow.implicitWidth + 16
+        implicitHeight: Math.max(Theme.px(24), segRow.implicitHeight + 6)
+        Row {
+            id: segRow
             anchors.centerIn: parent
-            text: seg.text
-            color: seg.active ? Theme.accentStrong : (segMA.containsMouse ? Theme.text : Theme.textMuted)
-            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-            font.pixelSize: Theme.fsSm
+            spacing: Theme.spXs
+            Icon {
+                visible: seg.iconName.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                name: seg.iconName
+                size: Theme.iconSize - 4
+                color: seg.active ? Theme.accentStrong : (segMA.containsMouse ? Theme.text : Theme.textDim)
+            }
+            Text {
+                id: segT
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: seg.text
+                color: seg.active ? Theme.accentStrong : (segMA.containsMouse ? Theme.text : Theme.textMuted)
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: seg.active ? Theme.fwTitle : Theme.fwBody
+            }
         }
         MouseArea {
             id: segMA

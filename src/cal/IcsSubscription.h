@@ -4,6 +4,8 @@
 
 #include "cal/IcsCodec.h"
 
+#include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QString>
 #include <QUrl>
@@ -88,6 +90,71 @@ inline QVector<CalEvent> subscriptionEvents(const IcsImport& parsed, const QStri
     }
   }
   return kept;
+}
+
+// My calendar addresses, from Settings → Calendar ("me@corp.local,
+// me@old.corp") and, for a CalDAV calendar, its user when that is an address.
+// Lower-case, without duplicates.
+inline QStringList selfAddresses(const QString& setting, const QString& davUser = QString()) {
+  QStringList out;
+  const QStringList parts =
+      (setting + QLatin1Char(' ') + davUser).split(QRegularExpression(QStringLiteral("[\\s,;]+")), Qt::SkipEmptyParts);
+  for(QString p : parts) {
+    p = p.trimmed().toLower();
+    if(p.startsWith(QStringLiteral("mailto:"))) {
+      p = p.mid(7);
+    }
+    if(p.contains(QLatin1Char('@')) && !out.contains(p)) {
+      out << p;
+    }
+  }
+  return out;
+}
+
+// A subscription's events without the meetings I declined, when they are
+// hidden (Settings → Calendar, on by default): they do not show, ring or
+// take a slot on the day.
+inline QVector<CalEvent> withoutDeclined(const QVector<CalEvent>& events, bool hide) {
+  if(!hide) {
+    return events;
+  }
+  QVector<CalEvent> out;
+  out.reserve(events.size());
+  QSet<QString> declinedSeries;
+  QHash<QString, QList<QDate>> declinedDates;
+  for(const CalEvent& e : events) {
+    if(e.response != QStringLiteral("declined")) {
+      continue;
+    }
+    if(e.masterId.isEmpty()) {
+      declinedSeries.insert(e.id);
+    } else if(e.originalDate.isValid()) {
+      declinedDates[e.masterId].append(e.originalDate);
+    }
+  }
+  for(const CalEvent& e : events) {
+    if(e.response == QStringLiteral("declined")) {
+      continue;
+    }
+    CalEvent kept = e;
+    // Removing an override alone would bring the master's occurrence back.
+    for(const QDate& date : declinedDates.value(e.id)) {
+      if(!kept.exdates.contains(date)) {
+        kept.exdates.append(date);
+      }
+    }
+    if(declinedSeries.contains(e.masterId)) {
+      if(e.response.isEmpty()) {
+        continue;  // no separate answer: inherits the series' decline
+      }
+      // A separately accepted occurrence must survive its hidden master.
+      kept.masterId.clear();
+      kept.originalDate = {};
+      kept.rrule.clear();
+    }
+    out.append(kept);
+  }
+  return out;
 }
 
 }  // namespace heap::cal

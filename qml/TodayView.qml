@@ -37,6 +37,10 @@ FocusScope {
     // "ещё N" under the deadlines: Tasks · List with the deadlines it holds.
     signal deadlinesRequested(string query)
     signal recapRequested()
+    signal standupRequested()
+    signal endOfDayRequested()
+    signal dailyNoteRequested()
+    signal focusInlineAddRequested()
     // The first-run screen (APP-271): a task made from its line, and where
     // tasks from elsewhere come in.
     signal firstTaskCreated(string id)
@@ -49,6 +53,19 @@ FocusScope {
     signal personEditRequested(string id)
     // "+ Добавить человека" under the list: a new person to write to.
     signal personAddRequested()
+    signal openCustomizerRequested()
+    signal openSettingsRequested()
+
+    readonly property bool _oneCol: root.stacked || Workspace.todayLayout === "single"
+    readonly property bool _reversed: !root._oneCol && Workspace.todayLayout === "splitReversed"
+    readonly property bool _anySideWidget: Workspace.todayWidgetVisible("inProgress")
+        || Workspace.todayWidgetVisible("deadlines")
+        || Workspace.todayWidgetVisible("people")
+        || Workspace.todayWidgetVisible("undated")
+        || Workspace.todayWidgetVisible("scratchpad")
+        || Workspace.todayWidgetVisible("waits")
+        || Workspace.todayWidgetVisible("pulse")
+    readonly property bool _allHidden: !Workspace.todayShowTimeline && !root._anySideWidget
 
     // Every profile's tasks (A1-17, a setting): another profile's rows are
     // labelled with its name and colour and read-only here; Enter opens one
@@ -80,6 +97,9 @@ FocusScope {
     // A small window (X-Oth-Small, DG-008): the side goes under the day, its
     // blocks side by side in three columns, the rows one line each.
     readonly property bool stacked: Theme.compactAt(Window.width)
+    // Very narrow beside-IDE window (~420–560px): fold stacked side sections
+    // into 1 clean vertical column instead of 3 clipped columns.
+    readonly property bool veryNarrow: root.stacked && root.width < Theme.px(560)
     // The quiet drawing of the day and of the side (DG-012, DG-013).
     readonly property bool plain: Style.plainRows || root.stacked
     readonly property bool cards: Style.sideCards && !root.stacked
@@ -115,11 +135,13 @@ FocusScope {
         // Meetings with others (A2-33, A3-20): focus time is not one, and an
         // all-day block (a conference, an on-call duty) has its own row.
         const meetings = (root.dayData.blocks || []).filter(b => b.kind === "meeting" && b.eventType !== "focus").length;
+        const focusBlocks = (root.dayData.blocks || []).filter(b => b.kind === "meeting" && b.eventType === "focus").length;
         // While one is going on, that is the day's first fact (dogfood
         // 2026-10-30), in place of how many there are.
         const on = (root.dayData.blocks || []).some(b => b.kind === "meeting" && b.eventType !== "focus" && b.ongoing);
         if (on) parts.push(I18n.t("today.meetingOn"));
         else if (meetings > 0) parts.push(I18n.count(meetings, "today.n.meetings"));
+        if (focusBlocks > 0) parts.push(I18n.count(focusBlocks, "today.n.focus"));
         if (f.planned > 0) parts.push(I18n.count(f.planned, "today.n.planned"));
         // "Due today" only on today (A2-23): browsing another day it is that
         // day's deadlines, said as tomorrow's or as that day's.
@@ -215,8 +237,23 @@ FocusScope {
             if (!meeting && b.waiting) parts.push(I18n.t("today.waitingOn").arg(b.waiting));
         } else {
             if (meeting) { if (root._typeWord(b, false)) parts.push(root._typeWord(b, false)); }
-            else parts.push(b.id, I18n.t("today.plannedByYou"));
+            else {
+                parts.push(b.id);
+                const t = AppController.taskById(b.id);
+                if (t && t.id) {
+                    const ck = AppController.taskChecklist(b.id);
+                    if (ck && ck.length > 0) {
+                        const done = ck.filter(x => !!x.done).length;
+                        parts.push(done + "/" + ck.length);
+                    }
+                    if (t.prNumber > 0) parts.push("PR #" + t.prNumber);
+                    if (t.priority === "P0" || t.priority === "P1") parts.push(t.priority);
+                }
+            }
         }
+        // My answer, when it is not yes: "под вопросом", "без ответа".
+        if (meeting && (b.response === "tentative" || b.response === "needsAction" || b.response === "declined"))
+            parts.push(I18n.t("event.response." + b.response));
         // A meeting going on says when it ends: "Синк · до 13:00".
         if (root._onUntil(b)) parts.push(I18n.t("today.untilNext").arg(root._hm(b.end)));
         // A repeating task is marked as one (A2-25).
@@ -277,7 +314,10 @@ FocusScope {
         for (const g of d.free || []) {
             if (root.isToday && g.end <= root.nowHour) continue;
             const clipped = root.isToday && g.start < root.nowHour;
-            out.push({ kind: "free", start: clipped ? root.nowHour + 0.0001 : g.start, end: g.end });
+            const startH = clipped ? root.nowHour + 0.0001 : g.start;
+            // Skip tiny < 15 min fragments right before the next block ("Free 1 min").
+            if (clipped && (g.end - startH) * 60 < 15) continue;
+            out.push({ kind: "free", start: startH, end: g.end });
         }
         if (root.isToday && !root.meetingOn && root.nowHour >= d.fromHour && root.nowHour <= Math.max(d.toHour, d.workEnd))
             out.push({ kind: "now", start: root.nowHour });
@@ -386,6 +426,69 @@ FocusScope {
 
     Keys.onPressed: (e) => {
         if (e.modifiers & Qt.AltModifier && (e.key === Qt.Key_Left || e.key === Qt.Key_Right)) return;
+        if (!root.firstRun && (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0) {
+            if (e.text === "n" || e.text === "N" || e.text === "т" || e.text === "Т") {
+                if (dayList.footerItem) {
+                    dayList.positionViewAtEnd();
+                    root.focusInlineAddRequested();
+                    e.accepted = true;
+                }
+            }
+        }
+    }
+
+    function _freeSlotCandidates() {
+        const out = [];
+        const m = AppController.tasks;
+        const rId = m.roleOf("id"), rTitle = m.roleOf("title"), rPri = m.roleOf("priority"),
+              rCat = m.roleOf("category"), rArch = m.roleOf("archived"), rSched = m.roleOf("scheduledHasTime");
+        for (let i = 0; i < m.rowCount(); i++) {
+            const idx = m.index(i, 0);
+            if (m.data(idx, rArch)) continue;
+            const cat = String(m.data(idx, rCat) || "");
+            if (cat === "done") continue;
+            const pri = String(m.data(idx, rPri) || "P2");
+            const timed = !!m.data(idx, rSched);
+            out.push({
+                id: String(m.data(idx, rId) || ""),
+                title: String(m.data(idx, rTitle) || ""),
+                priority: pri,
+                score: (pri === "P0" ? 0 : pri === "P1" ? 1 : pri === "P2" ? 2 : 3) + (timed ? 10 : 0)
+            });
+        }
+        out.sort((a, b) => a.score - b.score);
+        return out.slice(0, 8);
+    }
+    property real _freeSlotHour: -1
+    property var _freeCandidates: []
+    function openFreeSlotMenu(anchor, startHour) {
+        root._freeSlotHour = startHour;
+        root._freeCandidates = root._freeSlotCandidates();
+        freeSlotMenu.popup(anchor, 0, anchor.height + Theme.spXs);
+    }
+    AppMenu {
+        id: freeSlotMenu
+        objectName: "today-free-menu"
+        AppMenuItem {
+            enabled: false
+            visible: root._freeCandidates.length === 0
+            text: I18n.t("today.free.empty")
+        }
+        Instantiator {
+            model: root._freeCandidates
+            delegate: AppMenuItem {
+                id: freeCandItem
+                required property var modelData
+                text: (freeCandItem.modelData.priority ? "[" + freeCandItem.modelData.priority + "] " : "")
+                      + freeCandItem.modelData.title
+                onTriggered: {
+                    if (AppController.placeTaskAt(freeCandItem.modelData.id, root.day, root._freeSlotHour))
+                        root._rev++;
+                }
+            }
+            onObjectAdded: (idx, obj) => freeSlotMenu.insertItem(idx + 1, obj)
+            onObjectRemoved: (idx, obj) => freeSlotMenu.removeItem(obj)
+        }
     }
 
     // ── The keyboard cursor (APP-276) ────────────────────────────────
@@ -534,6 +637,7 @@ FocusScope {
     }
 
     ColumnLayout {
+        id: todayMainCol
         anchors.fill: parent
         // The sheets' main padding (R4-001): bold 28/36 (H2-Today, H2-First),
         // quiet 40/48 (H2-Today-Calm, Q-First), a small window 26/32
@@ -572,6 +676,7 @@ FocusScope {
                         readonly property int _offset: Math.round((new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate())
                             - new Date(AppController.today.getFullYear(), AppController.today.getMonth(), AppController.today.getDate())) / 86400000)
                         visible: text.length > 0
+                        textFormat: Text.PlainText
                         text: root.isToday ? I18n.t("sidebar.today")
                              : root.dayData.workday === false ? I18n.t("today.dayOff")
                              : _offset === 1 ? I18n.t("common.tomorrow") : _offset === -1 ? I18n.t("common.yesterday") : ""
@@ -582,6 +687,7 @@ FocusScope {
                     Text {
                         objectName: "today-dayoff"
                         visible: root.isToday && root.dayData.workday === false
+                        textFormat: Text.PlainText
                         text: "· " + I18n.t("today.dayOff")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -590,6 +696,7 @@ FocusScope {
                 }
                 Text {
                     objectName: "today-date"
+                    textFormat: Text.PlainText
                     text: {
                         const s = I18n.fmtDate(root.day, "longWeekday");
                         return s.charAt(0).toUpperCase() + s.slice(1);
@@ -601,19 +708,67 @@ FocusScope {
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
-                // One line of facts (DG-010); on the first run, quiet says
-                // "пока пусто" and bold says nothing (Q-First / H2-First).
-                Text {
-                    objectName: "today-facts"
-                    visible: !root.firstRun || root.plain
+                // One line of facts (DG-010) + calm daily progress pill when tasks exist.
+                RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.spXs
-                    text: root.firstRun ? I18n.t("first.emptySub")
-                        : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
-                    color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    wrapMode: Text.WordWrap
+                    spacing: Theme.spMd
+                    Text {
+                        objectName: "today-facts"
+                        visible: !root.firstRun || root.plain
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: root.firstRun ? I18n.t("first.emptySub")
+                            : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
+                        color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                        wrapMode: Text.WordWrap
+                    }
+                    Rectangle {
+                        id: progressPill
+                        objectName: "today-progress-pill"
+                        readonly property int closedCount: root.isToday && root._rev >= 0 ? (AppController.endOfDaySummary().closed || []).length : 0
+                        readonly property int plannedCount: (root.dayData.facts && root.dayData.facts.planned) ? Number(root.dayData.facts.planned) : 0
+                        readonly property int totalCount: closedCount + plannedCount
+                        readonly property real frac: totalCount > 0 ? Math.min(1, closedCount / totalCount) : 0
+                        visible: root.isToday && !root.firstRun && totalCount > 0 && !root.stacked
+                        implicitWidth: progRow.implicitWidth + 2 * Theme.spMd
+                        implicitHeight: Theme.px(24)
+                        radius: Theme.radiusPill
+                        color: Theme.panel2
+                        border.width: 1
+                        border.color: Theme.border
+                        RowLayout {
+                            id: progRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Rectangle {
+                                Layout.preferredWidth: Theme.px(44)
+                                Layout.preferredHeight: Theme.px(5)
+                                radius: Theme.px(3)
+                                color: Theme.panel3
+                                clip: true
+                                Rectangle {
+                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                    width: Math.round(parent.width * progressPill.frac)
+                                    radius: parent.radius
+                                    color: progressPill.frac >= 1 ? Theme.success : Theme.accent
+                                    Behavior on width { NumberAnimation { duration: Theme.durMove; easing.type: Theme.easeEnter } }
+                                    Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
+                                }
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: I18n.t("today.progress").arg(progressPill.closedCount).arg(progressPill.totalCount)
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwTitle
+                            }
+                        }
+                    }
                 }
             }
             Text {
@@ -633,13 +788,52 @@ FocusScope {
                 font.underline: backCA.hovered
                 ClickArea { id: backCA; label: I18n.t("today.backToToday"); shortcutId: "cal.today"; onActivated: AppController.selectedDate = AppController.today }
             }
-            // ‹ › at the far right (DG-011): boxed in bold, bare in quiet;
-            // not on the first run and not in a small window, where the
-            // keys still move the day.
+            // Contextual daily rituals right on Today (Daily note / Standup / End of day) + ‹ ›
             Row {
                 Layout.alignment: root.plain ? Qt.AlignTop : Qt.AlignBottom
                 visible: !root.firstRun && !root.stacked
                 spacing: root.plain ? Theme.spXs : Theme.spSm
+                PillButton {
+                    objectName: "today-daily-note"
+                    visible: root.isToday
+                    small: true
+                    text: I18n.t("today.dailyNote")
+                    onClicked: root.dailyNoteRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("today.dailyNote")
+                }
+                PillButton {
+                    objectName: "today-standup-btn"
+                    visible: root.isToday
+                    small: true
+                    text: I18n.t("today.standupBtn")
+                    onClicked: root.standupRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("today.standupBtn")
+                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("standup.draft").length > 0
+                           ? " · " + AppController.shortcutText("standup.draft") : "")
+                }
+                PillButton {
+                    objectName: "today-eod-btn"
+                    visible: root.isToday
+                    small: true
+                    text: I18n.t("today.eodBtn")
+                    onClicked: root.endOfDayRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("today.eodBtn")
+                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("endOfDay.open").length > 0
+                           ? " · " + AppController.shortcutText("endOfDay.open") : "")
+                }
+                Rectangle {
+                    visible: root.isToday
+                    width: 1
+                    height: Theme.px(16)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.border
+                }
                 NavBtn { objectName: "today-prev"; icon: "chevron-left"; label: I18n.t("today.prevDay"); shortcutId: "cal.prevDay"; onActivated: root._step(-1) }
                 NavBtn { objectName: "today-next"; icon: "chevron-right"; label: I18n.t("today.nextDay"); shortcutId: "cal.nextDay"; onActivated: root._step(1) }
             }
@@ -657,20 +851,87 @@ FocusScope {
         }
         Item { visible: root.firstRun; Layout.fillHeight: true }
 
+        Item {
+            objectName: "today-empty-recovery"
+            visible: !root.firstRun && root._allHidden
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - Theme.sp2xl, Theme.px(460))
+                implicitHeight: todayEmptyCol.implicitHeight + 2 * Theme.sp2xl
+                radius: Theme.radiusXl
+                color: Workspace.hasBackground ? Theme.withAlpha(Theme.surfaceCard, 0.88) : Theme.surfaceCard
+                border.width: 1
+                border.color: Theme.border
+                ColumnLayout {
+                    id: todayEmptyCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.sp2xl
+                    spacing: Theme.spMd
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        text: I18n.t("ws.empty.title")
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsLg
+                        font.weight: Theme.fwHeading
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        text: I18n.t("ws.empty.desc")
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsMd
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        PillButton {
+                            objectName: "today-recovery-customize"
+                            primary: true
+                            solid: Style.fills
+                            text: I18n.t("ws.customizeBtn")
+                            onClicked: root.openCustomizerRequested()
+                        }
+                        PillButton {
+                            objectName: "today-recovery-default"
+                            text: I18n.t("ws.resetDefault")
+                            onClicked: Workspace.resetToDefault(false)
+                        }
+                        PillButton {
+                            objectName: "today-recovery-settings"
+                            text: I18n.t("sidebar.settings")
+                            onClicked: root.openSettingsRequested()
+                        }
+                    }
+                }
+            }
+        }
+
         GridLayout {
-            visible: !root.firstRun
+            id: dayGrid
+            visible: !root.firstRun && !root._allHidden
             Layout.fillWidth: true
             Layout.fillHeight: !root.stacked
-            columns: root.stacked ? 1 : 3
+            columns: root._oneCol ? 1 : 3
             rowSpacing: Theme.sp2xl
             columnSpacing: root.plain ? Theme.sp3xl + Theme.spXl : Theme.sp3xl
 
             // ── the day ──
             ColumnLayout {
+                id: dayCol
+                visible: Workspace.todayShowTimeline
+                Layout.row: 0
+                Layout.column: root._reversed ? 2 : 0
                 Layout.fillWidth: true
                 Layout.fillHeight: !root.stacked
-                Layout.maximumWidth: root.plain && !root.stacked ? Theme.px(680) : -1
-                Layout.preferredWidth: root.plain && !root.stacked ? Theme.px(680) : -1
+                Layout.maximumWidth: root.plain && !root._oneCol ? Theme.px(680) : -1
+                Layout.preferredWidth: root.plain && !root._oneCol ? Theme.px(680) : -1
                 Layout.preferredHeight: root.stacked ? dayList.contentHeight + Theme.spSm : -1
                 spacing: 0
 
@@ -689,6 +950,7 @@ FocusScope {
                     visible: root.dayEmpty && (root.dayData.undated || 0) > 0
                     Layout.topMargin: root.plain ? 0 : Theme.spMd
                     Layout.bottomMargin: root.plain ? Theme.spSm : 0
+                    textFormat: Text.PlainText
                     text: I18n.t("today.emptyUndated").arg(root.dayData.undated || 0)
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -714,6 +976,7 @@ FocusScope {
                     Text {
                         id: aboveT
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: "↑ " + I18n.t("today.moreAbove").arg(root.hiddenAbove)
                         color: Theme.textMuted
                         font.family: Theme.fontUi
@@ -726,7 +989,8 @@ FocusScope {
                     id: dayList
                     objectName: "today-day"
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    Layout.fillHeight: !root.stacked
+                    Layout.preferredHeight: root.stacked ? contentHeight : -1
                     Layout.topMargin: root.plain ? 0 : Theme.spMd
                     clip: true
                     spacing: root.plain ? 0 : Theme.spSm
@@ -737,12 +1001,83 @@ FocusScope {
                     delegate: DayRow {}
                     // Opened, it shows "now", not 09:00.
                     onCountChanged: Qt.callLater(root._revealNow)
+                    // Inline quick-add right beneath the last item of the day
+                    // (no 300px empty gap and no collision with the bottom Toast).
+                    footer: Component {
+                        Item {
+                            width: dayList.width
+                            height: root.firstRun ? 0 : inlineAddBox.implicitHeight + Theme.spLg
+                            visible: !root.firstRun
+                            Connections {
+                                target: root
+                                function onFocusInlineAddRequested() { inlineAddInput.forceActiveFocus(); }
+                            }
+                            Rectangle {
+                                id: inlineAddBox
+                                objectName: "today-inline-add-box"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.topMargin: Theme.spMd
+                                implicitHeight: Theme.px(34)
+                                radius: Theme.radiusMd
+                                color: inlineAddInput.activeFocus ? Theme.bg2 : (Style.fills ? Theme.panel : "transparent")
+                                border.width: 1
+                                border.color: inlineAddInput.activeFocus ? Theme.focusRing : Theme.border
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
+                                    spacing: Theme.spSm
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "+"
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsMd
+                                    }
+                                    QQC.TextField {
+                                        id: inlineAddInput
+                                        objectName: "today-inline-add"
+                                        Layout.fillWidth: true
+                                        background: Item {}
+                                        color: Theme.text
+                                        placeholderText: I18n.t("today.quickAdd")
+                                        placeholderTextColor: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsSm
+                                        selectByMouse: true
+                                        Keys.onEscapePressed: (e) => {
+                                            e.accepted = true;
+                                            root.forceActiveFocus();
+                                        }
+                                        onAccepted: {
+                                            const raw = inlineAddInput.text.trim();
+                                            if (raw.length === 0) return;
+                                            const draft = AppController.quickTaskDraft(raw, root.day);
+                                            if (String(draft.title || "").trim().length === 0) return;
+                                            if (!draft.scheduledAt || isNaN(new Date(draft.scheduledAt).getTime())) {
+                                                draft.scheduledAt = new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate());
+                                                draft.scheduledHasTime = false;
+                                            }
+                                            if (AppController.saveTask(draft)) {
+                                                inlineAddInput.text = "";
+                                                root._rev++;
+                                                root.firstTaskCreated(draft.id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             // A hairline between the day and the side once it is under it.
             Rectangle {
-                visible: root.stacked
+                visible: root._oneCol && Workspace.todayShowTimeline && sideFlick.visible
+                Layout.row: 1
+                Layout.column: 0
                 Layout.fillWidth: true
                 implicitHeight: 1
                 color: Theme.border
@@ -750,40 +1085,49 @@ FocusScope {
 
             // ── the side ──
             Flickable {
+                id: sideFlick
                 objectName: "today-side"
+                visible: root._anySideWidget
+                Layout.row: root._oneCol ? 2 : 0
+                Layout.column: !root._oneCol && !root._reversed && Workspace.todayShowTimeline ? 1 : 0
                 Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: root.stacked ? -1
+                Layout.preferredWidth: root._oneCol || !Workspace.todayShowTimeline ? -1
                                      : root.plain ? Math.min(Theme.px(320), root.width * 0.3)
                                      : Math.min(Theme.px(470), root.width * 0.38)
-                Layout.fillWidth: root.stacked
+                Layout.fillWidth: root._oneCol || !Workspace.todayShowTimeline
                 Layout.fillHeight: !root.stacked
                 Layout.preferredHeight: root.stacked ? side.implicitHeight : -1
                 Layout.topMargin: root.plain && !root.stacked ? Theme.spSm : 0
-                contentHeight: side.implicitHeight
+                contentHeight: sideHost.height
                 clip: true
                 interactive: !root.stacked
                 boundsBehavior: Flickable.StopAtBounds
+                Item {
+                    id: sideHost
+                    width: sideFlick.width
+                    height: side.implicitHeight
                 GridLayout {
                     id: side
-                    // Stacked, the columns keep their own width (R3-014).
-                    width: root.stacked ? Math.min(implicitWidth, parent.width) : parent.width
-                    columns: root.stacked ? 3 : 1
+                    // Stacked, the columns keep their own width (R3-014); in a very
+                    // narrow beside-IDE window (< 560px) fold cleanly into 1 column.
+                    width: root.stacked && !root.veryNarrow ? Math.min(implicitWidth, parent.width) : parent.width
+                    columns: root.stacked && !root.veryNarrow ? 3 : 1
                     rowSpacing: root.plain ? Theme.sp2xl : Theme.sp2xl + Theme.spSm
                     columnSpacing: Theme.sp3xl
 
                     // In progress; hidden when nothing is (DG-013, DG-014).
                     ColumnLayout {
+                        id: inProgressCol
                         objectName: "today-inprogress"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked
-                        visible: root.inProgress.length > 0
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
+                        Layout.fillWidth: !root.stacked || root.veryNarrow
+                        visible: Workspace.todayWidgetVisible("inProgress") && root.inProgress.length > 0
                         spacing: root.cards ? Theme.spMd : Theme.spSm
                         SideHead { text: I18n.t(root.cards ? "today.inProgress" : "today.q.inProgress") }
 
-                        // Bold: one card, the task with its key, PR / CI and
-                        // the timer.
+                        // Bold: elevated Hero Focus card for the current active task
                         Rectangle {
                             id: leadCard
                             objectName: "today-lead"
@@ -793,7 +1137,10 @@ FocusScope {
                             readonly property var pr: leadCard.t.repo && leadCard.t.repo.pr ? leadCard.t.repo.pr : null
                             implicitHeight: leadCol.implicitHeight + 2 * Theme.spLg
                             radius: Theme.radiusXl
-                            color: Theme.surfaceCard
+                            color: leadCA.hovered ? Theme.surfaceCardHover : Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.accent, Theme.dark ? 0.10 : 0.06))
+                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                            border.width: 1
+                            border.color: Theme.withAlpha(Theme.accent, 0.34)
                             ColumnLayout {
                                 id: leadCol
                                 anchors.fill: parent
@@ -808,6 +1155,7 @@ FocusScope {
                                     ProfileDot { block: leadCard.t }
                                     Text {
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: leadCard.t.title || ""
                                         elide: Text.ElideRight
                                         color: Theme.text
@@ -824,23 +1172,20 @@ FocusScope {
                                     Text {
                                         objectName: "today-lead-profile"
                                         visible: root._isOther(leadCard.t)
+                                        textFormat: Text.PlainText
                                         text: leadCard.t.profileName || ""
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
                                         font.pixelSize: Theme.fsXs
                                     }
-                                    // ID · the request's two dots · timer, never
-                                    // the branch (a-18, H2-Today; dogfood
-                                    // 2026-10-20 item 9: no coloured "PR · CI").
                                     MrDots {
                                         id: leadDots
                                         objectName: "today-lead-mr"
                                         task: leadCard.t.id ? AppController.taskById(leadCard.t.id) : null
                                     }
-                                    // Another profile's task: no facts here
-                                    // for the dots, the number at least.
                                     Text {
                                         visible: !leadDots.visible && !!leadCard.pr && leadCard.pr.number > 0
+                                        textFormat: Text.PlainText
                                         text: leadCard.pr ? "#" + leadCard.pr.number : ""
                                         color: Theme.textDim
                                         font.family: Theme.fontMono
@@ -850,7 +1195,31 @@ FocusScope {
                                     TimerMark { visible: !!leadCard.t.isTiming; taskId: leadCard.t.id || "" }
                                 }
                             }
-                            ClickArea { label: leadCard.t.title || ""; onActivated: root._openTask(leadCard.t) }
+                            ClickArea { id: leadCA; label: leadCard.t.title || ""; onActivated: root._openTask(leadCard.t) }
+                            // Inline quick focus & done actions floating cleanly above ClickArea
+                            Row {
+                                z: 2
+                                anchors.right: parent.right; anchors.bottom: parent.bottom
+                                anchors.rightMargin: Theme.spLg; anchors.bottomMargin: Theme.spLg
+                                visible: !root._isOther(leadCard.t) && (leadCard.t.id || "").length > 0 && !leadCard.t.isTiming
+                                spacing: Theme.spXs
+                                PillButton {
+                                    objectName: "today-lead-focus"
+                                    small: true
+                                    primary: true
+                                    text: I18n.t("today.startFocus")
+                                    onClicked: {
+                                        if (leadCard.t.id) AppController.startTaskTimer(leadCard.t.id);
+                                        root._rev++;
+                                    }
+                                }
+                                PillButton {
+                                    objectName: "today-lead-done"
+                                    small: true
+                                    text: "✓"
+                                    onClicked: if (leadCard.t.id) AppController.toggleDone([leadCard.t.id])
+                                }
+                            }
                         }
                         // The others in progress, as lines; quiet draws all
                         // of them this way.
@@ -861,6 +1230,7 @@ FocusScope {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 spacing: Theme.spMd
+                                HoverHandler { id: ipHover }
                                 StatusRing {
                                     visible: !root.stacked
                                     size: Theme.statusRingSize - 2
@@ -869,9 +1239,11 @@ FocusScope {
                                 ProfileDot { block: ipRow.modelData }
                                 Text {
                                     Layout.fillWidth: true
+                                    textFormat: Text.PlainText
                                     text: ipRow.modelData.title
                                     elide: Text.ElideRight
-                                    color: Theme.text
+                                    color: ipHover.hovered ? Theme.accentStrong : Theme.text
+                                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsMd
                                     ClickArea { label: parent.text; onActivated: root._openTask(ipRow.modelData) }
@@ -885,6 +1257,7 @@ FocusScope {
                                     objectName: "today-inprogress-profile"
                                     visible: root._isOther(ipRow.modelData)
                                     Layout.maximumWidth: Theme.px(120)
+                                    textFormat: Text.PlainText
                                     text: ipRow.modelData.profileName || ""
                                     elide: Text.ElideRight
                                     color: Theme.textMuted
@@ -899,6 +1272,7 @@ FocusScope {
                         Text {
                             objectName: "today-inprogress-more"
                             visible: !root._ipAll && root._ipLines.length > root._ipCap
+                            textFormat: Text.PlainText
                             text: I18n.t("week.more").arg(root._ipLines.length - root._ipCap)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -907,16 +1281,17 @@ FocusScope {
                         }
                     }
 
-                    // Deadlines; overdue apart, never in red (DG-013).
+                    // Deadlines; overdue visibly surfaced above today's due tasks.
                     ColumnLayout {
+                        id: deadlinesCol
                         objectName: "today-deadlines"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
+                        Layout.fillWidth: !root.stacked || root.veryNarrow
                         // Shown while either tab has something, so an empty
                         // tab is never a dead end: the other one is a Tab away.
-                        visible: (root.dayData.deadlines || []).length > 0 || (root.dayData.overdue || []).length > 0
+                        visible: Workspace.todayWidgetVisible("deadlines") && ((root.dayData.deadlines || []).length > 0 || (root.dayData.overdue || []).length > 0)
                         spacing: root.cards ? 0 : Theme.spSm
                         Accessible.role: Accessible.Grouping
                         Accessible.name: I18n.t("today.deadlines")
@@ -970,6 +1345,7 @@ FocusScope {
                                     id: horizonRow
                                     spacing: Theme.sp2xs
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: root.horizonLabel(root.dlHorizon)
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -1007,23 +1383,38 @@ FocusScope {
                                 }
                             }
                         }
-                        // Overdue on top, as a count that opens them; never in
-                        // red (DG-013).
+                        // Overdue count link (opens full filter) + top 3 overdue items clickable.
                         Text {
                             objectName: "today-overdue"
                             Layout.bottomMargin: root.cards ? Theme.spXs : 0
                             visible: (root.dayData.overdue || []).length > 0
-                            text: Style.urgency ? I18n.count((root.dayData.overdue || []).length, "today.n.overdue")
-                                                : I18n.t("today.overdueQuiet").arg((root.dayData.overdue || []).length)
-                            color: Theme.textDim
+                            textFormat: Text.PlainText
+                            text: (Style.urgency ? I18n.count((root.dayData.overdue || []).length, "today.n.overdue")
+                                                 : I18n.t("today.overdueQuiet").arg((root.dayData.overdue || []).length))
+                                  + (root.cards ? " →" : "")
+                            color: Style.urgency ? Theme.signalUrgent : Theme.textDim
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsSm
+                            font.weight: Style.urgency ? Theme.fwTitle : Theme.fwBody
                             font.underline: odCA.hovered
                             ClickArea { id: odCA; label: parent.text; onActivated: root.overdueRequested() }
+                        }
+                        Repeater {
+                            model: root.cards && !root.stacked ? (root.dayData.overdue || []).slice(0, 3) : []
+                            delegate: TaskLine {
+                                id: odTaskRow
+                                required property var modelData
+                                task: odTaskRow.modelData
+                                sub: [odTaskRow.modelData.id, String(odTaskRow.modelData.priority || "").toUpperCase()]
+                                     .filter(s => s.length > 0).join(" · ")
+                                when: odTaskRow.modelData.due ? I18n.fmtDate(new Date(odTaskRow.modelData.due), "dayMonth") : ""
+                                whenSignal: true
+                            }
                         }
                         Text {
                             objectName: "today-deadlines-empty"
                             visible: root.deadlines.length === 0
+                            textFormat: Text.PlainText
                             text: I18n.t(root.dlTab === "upcoming" ? "today.dl.noneUpcoming" : "today.dl.noneToday")
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -1050,6 +1441,7 @@ FocusScope {
                                     Accessible.name: dayTitle.text + " " + daySub.text
                                     Text {
                                         id: dayTitle
+                                        textFormat: Text.PlainText
                                         text: dlRow.isDay ? root.dueDayTitle(dlRow.modelData.day) : ""
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
@@ -1058,6 +1450,7 @@ FocusScope {
                                     }
                                     Text {
                                         id: daySub
+                                        textFormat: Text.PlainText
                                         text: dlRow.isDay ? root.dueDaySub(dlRow.modelData.day) : ""
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -1093,6 +1486,7 @@ FocusScope {
                         Text {
                             objectName: "today-deadlines-more"
                             visible: root.dlHidden > 0
+                            textFormat: Text.PlainText
                             text: I18n.t("week.more").arg(root.dlHidden)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -1115,9 +1509,9 @@ FocusScope {
                         objectName: "today-people"
                         Layout.alignment: Qt.AlignTop
                         // Stacked: packed at natural width, like flex-wrap (R3-014).
-                        Layout.preferredWidth: root.stacked ? Theme.px(220) : -1
-                        Layout.fillWidth: !root.stacked
-                        visible: Style.todayExtras !== "hidden"
+                        Layout.preferredWidth: root.stacked && !root.veryNarrow ? Theme.px(220) : -1
+                        Layout.fillWidth: !root.stacked || root.veryNarrow
+                        visible: Workspace.todayWidgetVisible("people") && Style.todayExtras !== "hidden"
                         spacing: root.cards ? 0 : Theme.spSm
                         property bool open: Style.todayExtras === "open" && !root.stacked
                         readonly property bool folding: !root.cards && root.people.length > 0
@@ -1143,6 +1537,7 @@ FocusScope {
                                     color: Theme.textDim
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: I18n.t("today.people") + " · " + root.people.length
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -1159,6 +1554,7 @@ FocusScope {
                         }
                         Text {
                             visible: root.stacked && !peopleBox.open && root.people.length > 0
+                            textFormat: Text.PlainText
                             text: I18n.t("today.collapsed")
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -1185,6 +1581,7 @@ FocusScope {
                                     color: Theme.panel3
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: String(pr.modelData.name).split(/\s+/).map(w => w.charAt(0)).join("").slice(0, 2).toUpperCase()
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
@@ -1219,6 +1616,7 @@ FocusScope {
                                 Text {
                                     objectName: "today-wrote-link"
                                     visible: !root.cards
+                                    textFormat: Text.PlainText
                                     text: I18n.t("today.q.wrote")
                                     color: wroteCA.hovered ? Theme.text : Theme.textDim
                                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1233,6 +1631,7 @@ FocusScope {
                             objectName: "today-person-add"
                             visible: peopleBox.shown
                             Layout.topMargin: root.cards && root.people.length > 0 ? Theme.spSm : 0
+                            textFormat: Text.PlainText
                             text: I18n.t("people.add")
                             color: addCA.hovered ? Theme.text : Theme.textDim
                             font.family: Theme.fontUi
@@ -1245,9 +1644,10 @@ FocusScope {
                     // the week's recap on its last working day (APP-211,
                     // owner: both styles).
                     FooterLink {
+                        id: undatedFooter
                         objectName: "today-undated"
                         // Quiet shows it too while the cursor is on it (A1-2).
-                        visible: (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
+                        visible: Workspace.todayWidgetVisible("undated") && (root.cards || root.cursorKey === "undated" && root.cursorVisible) && (root.dayData.undated || 0) > 0
                         FocusRing {
                             objectName: "today-undated-cursor"
                             visible: root.cursorVisible && root.cursorKey === "undated"
@@ -1262,19 +1662,214 @@ FocusScope {
                         text: I18n.t("today.recap")
                         onActivated: root.recapRequested()
                     }
+                    // Optional Studio widgets (hidden by default)
+                    ColumnLayout {
+                        id: scratchpadCol
+                        objectName: "today-ws-scratchpad"
+                        visible: Workspace.todayWidgetVisible("scratchpad")
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideHead { text: I18n.t("ws.today.w.scratchpad") }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.px(96)
+                            radius: Theme.radiusMd
+                            color: Theme.panel2
+                            border.width: 1
+                            border.color: Theme.border
+                            QQC.TextArea {
+                                anchors.fill: parent
+                                anchors.margins: Theme.spXs
+                                wrapMode: TextEdit.Wrap
+                                placeholderText: I18n.t("companion.scratchpad.hint")
+                                color: Theme.text
+                                placeholderTextColor: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                background: null
+                                Component.onCompleted: text = AppController.scratchpadText()
+                                onTextChanged: {
+                                    if (text !== AppController.scratchpadText())
+                                        AppController.setScratchpadText(text);
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        id: waitsCol
+                        objectName: "today-ws-waits"
+                        visible: Workspace.todayWidgetVisible("waits")
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideHead { text: I18n.t("ws.today.w.waits") }
+                        Repeater {
+                            model: (AppController.mrWaitRows() || []).slice(0, 5)
+                            delegate: RowLayout {
+                                id: twWaitRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: String(twWaitRow.modelData.title || twWaitRow.modelData.ref || "")
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsSm
+                                }
+                                ClickArea {
+                                    label: String(twWaitRow.modelData.title || "")
+                                    onActivated: {
+                                        if (twWaitRow.modelData.taskId) root.taskClicked(String(twWaitRow.modelData.taskId));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        id: pulseCol
+                        objectName: "today-ws-pulse"
+                        visible: Workspace.todayWidgetVisible("pulse")
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideHead { text: I18n.t("ws.today.w.pulse") }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.inProgress.length + " " + I18n.t("ws.pulse.active").toLowerCase()
+                                  + " · " + root.deadlines.length + " " + I18n.t("ws.today.w.deadlines").toLowerCase()
+                            color: Theme.textMuted
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fsSm
+                        }
+                    }
+
                     Item { visible: !root.stacked; Layout.fillHeight: true }
+                }
+
+                // Edit Mode click-to-select + ПКМ highlight overlays for side sections
+                EditSectionOverlay { targetItem: inProgressCol; blockId: "inProgress" }
+                EditSectionOverlay { targetItem: deadlinesCol;  blockId: "deadlines" }
+                EditSectionOverlay { targetItem: peopleBox;     blockId: "people" }
+                EditSectionOverlay { targetItem: undatedFooter; blockId: "undated" }
+                EditSectionOverlay { targetItem: scratchpadCol; blockId: "scratchpad" }
+                EditSectionOverlay { targetItem: waitsCol;      blockId: "waits" }
+                EditSectionOverlay { targetItem: pulseCol;      blockId: "pulse" }
                 }
             }
             // Quiet: the side stands right after the day (max 680 px), the
             // rest of the width stays empty (H2-Today-Calm).
             Item {
-                visible: !root.stacked && root.plain
-                Layout.fillWidth: true
-                Layout.preferredWidth: 0
+                visible: !root._oneCol && root.plain && Workspace.todayShowTimeline && !root._reversed
+                Layout.row: 0
+                Layout.column: 2
             }
         }
         // Small: the day and the side keep to the top.
         Item { visible: root.stacked && !root.firstRun; Layout.fillHeight: true }
+    }
+
+    // Edit Mode overlay for Day Timeline (sits directly inside GridLayout coords mapped to root)
+    EditSectionOverlay {
+        id: timelineEditOverlay
+        targetItem: dayCol
+        blockId: "timeline"
+        x: todayMainCol.x + dayGrid.x + dayCol.x - 10
+        y: todayMainCol.y + dayGrid.y + dayCol.y - 6
+        width: dayCol.width + 16
+        height: dayCol.height + 12
+        visible: Workspace.editMode && dayGrid.visible && dayCol.visible
+        z: 60
+    }
+
+    AppMenu {
+        id: todayEditMenu
+        objectName: "ws-today-context-menu"
+        property string blockId: ""
+        AppMenuItem {
+            text: I18n.t("ws.menu.configureBlock")
+            onTriggered: Workspace.selectTarget("today:" + todayEditMenu.blockId)
+        }
+        AppMenuItem {
+            text: I18n.t("ws.menu.hideBlock")
+            onTriggered: {
+                if (todayEditMenu.blockId === "timeline") Workspace.setTodayShowTimeline(false);
+                else Workspace.toggleTodayWidget(todayEditMenu.blockId);
+            }
+        }
+        AppMenuItem {
+            visible: todayEditMenu.blockId !== "timeline"
+            text: I18n.t("ws.insp.moveUp")
+            onTriggered: Workspace.moveTodayWidget(todayEditMenu.blockId, -1)
+        }
+        AppMenuItem {
+            visible: todayEditMenu.blockId !== "timeline"
+            text: I18n.t("ws.insp.moveDown")
+            onTriggered: Workspace.moveTodayWidget(todayEditMenu.blockId, 1)
+        }
+        AppMenuSeparator {}
+        AppMenuItem {
+            text: I18n.t("ws.screen.convertToday")
+            onTriggered: Workspace.setTodayCanvasMode(true)
+        }
+    }
+
+    component EditSectionOverlay: Rectangle {
+        id: eso
+        property Item targetItem: null
+        property string blockId: ""
+        readonly property bool selected: Workspace.editMode && Workspace.selectedTarget === ("today:" + eso.blockId)
+
+        objectName: "today-edit-box-" + eso.blockId
+        visible: Workspace.editMode && !!(eso.targetItem && eso.targetItem.visible)
+        x: eso.targetItem ? eso.targetItem.x - 4 : 0
+        y: eso.targetItem ? eso.targetItem.y - 4 : 0
+        width: eso.targetItem ? eso.targetItem.width + 8 : 0
+        height: eso.targetItem ? eso.targetItem.height + 8 : 0
+        z: 50
+        radius: Theme.radiusLg
+        color: eso.selected
+            ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.08)
+            : (esoMA.containsMouse ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.04) : "transparent")
+        border.width: eso.selected ? 2 : 1
+        border.color: eso.selected ? Theme.accent : (esoMA.containsMouse ? Theme.borderStrong : Qt.rgba(Theme.borderStrong.r, Theme.borderStrong.g, Theme.borderStrong.b, 0.55))
+
+        Rectangle {
+            visible: eso.selected || esoMA.containsMouse
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: Theme.sp2xs
+            implicitWidth: esoLbl.implicitWidth + Theme.spSm
+            implicitHeight: esoLbl.implicitHeight + 4
+            radius: Theme.radiusSm
+            color: eso.selected ? Theme.accent : Theme.panel
+            border.width: eso.selected ? 0 : 1
+            border.color: Theme.border
+            Text {
+                id: esoLbl
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: I18n.t("ws.today.w." + eso.blockId)
+                color: eso.selected ? Theme.textOnAccent : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+            }
+        }
+
+        MouseArea {
+            id: esoMA
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: (m) => {
+                Workspace.selectTarget("today:" + eso.blockId);
+                if (m.button === Qt.RightButton) {
+                    todayEditMenu.blockId = eso.blockId;
+                    todayEditMenu.popup(eso, m.x, m.y);
+                }
+            }
+        }
     }
 
     function _step(n) {
@@ -1378,6 +1973,7 @@ FocusScope {
         }
         Text {
             objectName: "today-timer"
+            textFormat: Text.PlainText
             text: root._timer(tm.taskId, tm._tick + root._rev)
             color: Style.urgency ? Theme.signalNow : Theme.textDim
             font.family: Theme.fontMono
@@ -1392,7 +1988,7 @@ FocusScope {
         property string text: ""
         property bool divider: root.cards
         signal activated()
-        Layout.columnSpan: root.stacked ? 3 : 1
+        Layout.columnSpan: side.columns
         Layout.fillWidth: true
         implicitHeight: flRow.implicitHeight + (root.cards ? 2 * Theme.spLg : 0)
         Rectangle {
@@ -1409,6 +2005,7 @@ FocusScope {
             spacing: Theme.spSm
             Text {
                 Layout.fillWidth: root.cards
+                textFormat: Text.PlainText
                 text: fl.text
                 color: flCA.hovered ? Theme.text : (root.cards ? Theme.textMuted : Theme.textDim)
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1434,11 +2031,19 @@ FocusScope {
         property string when: ""
         property bool whenSignal: false
         Layout.fillWidth: true
-        implicitHeight: tlRow.implicitHeight + (root.cards ? 2 * Theme.spMd : 0)
+        implicitHeight: tlRow.implicitHeight + (root.cards ? 2 * Theme.spMd : Theme.spSm)
+        HoverHandler { id: tlHover }
+        Rectangle {
+            anchors.fill: parent
+            anchors.bottomMargin: root.cards ? 1 : 0
+            radius: Theme.radiusMd
+            color: tlHover.hovered ? Theme.panel2 : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+        }
         RowLayout {
             id: tlRow
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.left: parent.left; anchors.leftMargin: Theme.spXs
+            anchors.right: parent.right; anchors.rightMargin: Theme.spXs
             anchors.verticalCenter: parent.verticalCenter
             spacing: Theme.spMd
             Item {
@@ -1458,6 +2063,7 @@ FocusScope {
                     ProfileDot { block: tl.task }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: tl.task.title || ""
                         elide: Text.ElideRight
                         color: Theme.text
@@ -1470,6 +2076,7 @@ FocusScope {
                 Text {
                     visible: tl.sub.length > 0
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: tl.sub
                     elide: Text.ElideRight
                     color: Theme.textDim
@@ -1477,9 +2084,45 @@ FocusScope {
                     font.pixelSize: Theme.fsSm
                 }
             }
+            Row {
+                readonly property bool shown: tlHover.hovered && !root.stacked && !root._isOther(tl.task) && (tl.task.id || "").length > 0
+                visible: opacity > 0.01
+                opacity: shown ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                spacing: Theme.sp2xs
+                Rectangle {
+                    width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                    color: tl.task.isTiming ? Theme.accentSoft : (tlTimerCA.hovered ? Theme.panel3 : "transparent")
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Icon { anchors.centerIn: parent; name: tl.task.isTiming ? "pause" : "timer"; size: Theme.px(12); color: tl.task.isTiming ? Theme.accentStrong : Theme.textMuted }
+                    ClickArea {
+                        id: tlTimerCA
+                        enabled: parent.parent.visible
+                        label: tl.task.isTiming ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
+                        onActivated: {
+                            if (tl.task.isTiming) AppController.stopTaskTimer(tl.task.id);
+                            else AppController.startTaskTimer(tl.task.id);
+                            root._rev++;
+                        }
+                    }
+                }
+                Rectangle {
+                    width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                    color: tlDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Icon { anchors.centerIn: parent; name: "check"; size: Theme.px(12); color: tlDoneCA.hovered ? Theme.success : Theme.textMuted }
+                    ClickArea {
+                        id: tlDoneCA
+                        enabled: parent.parent.visible
+                        label: I18n.t("task.quickDone")
+                        onActivated: AppController.toggleDone([tl.task.id])
+                    }
+                }
+            }
             Text {
-                visible: tl.when.length > 0
+                visible: tl.when.length > 0 && !(tlHover.hovered && !root.stacked && !root._isOther(tl.task))
                 Layout.alignment: Qt.AlignTop
+                textFormat: Text.PlainText
                 text: tl.when
                 color: tl.whenSignal ? Theme.signalUrgent : Theme.signalNow
                 font.family: Theme.fontUi
@@ -1555,6 +2198,7 @@ FocusScope {
             anchors.top: dr.item && !root.stacked ? parent.top : undefined
             anchors.topMargin: dr.item ? (root.stacked ? 0 : root.plain ? Theme.spMd + Theme.spXs / 2 : Theme.spMd + Theme.spXs) : 0
             anchors.verticalCenter: dr.item && !root.stacked ? undefined : parent.verticalCenter
+            textFormat: Text.PlainText
             text: dr.modelData.kind === "allday" ? I18n.t("today.allDay")
                 : dr.ongoing ? root._hm(root.nowHour)
                 : dr.b.someday ? root._somedayWord(dr.b)
@@ -1575,6 +2219,7 @@ FocusScope {
             visible: dr.ongoing && !root.stacked
             anchors.top: timeT.bottom
             anchors.right: timeT.right
+            textFormat: Text.PlainText
             text: I18n.t("today.ongoingSince").arg(root._hm(dr.b.fromPrevDay ? dr.b.realStart : dr.b.start))
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -1642,6 +2287,7 @@ FocusScope {
                         ProfileDot { block: dr.b }
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: dr.b.title || ""
                             elide: Text.ElideRight
                             color: dr.b.past ? Theme.textMuted : Theme.text
@@ -1653,6 +2299,7 @@ FocusScope {
                     }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: root._sub(dr.modelData.kind, dr.b)
                         elide: Text.ElideRight
                         color: Theme.textDim
@@ -1663,13 +2310,67 @@ FocusScope {
                 Text {
                     objectName: dr.ongoing ? "today-ongoing-left" : ""
                     Layout.alignment: Qt.AlignTop
-                    visible: dr.modelData.kind !== "allday" && !dr.b.dayOnly && !dr.b.reminder
+                    visible: dr.modelData.kind !== "allday" && !dr.b.dayOnly && !dr.b.reminder && !drActions.visible
+                    textFormat: Text.PlainText
                     text: dr.ongoing ? root._onLeft(dr.b) : root._rowLen(dr.b)
                     color: dr.ongoing ? Theme.signalNowText : Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                 }
+                // 1-click actions on Today rows (Join / Note on meetings; Timer / Tomorrow on tasks).
+                Row {
+                    id: drActions
+                    z: 2
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: Theme.spXs
+                    readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
+                    readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
+                    readonly property bool shown: dr.item && !root.stacked && (drHover.hovered || (soon && joinUrl.length > 0))
+                    visible: opacity > 0.01
+                    opacity: shown ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    PillButton {
+                        objectName: "today-row-join"
+                        visible: dr.meeting && drActions.joinUrl.length > 0
+                        primary: true
+                        solid: Style.fills
+                        text: I18n.t("today.join")
+                        onClicked: AppController.openExternalLink(drActions.joinUrl)
+                    }
+                    PillButton {
+                        objectName: "today-row-note"
+                        visible: dr.meeting && drHover.hovered
+                        text: I18n.t("today.note")
+                        onClicked: AppController.openOrCreateMeetingNote(dr.b.id, root.day)
+                    }
+                    PillButton {
+                        objectName: "today-row-timer"
+                        visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
+                        text: AppController.taskById(dr.b.id).isTiming ? "⏸" : "▶"
+                        onClicked: {
+                            const t = AppController.taskById(dr.b.id);
+                            if (t && t.isTiming) AppController.stopTaskTimer(dr.b.id);
+                            else AppController.startTaskTimer(dr.b.id);
+                            root._rev++;
+                        }
+                    }
+                    PillButton {
+                        objectName: "today-row-tomorrow"
+                        visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
+                        text: I18n.t("today.tomorrow")
+                        onClicked: {
+                            const t = AppController.taskById(dr.b.id);
+                            if (!t || !t.id) return;
+                            const r = Resched.shiftByDays(t.scheduledAt, t.scheduledHasTime, 1, root.day, AppController.today);
+                            if (AppController.rescheduleTask(dr.b.id, "scheduled", r.when, r.timed)) {
+                                root._rev++;
+                                AppController.showToast(I18n.t("today.tomorrowDone").arg(t.title || t.id));
+                            }
+                        }
+                    }
+                }
             }
+            HoverHandler { id: drHover }
         }
 
         // ── quiet: an icon, the title, the caption; one line when small ──
@@ -1703,6 +2404,7 @@ FocusScope {
                     ProfileDot { block: dr.b }
                     Text {
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: dr.b.title || ""
                         elide: Text.ElideRight
                         color: dr.b.past ? Theme.textMuted : Theme.text
@@ -1712,6 +2414,7 @@ FocusScope {
                 }
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: root._sub(dr.modelData.kind, dr.b)
                     elide: Text.ElideRight
                     color: Theme.textDim
@@ -1722,7 +2425,7 @@ FocusScope {
             Text {
                 visible: root.stacked
                 Layout.fillWidth: true
-                text: (dr.b.title || "") + "<font color=\"" + Theme.textDim + "\"> · " + root._sub(dr.modelData.kind, dr.b) + "</font>"
+                text: AppController.escapeHtml(dr.b.title || "") + "<font color=\"" + Theme.textDim + "\"> · " + AppController.escapeHtml(root._sub(dr.modelData.kind, dr.b)) + "</font>"
                 textFormat: Text.StyledText
                 elide: Text.ElideRight
                 color: Theme.text
@@ -1730,14 +2433,28 @@ FocusScope {
                 font.pixelSize: Theme.fsMd
                 font.weight: Theme.fwTitle
             }
-            // "идёт · ещё 43 мин" on the right, as the bold card says it.
-            Text {
-                visible: dr.ongoing && !root.stacked
+            // "идёт · ещё 43 мин" on the right, and quick Join on imminent meetings.
+            Row {
+                id: plainOngoingRow
                 Layout.alignment: Qt.AlignTop
-                text: root._onLeft(dr.b)
-                color: Theme.signalNowText
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
+                spacing: Theme.spSm
+                readonly property string joinUrl: dr.meeting ? AppController.meetingJoinUrl(dr.b.id) : ""
+                readonly property bool soon: dr.meeting && root.isToday && (dr.ongoing || (dr.b.start >= root.nowHour && (dr.b.start - root.nowHour) * 60 <= 15))
+                Text {
+                    visible: dr.ongoing && !root.stacked
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root._onLeft(dr.b)
+                    color: Theme.signalNowText
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                }
+                PillButton {
+                    visible: plainOngoingRow.soon && plainOngoingRow.joinUrl.length > 0 && !root.stacked
+                    small: true
+                    text: I18n.t("today.join")
+                    onClicked: AppController.openExternalLink(plainOngoingRow.joinUrl)
+                }
             }
         }
 
@@ -1763,7 +2480,7 @@ FocusScope {
             anchors.fill: undefined
             x: root.plain ? (root.stacked ? 0 : timeT.width + Theme.spLg + Theme.statusRingSize + Theme.spLg)
                           : blockBox.x + (dr.meeting ? 0 : Theme.spLg + Theme.statusRingSize + Theme.spMd)
-            width: parent.width - x
+            width: Math.max(0, parent.width - x - (drActions.visible ? drActions.width + Theme.spXl : 0))
             height: parent.height
             label: dr.b.title || ""
             onActivated: dr.meeting ? root.eventClicked(dr.b.id, dr.b.occurrence || null) : root._openTask(dr.b)
@@ -1790,16 +2507,27 @@ FocusScope {
             }
         }
         Text {
+            id: freeEndText
             visible: !root.plain && (dr.modelData.kind === "free" || dr.modelData.kind === "end")
             anchors.left: timeT.right
             anchors.leftMargin: Theme.spLg + Theme.spLg
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: dr.modelData.kind === "free"
                   ? I18n.t("today.free").arg(root._len(dr.modelData.start, dr.modelData.end || dr.modelData.start))
                   : I18n.t("today.endOfDay").arg(root._hm(dr.modelData.start))
-            color: Theme.textDim
+            color: dr.modelData.kind === "free" && freeSlotCA.hovered ? Theme.accentStrong : Theme.textDim
+            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
+            font.underline: dr.modelData.kind === "free" && freeSlotCA.hovered
+            ClickArea {
+                id: freeSlotCA
+                visible: dr.modelData.kind === "free"
+                label: I18n.t("today.free.plan")
+                tip: I18n.t("today.free.plan")
+                onActivated: root.openFreeSlotMenu(freeEndText, dr.modelData.start)
+            }
         }
         // Now: amber with a dot in bold; a thin grey line with the time on
         // the right in quiet.
@@ -1825,6 +2553,7 @@ FocusScope {
             visible: dr.modelData.kind === "now" && root.plain
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: root._hm(dr.modelData.start)
             color: Theme.textDim
             font.family: Theme.fontUi

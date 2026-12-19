@@ -116,6 +116,7 @@ MenuItem {
         visible: item._arrow
         x: item.width - width - item.rightPadding
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: "›"
         color: Theme.textDim
         font.pixelSize: Theme.fsLg
@@ -135,6 +136,7 @@ MenuItem {
                 id: glyphText
                 anchors.fill: parent
                 visible: item.ring.length === 0
+                textFormat: Text.PlainText
                 text: item._check ? "✓" : item.glyph
                 color: item._check ? Theme.accentStrong : item.danger ? Theme.dangerInk : Theme.textDim
                 font.family: Theme.fontUi
@@ -202,6 +204,7 @@ MenuItem {
         color: !item.enabled ? "transparent"
              : (item.down || item.highlighted) ? Theme.rowHighlight
              : "transparent"
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         // panel2 on the menu's panel was 1.03:1 — the keyboard's place in a
         // menu could not be seen. A focusRing bar marks the highlighted row.
         Rectangle {

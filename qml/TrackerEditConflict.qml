@@ -98,6 +98,7 @@ Rectangle {
             }
             Text {
                 visible: !root.canOverwrite
+                textFormat: Text.PlainText
                 text: I18n.t("taskdoc.edit.checklistAgain")
                 wrapMode: Text.WordWrap
                 color: Theme.textMuted

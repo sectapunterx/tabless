@@ -68,6 +68,7 @@ Rectangle {
         spacing: Theme.spXl
         Text {
             objectName: "key-pending-prefix"
+            textFormat: Text.PlainText
             text: AppController.keyText(root.pending) + " …"
             color: Theme.text
             font.family: Theme.fontMono
@@ -86,6 +87,7 @@ Rectangle {
                     color: Theme.text
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: hint.modelData.label
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -94,6 +96,7 @@ Rectangle {
             }
         }
         Text {
+            textFormat: Text.PlainText
             text: I18n.t("keys.pending.esc")
             color: Theme.textDim
             font.family: Theme.fontUi

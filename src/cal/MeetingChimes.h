@@ -62,7 +62,7 @@ inline QVector<DueChime> dueMeetingChimes(const QVector<CalEvent>& occurrences,
   }
   for(const CalEvent& e : occurrences) {
     if(e.allDay || !e.date.isValid() || e.type == QStringLiteral("focus") || e.reminderMinutes == CalEvent::kReminderOff ||
-       snoozed.contains(e.id)) {
+       e.response == QStringLiteral("declined") || snoozed.contains(e.id)) {
       continue;
     }
     const QDateTime startsAt(e.date, hourToTime(e.start));

@@ -45,6 +45,7 @@ Popup {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.eyebrow
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -56,6 +57,7 @@ Popup {
             Layout.topMargin: root.eyebrow.length > 0 ? Theme.spMd : Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.title
             color: Theme.text
             font.family: Theme.fontDisplay
@@ -69,6 +71,7 @@ Popup {
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.fact
             // N/X-Dlg-Small, -Err-Storage: the fact in dim body type at 1.5
             // (R4-105).

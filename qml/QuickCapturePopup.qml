@@ -36,6 +36,9 @@ Popup {
     // Tab: the task document with what was typed (APP-266). Only in the app;
     // the standalone capture keeps Tab for moving on.
     signal openFullRequested(var draft)
+    // Mode switcher: flip Ctrl+N from quick capture to the full task form,
+    // carrying over typed text, chosen column, and target profile.
+    signal switchToFullRequested(string text, string statusId, string pickedProfileId)
     // "APP-101 is already there — open it?"
     signal openTaskRequested(string id)
 
@@ -52,6 +55,7 @@ Popup {
     // leaves the app where it was (F1-new-7).
     property string _pickedProfileId: ""
     property string _openStatus: ""
+    property string _overridePriority: ""
     // "+" on a column: the input, already pointed at that column.
     function openIn(statusId) {
         root._openStatus = statusId || "";
@@ -119,8 +123,24 @@ Popup {
         return out;
     }
 
+    property string _urlMatchId: ""
+    property string _urlMatchLabel: ""
+    function _checkUrlMatch(raw) {
+        const m = /https?:\/\/\S+/.exec(String(raw || ""));
+        if (!m) { root._urlMatchId = ""; root._urlMatchLabel = ""; return; }
+        const hit = AppController.findTaskByExternalUrl(m[0]);
+        if (hit && hit.id) {
+            root._urlMatchId = String(hit.id);
+            root._urlMatchLabel = String(hit.key || hit.id) + (hit.title ? " · " + String(hit.title) : "");
+        } else {
+            root._urlMatchId = "";
+            root._urlMatchLabel = "";
+        }
+    }
+
     function _refreshPreview() {
         const raw = inputField.text;
+        root._checkUrlMatch(raw);
         const meta = _extractMeta(raw);
         _meta = meta;
         // When and the deadline apart (APP-245): "в пн, до пт" is two dates.
@@ -283,6 +303,7 @@ Popup {
 
     function _finish(summary) {
         inputField.clear();
+        root._overridePriority = "";
         root._hint = "";
         if (root.keepOpen) {
             root._lastAdded = summary ? summary.title + " — " + String(summary.body || "").split("\n")[0] : "";
@@ -380,6 +401,7 @@ Popup {
         // same draft `heap add` saves from the command line (APP-173).
         const draft = root._capTitle(AppController.quickTaskDraft(inputField.text, new Date(), root._rejected));
         draft.status = root._status;
+        if (root._overridePriority.length > 0) draft.priority = root._overridePriority;
         if (root.linkBranch && root._branch.length > 0) draft.branch = root._branch;
         // Before the undo group: the step is recorded in the profile it lands in.
         root._goToTarget(draft);
@@ -556,9 +578,26 @@ Popup {
     // The command line's "nothing found · create «…»" (APP-267): the input
     // opens with those words in it.
     property string _openText: ""
+    property string _openProfileId: ""
     function openWithText(text) {
         root._openText = text || "";
         root.open();
+    }
+    function openWithCarry(text, statusId, pickedProfileId) {
+        root._draft = "";
+        root._openText = text || "";
+        root._openStatus = statusId || "";
+        root._openProfileId = pickedProfileId || "";
+        root.open();
+    }
+    function _requestSwitchToFull() {
+        const text = inputField.text;
+        const st = root._status;
+        const prof = root._pickedProfileId;
+        inputField.text = "";
+        root._draft = "";
+        root.close();
+        root.switchToFullRequested(text, st, prof);
     }
     // Kept unless the close made something: _finish clears the field first.
     onAboutToHide: root._draft = inputField.text.trim().length > 0 ? inputField.text : ""
@@ -571,7 +610,9 @@ Popup {
         _rejected = [];
         _status = _openStatus.length > 0 ? _openStatus : "todo";
         _openStatus = "";
-        _pickedProfileId = "";
+        _pickedProfileId = _openProfileId;
+        _openProfileId = "";
+        _overridePriority = "";
         _pastedLines = false;
         _askLines = false;
         _prevNewlines = 0;
@@ -619,11 +660,119 @@ Popup {
                 }
             }
             Text {
+                visible: root.standalone
+                textFormat: Text.PlainText
                 text: I18n.t("capture.title")
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
                 font.weight: Theme.fwTitle
+            }
+            // Segmented mode switch (Quick | Form) when opened inside the app.
+            Rectangle {
+                objectName: "qc-mode-switch"
+                visible: !root.standalone
+                implicitWidth: qcModeRow.implicitWidth + (Style.fills ? 2 * Theme.sp2xs : 0)
+                implicitHeight: Theme.px(26)
+                radius: Theme.radiusMd
+                color: Style.fills ? Theme.panel : "transparent"
+                border.width: Style.fills ? 1 : 0
+                border.color: Theme.border
+                Row {
+                    id: qcModeRow
+                    anchors.centerIn: parent
+                    spacing: Style.fills ? Theme.sp2xs : Theme.spMd
+                    Item {
+                        id: qcModeQuick
+                        objectName: "qc-mode-quick"
+                        implicitWidth: qcQuickRow.implicitWidth + (Style.fills ? 2 * Theme.spSm : Theme.spXs)
+                        implicitHeight: Theme.px(22)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: Style.fills
+                            radius: Theme.radiusSm
+                            color: Theme.panel3
+                            border.width: 1
+                            border.color: Theme.borderStrong
+                        }
+                        Row {
+                            id: qcQuickRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "bolt"
+                                size: Theme.iconSize - 4
+                                color: Theme.accent
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("capture.mode.quick")
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwTitle
+                            }
+                        }
+                        Rectangle {
+                            visible: !Style.fills
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            height: 2; radius: 1
+                            color: Theme.accent
+                        }
+                        ClickArea {
+                            label: I18n.t("capture.mode.quick")
+                            tip: I18n.t("capture.mode.quickTip")
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: true
+                            onActivated: inputField.forceActiveFocus()
+                        }
+                    }
+                    Item {
+                        id: qcModeFull
+                        objectName: "qc-mode-full"
+                        implicitWidth: qcFullRow.implicitWidth + (Style.fills ? 2 * Theme.spSm : Theme.spXs)
+                        implicitHeight: Theme.px(22)
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: Style.fills && qcFullCA.hovered
+                            radius: Theme.radiusSm
+                            color: Theme.surfaceCardHover
+                        }
+                        Row {
+                            id: qcFullRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "doc"
+                                size: Theme.iconSize - 4
+                                color: qcFullCA.hovered ? Theme.text : Theme.textDim
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: I18n.t("capture.mode.form")
+                                color: qcFullCA.hovered ? Theme.text : Theme.textMuted
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwBody
+                            }
+                        }
+                        ClickArea {
+                            id: qcFullCA
+                            label: I18n.t("capture.mode.form")
+                            tip: I18n.t("capture.mode.formTip")
+                            role: Accessible.PageTab
+                            checkable: true
+                            checked: false
+                            onActivated: root._requestSwitchToFull()
+                        }
+                    }
+                }
             }
             Item { Layout.fillWidth: true }
             // "в Example ▾": the profile the task goes to; the menu opens
@@ -638,6 +787,7 @@ Popup {
                     spacing: Theme.spXs
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.t("capture.inProfile").arg(root._targetName)
                         color: profCA.hovered || !!(root._parsed && root._parsed.profileName) ? Theme.text : Theme.textMuted
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -835,6 +985,13 @@ Popup {
                         root._submitFromKey(ctrl && shift);
                         return;
                     }
+                    // Ctrl+Tab: switch to the standard task form keeping the text.
+                    if (e.key === Qt.Key_Tab && (e.modifiers & Qt.ControlModifier) && !root.standalone) {
+                        e.accepted = true;
+                        at.dismiss();
+                        root._requestSwitchToFull();
+                        return;
+                    }
                     // Tab: the task document with what was typed; outside the
                     // app it leaves the field, as from a one-line one.
                     // Not while the "N lines" question waits for its answer:
@@ -998,12 +1155,30 @@ Popup {
             PropertyChip {
                 outlined: true
                 objectName: "qc-priority"
-                visible: !!(root._parsed && root._parsed.priority)
+                visible: root._overridePriority.length > 0 || !!(root._parsed && root._parsed.priority)
                 small: false
                 key: I18n.t("capture.priority")
-                value: visible ? root._parsed.priority : ""
+                value: root._overridePriority.length > 0
+                       ? root._overridePriority
+                       : (visible && root._parsed && root._parsed.priority ? root._parsed.priority : "")
                 // Plain, as the sheet writes "приоритет P1" (R3-098).
                 valueColor: Theme.text
+                onClicked: qcPriMenu.open()
+                Menu {
+                    id: qcPriMenu
+                    objectName: "qc-pri-menu"
+                    y: parent.height + Theme.spXs
+                    MenuItem { text: "P0"; onTriggered: root._overridePriority = "P0" }
+                    MenuItem { text: "P1"; onTriggered: root._overridePriority = "P1" }
+                    MenuItem { text: "P2"; onTriggered: root._overridePriority = "P2" }
+                    MenuItem { text: "P3"; onTriggered: root._overridePriority = "P3" }
+                    MenuSeparator { visible: root._overridePriority.length > 0 }
+                    MenuItem {
+                        visible: root._overridePriority.length > 0
+                        text: I18n.t("capture.priorityClear")
+                        onTriggered: root._overridePriority = ""
+                    }
+                }
             }
             // "+Side project" (A5-21): the profile the task goes to.
             PropertyChip {
@@ -1064,11 +1239,35 @@ Popup {
             }
         }
 
+        // A pasted URL already belongs to an existing task: offer 1-click open.
+        Text {
+            objectName: "qc-url-exists"
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
+            visible: root._urlMatchId.length > 0 && !(root._parsed && root._parsed.ticketTaken)
+            textFormat: Text.PlainText
+            text: visible ? I18n.t("capture.urlExists").arg(root._urlMatchLabel) : ""
+            elide: Text.ElideRight
+            color: Theme.accent
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.underline: urlMatchCA.hovered
+            ClickArea {
+                id: urlMatchCA
+                label: parent.text
+                onActivated: {
+                    const id = root._urlMatchId;
+                    root.close();
+                    root.openTaskRequested(id);
+                }
+            }
+        }
+
         // A key another task holds stays in the title; offer that task.
         Text {
             objectName: "qc-ticket-taken"
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.fillWidth: true
             visible: !!(root._parsed && root._parsed.ticketTaken)
+            textFormat: Text.PlainText
             text: visible ? I18n.t("capture.ticketTaken").arg(root._parsed.ticketKey) : ""
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -1093,6 +1292,7 @@ Popup {
             spacing: Theme.spMd
             Text {
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("capture.lines.ask").arg(root._lineCount())
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -1139,11 +1339,15 @@ Popup {
                         const keys = I18n.t("capture.hints").split(" · ");
                         const extra = [];
                         if (meetingBox.visible) extra.push(I18n.t("capture.hint.meeting"));
-                        if (!root.standalone) extra.push(I18n.t("capture.hint.tab"));
+                        if (!root.standalone) {
+                            extra.push(I18n.t("capture.hint.tab"));
+                            extra.push(I18n.t("capture.hint.switch"));
+                        }
                         return keys.slice(0, keys.length - 1).concat(extra).concat(keys.slice(keys.length - 1));
                     }
                     delegate: Text {
                         required property string modelData
+                        textFormat: Text.PlainText
                         text: modelData
                         color: Theme.textDim
                         font.family: Theme.fontUi

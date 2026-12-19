@@ -19,8 +19,14 @@ tabless sched . tomorrow 14:00 # plan it for a day ("." = the task your git bran
 tabless due APP-12 fri         # its due date; on a tracker card it is your own date, the tracker keeps its own
 tabless est . 1h30m            # the estimate; "none" clears
 tabless someday APP-12         # park it (and "someday APP-12 off" to take it back)
+tabless waits --json           # items waiting on you (PRs, threads, tickets)
+tabless next --json            # next or ongoing meeting today (with join URL)
+tabless timer start APP-12     # start / stop / status for the running timer
+tabless note "check staging"   # append a quick note to Inbox
 tabless help
 ```
+
+Deep links (`tabless://task/APP-112`, `tabless://note/<id>`, `tabless://capture?text=...`, `tabless://companion`, `tabless://today`) open the matching object in the running window.
 
 Each change answers with one line of fact in the app's language (`--json` gives the task instead).
 

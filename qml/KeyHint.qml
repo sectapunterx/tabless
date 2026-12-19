@@ -13,6 +13,7 @@ Text {
     property bool always: false
 
     visible: keys.length > 0 && (always || Style.keyHints)
+    textFormat: Text.PlainText
     text: keys
     color: Theme.textDim
     // A key cap in the text face (APP-314): small mono letters beside every

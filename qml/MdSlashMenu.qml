@@ -73,9 +73,12 @@ AppMenu {
     minWidth: Theme.px(280)
     // Where the typed "/" is; a pick replaces it.
     property int slashAt: -1
+    property bool _refocusCancelled: false
+    function cancelRefocus() { menu._refocusCancelled = true; }
 
     // The "/" typed at the caret and the menu under it.
     function openAtCaret() {
+        menu._refocusCancelled = false;
         const at = menu.field.cursorPosition;
         menu.field.insert(at, "/");
         menu.field.cursorPosition = at + 1;
@@ -140,7 +143,7 @@ AppMenu {
             menu.tableAt = -1;
         }
         Qt.callLater(() => {
-            if (menu.holding || menu.visible) return;
+            if (menu.holding || menu.visible || menu._refocusCancelled) return;
             menu.slashAt = -1;
             if (menu.live && menu.field.visible && !menu.field.activeFocus) menu.field.forceActiveFocus();
         });

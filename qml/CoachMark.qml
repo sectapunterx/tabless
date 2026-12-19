@@ -170,6 +170,7 @@ Popup {
             Text {
                 objectName: "coachmark-badge"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.badgeText.toUpperCase()
                 elide: Text.ElideRight
                 color: Theme.accentStrong
@@ -179,6 +180,7 @@ Popup {
             }
             KeyHint { keys: "Esc"; always: true }
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("coach.close")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -188,6 +190,7 @@ Popup {
         Text {
             objectName: "coachmark-title"
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.title
             wrapMode: Text.WordWrap
             color: Theme.text
@@ -229,6 +232,7 @@ Popup {
                 Text {
                     objectName: "coachmark-keys-caption"
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: root.keysCaption
                     wrapMode: Text.WordWrap
                     color: Theme.textMuted
@@ -246,6 +250,7 @@ Popup {
             Text {
                 id: skipAll
                 objectName: "coachmark-skipAll"
+                textFormat: Text.PlainText
                 text: I18n.t("coach.skipAll")
                 color: skipArea.hovered || skipArea.keyboardFocused ? Theme.text : Theme.textDim
                 font.family: Theme.fontUi

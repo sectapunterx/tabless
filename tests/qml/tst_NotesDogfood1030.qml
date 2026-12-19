@@ -283,7 +283,7 @@ TestCase {
     // column, and the line above it ends above it.
     function test_a_picture_box_keeps_the_pictures_aspect() {
         const path = String(AppController.dataDir) + "/tst-dogfood-1030-figure.png";
-        const src = "file://" + (path.startsWith("/") ? "" : "/") + path;
+        const src = "file://" + (path.startsWith("/") ? "" : "/") + encodeURI(path);
         const swatch = Qt.createQmlObject('import QtQuick; Rectangle { width: 1280; height: 610; color: "red" }', host, "swatch");
         let saved = false;
         swatch.grabToImage(function (result) { saved = result.saveToFile(path); });

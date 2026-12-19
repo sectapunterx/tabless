@@ -108,6 +108,7 @@ Popup {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.inset
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                textFormat: Text.PlainText
                 text: I18n.t("storage.damaged.eyebrow")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -118,6 +119,7 @@ Popup {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spMd
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+                textFormat: Text.PlainText
                 text: I18n.t("storage.damaged.title")
                 color: Theme.text
                 font.family: Theme.fontUi

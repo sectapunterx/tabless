@@ -806,11 +806,18 @@ class ChronoParser::Impl {
         QStringLiteral("cmake"),     QStringLiteral("kotlin"),    QStringLiteral("swift"),      QStringLiteral("ios"),
         QStringLiteral("android"),   QStringLiteral("macos"),     QStringLiteral("ubuntu"),     QStringLiteral("debian"),
         QStringLiteral("kernel"),    QStringLiteral("linux"),     QStringLiteral("api"),        QStringLiteral("sdk"),
-        QStringLiteral("php"),       QStringLiteral("ruby"),      QStringLiteral("npm"),        QStringLiteral("pip"),
-        QString::fromUtf8("версия"), QString::fromUtf8("версии"), QString::fromUtf8("версию"),  QString::fromUtf8("релиз"),
-        QString::fromUtf8("релиза"), QString::fromUtf8("раздел"), QString::fromUtf8("раздела"), QString::fromUtf8("разделе"),
-        QString::fromUtf8("глава"),  QString::fromUtf8("главы"),  QString::fromUtf8("главе"),   QString::fromUtf8("пункт"),
-        QString::fromUtf8("пункта"), QString::fromUtf8("пункте"), QString::fromUtf8("п"),       QString::fromUtf8("шаг")};
+        QStringLiteral("php"),        QStringLiteral("ruby"),      QStringLiteral("npm"),       QStringLiteral("pip"),
+        QStringLiteral("pg"),         QStringLiteral("postgres"),  QStringLiteral("postgresql"), QStringLiteral("docker"),
+        QStringLiteral("redis"),      QStringLiteral("nginx"),     QStringLiteral("react"),     QStringLiteral("vue"),
+        QStringLiteral("ts"),         QStringLiteral("js"),        QStringLiteral("dotnet"),    QStringLiteral("cpp"),
+        QString::fromUtf8("версия"),  QString::fromUtf8("версии"), QString::fromUtf8("версию"), QString::fromUtf8("версией"),
+        QString::fromUtf8("релиз"),   QString::fromUtf8("релиза"), QString::fromUtf8("релизу"), QString::fromUtf8("релизе"),
+        QString::fromUtf8("релизом"), QString::fromUtf8("сборка"), QString::fromUtf8("сборки"), QString::fromUtf8("сборке"),
+        QString::fromUtf8("патч"),    QString::fromUtf8("патча"),  QString::fromUtf8("патчу"),  QString::fromUtf8("ветка"),
+        QString::fromUtf8("ветки"),   QString::fromUtf8("ветке"),  QString::fromUtf8("раздел"), QString::fromUtf8("раздела"),
+        QString::fromUtf8("разделе"), QString::fromUtf8("глава"),  QString::fromUtf8("главы"),  QString::fromUtf8("главе"),
+        QString::fromUtf8("пункт"),   QString::fromUtf8("пункта"), QString::fromUtf8("пункте"), QString::fromUtf8("п"),
+        QString::fromUtf8("шаг")};
     return kWords.contains(lower);
   }
 
@@ -854,6 +861,12 @@ class ChronoParser::Impl {
       // right after "version" / "section" / "node" names that thing.
       bool version = i >= 2 && toks[i - 1].kind == TokenKind::Dot && toks[i - 2].kind == TokenKind::Number &&
                      adjacent(toks[i - 2], toks[i - 1]) && adjacent(toks[i - 1], toks[i]);
+      // Line/port after colon ("file.cpp:12.4", ":80.80") or adjacent version
+      // prefix ("v1.2", "rc1.2", "qt6.9") are never calendar dates.
+      if(i >= 1 && adjacent(toks[i - 1], toks[i]) &&
+         (toks[i - 1].kind == TokenKind::Colon || toks[i - 1].kind == TokenKind::Word)) {
+        version = true;
+      }
       bool twoDigitYear = false;
       if(i + 4 < toks.size() && toks[i + 3].kind == TokenKind::Dot && toks[i + 4].kind == TokenKind::Number) {
         const int yearLen = toks[i + 4].len;
@@ -1195,6 +1208,15 @@ class ChronoParser::Impl {
         out.lastTok = i + 2;
         return true;
       }
+    }
+    // Russian "к вечеру" -> evening (19:00), without promoting bare noun "вечеру" elsewhere.
+    if(toks[i].lower == QString::fromUtf8("к") && i + 1 < toks.size() && toks[i + 1].kind == TokenKind::Word &&
+       toks[i + 1].lower == QString::fromUtf8("вечеру")) {
+      out = TimeMatch{};
+      out.time = QTime(19, 0);
+      out.firstTok = i;
+      out.lastTok = i + 1;
+      return true;
     }
     bool found = false;
     int minutes = lookupHashAny(toks[i].lower, primary->namedTimes, fallback->namedTimes, &found);

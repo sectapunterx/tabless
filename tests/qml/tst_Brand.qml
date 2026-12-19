@@ -6,6 +6,7 @@ import QtQuick
 import QtQuick.Controls
 import QtTest
 import TodoCpp
+import "../../qml/ThemePresets.js" as Presets
 
 TestCase {
     id: tc
@@ -159,12 +160,17 @@ TestCase {
     // with soft contrast, which are not Brand's colours.
     function test_theme_pulls_tokens_from_brand() {
         const saved = AppController.appSettingsJson;
+        const savedTheme = AppController.theme;
+        AppController.theme = "light";
         AppController.appSettingsJson = JSON.stringify({ appearance: {
-            darkPreset: "heap-dark", lightPreset: "heap-light", contrast: "normal" } });
-        const bgOk = Qt.colorEqual(Theme.bg, Theme.dark ? Brand.bg : Brand.lightBg);
-        const panelOk = Qt.colorEqual(Theme.panel, Theme.dark ? Brand.panel : Brand.lightPanel);
+            darkPreset: "heap-ink", lightPreset: "heap-light", contrast: "normal" } });
+        const accentOk = Qt.colorEqual(Theme.accent, Brand.lightAccent);
+        const classic = Presets.RETIRED_PALETTES["heap-dark"].colors;
+        const darkBgOk = Qt.colorEqual(classic.bg, Brand.bg);
+        const darkPanelOk = Qt.colorEqual(classic.panel, Brand.panel);
         AppController.appSettingsJson = saved;
-        verify(bgOk, "Theme.bg must resolve to the Brand bg for the active mode");
-        verify(panelOk, "Theme.panel must resolve to the Brand panel for the active mode");
+        AppController.theme = savedTheme;
+        verify(accentOk, "Theme.accent in Tabless light must match Brand.lightAccent");
+        verify(darkBgOk && darkPanelOk, "Retired Classic dark matches Brand tokens");
     }
 }

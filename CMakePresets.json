@@ -1,0 +1,75 @@
+{
+  "version": 4,
+  "configurePresets": [
+    {
+      "name": "dev",
+      "displayName": "Dev (Fast QML, No Tests, ccache)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "HEAP_BUILD_TESTS": "OFF",
+        "HEAP_USE_CCACHE": "ON",
+        "HEAP_FAST_QML": "ON"
+      }
+    },
+    {
+      "name": "rel",
+      "displayName": "Release (Tests + Portable, ccache)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-rel",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "HEAP_BUILD_TESTS": "ON",
+        "HEAP_USE_CCACHE": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev-app",
+      "configurePreset": "dev",
+      "targets": ["heap", "heap-cli"]
+    },
+    {
+      "name": "rel-app",
+      "configurePreset": "rel",
+      "targets": ["heap", "heap-cli"]
+    },
+    {
+      "name": "rel-all",
+      "configurePreset": "rel"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "fast",
+      "displayName": "Fast Parallel Suite (10 jobs, excludes 2 slowest tests)",
+      "configurePreset": "rel",
+      "execution": {
+        "jobs": 10,
+        "stopOnFailure": false
+      },
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "exclude": {
+          "name": "heap_git_remote_tests|heap_qml_tests\\.SettingsView"
+        }
+      }
+    },
+    {
+      "name": "full",
+      "displayName": "Full Parallel Suite (all 292 tests, 10 jobs)",
+      "configurePreset": "rel",
+      "execution": {
+        "jobs": 10,
+        "stopOnFailure": false
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

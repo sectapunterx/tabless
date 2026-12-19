@@ -54,6 +54,7 @@ Column {
         visible: root.title.length > 0
         width: root.width
         horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
         text: root.title
         // N/X-Err-Empty: one plain line in the muted text, then the key.
         color: root.compact ? Theme.textDim : Theme.textMuted
@@ -66,6 +67,7 @@ Column {
         visible: root.line.length > 0
         width: root.width
         horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
         text: root.line
         color: root.lineLink && lineCA.hovered ? Theme.text : Theme.textDim
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -85,6 +87,7 @@ Column {
         visible: root.hint.length > 0
         width: root.width
         horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
         text: root.hint
         color: Theme.textDim
         font.pixelSize: root.compact ? Theme.fsXs : Theme.fsSm

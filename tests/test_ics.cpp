@@ -9,8 +9,10 @@
 
 #include "cal/IcsCodec.h"
 #include "cal/IcsSubscription.h"
+#include "cal/MeetingChimes.h"
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
+#include "cal/Reminders.h"
 
 #include <gtest/gtest.h>
 
@@ -955,4 +957,123 @@ TEST(OutlookDesktop, ABurstIsDebouncedWithACap) {
   EXPECT_EQ(desktopDebounceMs(first, first.addMSecs(14000)), 1000);
   EXPECT_EQ(desktopDebounceMs(first, first.addMSecs(60000)), 0);
   EXPECT_EQ(desktopDebounceMs(QDateTime(), first), heap::cal::kDesktopQuietMs);
+}
+
+// ── My answer to an invitation ──
+
+namespace {
+QString invite(const QString& partstat) {
+  return wrap(QStringLiteral("UID:m1\r\nDTSTART:20261116T100000\r\nDTEND:20261116T103000\r\nSUMMARY:Review\r\n"
+                             "ORGANIZER;CN=Boss:mailto:boss@corp.local\r\n"
+                             "ATTENDEE;CN=Ann;PARTSTAT=ACCEPTED:mailto:ann@corp.local\r\n"
+                             "ATTENDEE;CN=Me;PARTSTAT=%1:mailto:Me@Corp.Local")
+                  .arg(partstat));
+}
+}  // namespace
+
+TEST(IcsResponse, MyAttendeeLineGivesMyAnswer) {
+  const QStringList me{QStringLiteral("me@corp.local")};
+  EXPECT_EQ(parseIcs(invite(QStringLiteral("DECLINED")), QTimeZone::systemTimeZone(), {}, me).events.first().response,
+            QStringLiteral("declined"));
+  EXPECT_EQ(parseIcs(invite(QStringLiteral("TENTATIVE")), QTimeZone::systemTimeZone(), {}, me).events.first().response,
+            QStringLiteral("tentative"));
+  EXPECT_EQ(parseIcs(invite(QStringLiteral("NEEDS-ACTION")), QTimeZone::systemTimeZone(), {}, me).events.first().response,
+            QStringLiteral("needsAction"));
+  EXPECT_EQ(parseIcs(invite(QStringLiteral("ACCEPTED")), QTimeZone::systemTimeZone(), {}, me).events.first().response,
+            QStringLiteral("accepted"));
+}
+
+TEST(IcsResponse, NoAnswerWithoutKnowingWhoIAm) {
+  EXPECT_TRUE(parseIcs(invite(QStringLiteral("DECLINED"))).events.first().response.isEmpty());
+  EXPECT_TRUE(parseIcs(invite(QStringLiteral("DECLINED")), QTimeZone::systemTimeZone(), {}, {QStringLiteral("other@corp.local")})
+                  .events.first()
+                  .response.isEmpty())
+      << "someone else's answer is not mine";
+}
+
+TEST(IcsResponse, MyOwnMeetingIsAccepted) {
+  EXPECT_EQ(parseIcs(invite(QStringLiteral("DECLINED")), QTimeZone::systemTimeZone(), {}, {QStringLiteral("boss@corp.local")})
+                .events.first()
+                .response,
+            QStringLiteral("accepted"));
+}
+
+TEST(IcsResponse, OutlookStatusReadsTheSame) {
+  EXPECT_EQ(heap::cal::outlookResponse(4), QStringLiteral("declined"));
+  EXPECT_EQ(heap::cal::outlookResponse(2), QStringLiteral("tentative"));
+  EXPECT_EQ(heap::cal::outlookResponse(1), QStringLiteral("accepted"));
+  EXPECT_EQ(heap::cal::outlookResponse(5), QStringLiteral("needsAction"));
+  EXPECT_TRUE(heap::cal::outlookResponse(0).isEmpty());
+}
+
+TEST(IcsResponse, DeclinedAreDroppedOnlyWhenHidden) {
+  CalEvent yes;
+  yes.id = QStringLiteral("a");
+  CalEvent no = yes;
+  no.id = QStringLiteral("b");
+  no.response = QStringLiteral("declined");
+  EXPECT_EQ(heap::cal::withoutDeclined({yes, no}, true).size(), 1);
+  EXPECT_EQ(heap::cal::withoutDeclined({yes, no}, false).size(), 2);
+}
+
+TEST(IcsResponse, ADeclinedOccurrenceDoesNotReappearFromItsSeries) {
+  CalEvent series;
+  series.id = QStringLiteral("series");
+  series.date = QDate(2026, 11, 16);
+  series.start = 10;
+  series.end = 11;
+  series.rrule = QStringLiteral("FREQ=DAILY;COUNT=3");
+  series.response = QStringLiteral("accepted");
+  CalEvent declined = series;
+  declined.id = QStringLiteral("occurrence");
+  declined.masterId = series.id;
+  declined.date = declined.originalDate = series.date.addDays(1);
+  declined.rrule.clear();
+  declined.response = QStringLiteral("declined");
+  const QVector<CalEvent> hidden = heap::cal::withoutDeclined({series, declined}, true);
+  const auto shown = heap::cal::expandedEvents(hidden, series.date, series.date.addDays(2));
+  ASSERT_EQ(shown.size(), 2);
+  for(const CalEvent& e : shown) {
+    EXPECT_NE(e.date, declined.date);
+  }
+}
+
+TEST(IcsResponse, AnAcceptedOccurrenceSurvivesADeclinedSeries) {
+  CalEvent series;
+  series.id = QStringLiteral("series");
+  series.date = QDate(2026, 11, 16);
+  series.start = 10;
+  series.end = 11;
+  series.rrule = QStringLiteral("FREQ=DAILY;COUNT=3");
+  series.response = QStringLiteral("declined");
+  CalEvent accepted = series;
+  accepted.id = QStringLiteral("occurrence");
+  accepted.masterId = series.id;
+  accepted.date = accepted.originalDate = series.date.addDays(1);
+  accepted.rrule.clear();
+  accepted.response = QStringLiteral("accepted");
+  const auto shown = heap::cal::expandedEvents(heap::cal::withoutDeclined({series, accepted}, true), series.date, series.date.addDays(2));
+  ASSERT_EQ(shown.size(), 1);
+  EXPECT_EQ(shown.first().date, accepted.date);
+}
+
+TEST(IcsResponse, MyAddressesAreReadFromTheSettingAndTheCalDavUser) {
+  EXPECT_EQ(heap::cal::selfAddresses(QStringLiteral(" Me@Corp.Local, mailto:old@corp.local; nonsense"), QStringLiteral("me@corp.local")),
+            (QStringList{QStringLiteral("me@corp.local"), QStringLiteral("old@corp.local")}));
+  EXPECT_TRUE(heap::cal::selfAddresses({}, QStringLiteral("me")).isEmpty()) << "a login that is no address";
+}
+
+TEST(IcsResponse, ADeclinedMeetingNeverRings) {
+  CalEvent e;
+  e.id = QStringLiteral("m");
+  e.title = QStringLiteral("Review");
+  e.date = QDate(2026, 11, 16);
+  e.start = 10;
+  e.end = 10.5;
+  e.response = QStringLiteral("declined");
+  const QDateTime now(QDate(2026, 11, 16), QTime(9, 55));
+  EXPECT_TRUE(heap::cal::dueMeetingChimes({e}, now, {15, 10, 5}).isEmpty());
+  EXPECT_TRUE(heap::cal::dueMeetingReminders({e}, now, 10).isEmpty());
+  e.response = QStringLiteral("tentative");
+  EXPECT_FALSE(heap::cal::dueMeetingReminders({e}, now, 10).isEmpty()) << "a maybe still reminds";
 }

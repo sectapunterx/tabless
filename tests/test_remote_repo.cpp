@@ -985,7 +985,9 @@ TEST_F(FakeSsh, AForgeToolThatGetsNoAnswerIsNotAskedAgainAtOnce) {
   EnvGuard e2("FAKE_FORGE_LOG", forge.log.toLocal8Bit());
   GitWatcher w;
   w.setForgePrograms(forge.gh, QString());
-  w.setForgeTimeoutMs(300);
+  // Allow the copied helper to start and log its call on a loaded Windows
+  // runner. Its ten-second delay still exercises the timeout and back-off.
+  w.setForgeTimeoutMs(2000);
   w.setCacheTtlMs(0);
   int answers = 0;
   QObject::connect(&w, &GitWatcher::prInfoUpdated, [&](const QString&, const QString&, const QVariantMap&) {

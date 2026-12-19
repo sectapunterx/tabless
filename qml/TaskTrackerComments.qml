@@ -149,7 +149,7 @@ ColumnLayout {
             root.openMention(h);
             return;
         }
-        if (AppController.isSafeLink(l)) Qt.openUrlExternally(l);
+        if (AppController.isSafeLink(l)) AppController.openExternalLink(l);
     }
     function _imageUrl(src) {
         if (!/^attachments\//.test(src)) return "";
@@ -176,6 +176,7 @@ ColumnLayout {
         spacing: Theme.spMd
         Text {
             objectName: "task-doc-comments-title"
+            textFormat: Text.PlainText
             text: I18n.t("taskdoc.comments.head")
             color: Theme.text
             font.family: Theme.fontUi
@@ -186,6 +187,7 @@ ColumnLayout {
         }
         Text {
             objectName: "task-doc-comments-count"
+            textFormat: Text.PlainText
             text: root.trackerName + (root._total > 0 ? " · " + root._total : "")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -195,6 +197,7 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
         Text {
             objectName: "task-doc-comments-order"
+            textFormat: Text.PlainText
             text: I18n.t("taskdoc.comments.newestFirst")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -205,6 +208,7 @@ ColumnLayout {
     Text {
         Layout.fillWidth: true
         visible: root.showHead
+        textFormat: Text.PlainText
         text: I18n.t("taskdoc.comments.readOnly")
         elide: Text.ElideRight
         color: Theme.textDim
@@ -428,6 +432,7 @@ ColumnLayout {
                             id: linkText
                             objectName: "task-doc-comment-link"
                             visible: String(comment.modelData.url || "").length > 0
+                            textFormat: Text.PlainText
                             text: "↗"
                             color: linkCA.hovered || linkCA.keyboardFocused ? Theme.text : Theme.textDim
                             font.family: Theme.fontUi
@@ -439,7 +444,7 @@ ColumnLayout {
                                 tip: I18n.t("ticket.openComment")
                                 onActivated: {
                                     const url = String(comment.modelData.url || "");
-                                    if (AppController.isSafeLink(url)) Qt.openUrlExternally(url);
+                                    if (AppController.isSafeLink(url)) AppController.openExternalLink(url);
                                 }
                             }
                         }
@@ -573,6 +578,7 @@ ColumnLayout {
         visible: root._comments.length > root.foldAt
         Layout.leftMargin: Theme.px(28) + Theme.spLg
         Layout.topMargin: Theme.spXs
+        textFormat: Text.PlainText
         text: root._all ? I18n.t("taskdoc.comments.less") : I18n.t("taskdoc.comments.more").arg(root._comments.length)
         color: moreCA.hovered || moreCA.keyboardFocused ? Theme.text : Theme.textMuted
         font.family: Theme.fontUi
@@ -587,6 +593,7 @@ ColumnLayout {
     // Only the newest are kept; the tracker has the rest.
     Text {
         visible: root._all && root._total > root._comments.length
+        textFormat: Text.PlainText
         text: I18n.t("taskdoc.comments.ofTotal").arg(root._comments.length).arg(root._total)
         color: Theme.textDim
         font.family: Theme.fontUi

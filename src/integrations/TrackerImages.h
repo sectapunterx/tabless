@@ -67,6 +67,15 @@ struct TrackerTextPart {
 
 QVector<TrackerTextPart> splitTrackerImages(const QString& markdown);
 
+// A text piece's pictures made links: "![alt](src)" and "![alt][ref]" become
+// "\![alt](src)", which markdown reads as a "!" and a link. What is left of a
+// tracker text after splitTrackerImages goes to a Text that draws markdown,
+// and that Text loads a file:// picture itself — file://host/share/x.png is
+// a call to that host that hands it the Windows login hash, with no click.
+// The pictures heap shows are the split-out ones; anything else is a link,
+// opened (or not) the way every link is. Fenced code is left as it is.
+QString inertTrackerImages(const QString& markdown);
+
 // Every "@login" of a tracker text (Jira: `[~user]` and ADF mentions come out
 // as one) made a link "person:<login, percent-encoded>" (dogfood 2026-10-23),
 // for the comment view to open that person's contact. Code, links and an

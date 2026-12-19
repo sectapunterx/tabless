@@ -176,6 +176,7 @@ ColumnLayout {
             }
             Text {
                 objectName: "sidebar-pings-title"
+                textFormat: Text.PlainText
                 text: root.narrow ? I18n.t("today.people.short") : I18n.t("today.people")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -189,6 +190,7 @@ ColumnLayout {
             objectName: "sidebar-pings-count"
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.top: parent.top
+            textFormat: Text.PlainText
             text: root.items.length
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -258,7 +260,7 @@ ColumnLayout {
                 else {
                     const u = row.modelData.kind === "owner" ? row.d.prUrl : row.d.url;
                     // The URL comes from the forge's answer: only a web page.
-                    if (root.isWebUrl(u)) Qt.openUrlExternally(u);
+                    if (root.isWebUrl(u)) AppController.openExternalLink(u);
                 }
             }
             Connections {
@@ -334,6 +336,7 @@ ColumnLayout {
                         Text {
                             objectName: "sidebar-ping-initials"
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: root.initials(row.modelData.name)
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -444,6 +447,7 @@ ColumnLayout {
         objectName: "sidebar-pings-add"
         visible: root.open
         Layout.leftMargin: Theme.spMd
+        textFormat: Text.PlainText
         text: I18n.t("people.add")
         color: addCA.hovered ? Theme.text : Theme.textDim
         font.family: Theme.fontUi

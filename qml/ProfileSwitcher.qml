@@ -172,6 +172,7 @@ Item {
                     objectName: "sidebar-sync-word"
                     visible: !root.compact && root.syncWord.length > 0
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: root.syncWord
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -193,6 +194,7 @@ Item {
             visible: !root.compact
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, Math.max(0, root.width - syncDot.width - row.spacing))
+            textFormat: Text.PlainText
             text: root.active.name || I18n.t("topbar.profile.fallback")
             elide: Text.ElideRight
             color: nameMA.hovered ? Theme.text : Theme.textMuted
@@ -314,6 +316,7 @@ Item {
             Text {
                 visible: picker.matches.length === 0
                 Layout.leftMargin: Theme.spMd
+                textFormat: Text.PlainText
                 text: I18n.t("sidebar.profile.none")
                 color: Theme.textDim
                 font.family: Theme.fontUi

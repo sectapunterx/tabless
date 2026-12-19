@@ -131,10 +131,17 @@ TestCase {
                   "/ did not open the insert line: " + focusName());
         verify(!search.activeFocus, "/ went to the filter");
         compare(AppController.taskById("PANEL-0").title, tc.probe + " card 0", "/ was typed into the title");
+        const slashMenu = findChild(body, "md-slash-menu");
+        verify(slashMenu !== null, "no slash menu on body");
+        tryVerify(function () { return slashMenu.opened; }, 1000, "slash menu did not open");
         keyClick(Qt.Key_Escape);
+        tryVerify(function () { return !slashMenu.opened && !slashMenu.visible && body.editor.activeFocus; }, 1000,
+                  "first Esc did not close slash menu and return focus to editor");
         keyClick(Qt.Key_Escape);
+        tryVerify(function () { return !body.editor.activeFocus && body.documentFocused; }, 1000,
+                  "second Esc did not leave the editor");
         keyClick(Qt.Key_Escape);
-        tryCompare(d, "opened", false, 1000, "Esc did not get back out of the document");
+        tryCompare(d, "opened", false, 1500, "Esc did not get back out of the document");
     }
 
     // IDIOT-DOC-10: the "Done d" hint is true as the document opens.

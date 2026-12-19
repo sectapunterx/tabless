@@ -142,6 +142,7 @@ Popup {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("eod.title").arg(I18n.fmtDate(root.summary.date || new Date(), "weekdayDay"))
             color: Theme.text
             font.family: Theme.fontUi
@@ -154,6 +155,7 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: root.carryRows.length === 0 && root.timerRows.length === 0 ? Theme.inset : 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.empty ? I18n.t("eod.empty") : root.factsLine()
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -167,6 +169,7 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
             Layout.bottomMargin: Theme.spSm
+            textFormat: Text.PlainText
             text: I18n.t("eod.carryHint")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -263,6 +266,7 @@ Popup {
             Layout.topMargin: Theme.spSm
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t(AppController.keymapScheme === "vim" ? "eod.keysHint" : "eod.keysHint.classic")
             color: Theme.textDim
             font.family: Theme.fontUi

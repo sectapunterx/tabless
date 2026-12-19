@@ -133,6 +133,7 @@ Popup {
                 anchors.leftMargin: Theme.sp2xl; anchors.rightMargin: Theme.spMd
                 spacing: Theme.spMd
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("hotkeys.editTitle")
                     color: Theme.textDim
                     font.pixelSize: Theme.fsSm
@@ -141,6 +142,7 @@ Popup {
                 // `?` opens this list from anywhere outside a text field.
                 Text {
                     objectName: "hotkeys-question-hint"
+                    textFormat: Text.PlainText
                     text: I18n.t("hotkeys.questionHint")
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -230,6 +232,7 @@ Popup {
             Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 1; color: Theme.border }
             Text {
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: I18n.t("hotkeys.recordHelp")
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -269,6 +272,7 @@ Popup {
                 objectName: "hotkeys-group-" + row.group
                 anchors.left: parent.left; anchors.leftMargin: Theme.sp2xl
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: row.group.length > 0 ? I18n.t("hotkeys.group." + row.group) : ""
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -305,6 +309,7 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 1
                 Text {
+                    textFormat: Text.PlainText
                     text: row.actionLabel
                     color: Theme.text
                     font.pixelSize: Theme.fsMd
@@ -313,6 +318,7 @@ Popup {
                     Layout.fillWidth: true
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: row.actionDescription
                     color: Theme.textMuted
                     font.pixelSize: Theme.fsXs
@@ -484,6 +490,7 @@ Popup {
 
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: chip.capturing
                         ? (chip.candidate.length > 0 ? AppController.keyText(chip.candidate) : I18n.t("hotkeys.recordPress"))
                         : (chip.sequence.length > 0 ? AppController.keyText(chip.sequence) : I18n.t("common.notSet"))
@@ -570,6 +577,7 @@ Popup {
                 border.color: Theme.border; border.width: 1
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: chip.capturing ? "✓" : "✎"
                     color: chip.capturing ? Theme.accentStrong : Theme.textMuted
                     font.pixelSize: Theme.fsSm
@@ -593,6 +601,7 @@ Popup {
                 border.color: Theme.border; border.width: 1
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: "↺"; color: Theme.textMuted; font.pixelSize: Theme.fsSm
                 }
                 ClickArea {
@@ -614,6 +623,7 @@ Popup {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: -2
             visible: chip.capturing && (chip.conflictName.length > 0 || chip.reserved.length > 0)
+            textFormat: Text.PlainText
             text: chip.reserved.length > 0 ? chip.reserved
                 : I18n.t(chip.conflictBuiltin ? "hotkeys.conflict.builtin" : "hotkeys.conflict.body").arg(chip.conflictName)
             color: Theme.danger

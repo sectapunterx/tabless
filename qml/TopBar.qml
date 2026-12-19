@@ -81,6 +81,7 @@ Rectangle {
     // The count under the query ("14 tasks"), from Main.
     property int resultCount: -1
     signal saveViewRequested()
+    signal presetSelected(string query)
     // Parse-only, so this costs nothing per keystroke — it never touches the
     // task list, unlike the filtering itself.
     readonly property bool searchIsQuery: AppController.searchIsQuery(root.searchText)
@@ -240,6 +241,7 @@ Rectangle {
         Text {
             objectName: "view-header-title"
             Layout.alignment: Style.fills ? Qt.AlignVCenter : Qt.AlignBaseline
+            textFormat: Text.PlainText
             text: root.title
             color: Theme.text
             font.family: Theme.fontDisplay
@@ -285,6 +287,7 @@ Rectangle {
                 anchors.centerIn: parent
                 spacing: Theme.spXs
                 Text {
+                    textFormat: Text.PlainText
                     text: root.option ? root.option.label + ":" : ""
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -292,6 +295,7 @@ Rectangle {
                 }
                 Text {
                     objectName: "view-header-option-value"
+                    textFormat: Text.PlainText
                     text: root.option ? root.option.value : ""
                     color: Theme.text
                     font.family: Theme.fontUi
@@ -353,6 +357,7 @@ Rectangle {
                         spacing: Theme.spXs
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: seg.modelData.label
                             color: seg.on ? Theme.segmentSelectedText : Theme.textMuted
                             font.family: Theme.fontUi
@@ -415,6 +420,7 @@ Rectangle {
                 spacing: Theme.spSm
                 Rectangle { implicitWidth: 6; implicitHeight: 6; radius: 3; color: Theme.accentStrong }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("immersion.on")
                     color: Theme.accentStrong
                     font.pixelSize: Theme.fsXs
@@ -422,6 +428,7 @@ Rectangle {
                 }
                 Text {
                     objectName: "topbar-immersion-time"
+                    textFormat: Text.PlainText
                     text: immersionPill._elapsed()
                     color: Theme.accentStrong
                     font.family: Theme.fontUi
@@ -441,6 +448,7 @@ Rectangle {
         Text {
             objectName: "view-header-count"
             visible: root.queryShown && Style.counters && root.resultCount >= 0
+            textFormat: Text.PlainText
             text: I18n.count(Math.max(0, root.resultCount), "query.n.tasks")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -595,6 +603,7 @@ Rectangle {
                     Text {
                         id: qLbl
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: parent.bad ? "?" + root.searchProblems.length : I18n.t("topbar.searchQueryBadge")
                         color: parent.bad ? Theme.warning : Theme.accentStrong
                         font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
@@ -631,6 +640,7 @@ Rectangle {
                 }
                 Text {
                     objectName: "query-save-view"
+                    textFormat: Text.PlainText
                     text: I18n.t("query.saveView")
                     color: saveCA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -638,6 +648,55 @@ Rectangle {
                     font.pixelSize: Theme.fsSm
                     Layout.alignment: Qt.AlignVCenter
                     ClickArea { id: saveCA; label: parent.text; onActivated: root.saveViewRequested() }
+                }
+            }
+        }
+        // Quick 1-click presets in Bold style (Tasks lens only).
+        Flow {
+            objectName: "view-header-presets"
+            visible: root.queryShown && root._boxed && root.lens !== "calendar" && Workspace.tasksShowPresets
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            Repeater {
+                model: [
+                    { id: "all", label: I18n.t("query.preset.all"), query: "is:open" },
+                    { id: "overdue", label: I18n.t("query.preset.overdue"), query: "is:open due:overdue" },
+                    { id: "priority", label: I18n.t("query.preset.priority"), query: "is:open priority:p0,p1" },
+                    { id: "branch", label: I18n.t("query.preset.branch"), query: "is:open has:branch" },
+                    { id: "blocked", label: I18n.t("query.preset.blocked"), query: "is:open is:blocked" }
+                ]
+                delegate: Rectangle {
+                    id: preChip
+                    required property var modelData
+                    objectName: "query-preset-" + preChip.modelData.id
+                    readonly property bool active: root.searchText.trim().toLowerCase() === preChip.modelData.query
+                    implicitWidth: preTxt.implicitWidth + 2 * Theme.spMd
+                    implicitHeight: Theme.px(22)
+                    radius: Theme.radiusPill
+                    color: preChip.active ? Theme.accentSoft : (preCA.hovered ? Theme.surfaceCardHover : "transparent")
+                    border.width: 1
+                    border.color: preChip.active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    scale: preCA.pressed && !Theme.reducedMotion ? 0.97 : 1
+                    Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    Text {
+                        id: preTxt
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: preChip.modelData.label
+                        color: preChip.active ? Theme.accentStrong : (preCA.hovered ? Theme.text : Theme.textMuted)
+                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.weight: preChip.active ? Theme.fwTitle : Theme.fwBody
+                    }
+                    ClickArea {
+                        id: preCA
+                        label: preChip.modelData.label
+                        activeFocusOnTab: false
+                        onActivated: root.presetSelected(preChip.active ? "is:open" : preChip.modelData.query)
+                    }
                 }
             }
         }
@@ -684,6 +743,7 @@ Rectangle {
                 height: Theme.chipH
                 verticalAlignment: Text.AlignVCenter
                 leftPadding: Theme.spXs
+                textFormat: Text.PlainText
                 text: I18n.t("query.editFilter")
                 color: editCA.hovered ? Theme.textMuted : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

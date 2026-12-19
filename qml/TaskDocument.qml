@@ -1159,6 +1159,7 @@ FocusScope {
                 spacing: Theme.spSm
                 Text {
                     objectName: "task-doc-crumbs-root"
+                    textFormat: Text.PlainText
                     text: I18n.t("sidebar.tasks")
                     color: crumbCA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1175,6 +1176,7 @@ FocusScope {
                 }
                 Text {
                     objectName: "task-doc-crumbs"
+                    textFormat: Text.PlainText
                     text: "/  " + root._statusName(root.task.status || "") + "  /"
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -1202,6 +1204,7 @@ FocusScope {
                 Text {
                     // The name the card shows: the tracker key (A3-10, A1-29).
                     objectName: "task-doc-crumb-id"
+                    textFormat: Text.PlainText
                     text: root.task.externalKey || root.taskId
                     color: crumbIdCA.hovered ? Theme.text : Theme.textMuted
                     font.family: Theme.fontMono
@@ -1265,6 +1268,7 @@ FocusScope {
                     objectName: "task-doc-saved"
                     readonly property bool noTitle: root._cleanTitle(titleField.text).length === 0
                     readonly property bool pending: saveTimer.running || root._dirtyTitle || root._dirtyBody
+                    textFormat: Text.PlainText
                     text: noTitle ? I18n.t("taskdoc.needsTitle")
                         : pending ? I18n.t("taskdoc.saving") : I18n.t("taskdoc.saved")
                     color: noTitle ? Theme.warning : Theme.textMuted
@@ -1289,6 +1293,7 @@ FocusScope {
                 Layout.rightMargin: root._padX
                 Layout.bottomMargin: Theme.spMd
                 visible: root._changedUnder
+                textFormat: Text.PlainText
                 text: I18n.t("taskdoc.changedUnder")
                 color: Theme.warning
                 font.family: Theme.fontUi
@@ -1649,12 +1654,14 @@ FocusScope {
                                 visible: root._prNumber > 0
                                 spacing: Theme.spXs
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: root._prWord
                                     color: Theme.textMuted
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: String(root._ci.ref || "").length > 0 ? root._ci.ref : "#" + root._prNumber
                                     color: Theme.text
                                     font.family: Theme.fontUi
@@ -1663,12 +1670,13 @@ FocusScope {
                                     ClickArea {
                                         enabled: String(root.task.prUrl || "").length > 0
                                         label: parent.text
-                                        onActivated: Qt.openUrlExternally(String(root.task.prUrl || ""))
+                                        onActivated: AppController.openExternalLink(String(root.task.prUrl || ""))
                                     }
                                 }
                                 CiMark { visible: root._ciState.length > 0; anchors.verticalCenter: parent.verticalCenter }
                                 Text {
                                     visible: root._ciState.length > 0
+                                    textFormat: Text.PlainText
                                     text: root._ciShort
                                     color: root._ciState === "failed" ? Theme.danger : Theme.textMuted
                                     font.family: Theme.fontUi
@@ -1685,6 +1693,7 @@ FocusScope {
                                     color: Theme.warning
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: I18n.count(threadsPanel.onMeCount, "taskdoc.meta.onMe")
                                     color: Theme.warning
                                     font.family: Theme.fontUi
@@ -1707,6 +1716,7 @@ FocusScope {
                             }
                             Text {
                                 objectName: "task-doc-meta-more"
+                                textFormat: Text.PlainText
                                 text: I18n.t("taskdoc.meta.more") + (root.metaOpen ? " ▴" : " ▾")
                                 color: metaCA.hovered || metaCA.keyboardFocused ? Theme.text : Theme.textMuted
                                 font.family: Theme.fontUi
@@ -1745,6 +1755,7 @@ FocusScope {
                                 objectName: "task-doc-tracker-values-text"
                                 Layout.fillWidth: true
                                 wrapMode: Text.WordWrap
+                                textFormat: Text.PlainText
                                 text: {
                                     const tv = root._tv;
                                     const bits = [];
@@ -1762,6 +1773,7 @@ FocusScope {
                             Text {
                                 objectName: "task-doc-keep-mine"
                                 visible: !!(root._tv.priorityChanged || root._tv.dueChanged)
+                                textFormat: Text.PlainText
                                 text: I18n.t("local.tracker.keepMine")
                                 color: keepCA.hovered ? Theme.text : Theme.textMuted
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1771,6 +1783,7 @@ FocusScope {
                             }
                             Text {
                                 objectName: "task-doc-reset-tracker"
+                                textFormat: Text.PlainText
                                 text: I18n.t("local.tracker.reset")
                                 color: resetCA.hovered ? Theme.text : Theme.textMuted
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1812,6 +1825,7 @@ FocusScope {
                             // "Из Jira ·", then the state on its own.
                             Text {
                                 objectName: "task-doc-source"
+                                textFormat: Text.PlainText
                                 text: I18n.t("taskdoc.source").arg(root._trackerName) + " ·"
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
@@ -1824,6 +1838,7 @@ FocusScope {
                                 readonly property bool sending: Object.keys(root._pending).length > 0
                                 visible: root._isTicket && !root._trackerOff
                                 width: Math.min(implicitWidth, trackerHead.width)
+                                textFormat: Text.PlainText
                                 text: {
                                     if (root._editHint) return I18n.t("taskdoc.edit.hint");
                                     if (!root._canEdit) return I18n.t("taskdoc.readOnly");
@@ -1842,6 +1857,7 @@ FocusScope {
                             Text {
                                 objectName: "task-doc-tracker-off"
                                 visible: root._trackerOff
+                                textFormat: Text.PlainText
                                 text: I18n.t("taskdoc.edit.trackerOff").arg(root._trackerName)
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
@@ -1980,6 +1996,7 @@ FocusScope {
                             Text {
                                 objectName: "task-doc-desc-empty"
                                 visible: !root.descEditing && root._trackerText.length === 0
+                                textFormat: Text.PlainText
                                 text: I18n.t("taskdoc.edit.descEmpty")
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
@@ -2143,12 +2160,14 @@ FocusScope {
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: Theme.spXs
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: I18n.t("taskdoc.desc.end") + " ·"
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
                                         font.pixelSize: Theme.fsXs
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: I18n.t("taskdoc.desc.foldShort")
                                         color: foldUpCA.hovered || foldUpCA.keyboardFocused ? Theme.text : Theme.textMuted
                                         font.family: Theme.fontUi
@@ -2207,6 +2226,7 @@ FocusScope {
                                 Text {
                                     objectName: "task-doc-notes-to-note"
                                     visible: body.text.trim().length > 0
+                                    textFormat: Text.PlainText
                                     text: I18n.t("local.notes.toNote")
                                     color: toNoteCA.hovered ? Theme.text : Theme.textMuted
                                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -2466,11 +2486,33 @@ FocusScope {
                     columnSpacing: Theme.spSm
                     rowSpacing: Theme.spSm
                     SideLabel { visible: String(root.task.branch || "").length > 0; text: I18n.t("taskdoc.branch") }
-                    SideValue {
-                        objectName: "task-doc-branch"
+                    RowLayout {
                         visible: String(root.task.branch || "").length > 0
-                        value: String(root.task.branch || "")
-                        mono: true
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        SideValue {
+                            objectName: "task-doc-branch"
+                            Layout.fillWidth: true
+                            value: String(root.task.branch || "")
+                            mono: true
+                        }
+                        Text {
+                            objectName: "task-doc-copy-branch"
+                            textFormat: Text.PlainText
+                            text: I18n.t("taskdoc.copyBranch")
+                            color: copyBranchCA.hovered ? Theme.text : Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.underline: copyBranchCA.hovered
+                            ClickArea {
+                                id: copyBranchCA
+                                label: I18n.t("taskdoc.copyBranch")
+                                onActivated: {
+                                    AppController.copyToClipboard(String(root.task.branch || ""));
+                                    AppController.showToast(I18n.t("taskdoc.branch") + ": " + String(root.task.branch || ""));
+                                }
+                            }
+                        }
                     }
                     SideLabel { visible: root._prNumber > 0; text: root._prWord }
                     // "!341  ○ CI идёт 4/9": a ring while it runs, a dot when
@@ -2528,6 +2570,7 @@ FocusScope {
                     objectName: "task-doc-local-only"
                     Layout.fillWidth: true
                     visible: root._isTicket && !AppController.trackerWriteEnabled(root._ticket.provider || "")
+                    textFormat: Text.PlainText
                     text: I18n.t("taskdoc.localOnly").arg(root._badge.name || root._ticket.provider || "")
                     wrapMode: Text.WordWrap
                     color: Theme.textDim
@@ -2540,6 +2583,31 @@ FocusScope {
                     Layout.fillWidth: true
                     taskId: root.taskId
                     rev: root._rev
+                }
+            }
+
+            // Copy deep link (`tabless://task/<id>`) for linking from IDE / notes / chat.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spSm
+                visible: root._exists
+                spacing: Theme.spMd
+                Text {
+                    objectName: "task-doc-copy-link"
+                    textFormat: Text.PlainText
+                    text: I18n.t("taskdoc.copyLink")
+                    color: copyLinkCA.hovered ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: copyLinkCA.hovered
+                    ClickArea {
+                        id: copyLinkCA
+                        label: I18n.t("taskdoc.copyLink")
+                        onActivated: {
+                            AppController.copyToClipboard(AppController.taskDeepLink(root.taskId));
+                            AppController.showToast(I18n.t("taskdoc.linkCopied"));
+                        }
+                    }
                 }
             }
 
@@ -2600,6 +2668,7 @@ FocusScope {
                         spacing: 0
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: mention.modelData.title
                             elide: Text.ElideRight
                             color: Theme.text
@@ -2614,6 +2683,7 @@ FocusScope {
                         }
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: I18n.t("taskdoc.mention.note").arg(root._valid(mention.modelData.updated) ? root._relDay(mention.modelData.updated)
                                                                          : I18n.fmtDate(mention.modelData.updated, "dayMonth"))
                             elide: Text.ElideRight
@@ -2658,6 +2728,7 @@ FocusScope {
                     spacing: Theme.spLg
                     Text {
                         objectName: "task-doc-timer"
+                        textFormat: Text.PlainText
                         text: timeBox.clock
                         color: Theme.text
                         font.family: Theme.fontMono
@@ -2678,6 +2749,7 @@ FocusScope {
                     Layout.fillWidth: true
                     visible: text.length > 0
                     wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
                     text: {
                         const bits = [];
                         // In the chip's units ("1ч 30м", Duration).
@@ -2713,6 +2785,7 @@ FocusScope {
                     delegate: Text {
                         required property string modelData
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: modelData
                         elide: Text.ElideRight
                         lineHeight: 1.3
@@ -2727,6 +2800,7 @@ FocusScope {
             Text {
                 objectName: "task-doc-block-hint"
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("taskdoc.block.hint")
                 wrapMode: Text.WordWrap
                 lineHeight: 1.2
@@ -2949,6 +3023,7 @@ FocusScope {
             Text {
                 objectName: sl.actionName
                 visible: sl.action.length > 0
+                textFormat: Text.PlainText
                 text: sl.action
                 color: slCA.hovered || slCA.keyboardFocused ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
@@ -3078,7 +3153,7 @@ FocusScope {
         ClickArea {
             enabled: sv.link.length > 0
             label: sv.value
-            onActivated: Qt.openUrlExternally(sv.link)
+            onActivated: AppController.openExternalLink(sv.link)
         }
     }
 
@@ -3108,6 +3183,7 @@ FocusScope {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: hb.text
                 color: hbCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
@@ -3116,6 +3192,7 @@ FocusScope {
             Text {
                 visible: Style.keyHints && hb.keyText.length > 0
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: hb.keyText
                 color: Theme.textDim
                 font.family: Theme.fontMono

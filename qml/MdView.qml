@@ -470,6 +470,7 @@ ListView {
             id: bulletLabel
             Text {
                 objectName: "mdMarker"
+                textFormat: Text.PlainText
                 text: rowItem.model.marker
                 color: view.noteType ? Theme.text : Theme.textDim
                 font.family: Theme.fontUi
@@ -490,6 +491,7 @@ ListView {
                 Text {
                     anchors.centerIn: parent
                     visible: rowItem.model.taskState === 1
+                    textFormat: Text.PlainText
                     text: "✓"
                     color: Theme.bg
                     font.pixelSize: Theme.fsXs
@@ -532,6 +534,7 @@ ListView {
                         objectName: "mdHeadingMarker"
                         visible: rowItem.model.marker !== ""
                         Layout.alignment: Qt.AlignTop
+                        textFormat: Text.PlainText
                         text: rowItem.model.marker
                         color: view.noteType ? Theme.text : Theme.textDim
                         font.family: Theme.fontUi
@@ -608,6 +611,7 @@ ListView {
                         spacing: Theme.spMd
                         Text {
                             objectName: "mdCodeLanguage"
+                            textFormat: Text.PlainText
                             text: rowItem.model.isDiagram
                                   ? I18n.t("notes.code.diagram").arg(rowItem.model.language)
                                   : rowItem.model.language
@@ -619,6 +623,7 @@ ListView {
                         Item { Layout.fillWidth: true }
                         Text {
                             objectName: "mdCodeCopy"
+                            textFormat: Text.PlainText
                             text: copyArea.copied ? I18n.t("notes.code.copied") : I18n.t("notes.code.copy")
                             color: copyArea.hovered ? Theme.accentStrong : Theme.textDim
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -870,6 +875,7 @@ ListView {
                         anchors.rightMargin: Theme.spLg
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
                         text: I18n.t("notes.image.missing") + " \u00b7 " + String(rowItem.model.imageSource || "").replace(/^.*[\\/]/, "")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -938,6 +944,7 @@ ListView {
                     Text {
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
                         text: I18n.t("notes.image.remote").arg(rowItem.model.imageSource)
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -949,6 +956,7 @@ ListView {
                     Text {
                         objectName: "mdRemoteImageLoad"
                         visible: /^https?:\/\//i.test(rowItem.model.imageSource)
+                        textFormat: Text.PlainText
                         text: I18n.t("notes.image.load")
                         color: loadArea.hovered ? Theme.accentStrong : Theme.textDim
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -962,6 +970,7 @@ ListView {
                         }
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: I18n.t("notes.image.open")
                         color: openArea.hovered ? Theme.accentStrong : Theme.textDim
                         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1059,6 +1068,7 @@ ListView {
                 objectName: "mdCallout"
                 spacing: Theme.spMd
                 Text {
+                    textFormat: Text.PlainText
                     text: {
                         switch (rowItem.model.calloutKind) {
                         case "warning": case "caution": case "attention": return "△";
@@ -1074,6 +1084,7 @@ ListView {
                 }
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: rowItem.model.calloutTitle
                     color: view._calloutColor(rowItem.model.calloutKind)
                     font.family: Theme.fontUi
@@ -1091,6 +1102,7 @@ ListView {
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
                 Text {
                     objectName: "mdFootnoteHeading"
+                    textFormat: Text.PlainText
                     text: I18n.t("notes.footnotes")
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -1107,6 +1119,7 @@ ListView {
                 spacing: Theme.spMd
                 Text {
                     Layout.alignment: Qt.AlignTop
+                    textFormat: Text.PlainText
                     text: rowItem.model.footnoteNumber > 0
                           ? rowItem.model.footnoteNumber + "."
                           : rowItem.model.footnoteId + "."

@@ -19,6 +19,7 @@
 #include <QFile>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QTemporaryDir>
 #include <QTimeZone>
 
 #include <gtest/gtest.h>
@@ -1759,6 +1760,91 @@ TEST_F(PagingWalk, GithubPullRequestChecksFromTheHeadCommit) {
     return gotLog;
   }));
   EXPECT_TRUE(text.contains(QStringLiteral("exit code 1")));
+}
+
+// A log link the server redirects is followed without the token, but only to
+// the web: a "Location: file:///…" must not read a local file into the app as
+// if it were the job's log.
+TEST_F(PagingWalk, ALogRedirectNeverReadsALocalFile) {
+  const QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString local = dir.filePath(QStringLiteral("private.txt"));
+  {
+    QFile f(local);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    f.write("LOCAL-FILE-CANARY\n");
+  }
+  for(const bool intermediate : {false, true}) {
+    SCOPED_TRACE(intermediate);
+    heap::testing::FakeHttpServer srv;
+    const heap::testing::FakeHttpServer::Response moved{302, "", {{"Location", QUrl::fromLocalFile(local).toEncoded()}}};
+    srv.route("GET /repos/acme/app/actions/jobs/77/logs",
+              intermediate ? heap::testing::FakeHttpServer::Response{302, "", {{"Location", "/signed-log"}}} : moved);
+    srv.route("GET /signed-log", moved);
+    RestIssueProvider p(forgeAt(QStringLiteral("github")));
+    p.setConfig({{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+    QString text;
+    QString error;
+    bool gotLog = false;
+    QObject::connect(&p, &IntegrationProvider::ciLogFetched, &p, [&](const QString&, const QString&, const QString& t, const QString& e) {
+      text = t;
+      error = e;
+      gotLog = true;
+    });
+    p.fetchCiLog(QStringLiteral("5"), QStringLiteral("acme/app"), QStringLiteral("77"));
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return gotLog;
+    }));
+    EXPECT_TRUE(text.isEmpty());
+    EXPECT_FALSE(error.isEmpty());
+  }
+}
+
+TEST_F(PagingWalk, LogRedirectsKeepTheirContentsButNeverTheApiToken) {
+  heap::testing::FakeHttpServer api;
+  heap::testing::FakeHttpServer storage;
+  api.route("GET /repos/acme/app/actions/jobs/77/logs", {302, "", {{"Location", "/log-link"}}});
+  api.route("GET /log-link", {302, "", {{"Location", (storage.base() + QStringLiteral("/signed-log")).toUtf8()}}});
+  storage.route("GET /signed-log", {200, "build succeeded", {}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig({{QStringLiteral("host"), api.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  QString text;
+  QString error;
+  bool gotLog = false;
+  QObject::connect(&p, &IntegrationProvider::ciLogFetched, &p, [&](const QString&, const QString&, const QString& t, const QString& e) {
+    text = t;
+    error = e;
+    gotLog = true;
+  });
+  p.fetchCiLog(QStringLiteral("5"), QStringLiteral("acme/app"), QStringLiteral("77"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return gotLog;
+  }));
+  EXPECT_EQ(text, QStringLiteral("build succeeded"));
+  EXPECT_TRUE(error.isEmpty());
+  EXPECT_FALSE(api.lastRequest("GET /repos/acme/app/actions/jobs/77/logs").headers.value("authorization").isEmpty());
+  EXPECT_FALSE(api.lastRequest("GET /log-link").headers.contains("authorization"));
+  EXPECT_FALSE(storage.lastRequest("GET /signed-log").headers.contains("authorization"));
+}
+
+TEST_F(PagingWalk, ALogRedirectLoopStopsWithAnError) {
+  heap::testing::FakeHttpServer srv;
+  srv.route("GET /repos/acme/app/actions/jobs/77/logs", {302, "", {{"Location", "/loop"}}});
+  srv.route("GET /loop", {302, "", {{"Location", "/loop"}}});
+  RestIssueProvider p(forgeAt(QStringLiteral("github")));
+  p.setConfig({{QStringLiteral("host"), srv.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  QString error;
+  bool gotLog = false;
+  QObject::connect(&p, &IntegrationProvider::ciLogFetched, &p, [&](const QString&, const QString&, const QString&, const QString& e) {
+    error = e;
+    gotLog = true;
+  });
+  p.fetchCiLog(QStringLiteral("5"), QStringLiteral("acme/app"), QStringLiteral("77"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return gotLog;
+  }));
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_LE(srv.seen().size(), 6);
 }
 
 TEST(StatusMapReview, MergeAndPullRequestsHaveTheirOwnColumns) {

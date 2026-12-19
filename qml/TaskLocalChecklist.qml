@@ -57,6 +57,7 @@ ColumnLayout {
         spacing: Theme.spLg
         Text {
             objectName: "cl-heading"
+            textFormat: Text.PlainText
             text: I18n.t("local.checklist")
             color: Theme.text
             font.family: Theme.fontUi
@@ -67,6 +68,7 @@ ColumnLayout {
         Text {
             objectName: "cl-text-mode"
             visible: root.textMode || listHover.hovered || tmCA.activeFocus
+            textFormat: Text.PlainText
             text: root.textMode ? I18n.t("local.checklist.asList") : I18n.t("local.checklist.asText")
             color: tmCA.hovered ? Theme.text : Theme.textDim
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -352,6 +354,7 @@ ColumnLayout {
             Text {
                 objectName: "cl-card"
                 visible: String(row.modelData.cardId || "").length > 0
+                textFormat: Text.PlainText
                 text: "→ " + row.modelData.cardId
                 color: cardCA.hovered ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

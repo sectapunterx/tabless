@@ -51,30 +51,42 @@ ColumnLayout {
     visible: root.hasContent
     spacing: Theme.spXs
 
-    // The next step: the first open item, down its branch.
+    // The next step: the first open item, 1-click checkable when backed by local checklist.
     Text {
+        id: nextStepText
         objectName: "tc-next-step"
+        readonly property string nextId: String(root._cl.nextId || "")
         Layout.fillWidth: true
-        visible: root.nextStep.length > 0
-        text: "→ " + root.nextStep
+        visible: root.nextStep.length > 0 && Workspace.cardField("nextStep")
+        text: (nextId.length > 0 && nextHover.hovered ? "☐ " : "→ ") + root.nextStep
         textFormat: Text.PlainText
         elide: Text.ElideRight
         maximumLineCount: 1
-        color: Theme.textMuted
+        color: nextId.length > 0 && nextHover.hovered ? Theme.text : Theme.textMuted
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
-        HoverHandler { id: nextHover }
-        QQC.ToolTip.visible: nextHover.hovered && truncated
-        QQC.ToolTip.text: root.nextStep
+        HoverHandler {
+            id: nextHover
+            cursorShape: nextStepText.nextId.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
+        TapHandler {
+            enabled: nextStepText.nextId.length > 0 && !!root.task
+            onTapped: AppController.toggleChecklistItem(root.task.id, nextStepText.nextId)
+        }
+        QQC.ToolTip.visible: nextHover.hovered && (truncated || nextStepText.nextId.length > 0)
+        QQC.ToolTip.text: nextStepText.nextId.length > 0
+                          ? I18n.t("local.card.completeStep").arg(root.nextStep)
+                          : root.nextStep
     }
 
     Flow {
         Layout.fillWidth: true
-        visible: root._marks
+        visible: root._marks && Workspace.cardField("marks")
         spacing: Theme.spMd
         Text {
             objectName: "tc-has-notes"
             visible: !!root._local.notes
+            textFormat: Text.PlainText
             text: "✎"
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -86,6 +98,7 @@ ColumnLayout {
         Text {
             objectName: "tc-has-draft"
             visible: !!root._local.draft
+            textFormat: Text.PlainText
             text: "✉"
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -97,6 +110,7 @@ ColumnLayout {
         Text {
             objectName: "tc-tracker-changed"
             visible: !!root._local.trackerChanged
+            textFormat: Text.PlainText
             text: "≠"
             color: Theme.textDim
             font.pixelSize: Theme.fsXs
@@ -133,6 +147,7 @@ ColumnLayout {
         }
         Text {
             visible: root._tags.length > 3
+            textFormat: Text.PlainText
             text: "+" + (root._tags.length - 3)
             color: Theme.textDim
             font.family: Theme.fontUi

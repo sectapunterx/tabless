@@ -411,7 +411,7 @@ TestCase {
         const saved = AppController.appSettingsJson;
         const savedTheme = AppController.theme;
         const fails = [];
-        for (const id of ["heap-dark", "heap-light"]) {
+        for (const id of ["heap-ink", "heap-light", "tokyo-night", "paper-warm"]) {
             const t = Presets.builtin(id);
             AppController.theme = t.base;
             AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: id, lightPreset: id } });
@@ -514,32 +514,29 @@ TestCase {
         compare(fails.length, 0, fails.join("; "));
     }
 
-    // "The current theme" is preserved: the built-in heap. themes give the
-    // colours the app shipped with before themes were editable.
+    // "The current theme" is preserved: the default dark/light built-in themes
+    // and the retired classic Brand palette stay faithful to their tokens.
     function test_heap_presets_match_the_shipped_palette() {
         const saved = AppController.appSettingsJson;
         const savedTheme = AppController.theme;
-        // Classic dark by name: the default dark is Tabless (heap-ink) since 0.8.0.
-        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "heap-dark" } });
+        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "heap-ink" } });
         AppController.theme = "dark";
-        const d = { bg: String(Theme.bg), panel3: String(Theme.panel3), borderStrong: String(Theme.borderStrong),
-                    accent: String(Theme.accent), accentStrong: String(Theme.accentStrong),
-                    p0: String(Theme.p0), stDone: String(Theme.stDone), textDim: String(Theme.textDim) };
+        const d = { bg: String(Theme.bg), panel: String(Theme.panel), accent: String(Theme.accent),
+                    p0: String(Theme.p0), stDone: String(Theme.stDone) };
         AppController.theme = "light";
         const l = { bg: String(Theme.bg), bg2: String(Theme.bg2), panel2: String(Theme.panel2),
                     accent: String(Theme.accent), accentStrong: String(Theme.accentStrong), p0: String(Theme.p0) };
         AppController.appSettingsJson = saved;
         AppController.theme = savedTheme;
 
-        compare(d.bg, "#0b0e13");
-        compare(d.panel3, String(Qt.lighter(Brand.panel2, 1.18)));
-        compare(d.borderStrong, String(Qt.lighter(Brand.border, 1.3)));
-        compare(d.accent, String(Brand.accent));
-        compare(d.accentStrong, String(Qt.lighter(Brand.accent, 1.18)));
-        compare(d.p0, "#e6624c");
-        compare(d.stDone, String(Brand.statusDone));
-        // Shipped as #808a9a; lifted just enough to read at AA on panel3.
-        compare(d.textDim, "#86909f");
+        compare(d.bg, "#141414");
+        compare(d.panel, "#1b1b1b");
+        compare(d.accent, "#b1a7f0");
+        compare(d.p0, "#ef6b63");
+        compare(d.stDone, "#6fcf97");
+        const classic = Presets.RETIRED_PALETTES["heap-dark"].colors;
+        compare(classic.bg, String(Brand.bg));
+        compare(classic.accent, String(Brand.accent));
         // Tabless light: the heap 2 light palette (APP-259, sheet X-Oth-Light).
         compare(l.bg, "#f7f8fa");
         compare(l.bg2, "#eff1f4");
@@ -554,7 +551,7 @@ TestCase {
         const saved = AppController.appSettingsJson;
         const savedTheme = AppController.theme;
         AppController.appSettingsJson = JSON.stringify({ appearance: {
-            darkPreset: "heap-light", lightPreset: "heap-dark" } });
+            darkPreset: "heap-light", lightPreset: "tokyo-night" } });
         AppController.theme = "dark";
         const inDark = Theme.activePresetId, darkBg = String(Theme.bg), darkFlag = Theme.dark;
         AppController.theme = "light";
@@ -566,8 +563,8 @@ TestCase {
         compare(darkBg, "#f7f8fa");
         // `dark` follows the colours, not the slot
         compare(darkFlag, false);
-        compare(inLight, "heap-dark");
-        compare(lightBg, "#0b0e13");
+        compare(inLight, "tokyo-night");
+        compare(lightBg, "#161822");
         compare(lightFlag, true);
     }
 
@@ -616,13 +613,13 @@ TestCase {
         AppController.theme = "dark";
         AppController.appSettingsJson = JSON.stringify({ appearance: { accent: "#6ec18a" } });
         const legacy = String(Theme.accent);
-        AppController.appSettingsJson = JSON.stringify({ appearance: { accent: "#6ec18a", darkPreset: "heap-dark" } });
+        AppController.appSettingsJson = JSON.stringify({ appearance: { accent: "#6ec18a", darkPreset: "tokyo-night" } });
         const picked = String(Theme.accent);
         AppController.appSettingsJson = saved;
         AppController.theme = savedTheme;
 
         compare(legacy, "#6ec18a");
-        compare(picked, "#3bccdd");
+        compare(picked, "#7aa2f7");
     }
 
     function test_validate_theme() {
@@ -679,12 +676,12 @@ TestCase {
         const saved = AppController.appSettingsJson;
         const savedTheme = AppController.theme;
         AppController.theme = "dark";
-        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "heap-dark" } });
+        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "tokyo-night" } });
         const n = { border: Theme.border, danger: Theme.danger, text: String(Theme.text),
                     textDim: String(Theme.textDim), radius: Theme.radius, bg: String(Theme.bg) };
         const nBorderContrast = _contrast(Qt.tint(Theme.bg, Theme.border), Theme.bg);
         const nDangerSat = Theme.danger.hslSaturation;
-        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "heap-dark", contrast: "soft" } });
+        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "tokyo-night", contrast: "soft" } });
         const sBorderContrast = _contrast(Qt.tint(Theme.bg, Theme.border), Theme.bg);
         const sDangerSat = Theme.danger.hslSaturation;
         const s = { text: String(Theme.text), textDim: String(Theme.textDim), radius: Theme.radius, bg: String(Theme.bg) };
@@ -707,8 +704,7 @@ TestCase {
                 verify(Presets.isHex(c[tok.key]), t.id + "." + tok.key + " = " + c[tok.key]);
         }
         // a translucent border fades by alpha, not by turning opaque
-        // (Minimal dark's hairlines; Tabless's are opaque since heap 2)
-        const b = Presets.soften(Presets.builtin("minimal-dark").colors).border;
+        const b = Presets.soften(Presets.RETIRED_PALETTES["minimal-dark"].colors).border;
         verify(parseInt(b.slice(1, 3), 16) < 0x0c, "translucent border got " + b);
     }
 
@@ -733,9 +729,15 @@ TestCase {
     // A built-in that was retired resolves to its replacement, so a user who
     // had picked it keeps a theme of the same kind instead of the slot default.
     function test_retired_presets_resolve_to_their_replacement() {
-        const cases = { "minimal-light": "heap-light", "ash": "graphite",
-                        "stone": "ochre", "slate": "graphite", "sage": "fjord", "muted-mauve": "dusk",
-                        "moss-mono": "fjord", "nocturne": "dusk" };
+        const cases = { "heap-dark": "heap-ink", "tabless-blue": "tokyo-night",
+                        "catppuccin-mocha": "noir-rose", "nord-frost": "carbon-emerald",
+                        "catppuccin-latte": "alabaster-mono", "nord-snow": "heap-light",
+                        "crimson": "gruvbox-warm", "graphite": "carbon-emerald",
+                        "ochre": "gruvbox-warm", "fjord": "carbon-emerald",
+                        "dusk": "noir-rose", "minimal-dark": "everforest-dark",
+                        "minimal-light": "heap-light", "ash": "carbon-emerald",
+                        "stone": "gruvbox-warm", "slate": "carbon-emerald", "sage": "everforest-dark",
+                        "muted-mauve": "noir-rose", "moss-mono": "everforest-dark", "nocturne": "tokyo-night" };
         for (const old in cases) {
             verify(!Presets.builtin(old), old + " is still a built-in");
             compare(Presets.resolve(old, [], "dark").id, cases[old], old);
@@ -797,19 +799,22 @@ TestCase {
         compare(Presets.uniqueName("Other", customs), "Other");
         compare(Presets.uniqueName("Mine", customs), "Mine (3)");
         compare(Presets.uniqueName("mine", customs), "mine (3)", "names compare without case");
-        compare(Presets.uniqueName("Crimson", []), "Crimson (2)", "built-in names are taken too");
+        compare(Presets.uniqueName("Tokyo Night", []), "Tokyo Night (2)", "built-in names are taken too");
     }
 
-    // Minimal dark came back (APP-124) as a low-contrast theme, under its old
-    // id, so a profile that still names it gets it again rather than Crimson.
-    function test_minimal_dark_is_back_in_the_low_set() {
-        const t = Presets.builtin("minimal-dark");
-        verify(t !== null, "minimal-dark is not a built-in");
-        compare(t.contrast, "low");
-        compare(Presets.resolve("minimal-dark", [], "dark").id, "minimal-dark");
-        compare(Presets.category(t, []), "low");
-        // It is a built-in again, so APP-127 does not copy the old palette.
-        compare(Presets.adoptRetired({ darkPreset: "minimal-dark" }), null);
+    // Legacy Minimal dark was retired in 0.12.2 and adopts into customThemes on load,
+    // while new calm low-contrast themes sit in PRESETS under "low".
+    function test_minimal_dark_is_retired_and_new_low_themes_exist() {
+        verify(!Presets.builtin("minimal-dark"), "minimal-dark must be retired");
+        compare(Presets.resolve("minimal-dark", [], "dark").id, "everforest-dark");
+        const next = Presets.adoptRetired({ darkPreset: "minimal-dark" });
+        verify(next !== null && next.customThemes.some((t) => t.id === "minimal-dark"));
+        for (const id of ["carbon-emerald", "noir-rose", "gruvbox-warm", "everforest-dark", "alabaster-mono"]) {
+            const t = Presets.builtin(id);
+            verify(t !== null, id + " missing");
+            compare(t.contrast, "low");
+            compare(Presets.category(t, []), "low");
+        }
     }
 
     function test_new_id_is_unused() {

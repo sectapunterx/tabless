@@ -220,6 +220,11 @@ struct CalEvent {
   // Minutes before the start to remind, per event. kReminderDefault uses the
   // notifications setting; kReminderOff never reminds.
   int reminderMinutes = -1;
+  // My answer to the invitation, as the calendar that sent the
+  // meeting says it: "accepted", "tentative", "declined", "needsAction", or
+  // "" when it does not say (my own events, a feed that names no attendee
+  // that is me). Read-only: Tabless never answers an invitation.
+  QString response;
   // Keys this build does not read, carried through a save (PLAT-15).
   QJsonObject extra;
 

@@ -37,7 +37,7 @@ import sys
 EXEMPT_ALL = {"Brand.qml", "BrandLogo.qml", "SplashScreen.qml"}
 # Files whose job is to hold colours: the palettes, the free colour picker,
 # the high-contrast pure black/white, and the docs starter's sample content.
-EXEMPT_HEX = EXEMPT_ALL | {"ThemePresets.js", "Theme.qml", "ColorPickerPopup.qml", "DocsStarter.js"}
+EXEMPT_HEX = EXEMPT_ALL | {"ThemePresets.js", "Theme.qml", "ColorPickerPopup.qml", "DocsStarter.js", "WorkspacePresets.js"}
 
 END = r"\s*(?:;|\}|$|//)"
 FONT = re.compile(r"\bpixelSize:\s*(\d+)" + END)

@@ -36,7 +36,7 @@ static_assert(heap::meta::fieldCount<ExternalMeta>() == 22,
               "ExternalMeta gained or lost a field. Update externalMetaToJson/FromJson here AND "
               "in src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<CalEvent>() == 22,
+static_assert(heap::meta::fieldCount<CalEvent>() == 23,
               "CalEvent gained or lost a field. Update eventToJson/eventFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullEvent() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -492,6 +492,8 @@ QJsonObject eventToJson(const CalEvent& e) {
   o["notes"] = e.notes;
   o["url"] = e.url;
   o["reminderMinutes"] = e.reminderMinutes;
+  // Invitation response: an older build keeps it as an unknown key.
+  o["response"] = e.response;
   return o;
 }
 
@@ -518,13 +520,15 @@ CalEvent eventFromJson(const QJsonObject& o, const QString& fallbackProfileId) {
   e.notes = o["notes"].toString();
   e.url = o["url"].toString();
   e.reminderMinutes = o["reminderMinutes"].toInt(CalEvent::kReminderDefault);
+  e.response = o["response"].toString();
   static const QStringList kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
                                      QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
                                      QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
                                      QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
                                      QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
                                      QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
-                                     QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes")};
+                                     QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
+                                     QStringLiteral("response")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }

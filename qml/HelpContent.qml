@@ -176,6 +176,7 @@ FocusScope {
           title: ["Appearance", "Внешний вид"],
           line: ["Theme, accent, density, contrast and motion.", "Тема, акцент, плотность, контраст и анимации."],
           keys: [ { id: "tweaks.open", w: ["settings", "настройки"] },
+                  { id: "workspace.customize", w: ["studio", "конструктор"] },
                   { id: "theme.toggle", w: ["light / dark", "светлая / тёмная"] } ],
           bullets: [ ["Changes apply at once, no restart.", "Меняется сразу, без перезапуска."],
                      ["Minimum turns animations off.", "«Минимум» выключает анимации."] ] },
@@ -325,6 +326,7 @@ FocusScope {
         spacing: Theme.spSm
         Text {
             Layout.alignment: Qt.AlignTop
+            textFormat: Text.PlainText
             text: "–"
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -332,6 +334,7 @@ FocusScope {
         }
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: bullet.text
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -350,6 +353,7 @@ FocusScope {
             spacing: Theme.spLg
             Text {
                 objectName: "help-title"
+                textFormat: Text.PlainText
                 text: root.tr2("Getting started", "С чего начать")
                 color: Theme.text
                 font.family: Theme.fontDisplay
@@ -465,6 +469,7 @@ FocusScope {
                                     anchors.leftMargin: Theme.spMd
                                     anchors.rightMargin: Theme.spMd
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: tocRow.modelData.title
                                     color: tocRow.current ? Theme.text : Theme.textMuted
                                     font.family: Theme.fontUi
@@ -534,6 +539,7 @@ FocusScope {
                             }
                             Text {
                                 Layout.fillWidth: true
+                                textFormat: Text.PlainText
                                 text: part.modelData.line
                                 color: Theme.text
                                 font.family: Theme.fontUi
@@ -560,6 +566,7 @@ FocusScope {
                                         }
                                         Text {
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: keyPair.modelData.word
                                             color: Theme.textDim
                                             font.family: Theme.fontUi
@@ -586,6 +593,7 @@ FocusScope {
                                 objectName: "help-show-" + part.modelData.anchor
                                 visible: part.modelData.show.length > 0
                                 Layout.topMargin: Theme.spXs
+                                textFormat: Text.PlainText
                                 text: root.tr2("Show", "Показать") + " →"
                                 color: showCA.hovered || showCA.keyboardFocused ? Theme.text : Theme.textMuted
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

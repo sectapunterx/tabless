@@ -86,6 +86,10 @@ class AsyncSaver;
 struct SaveOutcome;
 }  // namespace heap::storage
 
+namespace heap::net {
+struct NetworkConfig;
+}  // namespace heap::net
+
 namespace heap::integrations {
 class IntegrationProvider;
 class MattermostClient;
@@ -1089,6 +1093,22 @@ class AppController : public QObject {
   // Whether a link from user or tracker content may open without asking. See
   // heap::md::isSafeLink.
   Q_INVOKABLE bool isSafeLink(const QString& url) const;
+  // The one way a link leaves the app for the system: https/http with a host
+  // (no user:password@) or mailto; anything else (file:, smb:, ms-settings:,
+  // a handler's own scheme) is refused with a toast. See net/ExternalLink.h.
+  // False when refused.
+  Q_INVOKABLE bool openExternalLink(const QString& url);
+
+  // For text put into StyledText/RichText: & < > " escaped, so a title,
+  // name or place from a tracker or an invitation stays text (no <img> that
+  // calls a server, no <a> under other words).
+  Q_INVOKABLE QString escapeHtml(const QString& text) const {
+    return text.toHtmlEscaped();
+  }
+
+  Q_INVOKABLE QString lastOpenedExternalLinkForTest() const {
+    return m_lastOpenedExternalLink;
+  }
   // False when tokens live in secrets.json in the data folder rather than the
   // OS keychain (portable --data-dir run, or a build without QtKeychain).
   Q_INVOKABLE bool secretsInKeychain() const;
@@ -1734,6 +1754,33 @@ class AppController : public QObject {
   // deadlineDays[] = {date, offset (from today), kind, first, count} says
   // where each day starts in it (plan/DueHorizon.h).
   Q_INVOKABLE QVariantMap todayData(const QDate& date, bool allProfiles = false) const;
+
+  // Companion mini-panel, smart URL paste, Scratchpad, explicit local repo
+  // discovery, Meeting notes, Deep links, and Personal Git sync.
+  Q_INVOKABLE QVariantMap companionData() const;
+  Q_INVOKABLE QVariantMap findTaskByExternalUrl(const QString& url) const;
+  Q_INVOKABLE QString scratchpadNoteId();
+  Q_INVOKABLE QString scratchpadText() const;
+  Q_INVOKABLE void setScratchpadText(const QString& text);
+  Q_INVOKABLE QVariantMap discoverLocalRepos() const;
+  Q_INVOKABLE int addDiscoveredRepos(const QStringList& paths);
+  Q_INVOKABLE QString taskDeepLink(const QString& taskId) const;
+  Q_INVOKABLE QString noteDeepLink(const QString& noteId) const;
+  Q_INVOKABLE bool handleDeepLink(const QString& rawUri);
+  Q_INVOKABLE QString meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const;
+  Q_INVOKABLE QString meetingJoinUrl(const QString& eventId) const;
+  Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate());
+  Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
+  Q_INVOKABLE QString expandSnippet(const QString& text) const;
+  Q_INVOKABLE QVariantMap importWorkspaceBackground(const QString& sourceUrlOrPath);
+  Q_INVOKABLE QVariantMap importWorkspaceAsset(const QString& sourceUrlOrPath);
+  Q_INVOKABLE void clearWorkspaceBackground();
+  Q_INVOKABLE QVariantList queryTasksForWidget(const QString& query, int limit = 24) const;
+  Q_INVOKABLE QVariantMap gitSyncStatus() const;
+  Q_INVOKABLE void setGitSyncRemote(const QString& remoteUrl);
+  Q_INVOKABLE void setGitAutoSync(bool enabled);
+  Q_INVOKABLE QVariantMap testGitSyncRemote(const QString& remoteUrl = QString());
+  Q_INVOKABLE QVariantMap runPersonalGitSync();
   // Today's "Ближайшие": how many days after the shown day its deadlines
   // reach, from settings.calendar.deadlineHorizon, snapped to the choices.
   Q_INVOKABLE int deadlineHorizon() const;
@@ -1813,11 +1860,38 @@ class AppController : public QObject {
   QVariantList calendarSubscriptions() const;
   // { ok, id } or { ok: false, error }. Fetches straight away.
   Q_INVOKABLE QVariantMap addCalendarSubscription(const QString& name, const QString& link, int minutes);
+  // ── Settings → Network ──
+  // Every request the app makes goes through heap::net::Network: the proxy,
+  // a company CA, a client certificate and the servers the user chose to
+  // trust. The settings live under `network` in the settings blob; the two
+  // passwords in the keychain (provider "network").
+  // { proxyProblem, caCount, caError, clientSubject, clientExpires,
+  //   clientError, hasProxyPassword, hasClientCertPassword,
+  //   trusted: [{host, sha256, fingerprint}] }. Errors are I18n key suffixes
+  // ("net.error.<key>").
+  Q_INVOKABLE QVariantMap networkStatus() const;
+  // field "proxyPassword" | "clientCertPassword"; "" removes it.
+  Q_INVOKABLE void setNetworkPassword(const QString& field, const QString& value);
+  // Certificates the system refused, newest last: [{host, sha256,
+  // fingerprint, subject, issuer, expires, errors}].
+  Q_INVOKABLE QVariantList untrustedCertificates() const;
+  // Trust that very certificate for that host from now on.
+  Q_INVOKABLE void trustCertificate(const QString& host, const QString& sha256);
+  // Not now: off the list until the server presents it again after a restart.
+  Q_INVOKABLE void dismissCertificate(const QString& host, const QString& sha256);
+  Q_INVOKABLE void forgetTrustedCertificate(const QString& host, const QString& sha256);
+
   // The Outlook installed on this computer, read over COM (Windows): the way
   // in when an Exchange server will not publish a calendar as a link. Same
   // read-only subscription, kind "outlook", no link.
   Q_INVOKABLE bool outlookDesktopAvailable() const;
   Q_INVOKABLE QVariantMap addOutlookDesktopCalendar(int minutes);
+  // A CalDAV server: Nextcloud, Radicale, SOGo, Zimbra… `address`
+  // is a calendar, a calendar home, a principal or the server's DAV root;
+  // every calendar with events under it is read. Same read-only
+  // subscription, kind "caldav"; the password goes to the keychain.
+  Q_INVOKABLE QVariantMap
+  addCalDavCalendar(const QString& name, const QString& address, const QString& user, const QString& password, int minutes);
   // Drops the subscription, its link and the events it brought.
   Q_INVOKABLE void removeCalendarSubscription(const QString& id);
   Q_INVOKABLE void refreshCalendarSubscription(const QString& id);
@@ -1833,7 +1907,7 @@ class AppController : public QObject {
   int applyCalendarSubscriptionFeed(const QString& id, const QByteArray& body, QString* error = nullptr);
   // Replaces subscription `id`'s events with `incoming` (already prefixed).
   // Returns how many single events and series it now holds.
-  int replaceSubscriptionEvents(const QString& id, const QVector<CalEvent>& incoming);
+  int replaceSubscriptionEvents(const QString& id, const QVector<CalEvent>& all);
   Q_INVOKABLE void scheduleTask(const QString& taskId, double startHour, const QDate& date);
   // First hour on `date` where a block of `durationHours` does not land on top
   // of an existing event, starting from the workday (or from now, for today).
@@ -2253,6 +2327,8 @@ class AppController : public QObject {
   Q_INVOKABLE QString backupFolder() const {
     return backupDirPath();
   }
+
+  Q_INVOKABLE bool openBackupFolder();
 
   Q_INVOKABLE int backupRetention() const;
   Q_INVOKABLE bool restoreFromBackup(const QString& fileName);
@@ -2742,6 +2818,8 @@ class AppController : public QObject {
   // `routeId` ("meeting:<event id>") makes it a reminder with buttons
   // (APP-155); empty for a plain heads-up.
   void notification(const QString& title, const QString& body, const QString& kind, const QString& routeId = QString());
+  // Settings → Network changed, or a certificate was refused / trusted.
+  void networkChanged();
   // `kind` tints the toast: "info" (default when empty), "success", "warning"
   // or "error". Every C++ toast used to arrive as info, failures included.
   void toast(const QString& message, const QString& kind = QString());
@@ -2869,6 +2947,12 @@ class AppController : public QObject {
   // brings the window forward and opens the matching capture popup.
   void quickCaptureRequested();
   void quickCaptureNotesRequested();
+  void companionRequested();
+  void openNoteRequested(const QString& noteId);
+  void deepLinkCaptureRequested(const QString& text);
+  void deepLinkShowWindowRequested();
+  void gitSyncChanged();
+  void gitBranchSwitchPrompt(const QString& taskId, const QString& key, const QString& branch);
   // Raised when the user asks to restore the window from the tray (tray click
   // or the tray menu's "Show" entry). QML un-hides and activates the window.
   void showWindowRequested();
@@ -2904,6 +2988,7 @@ class AppController : public QObject {
   QHash<QString, int> m_coachMarkUses;
   QDateTime m_hintClock;  // tests only; invalid = the real clock
   QDateTime hintNow() const;
+  void syncNoteChecklistsForTask(const QString& taskId, bool done);
   static QVariantMap reviewGitFacts(const QJsonObject& details, const QString& externalId, const QString& url, const QDateTime& seenAt);
 
   // The review folded into each Jira issue (APP-293), as the last pull or
@@ -3210,7 +3295,7 @@ class AppController : public QObject {
   // Global hotkeys — OS-level Quick-capture triggers (work unfocused). Re-armed
   // from the matching catalog sequences whenever they change. Each combination
   // is registered under one of these ids and routed back in onGlobalHotkey().
-  enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2 };
+  enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2, HotkeyCompanion = 3 };
 
   std::unique_ptr<heap::platform::GlobalHotkey> m_globalHotkey;
   void registerGlobalHotkeys();
@@ -3258,8 +3343,6 @@ class AppController : public QObject {
   // Reminder buttons (APP-155): what each kind offers, what was last shown
   // under an id (so a snooze can bring the same text back), and the snoozes.
   QVector<heap::notify::NotificationAction> reminderActions(const QString& kind, bool canJoin = false) const;
-  // The link of a meeting a reminder is about, or "" (R3-025).
-  QString meetingJoinUrl(const QString& eventId) const;
   // Rebuilds the tray menu and tooltip from the timer, the next meeting and
   // the language (R3-027, R3-103).
   void refreshTray();
@@ -3425,6 +3508,13 @@ class AppController : public QObject {
   // untouched (PLAT-26): the document root and settings.
   QJsonObject m_rootExtra;
   QJsonObject m_settingsExtra;
+
+  // Personal Git sync runtime status.
+  QDateTime m_gitSyncLastAt;
+  QString m_gitSyncLastError;
+  QVariantList m_gitSyncConflicts;
+  bool m_gitSyncRunning = false;
+  QTimer* m_gitAutoSyncTimer = nullptr;
   // Next number to mint per task id prefix, across every profile (TASKS-1/31).
   QHash<QString, int> m_taskSeq;
   static inline bool s_headless = false;
@@ -3768,8 +3858,17 @@ class AppController : public QObject {
     QDateTime lastSync;
     QString error;
     bool busy = false;
+    // CalDAV: the calendars found under the address, so a refresh skips
+    // discovery. Empty until the first read, and after a failed one.
+    QList<QUrl> davCalendars;
   };
 
+  void fetchCalDavSubscription(const QString& id, const QVariantMap& settings);
+  // Settings → Calendar: my addresses, and whether declined
+  // meetings are dropped. A change reads every calendar again.
+  QStringList calendarSelfAddresses(const QString& davUser = QString()) const;
+  bool hideDeclinedMeetings() const;
+  QString m_calReadKey;
   QNetworkAccessManager* m_calNam = nullptr;
   QTimer* m_calTimer = nullptr;
   // The worker reading the desktop Outlook; waited for on exit.
@@ -3789,6 +3888,11 @@ class AppController : public QObject {
   void onOutlookChanged();
   QVariantList calendarSubscriptionSettings() const;
   void writeCalendarSubscriptionSettings(const QVariantList& list);
+  // Settings → Network onto heap::net::Network, with the passwords from the keychain.
+  void applyNetworkSettings();
+  heap::net::NetworkConfig networkConfig() const;
+  void onCertificatesRejected();
+  int m_rejectedCertsSeen = 0;
   void applyCalendarSubscriptions();
   void fetchCalendarSubscription(const QString& id);
   // True (and says so) when `id` or `masterId` is a subscription's event.
@@ -4019,6 +4123,7 @@ class AppController : public QObject {
   QHash<QString, QString> m_threadLogins;  // provider → my login there (last sync)
   int m_mrThreadsRev = 0;
   QString m_lastOpenedThreadUrl;
+  QString m_lastOpenedExternalLink;
   // Threads set aside: threadIgnoreKey(mrUrl, id) -> {note, at}. A root key
   // of the state with no schema rung, as taskHistory: absent means none.
   QJsonObject m_threadIgnores;

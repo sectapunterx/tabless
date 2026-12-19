@@ -94,6 +94,7 @@ SmallDialog {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: I18n.t("tracker.ask.dontAsk").arg(root.tracker)
             color: Theme.textMuted
             font.family: Theme.fontUi

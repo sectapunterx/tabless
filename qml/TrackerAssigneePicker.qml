@@ -113,6 +113,7 @@ Popup {
             objectName: "tracker-assignee-state"
             Layout.fillWidth: true
             visible: text.length > 0
+            textFormat: Text.PlainText
             text: root.error.length > 0 ? root.error
                 : root.searching ? I18n.t("taskdoc.edit.searching")
                 : field.text.trim().length > 0 && root.users.length === 0 ? I18n.t("taskdoc.edit.nobody")

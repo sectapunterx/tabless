@@ -30,8 +30,10 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusLg
         color: Style.chipFill ? Theme.panel : "transparent"
+        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: Style.chipFill || input.activeFocus ? 1 : 0
         border.color: input.activeFocus ? Theme.focusRing : Theme.border
+        Behavior on border.color { enabled: !Theme.reducedMotion; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     }
 
     RowLayout {
@@ -86,6 +88,7 @@ Item {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
                     visible: input.text.length === 0
+                    textFormat: Text.PlainText
                     text: root.placeholder
                     color: Theme.textDim
                     font: input.font
@@ -97,6 +100,7 @@ Item {
         Text {
             visible: root.canSave
             Layout.alignment: Qt.AlignVCenter
+            textFormat: Text.PlainText
             text: I18n.t("query.saveView")
             color: saveArea.hovered ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

@@ -58,6 +58,8 @@ Button {
     // A disabled pill (e.g. "Create" before quick-capture has a title) used to
     // look exactly like an enabled one.
     opacity: enabled ? 1 : 0.45
+    scale: root.down && !Theme.reducedMotion ? 0.97 : 1.0
+    Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
     background: Rectangle {
         radius: Theme.radiusMd
@@ -66,11 +68,13 @@ Button {
         color: root.solid ? (root.hovered ? Theme.textMuted : Theme.text)
               : root.selected ? Theme.segmentSelected
               : root.hovered ? Theme.withAlpha(Theme.text, 0.05) : "transparent"
+        Behavior on color { enabled: root.hovered; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.color: root.solid ? "transparent"
                    : root.danger  ? Theme.withAlpha(Theme.danger, root.hovered ? 0.7 : 0.45)
                    : root.primary ? (root.hovered ? Theme.textDim : Theme.buttonLinePrimary)
                    : root.selected ? (Style.fills ? "transparent" : Theme.segmentSelectedLine)
                    : (root.hovered ? Theme.buttonLinePrimary : Theme.buttonLine)
+        Behavior on border.color { enabled: root.hovered; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: 1
         // The cursor sits outside the pill, on the surface around it: a
         // border on a primary button's accent fill was 1.1–1.4:1 and could

@@ -214,6 +214,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredWidth: natural
                         Layout.maximumWidth: natural
+                        textFormat: Text.PlainText
                         text: row.label
                         // Mockups 5A / 21: every label in body weight and the
                         // text colour; the value at the right is the quiet one.
@@ -241,6 +242,7 @@ Item {
                             border.color: row.tipOpen || tipClick.hovered ? Theme.fieldBorder : Theme.borderStrong
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: "?"
                                 color: row.tipOpen || tipClick.hovered ? Theme.text : Theme.textDim
                                 font.family: Theme.fontUi
@@ -264,6 +266,7 @@ Item {
                     objectName: "settings-row-status"
                     visible: row.status.length > 0
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: row.status
                     color: row.hintColor
                     font.pixelSize: Theme.fsSm
@@ -309,6 +312,7 @@ Item {
                 y: Theme.spMd
                 width: Math.min(implicitWidth, row.width - 2 * Theme.spLg)
                 // A sentence, though a hint may start lower-case.
+                textFormat: Text.PlainText
                 text: row.hint.charAt(0).toUpperCase() + row.hint.slice(1)
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm

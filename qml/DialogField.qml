@@ -22,6 +22,7 @@ ColumnLayout {
     spacing: Theme.spXs
 
     Text {
+        textFormat: Text.PlainText
         text: root.label
         color: Theme.textMuted
         font.family: Theme.fontUi

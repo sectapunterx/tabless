@@ -33,6 +33,7 @@ ColumnLayout {
     Text {
         objectName: "task-doc-draft-start"
         visible: !root._shown
+        textFormat: Text.PlainText
         text: "+ " + I18n.t("local.draft.start")
         color: startCA.hovered ? Theme.text : Theme.textDim
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -50,6 +51,7 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Theme.spMd
         Text {
+            textFormat: Text.PlainText
             text: I18n.t("local.draft.title")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -57,6 +59,7 @@ ColumnLayout {
         }
         Text {
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("local.draft.never").arg(root.trackerName)
             elide: Text.ElideRight
             color: Theme.textDim
@@ -104,7 +107,7 @@ ColumnLayout {
             onClicked: {
                 root.flush();
                 const url = AppController.copyCommentDraft(root.taskId);
-                if (url.length > 0) Qt.openUrlExternally(url);
+                if (url.length > 0) AppController.openExternalLink(url);
             }
         }
         PillButton {

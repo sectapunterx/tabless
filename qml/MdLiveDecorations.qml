@@ -121,7 +121,12 @@ Item {
             const dir = String(AppController.dataDir);
             return "file://" + (dir.startsWith("/") ? "" : "/") + dir + "/" + src;
         }
-        return /^file:/.test(src) ? src : "";
+        // A file on this computer only: file://host/share/x.png (or
+        // file:////host, file:///\\host) is a call to that host that hands it
+        // the Windows login hash, and an Image makes it with no click. MdHtml
+        // refuses the same addresses for the reading view.
+        // "%5C" and "%2F" decode to the same slashes, so they are refused too.
+        return /^file:\/\/\/(?:[A-Za-z]:\/|[^\/\\%])[^\\]*$/.test(src) && !/%(?:5c|2f)/i.test(src) ? src : "";
     }
     function _shown(d: var): bool {
         if (root.revealStart < 0) return true;
@@ -182,6 +187,7 @@ Item {
                     y: r.y
                     height: r.height
                     verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
                     text: deco.modelData.depth % 2 === 0 ? "•" : "◦"
                     color: Theme.textMuted
                     font.family: root.editor.font.family
@@ -205,6 +211,7 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         visible: parent.checked
+                        textFormat: Text.PlainText
                         text: "✓"
                         color: Theme.textOnAccent
                         font.pixelSize: Theme.fsSm
@@ -419,6 +426,7 @@ Item {
                         readonly property var standIn: /^tracker-image:/.test(parent.src)
                                                        ? parent.src.substring(14).split("/") : []
                         function _dec(s) { try { return decodeURIComponent(s || ""); } catch (e) { return String(s || ""); } }
+                        textFormat: Text.PlainText
                         text: {
                             if (figureName.standIn.length === 0) return parent.src.substring(parent.src.lastIndexOf("/") + 1);
                             const name = figureName._dec(figureName.standIn[1]);
@@ -525,6 +533,7 @@ Item {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         visible: deco.modelData.fenced
+                        textFormat: Text.PlainText
                         text: !deco.modelData.closed ? I18n.t("notes.code.unclosed")
                             : String(deco.modelData.language || "")
                         color: deco.modelData.closed ? Theme.textDim : Theme.warning
@@ -537,6 +546,7 @@ Item {
                         property bool copied: false
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: copied ? I18n.t("notes.code.copied") : I18n.t("notes.code.copy")
                         color: copyArea.hovered ? Theme.text : Theme.textDim
                         font.family: Theme.fontUi
@@ -1005,6 +1015,7 @@ Item {
                         border.color: Theme.border
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: "+"
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -1030,6 +1041,7 @@ Item {
                         border.color: Theme.border
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: "+"
                             color: Theme.textMuted
                             font.family: Theme.fontUi

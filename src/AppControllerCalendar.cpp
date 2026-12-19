@@ -35,6 +35,7 @@ QVariantList AppController::dayLoads(const QDate& from, int days) const {
     e.start = o.event.start;
     e.end = o.event.end;
     e.allDay = o.event.allDay;
+    e.response = o.event.response;
     events.append(e);
   }
   QVector<heap::plan::TaskIn> timed;

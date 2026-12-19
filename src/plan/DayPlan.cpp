@@ -88,6 +88,7 @@ Day buildDay(const QDate& date,
     b.id = e.id;
     b.title = e.title;
     b.eventType = e.type;
+    b.response = e.response;
     b.attendees = e.attendees;
     b.occurrence = e.occurrence;
     b.srcTz = e.srcTz;

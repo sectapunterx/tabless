@@ -22,6 +22,7 @@ Switch {
     contentItem: Text {
         leftPadding: sw.indicator.width + sw.spacing
         verticalAlignment: Text.AlignVCenter
+        textFormat: Text.PlainText
         text: sw.text
         font: sw.font
         color: sw.enabled ? Theme.text : Theme.textDim

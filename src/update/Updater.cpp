@@ -1,4 +1,5 @@
 #include "net/Backoff.h"
+#include "net/Network.h"
 #include "platform/Brand.h"
 #include "update/Updater.h"
 
@@ -7,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -278,6 +280,34 @@ QString sha256FromSums(const QByteArray& sums, const QString& fileName) {
   return {};
 }
 
+bool isTrustedReleaseUrl(const QUrl& url) {
+  if(!url.isValid() || !url.userInfo().isEmpty()) {
+    return false;
+  }
+  const QString host = url.host().toLower();
+  const QString scheme = url.scheme().toLower();
+  const QHostAddress address(host);
+  const bool local = host == QLatin1String("localhost") || (!address.isNull() && address.isLoopback());
+  if(local) {
+    return scheme == QLatin1String("https") || scheme == QLatin1String("http");
+  }
+  static const QStringList kHosts = {QStringLiteral("github.com"),
+                                     QStringLiteral("api.github.com"),
+                                     QStringLiteral("objects.githubusercontent.com"),
+                                     QStringLiteral("release-assets.githubusercontent.com")};
+  return scheme == QLatin1String("https") && kHosts.contains(host);
+}
+
+bool isReleaseTag(const QString& tag) {
+  static const QRegularExpression rx(QStringLiteral(R"(^v\d{1,6}\.\d{1,6}\.\d{1,6}(-[0-9A-Za-z.-]{1,64})?$)"));
+  return rx.match(tag).hasMatch();
+}
+
+bool isPlainAssetName(const QString& name) {
+  static const QRegularExpression rx(QStringLiteral("^[A-Za-z0-9._+-]{1,200}$"));
+  return rx.match(name).hasMatch() && !name.contains(QLatin1String("..")) && !name.startsWith(QLatin1Char('.'));
+}
+
 QString sha256OfFile(const QString& path) {
   QFile f(path);
   if(!f.open(QIODevice::ReadOnly)) {
@@ -398,11 +428,40 @@ void CheckGate::recordFailure(const QDateTime& /*now*/) {
   ++failures;
 }
 
+namespace {
+
+// A reply of the updater's: a redirect is followed only to a trusted host,
+// and the answer is cut off past `maxBytes`.
+void guardReply(QNetworkReply* reply, qint64 maxBytes) {
+  QObject::connect(reply, &QNetworkReply::redirected, reply, [reply](const QUrl& to) {
+    if(isTrustedReleaseUrl(to)) {
+      emit reply->redirectAllowed();
+    } else {
+      reply->abort();
+    }
+  });
+  QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [reply, maxBytes](qint64 received, qint64 total) {
+    if(received > maxBytes || total > maxBytes) {
+      reply->setProperty("tooBig", true);
+      reply->abort();
+    }
+  });
+}
+
+QNetworkRequest updaterRequest(const QUrl& url) {
+  QNetworkRequest req{url};
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
+  req.setRawHeader("User-Agent", "tabless-updater");
+  return req;
+}
+
+}  // namespace
+
 Updater::Updater(QString currentVersion, QObject* parent) :
     QObject(parent),
     m_currentVersion(std::move(currentVersion)),
     m_latestUrl(QLatin1String(kLatestReleaseUrl)),
-    m_nam(new QNetworkAccessManager(this)) {
+    m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 Updater::~Updater() = default;
@@ -424,9 +483,8 @@ bool Updater::checkForUpdates(bool manual) {
   m_checking = true;
   m_gate.recordAttempt(now);
 
-  QNetworkRequest req{QUrl(m_latestUrl)};
+  QNetworkRequest req = updaterRequest(QUrl(m_latestUrl));
   req.setRawHeader("Accept", "application/vnd.github+json");
-  req.setRawHeader("User-Agent", "tabless-updater");
   req.setTransferTimeout(kCheckTimeoutMs);
   // GitHub answers a matching ETag with 304, which does not count against
   // the rate limit; the body is the one remembered with it.
@@ -436,6 +494,7 @@ bool Updater::checkForUpdates(bool manual) {
   }
 
   QNetworkReply* reply = m_nam->get(req);
+  guardReply(reply, kMaxReleaseJsonBytes);
   connect(reply, &QNetworkReply::finished, this, [this, reply]() {
     reply->deleteLater();
     m_checking = false;
@@ -489,7 +548,9 @@ void Updater::handleRelease(const QByteArray& body) {
     const QJsonObject asset = a.toObject();
     const QString name = asset.value(QStringLiteral("name")).toString();
     const QString href = asset.value(QStringLiteral("browser_download_url")).toString();
-    if(!name.isEmpty() && !href.isEmpty()) {
+    // Only a plain file name, at an address on GitHub: the name becomes a
+    // path in the update folder, the address is where the package comes from.
+    if(isPlainAssetName(name) && isTrustedReleaseUrl(QUrl(href))) {
       m_assets.insert(name, href);
       assetTimes.insert(name, utcOf(asset.value(QStringLiteral("updated_at"))));
     }
@@ -519,6 +580,11 @@ void Updater::handleRelease(const QByteArray& body) {
     return;
   }
 
+  // The tag names the files to fetch: only one release.yml could have made.
+  if(!isReleaseTag(tag)) {
+    emit checkFailed(static_cast<int>(CheckFailure::Other), QStringLiteral("unexpected release tag"));
+    return;
+  }
   if(isNewerVersion(m_currentVersion, tag)) {
     emit updateAvailable(tag, url);
   } else {
@@ -567,6 +633,12 @@ void Updater::downloadAsset(const QString& assetName, const QString& dir) {
     emit downloadFailed(static_cast<int>(DownloadFailure::NoChecksum), m_sumsAsset);
     return;
   }
+  // No folder (updateWorkDir() found none it could trust): never the
+  // current directory, which an empty one would mean.
+  if(dir.isEmpty()) {
+    emit downloadFailed(static_cast<int>(DownloadFailure::Disk), QStringLiteral("no private folder for the update"));
+    return;
+  }
   QDir().mkpath(dir);
   const QString path = QDir(dir).filePath(assetName);
   m_file = std::make_unique<QSaveFile>(path);
@@ -578,11 +650,11 @@ void Updater::downloadAsset(const QString& assetName, const QString& dir) {
   }
   m_downloading = true;
 
-  QNetworkRequest req{QUrl(url)};
+  QNetworkRequest req = updaterRequest(QUrl(url));
   req.setRawHeader("Accept", "application/octet-stream");
-  req.setRawHeader("User-Agent", "tabless-updater");
   req.setTransferTimeout(kDownloadStallMs);
   QNetworkReply* reply = m_nam->get(req);
+  guardReply(reply, kMaxPackageBytes);
   m_download = reply;
   connect(reply, &QNetworkReply::downloadProgress, this, &Updater::downloadProgress);
   connect(reply, &QNetworkReply::readyRead, this, [this, reply]() {
@@ -616,11 +688,11 @@ void Updater::downloadAsset(const QString& assetName, const QString& dir) {
 }
 
 void Updater::fetchSums(const QString& path, const QString& assetName) {
-  QNetworkRequest req{QUrl(m_assets.value(m_sumsAsset))};
+  QNetworkRequest req = updaterRequest(QUrl(m_assets.value(m_sumsAsset)));
   req.setRawHeader("Accept", "application/octet-stream");
-  req.setRawHeader("User-Agent", "tabless-updater");
   req.setTransferTimeout(kCheckTimeoutMs);
   QNetworkReply* reply = m_nam->get(req);
+  guardReply(reply, kMaxSumsBytes);
   m_download = reply;
   connect(reply, &QNetworkReply::finished, this, [this, reply, path, assetName]() {
     reply->deleteLater();

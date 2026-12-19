@@ -182,6 +182,7 @@ ColumnLayout {
                 Text {
                     objectName: "reminder-chip-text"
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: I18n.t("self.chip") + (rc.info.timed ? " · " + rc.whenText(rc.info.at)
                                                               + (rc.info.past ? " · " + I18n.t("capture.past") : "") : "")
                     color: Theme.accentStrong
@@ -208,6 +209,7 @@ ColumnLayout {
     // ── no time said: the choices ──
     Text {
         visible: rc.asking
+        textFormat: Text.PlainText
         text: I18n.t("self.ask")
         color: Theme.text
         font.family: Theme.fontUi
@@ -240,6 +242,7 @@ ColumnLayout {
     Text {
         objectName: "reminder-keys"
         Layout.fillWidth: true
+        textFormat: Text.PlainText
         text: rc.choosing ? I18n.t("self.hint.picking")
                           : [I18n.t("self.hint.create"), I18n.t("self.hint.plain")]
                                 .concat(rc.asking ? [I18n.t("self.hint.pick")] : []).join(" · ")

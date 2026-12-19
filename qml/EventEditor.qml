@@ -630,6 +630,7 @@ FocusScope {
                 Text {
                     id: kindText
                     objectName: "event-kind"
+                    textFormat: Text.PlainText
                     text: root.typeLabel(root.type) + (root.repeating ? " · " + I18n.t("event.kind.repeats") : "")
                     color: kindCA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -657,6 +658,7 @@ FocusScope {
                 Item { Layout.fillWidth: true }
                 Text {
                     objectName: "event-saved"
+                    textFormat: Text.PlainText
                     text: root.readOnly ? I18n.t("event.readOnlyFrom").arg(root.sourceCalendar)
                         : root._savedShown ? I18n.t("event.saved") : ""
                     color: Theme.textMuted
@@ -840,6 +842,7 @@ FocusScope {
                                     anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                                     spacing: Theme.spMd
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: sugRow.modelData.name
                                         color: Theme.text; font.pixelSize: Theme.fsSm
                                         elide: Text.ElideRight
@@ -847,6 +850,7 @@ FocusScope {
                                     }
                                     Text {
                                         visible: (sugRow.modelData.role || "").length > 0
+                                        textFormat: Text.PlainText
                                         text: sugRow.modelData.role || ""
                                         color: Theme.textMuted; font.pixelSize: Theme.fsXs
                                         elide: Text.ElideRight
@@ -880,6 +884,7 @@ FocusScope {
                     id: joinText
                     objectName: "event-join"
                     visible: callField.text.trim().length > 0
+                    textFormat: Text.PlainText
                     text: "· " + I18n.t("event.join").toLowerCase()
                     color: joinCA.hovered ? Theme.text : Theme.textMuted
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -891,7 +896,7 @@ FocusScope {
                         label: I18n.t("event.join")
                         onActivated: {
                             const u = callField.text.trim();
-                            Qt.openUrlExternally(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
+                            AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
                         }
                     }
                 }
@@ -1017,6 +1022,7 @@ FocusScope {
                 visible: root._error.length > 0
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spSm
+                textFormat: Text.PlainText
                 text: root._error
                 color: Theme.warning
                 font.family: Theme.fontUi
@@ -1054,10 +1060,23 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spLg
                 spacing: Theme.spMd
+                PillButton {
+                    objectName: "event-meeting-note"
+                    visible: String(root.eventId || "").length > 0
+                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.date).length > 0
+                    text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
+                    onClicked: {
+                        const eid = root.eventId;
+                        const dt = root.date;
+                        root.close();
+                        AppController.openOrCreateMeetingNote(eid, dt);
+                    }
+                }
                 Text {
                     id: deleteText
                     objectName: "event-delete"
                     visible: !root.readOnly
+                    textFormat: Text.PlainText
                     text: I18n.t("event.delete")
                     color: Theme.dangerLink
                     font.family: Theme.fontUi
@@ -1067,6 +1086,7 @@ FocusScope {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
+                    textFormat: Text.PlainText
                     text: root.readOnly ? "" : I18n.t("event.autosave")
                     color: Theme.textMuted
                     font.family: Theme.fontUi

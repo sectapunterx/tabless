@@ -39,7 +39,7 @@ ColumnLayout {
     function openIssue(issue) {
         if (!issue) return;
         if (String(issue.localId || "").length > 0) root.openTask(issue.localId);
-        else if (AppController.isSafeLink(String(issue.url || ""))) Qt.openUrlExternally(issue.url);
+        else if (AppController.isSafeLink(String(issue.url || ""))) AppController.openExternalLink(issue.url);
     }
 
     // "▢ TEL-401300  Пересчёт при смене пакета      In Progress"
@@ -124,6 +124,7 @@ ColumnLayout {
         spacing: Theme.spSm
         Text {
             objectName: "task-doc-links-head"
+            textFormat: Text.PlainText
             text: I18n.t("local.links")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -134,6 +135,7 @@ ColumnLayout {
         Text {
             objectName: "task-doc-links-tracker-count"
             visible: root._trackerCount > 0
+            textFormat: Text.PlainText
             text: I18n.t("relations.fromTracker").arg(root.trackerName).arg(root._trackerCount)
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -211,6 +213,7 @@ ColumnLayout {
     Text {
         objectName: "task-doc-rel-epic-more"
         visible: !root._allEpic && (root.tracker.epicTotal || 0) > 8
+        textFormat: Text.PlainText
         text: I18n.t("relations.more").arg((root.tracker.epicTotal || 0) - 8)
         color: moreCA.hovered ? Theme.text : Theme.textMuted
         font.family: Theme.fontUi
@@ -261,6 +264,7 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spSm
             Text {
+                textFormat: Text.PlainText
                 text: I18n.t("local.link." + link.modelData.kind)
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -281,12 +285,13 @@ ColumnLayout {
                     tip: link.modelData.statusName || link.modelData.url || ""
                     onActivated: {
                         if (link.modelData.isTask) root.openTask(link.modelData.target);
-                        else Qt.openUrlExternally(link.modelData.url);
+                        else AppController.openExternalLink(link.modelData.url);
                     }
                 }
             }
             Text {
                 visible: String(link.modelData.statusName || "").length > 0
+                textFormat: Text.PlainText
                 text: link.modelData.statusName || ""
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -295,14 +300,16 @@ ColumnLayout {
             // In the browser, for a tracker card or a URL.
             Text {
                 visible: String(link.modelData.url || "").length > 0 && link.modelData.isTask
+                textFormat: Text.PlainText
                 text: "↗"
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
-                ClickArea { label: I18n.t("local.link.openBrowser"); onActivated: Qt.openUrlExternally(link.modelData.url) }
+                ClickArea { label: I18n.t("local.link.openBrowser"); onActivated: AppController.openExternalLink(link.modelData.url) }
             }
             Text {
                 objectName: "task-doc-link-remove"
                 visible: link.modelData.kind !== "partOf"
+                textFormat: Text.PlainText
                 text: "×"
                 color: Theme.textDim
                 font.pixelSize: Theme.fsSm
@@ -330,6 +337,7 @@ ColumnLayout {
                 id: addLink
                 required property string modelData
                 objectName: "task-doc-link-add-" + addLink.modelData
+                textFormat: Text.PlainText
                 text: "+ " + I18n.t("local.link.add." + addLink.modelData)
                 color: addCA.hovered ? Theme.text : Theme.textDim
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }

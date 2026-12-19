@@ -99,6 +99,7 @@ SmallDialog {
         objectName: "profile-name-error"
         Layout.fillWidth: true
         visible: root.nameError.length > 0
+        textFormat: Text.PlainText
         text: root.nameError
         color: Theme.warning
         font.family: Theme.fontUi
@@ -152,6 +153,7 @@ SmallDialog {
             id: saveBtn
             objectName: "profile-save"
             primary: true
+            solid: Style.fills
             text: root.mode === "rename" ? I18n.t("editor.btn.save") : I18n.t("editor.btn.create")
             onClicked: root.activate()
         }

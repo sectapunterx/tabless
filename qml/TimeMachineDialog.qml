@@ -228,6 +228,7 @@ Popup {
                 objectName: "time-machine-head"
                 Layout.leftMargin: Theme.spSm
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.listHead()
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -237,6 +238,7 @@ Popup {
                 visible: root.snapshots.length === 0
                 Layout.leftMargin: Theme.spSm
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("tm.empty")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
@@ -268,6 +270,7 @@ Popup {
                     leftPadding: Theme.spSm
                     topPadding: Theme.spMd
                     bottomPadding: Theme.spXs
+                    textFormat: Text.PlainText
                     text: section === "today" ? I18n.t("tm.today") : section === "yesterday" ? I18n.t("tm.yesterday") : I18n.t("tm.earlier")
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -304,6 +307,7 @@ Popup {
                         Text {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: root.rowText(snapRow.modelData)
                             color: snapRow.on ? Theme.text : Theme.text
                             font.family: Theme.fontUi
@@ -313,6 +317,7 @@ Popup {
                         Text {
                             objectName: "tm-row-delta"
                             visible: text.length > 0
+                            textFormat: Text.PlainText
                             text: root.deltaText(snapRow.modelData)
                             color: Theme.text
                             font.family: Theme.fontUi
@@ -321,6 +326,7 @@ Popup {
                             font.weight: Theme.fwTitle
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.count(snapRow.modelData.tasks, "tm.tasksN")
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -347,6 +353,7 @@ Popup {
                 objectName: "time-machine-keep"
                 Layout.leftMargin: Theme.spSm
                 Layout.topMargin: Theme.spMd
+                textFormat: Text.PlainText
                 text: I18n.t("tm.keepLine").arg(I18n.t("tm.keep.days").arg(root.keepDays)).arg(I18n.t("tm.cap.mb").arg(root.capMb))
                 color: keepMA.hovered ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -398,6 +405,7 @@ Popup {
             Text {
                 visible: !root.current
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("tm.pick")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fsSm
@@ -405,6 +413,7 @@ Popup {
             Text {
                 visible: !!root.current && root.preview.ok === false
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.preview.error || ""
                 color: Theme.warning
                 font.pixelSize: Theme.fsSm
@@ -415,6 +424,7 @@ Popup {
                 objectName: "time-machine-state-at"
                 visible: !!root.current
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.current ? root.dayLabel(root.current.day) + ", " + root.current.time : ""
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -425,6 +435,7 @@ Popup {
                 visible: !!root.current && root.preview.ok === true
                 Layout.topMargin: Theme.spXs
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: root.current ? root.kindText(root.current.tag) + " · " + root.profileLine() : ""
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -434,6 +445,7 @@ Popup {
                 visible: !!root.current && root.preview.ok === true
                 Layout.topMargin: Theme.spLg
                 Layout.bottomMargin: Theme.spXs
+                textFormat: Text.PlainText
                 text: I18n.t("tm.diff.head")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -455,6 +467,7 @@ Popup {
                         spacing: Theme.spMd
                         Text {
                             Layout.preferredWidth: Theme.px(90)
+                            textFormat: Text.PlainText
                             text: diffRow.modelData.k
                             color: Theme.textMuted
                             font.family: Theme.fontUi
@@ -534,6 +547,7 @@ Popup {
                 visible: !!root.current && root.preview.ok === true
                 Layout.topMargin: Theme.spLg
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: I18n.t("tm.restoreAll.hint")
                 color: Theme.textMuted
                 font.family: Theme.fontUi

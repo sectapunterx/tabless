@@ -126,6 +126,7 @@ Popup {
         Text {
             objectName: "hints-list-title"
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.current ? root.current.title : I18n.t("hints.list.title")
             wrapMode: Text.WordWrap
             color: Theme.text
@@ -184,6 +185,7 @@ Popup {
                     }
                     Text {
                         objectName: "hints-list-row-state"
+                        textFormat: Text.PlainText
                         text: I18n.t(row.modelData.seen ? "hints.list.read" : "hints.list.new")
                         color: Theme.textDim
                         font.family: Theme.fontUi

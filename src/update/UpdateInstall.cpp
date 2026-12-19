@@ -10,6 +10,12 @@
 
 #include <cstdio>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+
+#include <unistd.h>
+#endif
+
 namespace heap::update {
 
 namespace {
@@ -38,6 +44,15 @@ bool canWriteInto(const QString& dir) {
   return true;
 }
 
+// The file about to be installed is still the one that was checked.
+bool stillVerified(const QString& file, const QString& sha256, QString& error) {
+  if(sha256.isEmpty() || sha256OfFile(file).compare(sha256, Qt::CaseInsensitive) != 0) {
+    error = QStringLiteral("the downloaded update changed after it was checked");
+    return false;
+  }
+  return true;
+}
+
 // Run a tool to the end. False, and why, if it did not exit cleanly.
 bool runTool(const QString& program, const QStringList& args, QString& error) {
   QProcess p;
@@ -63,7 +78,7 @@ bool startAfterQuit(const QString& then, const QString& a, const QString& b) {
   return QProcess::startDetached(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), script, QStringLiteral("sh"), a, b});
 }
 
-bool installWindows(PackageKind kind, const QString& package, QString& error) {
+bool installWindows(PackageKind kind, const QString& package, const QString& sha256, QString& error) {
   const QString appDir = QCoreApplication::applicationDirPath();
   const QString helper = QDir(appDir).filePath(QStringLiteral("tabless-updater.exe"));
   if(!QFileInfo::exists(helper)) {
@@ -91,6 +106,9 @@ bool installWindows(PackageKind kind, const QString& package, QString& error) {
       QDir::toNativeSeparators(QCoreApplication::applicationFilePath()),
       QStringLiteral("--result"),
       QDir::toNativeSeparators(outcomePath()),
+      // The helper locks the package and checks this itself before running it.
+      QStringLiteral("--sha256"),
+      sha256,
   };
   if(!QProcess::startDetached(copy, args, updateWorkDir())) {
     error = QStringLiteral("could not start tabless-updater.exe");
@@ -99,7 +117,10 @@ bool installWindows(PackageKind kind, const QString& package, QString& error) {
   return true;
 }
 
-bool installMac(const QString& package, QString& error) {
+bool installMac(const QString& package, const QString& sha256, QString& error) {
+  if(!stillVerified(package, sha256, error)) {
+    return false;
+  }
   // .../heap.app/Contents/MacOS → .../heap.app
   const QString bundle = QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../.."));
   const QString parent = QFileInfo(bundle).absolutePath();
@@ -161,7 +182,7 @@ bool installMac(const QString& package, QString& error) {
   return true;
 }
 
-bool installAppImage(const QString& package, QString& error) {
+bool installAppImage(const QString& package, const QString& sha256, QString& error) {
   const QString target = qEnvironmentVariable("APPIMAGE");
   const QString part = QFileInfo(target).absolutePath() + QStringLiteral("/.heap-update.AppImage.part");
   QFile::remove(part);
@@ -172,6 +193,11 @@ bool installAppImage(const QString& package, QString& error) {
   QFile::setPermissions(part,
                         QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner | QFileDevice::ReadGroup |
                             QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther);
+  // The copy is what gets renamed into place: it is the one checked.
+  if(!stillVerified(part, sha256, error)) {
+    QFile::remove(part);
+    return false;
+  }
   // rename(2) replaces the file in one step; the running AppImage keeps its
   // mounted copy of the old one.
   if(std::rename(QFile::encodeName(part).constData(), QFile::encodeName(target).constData()) != 0) {
@@ -190,8 +216,23 @@ bool installAppImage(const QString& package, QString& error) {
 }  // namespace
 
 QString updateWorkDir() {
-  const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("heap-update"));
-  QDir().mkpath(dir);
+  const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  if(cache.isEmpty()) {
+    return {};
+  }
+  const QString dir = QDir(cache).filePath(QStringLiteral("update"));
+  if(!QDir().mkpath(dir)) {
+    return {};
+  }
+  QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+#ifdef Q_OS_UNIX
+  // Only a real folder of this user's that nobody else can write into.
+  struct stat st{};
+  const QByteArray native = QFile::encodeName(dir);
+  if(lstat(native.constData(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+    return {};
+  }
+#endif
   return dir;
 }
 
@@ -218,15 +259,19 @@ PackageEnv currentPackageEnv() {
   return env;
 }
 
-bool startInstall(PackageKind kind, const QString& package, QString& error) {
+bool startInstall(PackageKind kind, const QString& package, const QString& sha256, QString& error) {
+  if(updateWorkDir().isEmpty()) {
+    error = QStringLiteral("no private folder for the update");
+    return false;
+  }
   switch(kind) {
     case PackageKind::WindowsSetup:
     case PackageKind::WindowsPortable:
-      return installWindows(kind, package, error);
+      return installWindows(kind, package, sha256, error);
     case PackageKind::MacApp:
-      return installMac(package, error);
+      return installMac(package, sha256, error);
     case PackageKind::LinuxAppImage:
-      return installAppImage(package, error);
+      return installAppImage(package, sha256, error);
     case PackageKind::None:
       break;
   }
@@ -250,6 +295,9 @@ InstallOutcome parseInstallOutcome(const QByteArray& text) {
 }
 
 InstallOutcome takeInstallOutcome() {
+  if(updateWorkDir().isEmpty()) {
+    return {};
+  }
   QFile f(outcomePath());
   if(!f.open(QIODevice::ReadOnly)) {
     return {};

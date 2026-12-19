@@ -9,12 +9,15 @@
 #include "cli/CliQuery.h"
 #include "diag/FrameLog.h"
 #include "diag/PerfLog.h"
+#include "net/Network.h"
+#include "net/QmlNetworkFactory.h"
 #include "notify/NotificationCenter.h"
 #include "notify/NotifyPayload.h"
 #include "platform/AltGrGuard.h"
 #include "platform/Autostart.h"
 #include "platform/Brand.h"
 #include "platform/BundledFonts.h"
+#include "platform/DeepLink.h"
 #include "platform/LegacyData.h"
 #include "platform/Paths.h"
 #include "platform/SingleInstance.h"
@@ -38,6 +41,7 @@
 #include <QQmlError>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -74,6 +78,7 @@ struct CliOptions {
   // A notification click (APP-155): the shell starts heap with the toast's
   // heap://notify URI as the only argument.
   QString notifyUri;
+  QString deepLinkUri;
   QString openTask;  // `heap open <id>` started this window on that task
   bool perfLog = false;
 };
@@ -169,6 +174,8 @@ CliOptions parseCommandLine(const QStringList& args) {
   CliOptions opts;
   if(positional.size() == 1 && heap::notify::isNotifyUri(positional.constFirst())) {
     opts.notifyUri = positional.takeFirst().trimmed();
+  } else if(positional.size() == 1 && heap::platform::parseDeepLink(positional.constFirst()).has_value()) {
+    opts.deepLinkUri = positional.takeFirst().trimmed();
   }
   if(!positional.isEmpty()) {
     usageError(parser,
@@ -386,6 +393,8 @@ int main(int argc, char* argv[]) {
     QByteArray hello = cli.capture ? QByteArrayLiteral("capture") : cli.minimized ? QByteArray("ping") : QByteArray("activate");
     if(clicked.ok) {
       hello = "notify " + cli.notifyUri.toUtf8();
+    } else if(!cli.deepLinkUri.isEmpty()) {
+      hello = "deeplink " + cli.deepLinkUri.toUtf8();
     } else if(!cli.minimized && !cli.initialView.isEmpty()) {
       hello += " view=" + cli.initialView.toUtf8();
     }
@@ -456,6 +465,11 @@ int main(int argc, char* argv[]) {
   // Late frames and GUI-thread stalls to a file, when HEAP_FRAME_LOG is set (APP-203).
   heap::frame::installFromEnvironment();
   QQmlApplicationEngine engine;
+  // Pictures in notes are fetched by the engine: through Settings → Network
+  // like every other request. The factory outlives the engine.
+  heap::net::Network::instance();  // created on the GUI thread, not a loader's
+  static heap::net::QmlNetworkFactory qmlNetworkFactory;
+  engine.setNetworkAccessManagerFactory(&qmlNetworkFactory);
   engine.rootContext()->setContextProperty("INITIAL_VIEW", cli.initialView);
   // A snooze clicked while heap was closed starts it in the tray: the click
   // asked for the reminder later, not for the window.
@@ -518,6 +532,12 @@ int main(int argc, char* argv[]) {
       }
       return;
     }
+    if(message.startsWith("deeplink ")) {
+      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+        controller->handleDeepLink(QString::fromUtf8(message.mid(9)));
+      }
+      return;
+    }
     // `heap --capture` from a desktop shortcut: the capture popup, the way
     // the global hotkey opens it, without raising the whole window.
     if(message.startsWith("capture")) {
@@ -542,6 +562,16 @@ int main(int argc, char* argv[]) {
         controller->handleNotificationUri(uri);
       }
     });
+  }
+  if(!cli.deepLinkUri.isEmpty() && !cli.smoke) {
+    QTimer::singleShot(0, &app, [&engine, uri = cli.deepLinkUri]() {
+      if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {
+        controller->handleDeepLink(uri);
+      }
+    });
+  }
+  if(!cli.smoke && !QStandardPaths::isTestModeEnabled()) {
+    heap::platform::registerDeepLinkScheme(QCoreApplication::applicationFilePath());
   }
 
   // `heap add|done|now|…` run while this window is open (APP-173): applied to

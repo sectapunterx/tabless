@@ -85,6 +85,31 @@ TestCase {
         }
     }
 
+    // Сеть: the manual proxy's rows only in manual mode, the
+    // choice written to `network`, and a setting there found by search.
+    function test_network_page_follows_the_proxy_mode() {
+        const sv = make();
+        sv.activeSection = "network";
+        compare(visibleBlocks(sv).join(","), "network");
+        const host = findChild(sv, "settings-net-proxy-host");
+        verify(host !== null, "no proxy host row");
+        verify(!host.visible, "a host row for the system proxy");
+        verify(findChild(sv, "settings-net-trust-none").visible, "the empty trusted-servers line");
+        sv.set("network", "proxyMode", "manual");
+        tryVerify(() => host.visible, 2000, "manual mode shows the host");
+        compare(JSON.parse(AppController.appSettingsJson).network.proxyMode, "manual");
+        compare(AppController.networkStatus().proxyProblem, "noHost");
+        sv.set("network", "proxyHost", "proxy.corp.local");
+        sv.set("network", "proxyPort", 3128);
+        compare(AppController.networkStatus().proxyProblem, "");
+        sv.set("network", "proxyMode", "none");
+        tryVerify(() => !findChild(sv, "settings-net-proxy-user").visible, 2000, "no user for no proxy");
+        sv.activeSection = "general";
+        sv.searchText = I18n.t("settings.net.caFile");
+        tryVerify(() => block(sv, "network").visible, 2000, "search did not find the company CA row");
+        sv.searchText = "";
+    }
+
     function test_nav_switches_the_page_from_its_top() {
         const sv = make();
         const fl = scroller(sv);

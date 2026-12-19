@@ -215,6 +215,7 @@ Popup {
                     Text {
                         width: grid.cellW
                         leftPadding: Theme.spMd
+                        textFormat: Text.PlainText
                         text: I18n.t("conflict.mine")
                         color: Theme.textDim
                         font.family: Theme.fontUi
@@ -223,6 +224,7 @@ Popup {
                     Text {
                         width: grid.cellW
                         leftPadding: Theme.spMd
+                        textFormat: Text.PlainText
                         text: I18n.t("conflict.theirs").arg(root._tracker)
                         color: Theme.textDim
                         font.family: Theme.fontUi

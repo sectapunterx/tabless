@@ -141,6 +141,7 @@ Popup {
                 objectName: "quick-note-target"
                 Layout.fillWidth: true
                 // Where it goes, before it goes there.
+                textFormat: Text.PlainText
                 text: root._targetText
                 elide: Text.ElideRight
                 color: Theme.textMuted
@@ -150,6 +151,7 @@ Popup {
             // "метка: hr ▾": the label the note goes under (APP-320).
             Text {
                 objectName: "quick-note-label"
+                textFormat: Text.PlainText
                 text: (root.label.length ? I18n.t("quickNote.labelIs").arg(root.label) : I18n.t("quickNote.label")) + " ▾"
                 color: labelCA.hovered ? Theme.text : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -191,6 +193,7 @@ Popup {
             }
             Text {
                 objectName: "quick-note-attach"
+                textFormat: Text.PlainText
                 text: (root.attachId.length ? I18n.t("quickNote.attachTo").arg(root._taskLabel(root.attachTask))
                                             : I18n.t("quickNote.attach")) + " ▾"
                 color: attachCA.hovered ? Theme.text : Theme.textMuted
@@ -334,6 +337,7 @@ Popup {
                 model: ["quickNote.hint", "quickNote.hintEsc"]
                 delegate: Text {
                     required property string modelData
+                    textFormat: Text.PlainText
                     text: I18n.t(modelData)
                     color: Theme.textDim
                     font.family: Theme.fontUi

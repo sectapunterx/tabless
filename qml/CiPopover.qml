@@ -133,7 +133,7 @@ QQC.Popup {
     // Return: the failed job, else the run, in the browser.
     function openFirst() {
         const u = String(root.firstJob.url || root.ci.url || "");
-        if (u.length > 0) Qt.openUrlExternally(u);
+        if (u.length > 0) AppController.openExternalLink(u);
     }
 
     contentItem: ColumnLayout {
@@ -184,6 +184,7 @@ QQC.Popup {
         }
         Text {
             visible: root.jobsLoading
+            textFormat: Text.PlainText
             text: I18n.t("ci.loading")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -193,6 +194,7 @@ QQC.Popup {
             objectName: "ci-pop-jobs-error"
             visible: !root.jobsLoading && root.jobsError.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("ci.jobsUnavailable")
             wrapMode: Text.WordWrap
             color: Theme.textDim
@@ -210,6 +212,7 @@ QQC.Popup {
                 Layout.fillWidth: true
                 spacing: Theme.spXs
                 Text {
+                    textFormat: Text.PlainText
                     text: "✕"
                     color: Theme.danger
                     font.family: Theme.fontUi
@@ -227,6 +230,7 @@ QQC.Popup {
                     Accessible.name: I18n.t("ci.state.failed") + ": " + jobRow.modelData.name
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: root.duration(jobRow.modelData.seconds)
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -238,12 +242,13 @@ QQC.Popup {
                     objectName: "ci-pop-job-link"
                     readonly property string url: String(jobRow.modelData.url || "")
                     visible: jobRow.modelData.hasLog === false && url.length > 0
+                    textFormat: Text.PlainText
                     text: I18n.t("ci.pop.open")
                     color: rowCA.hovered ? Theme.text : Theme.textMuted
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                     font.underline: true
-                    ClickArea { id: rowCA; label: jobRow.modelData.name; onActivated: Qt.openUrlExternally(parent.url) }
+                    ClickArea { id: rowCA; label: jobRow.modelData.name; onActivated: AppController.openExternalLink(parent.url) }
                 }
             }
         }
@@ -251,6 +256,7 @@ QQC.Popup {
         // The end of the log: the last lines, monospace.
         Text {
             visible: root.logLoading
+            textFormat: Text.PlainText
             text: I18n.t("ci.loadingLog")
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -283,6 +289,7 @@ QQC.Popup {
         Text {
             visible: !root.logLoading && root.logJob.length > 0 && root.logText.length === 0 && root.logError.length > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("ci.logUnavailable")
             wrapMode: Text.WordWrap
             color: Theme.textDim
@@ -298,37 +305,41 @@ QQC.Popup {
                 objectName: "ci-pop-open-job"
                 readonly property string url: String(root.firstJob.url || "")
                 visible: url.length > 0
+                textFormat: Text.PlainText
                 text: I18n.t("ci.pop.openJob")
                 color: jobCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
                 font.underline: true
-                ClickArea { id: jobCA; label: parent.text; onActivated: Qt.openUrlExternally(parent.url) }
+                ClickArea { id: jobCA; label: parent.text; onActivated: AppController.openExternalLink(parent.url) }
             }
             Text {
                 objectName: "ci-pop-full-log"
                 visible: root.fullLogUrl.length > 0
+                textFormat: Text.PlainText
                 text: I18n.t("ci.pop.fullLog")
                 color: logCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
                 font.underline: true
-                ClickArea { id: logCA; label: parent.text; onActivated: Qt.openUrlExternally(root.fullLogUrl) }
+                ClickArea { id: logCA; label: parent.text; onActivated: AppController.openExternalLink(root.fullLogUrl) }
             }
             // No job to open: the run, or the request's pipelines page.
             Text {
                 objectName: "ci-pop-open"
                 readonly property string url: String(root.ci.url || "")
                 visible: String(root.firstJob.url || "").length === 0 && url.length > 0
+                textFormat: Text.PlainText
                 text: I18n.t("ci.pop.open")
                 color: runCA.hovered ? Theme.text : Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
                 font.underline: true
-                ClickArea { id: runCA; label: parent.text; onActivated: Qt.openUrlExternally(parent.url) }
+                ClickArea { id: runCA; label: parent.text; onActivated: AppController.openExternalLink(parent.url) }
             }
             Item { Layout.fillWidth: true }
             Text {
+                textFormat: Text.PlainText
                 text: "Esc"
                 color: Theme.textDim
                 font.family: Theme.fontMono

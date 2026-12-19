@@ -444,17 +444,19 @@ Item {
                         id: msgT
                         objectName: "toast-message"
                         anchors.verticalCenter: parent.verticalCenter
-                        // Wraps inside the card's cap instead of growing it.
+                        // Wraps inside the card's cap instead of growing it; never
+                        // negative on narrow windows (which pushed later items onto the dot).
                         width: Math.min(implicitWidth,
-                                        card.cap - card.leftPad - card.rightPad - Theme.px(12) - rowL.spacing
-                                        - (moreT.visible ? moreT.implicitWidth + rowL.spacing : 0)
-                                        - (keyT.visible ? keyT.implicitWidth + rowL.spacing : 0)
-                                        - (anyTimeT.visible ? anyTimeT.implicitWidth + rowL.spacing : 0)
-                        - (logBox.visible ? logBox.implicitWidth + rowL.spacing : 0)
-                        - (logKeyT.visible ? logKeyT.implicitWidth + rowL.spacing : 0)
-                                        - (actionBox.visible ? actionBox.implicitWidth + rowL.spacing : 0)
-                                        - (action2Box.visible ? action2Box.implicitWidth + rowL.spacing : 0)
-                                        - (action3Box.visible ? action3Box.implicitWidth + rowL.spacing : 0))
+                                        Math.max(Theme.px(60),
+                                                 card.cap - card.leftPad - card.rightPad - Theme.px(12) - rowL.spacing
+                                                 - (moreT.visible ? moreT.implicitWidth + rowL.spacing : 0)
+                                                 - (keyT.visible ? keyT.implicitWidth + rowL.spacing : 0)
+                                                 - (anyTimeT.visible ? anyTimeT.implicitWidth + rowL.spacing : 0)
+                                                 - (logBox.visible ? logBox.implicitWidth + rowL.spacing : 0)
+                                                 - (logKeyT.visible ? logKeyT.implicitWidth + rowL.spacing : 0)
+                                                 - (actionBox.visible ? actionBox.implicitWidth + rowL.spacing : 0)
+                                                 - (action2Box.visible ? action2Box.implicitWidth + rowL.spacing : 0)
+                                                 - (action3Box.visible ? action3Box.implicitWidth + rowL.spacing : 0)))
                         text: card.modelData.message
                         textFormat: Text.PlainText
                         color: Theme.toastText
@@ -471,6 +473,7 @@ Item {
                         readonly property int n: root.waiting + (Number(card.modelData.burst) || 0)
                         visible: n > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.count(n, "toast.more")
                         color: Theme.textDim
                         font.pixelSize: Theme.fsMd
@@ -485,6 +488,7 @@ Item {
                         Text {
                             id: actionT
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: card.modelData.actionLabel
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -509,6 +513,7 @@ Item {
                         Text {
                             id: action2T
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: card.modelData.action2Label || ""
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -533,6 +538,7 @@ Item {
                         Text {
                             id: action3T
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: card.modelData.action3Label || ""
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -558,6 +564,7 @@ Item {
                         Text {
                             id: logT
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.t("eventLog.title")
                             color: Theme.toastText
                             font.pixelSize: Theme.fsMd
@@ -575,6 +582,7 @@ Item {
                         objectName: "toast-log-key"
                         visible: logBox.visible && text.length > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: AppController.shortcuts.length >= 0 ? AppController.shortcutText("log.open") : ""
                         color: Theme.textDim
                         font.family: Theme.fontMono
@@ -585,6 +593,7 @@ Item {
                         objectName: "toast-key"
                         visible: !!card.modelData.key && card.modelData.key.length > 0
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: card.modelData.key || ""
                         color: Theme.textDim
                         font.family: Theme.fontMono
@@ -597,7 +606,9 @@ Item {
                         id: anyTimeT
                         objectName: "toast-undo-anytime"
                         visible: keyT.visible && !!card.modelData.undo && card.modelData.actionLabel.length > 0
+                                 && card.cap >= Theme.px(440)
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.t("undo.anyTime")
                         color: Theme.textDim
                         font.family: Theme.fontUi

@@ -52,6 +52,7 @@ QQC.Dialog {
         Text {
             objectName: "vault-import-folder"
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: root.summary.folder || ""
             color: Theme.textMuted
             font.family: Theme.fontMono
@@ -63,6 +64,7 @@ QQC.Dialog {
             objectName: "vault-import-summary"
             Layout.topMargin: Theme.spSm
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: {
                 const s = root.summary;
                 if (s.error) return s.error;
@@ -86,6 +88,7 @@ QQC.Dialog {
             objectName: "vault-import-skipped"
             Layout.fillWidth: true
             visible: (root.summary.skipped || 0) > 0
+            textFormat: Text.PlainText
             text: I18n.count(root.summary.skipped || 0, "notes.vault.skippedN")
             color: Theme.textMuted
             font.family: Theme.fontUi
@@ -95,6 +98,7 @@ QQC.Dialog {
         Text {
             visible: (root.summary.conflicts || 0) > 0
             Layout.fillWidth: true
+            textFormat: Text.PlainText
             text: I18n.t("notes.vault.previewConflicts")
             color: Theme.warning
             font.family: Theme.fontUi
@@ -125,6 +129,7 @@ QQC.Dialog {
                     }
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("notes.vault.checklistTasks")
                     color: Theme.textMuted
                     font.family: Theme.fontUi

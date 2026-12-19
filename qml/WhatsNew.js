@@ -7,6 +7,28 @@
 //
 // line: "0.8" for 0.8.0, 0.8.1, …
 var notes = {
+    "0.12": {
+        sections: [
+            { title: { en: "Daily flow", ru: "Ритм дня" },
+              body: { en: "daily note button right on Today, 1-click free-slot task scheduling, inline task checklist ticks on cards, query presets (Open / Overdue / P0–P1 / With branch / Blocked), and starter templates on empty notes",
+                      ru: "кнопка заметки дня прямо на Сегодня, планирование задачи в свободное окно в 1 клик, отметка следующего шага чек-листа на карточке, быстрые пресеты фильтров и шаблоны в пустой заметке" } },
+            { title: { en: "Capture & Search", ru: "Быстрый ввод и поиск" },
+              body: { en: "clickable priority chip in Quick Capture, developer task templates and inline checklist composer in Full Create, and live task/note preview with Ctrl D / Ctrl T right inside Ctrl K",
+                      ru: "кликабельный чип приоритета в быстром вводе, шаблоны и чек-лист в форме новой задачи, а в Ctrl K — предпросмотр задачи или заметки с быстрыми действиями (Ctrl D / Ctrl T)" } },
+            { title: { en: "Focus, Companion & Notes", ru: "Фокус, Компаньон и Заметки" },
+              body: { en: "optional 25m / 50m timebox and interactive checklist in the Focus Pill, Quick Switch & Scratchpad → tasks in Companion, bidirectional note ↔ task checklist sync, and snippet variables ({{task_id}}, {{branch}}, {{today}})",
+                      ru: "мягкий таймбокс 25/50 мин и чек-лист в пилюле фокуса, смена задачи и перенос чек-листа в Компаньоне, двусторонняя синхронизация галочек между заметками и задачами, переменные в сниппетах" } },
+            { title: { en: "Git Sync & CLI 2.0", ru: "Git-синхронизация и CLI 2.0" },
+              body: { en: "background Git auto-sync, branch templates and switch prompts, plus `tabless now --format bar`, `status`, `standup`, `focus`, and `sync` in the CLI",
+                      ru: "фоновая автосинхронизация по Git, шаблон ветки и запрос при переключении, а также `tabless now --format bar`, `status`, `standup`, `focus` и `sync` в CLI" } },
+            { title: { en: "Workspace Studio", ru: "Конструктор пространства" },
+              body: { en: "built-in top Studio bar with categorized elements catalog, free 24-column layered canvas, click-to-select Element Inspector (surface, opacity, accent, size, layers), and background wallpaper with blur — with instant Save/Cancel preview and zero-lockout recovery",
+                      ru: "встроенная верхняя панель конструктора с каталогом всех элементов по категориям, свободный холст 24 колонок со слоями, инспектор характеристик по клику (поверхность, прозрачность, акцент, размер, слой) и фон с размытием — с живым предпросмотром, кнопкой «Сохранить» и защитой от пустого экрана" } },
+            { title: { en: "Themes & Motion", ru: "Темы и анимации" },
+              body: { en: "curated deep-dark and neutral themes (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) and smooth motion across tabs, switches, cards and settings",
+                      ru: "коллекция глубоких тёмных и нейтральных тем (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) и плавные анимации вкладок, переключателей, карточек и настроек" } }
+        ]
+    },
     "0.11": {
         sections: [
             { title: { en: "The task, redone", ru: "Задача заново" },

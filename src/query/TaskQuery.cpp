@@ -468,7 +468,8 @@ TaskQuery TaskQuery::compile(
                                          QStringLiteral("priority"),
                                          QStringLiteral("estimate"),
                                          QStringLiteral("deadline"),
-                                         QStringLiteral("due")};
+                                         QStringLiteral("due"),
+                                         QStringLiteral("branch")};
       for(const QString& v : cl.values) {
         ok = ok && kHas.contains(v);
       }
@@ -615,6 +616,8 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
         hit = t.estimateMinutes > 0;
       } else if(v == QLatin1String("deadline") || v == QLatin1String("due")) {
         hit = heap::local::effectiveDueAt(t).isValid();
+      } else if(v == QLatin1String("branch")) {
+        hit = !t.branch.trimmed().isEmpty();
       }
       if(hit) {
         return true;

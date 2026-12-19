@@ -1221,3 +1221,17 @@ TEST_F(Chrono, SpacedTimeRangeStillParsesNextToIdentifier) {
   EXPECT_OK(ru);
   EXPECT_TIME(ru, 9, 0);
 }
+
+TEST_F(Chrono, ColonAndAdjacentVersionNotDates) {
+  for(const char* s : {"file.cpp:12.4", "check v1.2", "rc2.5 notes", "port :80.80"}) {
+    auto r = parserEn.parse(QString::fromUtf8(s), kRef);
+    EXPECT_FALSE(r.ok) << s << " -> " << r.consumed.toStdString();
+  }
+}
+
+TEST_F(Chrono, RuByEveningNamedTime) {
+  auto r = parserRu.parse(QString::fromUtf8("ответить @ivan завтра к вечеру"), kRef);
+  EXPECT_OK(r);
+  EXPECT_DATE(r, 2026, 5, 21);
+  EXPECT_TIME(r, 19, 0);
+}

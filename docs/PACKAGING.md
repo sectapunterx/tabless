@@ -96,9 +96,14 @@ keeps the old behaviour: "Download" opens the release page.
 
 `tabless-updater.exe` (CMake target `heap-updater`, [`src/updater/`](../src/updater))
 exists because Windows cannot overwrite a running exe or its DLLs. It has no Qt
-and a static runtime; Tabless copies it to `%TEMP%\heap-update` and quits, it waits
-for Tabless's process to end, installs, writes `outcome.txt`, and starts Tabless
-again, which reports the outcome in a toast. On macOS and Linux the files of a
+and a static runtime; Tabless copies it to its own update folder (the user's
+cache folder, `…\cache\update`; never the shared temp folder) and quits. The
+helper loads DLLs from System32 only, opens the package with no sharing for
+writing or deleting, checks its SHA-256 through that handle against the one
+Tabless verified (`--sha256`), and keeps it locked until the install is over;
+it waits for Tabless's process to end, installs, writes `outcome.txt`, and
+starts Tabless again, which reports the outcome in a toast. The AppImage copy
+and the dmg are checked the same way right before they are put in place. On macOS and Linux the files of a
 running program can be replaced, so Tabless does the swap itself and a detached
 `/bin/sh` waits for it to exit before starting the new version.
 

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import TodoCpp
 
 // The Calendar's period buttons in its header (dogfood 2026-10-22, sheet
@@ -152,6 +151,7 @@ Row {
             Text {
                 visible: btn.text.length > 0
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: btn.text
                 color: Theme.text
                 font.family: Theme.fontUi

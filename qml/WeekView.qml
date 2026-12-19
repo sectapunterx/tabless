@@ -191,6 +191,7 @@ Item {
         AppMenuItem {
             enabled: false
             contentItem: Text {
+                textFormat: Text.PlainText
                 text: root.menuEvent ? root.menuEvent.title + " · "
                       + root.dowLabelsByJsDow[root.menuEvent.date.getDay()].toLowerCase() + " "
                       + Theme.fmtHour(root.menuEvent.start) + "–" + Theme.fmtHour(root.menuEvent.end) : ""
@@ -215,7 +216,7 @@ Item {
             text: I18n.t("calmenu.join")
             onTriggered: {
                 const u = String(root._menuOcc.url || "").trim();
-                Qt.openUrlExternally(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
+                AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
             }
         }
         AppMenuSeparator {}
@@ -299,6 +300,7 @@ Item {
         AppMenuItem {
             enabled: false
             contentItem: Text {
+                textFormat: Text.PlainText
                 text: root.menuSlot ? I18n.fmtDate(root.menuSlot.date, "weekdayDay") + " · " + Theme.fmtHour(root.menuSlot.hour) : ""
                 color: Theme.textDim
                 font.family: Theme.fontUi
@@ -1348,6 +1350,7 @@ Item {
                     RowLayout {
                         spacing: Theme.spLg
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.t("week.number").arg(AppController.isoWeekNumber(weekStart))
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -1355,6 +1358,7 @@ Item {
                             font.pixelSize: Theme.fsSm
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.relang(AppController.shortDate(weekStart)) + " — " + AppController.shortDate(new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6))
                             color: Theme.text
                             font.pixelSize: Theme.fsLg
@@ -1364,6 +1368,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
+                    textFormat: Text.PlainText
                     text: I18n.t("week.summary").arg(I18n.deadlines(root.totalTasks())).arg(I18n.events(root.totalEvents()))
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -1547,6 +1552,7 @@ Item {
                                     anchors.baseline: dayNumber.baseline
                                     // "пт, 9 октября" (X-Oth-DayMonth).
                                     // Lower case is Russian usage; English keeps "Mon" (A2-16).
+                                    textFormat: Text.PlainText
                                     text: root.dayZoom ? root._dow(headCol.modelData.date) + ", " + I18n.fmtDate(headCol.modelData.date, "longDay")
                                         : root.dowLabelsByJsDow[headCol.modelData.date.getDay()].toLowerCase()
                                           + (Style.fills ? "" : " " + headCol.modelData.date.getDate())
@@ -1558,6 +1564,7 @@ Item {
                                 Text {
                                     id: dayNumber
                                     visible: !root.dayZoom && Style.fills
+                                    textFormat: Text.PlainText
                                     text: headCol.modelData.date.getDate()
                                     color: Theme.text
                                     font.family: Theme.fontUi
@@ -1572,6 +1579,7 @@ Item {
                                     visible: root.dayZoom && text.length > 0
                                     anchors.baseline: dayNumber.baseline
                                     leftPadding: Theme.spMd
+                                    textFormat: Text.PlainText
                                     text: root.dayFacts(headCol.modelData)
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -1644,6 +1652,7 @@ Item {
                                                 visible: dueChip.ghost
                                                 width: Theme.px(10)
                                                 horizontalAlignment: Text.AlignHCenter
+                                                textFormat: Text.PlainText
                                                 text: "↻"
                                                 color: dueChip.ink
                                                 font.family: Theme.fontUi
@@ -1772,6 +1781,7 @@ Item {
                                 readonly property int _shown: root.dayZoom ? 3 : gridHost.dueMaxLines
                                 visible: headCol.modelData.tasks.length > _shown
                                 leftPadding: Theme.spXs
+                                textFormat: Text.PlainText
                                 text: I18n.t("cal.moreN").arg(headCol.modelData.tasks.length - _shown)
                                 color: moreMA.hovered ? Theme.text : Theme.textDim
                                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -1837,6 +1847,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             // A bar continued from last week says so, so the
                             // title is not read as starting on Monday.
+                            textFormat: Text.PlainText
                             text: (weekBar.modelData.clippedStart ? "‹ " : "")
                                   + (weekBar.modelData.title || "")
                                   + (weekBar.modelData.clippedEnd ? " ›" : "")
@@ -1922,6 +1933,7 @@ Item {
                                 y: _line >= _top ? Math.max(_top, _line - 6) : Math.max(0, _line - 6)
                                 width: gridHost.gutterW - 8
                                 horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
                                 text: root.hourLabel(root.hoursStart + index)
                                 color: Theme.textDim
                                 // The UI font: the mono zero read as 8 (A2-27).
@@ -1991,6 +2003,7 @@ Item {
                                     visible: parent.height >= font.pixelSize + 2 * Theme.spXs
                                     anchors.left: parent.left; anchors.top: parent.top
                                     anchors.leftMargin: Theme.spSm; anchors.topMargin: Theme.spXs
+                                    textFormat: Text.PlainText
                                     text: I18n.t("cal.lunch")
                                     color: Theme.textDim
                                     font.pixelSize: Theme.fsXs
@@ -2077,6 +2090,7 @@ Item {
                                         Text {
                                             width: parent.width
                                             readonly property var dz: dropGhost.parent
+                                            textFormat: Text.PlainText
                                             text: Theme.fmtHour(dz.ghostStart) + "–" + Theme.fmtHour(Math.min(24, dz.ghostStart + dz.ghostLen))
                                                   + (dz.dragMinutes > 0 ? " · " + I18n.t("week.drop.byEstimate").arg(I18n.fmtMinutes(dz.dragMinutes)) : "")
                                             color: Theme.textMuted
@@ -2158,6 +2172,7 @@ Item {
                                 z: 10
                                 Text {
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: Theme.fmtHour(root.snapHour(root.yToHour(Math.min(createArea.pressY, createArea.currentY))))
                                           + " – " + Theme.fmtHour(root.snapHour(root.yToHour(Math.max(createArea.pressY, createArea.currentY))))
                                     color: Theme.text
@@ -2216,6 +2231,10 @@ Item {
                             // Folded onto "+N", drawn only under the cursor.
                             readonly property bool _cursorOn: root.cursorVisible && root.cursorKey === root._evKey(weEv.modelData)
                             visible: !weEv._lane.folded || weEv._cursorOn
+                            // Not answered yes: "maybe" and "not answered" sit
+                            // fainter; the day panel and Today say which.
+                            readonly property string _response: String((weEv.modelData.occ || {}).response || "")
+                            opacity: weEv._response === "tentative" || weEv._response === "needsAction" || weEv._response === "declined" ? 0.6 : 1
 
                             x: gridHost.gutterW + weEv.effDayIndex * gridHost.dayW + root.laneInset + weEv._lane.x
                             y: (weEv.effStart - root.hoursStart) * root.hourH + weEv.dragDy
@@ -2272,6 +2291,7 @@ Item {
                                 // Bold: the start small on top of the title.
                                 Text {
                                     visible: Style.fills && !weEv.compact && !root.dayZoom
+                                    textFormat: Text.PlainText
                                     text: Theme.fmtHour(weEv.effStart)
                                     color: Theme.textMuted
                                     font.family: Theme.fontUi
@@ -2295,6 +2315,7 @@ Item {
                                         id: evTime
                                         objectName: "week-event-time"
                                         visible: weEv.compact && evLine.roomy && Style.fills && !root.dayZoom
+                                        textFormat: Text.PlainText
                                         text: Theme.fmtHour(weEv.effStart)
                                         color: Theme.textMuted
                                         font.family: Theme.fontUi
@@ -2304,6 +2325,7 @@ Item {
                                     Text {
                                         objectName: "week-event-title"
                                         Layout.fillWidth: true
+                                        textFormat: Text.PlainText
                                         text: weEv.modelData.title
                                         color: Theme.text
                                         font.family: Theme.fontUi
@@ -2315,6 +2337,7 @@ Item {
                                     Text {
                                         objectName: "week-event-range"
                                         visible: root.dayZoom
+                                        textFormat: Text.PlainText
                                         text: weEv._range
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -2330,6 +2353,7 @@ Item {
                                     visible: !Style.fills && !root.dayZoom && !weEv.compact
                                     width: parent.width
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: weEv._range
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -2339,6 +2363,7 @@ Item {
                                 Text {
                                     visible: root.dayZoom && !weEv.compact && weEv._sub.length > 0
                                     width: parent.width
+                                    textFormat: Text.PlainText
                                     text: weEv._sub
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -2536,6 +2561,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - Theme.px(12) - Theme.spXs
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: Theme.fmtHour(wkRemind.modelData.hour) + " " + wkRemind.modelData.title
                                     color: wkRemindCA.hovered ? Theme.text : Theme.textMuted
                                     font.family: Theme.fontUi
@@ -2585,10 +2611,10 @@ Item {
                             // filled (APP-264). The fill only answers the pointer.
                             // Bold draws the outline bright in the week, quiet
                             // and the day a hairline (N-Oth-DayMonth, R4-047).
-                            color: wkBlockMA.hovered || wkMove.containsMouse ? Theme.panel2 : Theme.bg
+                            color: wkBlockMA.hovered || wkMove.containsMouse ? Theme.panel2 : (Style.fills ? Theme.panel : Theme.bg)
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                            border.color: Style.fills && !root.dayZoom ? Theme.textMuted : Theme.border
-                            border.width: Style.fills && !root.dayZoom ? 1.5 : 1
+                            border.color: Style.fills && !root.dayZoom ? Theme.borderStrong : Theme.border
+                            border.width: 1
                             readonly property bool oneLine: height < Theme.px(36)
                             readonly property string _range: Theme.fmtHour(wkBlock.effStart) + "–" + Theme.fmtHour(wkBlock.effEnd)
                             // Task blocks sit under events (4 < 5), as in the
@@ -2643,6 +2669,7 @@ Item {
                                 Text {
                                     id: blkStart
                                     visible: !wkBlock.oneLine && Style.fills && !root.dayZoom
+                                    textFormat: Text.PlainText
                                     text: Theme.fmtHour(wkBlock.effStart)
                                     color: Theme.textMuted
                                     font.family: Theme.fontUi
@@ -2670,6 +2697,7 @@ Item {
                                         Layout.fillWidth: true
                                         // One line when short: the time first
                                         // in bold, never a title cut through.
+                                        textFormat: Text.PlainText
                                         text: (wkBlock.oneLine && Style.fills && !root.dayZoom ? Theme.fmtHour(wkBlock.effStart) + " " : "")
                                               + (wkBlock.modelData.title || "")
                                         color: Theme.text
@@ -2693,6 +2721,7 @@ Item {
                                     }
                                     Text {
                                         visible: root.dayZoom
+                                        textFormat: Text.PlainText
                                         text: wkBlock._range
                                         color: Theme.textDim
                                         font.family: Theme.fontUi
@@ -2706,6 +2735,7 @@ Item {
                                     visible: !wkBlock.oneLine && !Style.fills && !root.dayZoom
                                     width: parent.width
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: wkBlock._range
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -2714,6 +2744,7 @@ Item {
                                 }
                                 Text {
                                     visible: !wkBlock.oneLine && root.dayZoom
+                                    textFormat: Text.PlainText
                                     text: wkBlock.modelData.id
                                     color: Theme.textDim
                                     font.family: Theme.fontUi
@@ -2899,6 +2930,7 @@ Item {
                             Text {
                                 id: foldT
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: "+" + foldChip.modelData.n
                                 color: Theme.text
                                 font.family: Theme.fontUi
@@ -2985,6 +3017,7 @@ Item {
         Text {
             id: ecText
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: (ec.up ? "↑" : "↓") + ec.items.length
             color: Theme.text
             font.family: Theme.fontUi

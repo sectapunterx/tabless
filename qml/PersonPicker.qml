@@ -127,6 +127,7 @@ Popup {
 
         Text {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.topMargin: Theme.sp2xl
+            textFormat: Text.PlainText
             text: root.title
             color: Theme.text
             font.pixelSize: Theme.fsLg
@@ -154,6 +155,7 @@ Popup {
         Text {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset; Layout.topMargin: Theme.sp2xl
             visible: root.rowCount === 0
+            textFormat: Text.PlainText
             text: I18n.t("people.pick.none")
             color: Theme.textDim
             font.pixelSize: Theme.fsMd
@@ -203,6 +205,7 @@ Popup {
                         color: crow.modelData.color && crow.modelData.color.length ? crow.modelData.color : Theme.accent
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: {
                                 const parts = String(crow.modelData.name || "").split(/\s+/);
                                 return (parts[0] ? parts[0][0] : "") + (parts[1] ? parts[1][0] : "");
@@ -220,6 +223,7 @@ Popup {
                         spacing: 0
                         Text {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: crow.modelData.name || ""
                             color: Theme.text
                             font.pixelSize: Theme.fsMd
@@ -229,6 +233,7 @@ Popup {
                         Text {
                             Layout.fillWidth: true
                             visible: text.length > 0
+                            textFormat: Text.PlainText
                             text: {
                                 const bits = [];
                                 if (crow.modelData.role) bits.push(crow.modelData.role);
@@ -256,6 +261,7 @@ Popup {
                         Text {
                             id: inRail
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.t("people.pick.inrail")
                             color: Theme.textDim
                             font.family: Theme.fontUi
@@ -300,6 +306,7 @@ Popup {
                     border.width: 1
                     Text {
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: "+"
                         color: Theme.textMuted
                         font.pixelSize: Theme.fsMd
@@ -307,6 +314,7 @@ Popup {
                 }
                 Text {
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: I18n.t("people.pick.create").arg(root.query.trim())
                     color: Theme.text
                     font.pixelSize: Theme.fsMd

@@ -104,6 +104,7 @@ Item {
     Text {
         visible: root.category === "orphan"
         anchors.centerIn: shape
+        textFormat: Text.PlainText
         text: "?"
         color: root.ink
         font.family: Theme.fontUi
@@ -123,6 +124,7 @@ Item {
         anchors.left: shape.right
         anchors.leftMargin: Math.round(root.size * 0.15)
         anchors.verticalCenter: shape.verticalCenter
+        textFormat: Text.PlainText
         text: "↻"
         color: root.ink
         font.family: Theme.fontUi

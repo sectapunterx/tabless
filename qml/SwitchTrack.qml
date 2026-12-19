@@ -20,6 +20,14 @@ Rectangle {
     color: track.checked ? Theme.accent : "transparent"
     border.width: track.focusShown ? 2 : (track.checked ? 0 : 1)
     border.color: track.focusShown ? Theme.focusRing : Theme.switchOffLine
+    onCheckedChanged: {
+        if (!Theme.reducedMotion) {
+            knobPulse.restart();
+        } else {
+            knobPulse.stop();
+            knob.scale = 1;
+        }
+    }
 
     Rectangle {
         id: knob
@@ -32,5 +40,10 @@ Rectangle {
         x: track.checked ? track.width - width - knob.inset : knob.inset
         color: track.checked ? Theme.textOnAccent : Theme.switchKnobOff
         Behavior on x { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+    }
+    SequentialAnimation {
+        id: knobPulse
+        NumberAnimation { target: knob; property: "scale"; to: 0.88; duration: Theme.durTapOut; easing.type: Theme.easeExit }
+        NumberAnimation { target: knob; property: "scale"; to: 1.0; duration: Theme.durTap; easing.type: Theme.easeEnter }
     }
 }

@@ -30,6 +30,7 @@ struct EventIn {
   QString occurrence;  // the occurrence's date, ISO, for opening it
   QString srcTz;       // kept in another zone: that zone, and the start there
   double srcStart = 0;
+  QString response;  // CalEvent::response
 };
 
 // A task with a time on the day.
@@ -49,6 +50,7 @@ struct Block {
   QString id;
   QString title;
   QString eventType;
+  QString response;  // CalEvent::response
   QString status;
   QString category;
   QString attendees;

@@ -367,7 +367,8 @@ Item {
                             titleSize: Style.fills ? Theme.fsLg : Theme.px(14)
                             titleWeight: Style.fills ? Theme.fwHeading : Theme.fwTitle
                             // Quiet group titles are plain (Q-List).
-                            titleColor: !Style.fills ? Theme.textMuted
+                            titleColor: groupToggleCA.hovered ? Theme.accentStrong
+                                      : !Style.fills ? Theme.textMuted
                                       : row.isGroup && row.modelData.key === "today" ? Theme.signalNow
                                       : row.isGroup && row.modelData.key === "overdue" ? Theme.signalUrgent
                                       : Theme.text
@@ -379,6 +380,7 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
                     ClickArea {
+                        id: groupToggleCA
                         objectName: "list-group-toggle"
                         // The only group cannot fold (isFolded).
                         enabled: row.isGroup && root._groupCount > 1
@@ -399,6 +401,7 @@ Item {
                     radius: Theme.radiusMd
                     color: taskRow.selected || taskRow.cursored ? Theme.surfaceCard
                          : rowHover.hovered ? Theme.surfaceCardHover : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     // Out of step with the tracker: the edge says so, as on
                     // the card — amber / red in bold, a plain line in quiet.
                     border.width: rowMark.conflict || rowMark.pending ? 1 : 0
@@ -444,6 +447,7 @@ Item {
                                 color: Theme.text
                                 Text {
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: "✓"
                                     color: Theme.bg
                                     font.family: Theme.fontUi
@@ -461,7 +465,7 @@ Item {
                         // Bold: key before the title; quiet: after it (Q-List).
                         Text {
                             objectName: "list-row-key"
-                            visible: Style.chipFill && !root._archive
+                            visible: Style.chipFill && !root._archive && Workspace.listCol("key")
                             Layout.preferredWidth: Theme.px(68)
                             text: row.isGroup ? "" : row.modelData.key
                             textFormat: Text.PlainText
@@ -503,6 +507,7 @@ Item {
                         Rectangle {
                             objectName: "list-row-label"
                             visible: Style.chipFill && !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
+                                     && root.width >= Theme.px(560) && Workspace.listCol("label")
                             radius: Theme.radiusSm
                             color: Theme.chipBg
                             implicitWidth: Math.min(Theme.px(120), labelT.implicitWidth + 2 * Theme.spSm)
@@ -521,7 +526,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-key-quiet"
-                            visible: !Style.chipFill && !root._archive
+                            visible: !Style.chipFill && !root._archive && Workspace.listCol("key")
                             text: row.isGroup ? "" : row.modelData.key
                             textFormat: Text.PlainText
                             color: Theme.textDim
@@ -530,9 +535,10 @@ Item {
                         }
                         Text {
                             objectName: "list-row-priority"
-                            visible: !root._archive
+                            visible: !root._archive && Workspace.listCol("priority")
                             readonly property string pri: row.isGroup ? "" : String(row.modelData.priority || "")
                             Layout.preferredWidth: Theme.px(24)
+                            textFormat: Text.PlainText
                             text: Theme.priorityShown(pri) ? pri : ""
                             color: Theme.priorityInk(pri)
                             font.family: Theme.fontUi
@@ -553,24 +559,69 @@ Item {
                         }
                         Text {
                             objectName: "list-row-date"
-                            visible: !root._archive
+                            visible: !root._archive && Workspace.listCol("date")
                             // A fixed column, as the sheet's 92 px: a long date
                             // ("сегодня · 10:00 · срок 16 окт") widened its own
                             // row and pushed the label and P out of line. It ends
                             // with "…" instead (b-03).
-                            Layout.preferredWidth: Theme.px(120)
-                            Layout.minimumWidth: Theme.px(120)
-                            Layout.maximumWidth: Theme.px(120)
+                            Layout.preferredWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.minimumWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.maximumWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignRight
                             readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)
                             readonly property int days: d ? TaskDates.daysFrom(d.date, AppController.today) : NaN
+                            textFormat: Text.PlainText
                             text: (I18n.lang, row.isGroup || !d) ? "" : root.rowDateText(row.modelData)
                             color: days < 0 && row.modelData.category !== "done" ? Theme.signalUrgent
                                  : days === 0 ? Theme.signalNow : Theme.textMuted
                             font.family: Theme.fontUi
                             font.features: Theme.tabularNums
                             font.pixelSize: Theme.fsSm
+                        }
+                        // Inline quick actions on hover (timer toggle & mark done)
+                        Row {
+                            id: rowQuickActions
+                            visible: !root._archive && !row.isGroup && row.taskId.length > 0 && rowHover.hovered
+                            spacing: Theme.sp2xs
+                            readonly property bool timing: !!(row._task && row._task.isTiming)
+                            Rectangle {
+                                width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                                color: rowQuickActions.timing ? Theme.accentSoft : (rqaTimerCA.hovered ? Theme.panel3 : "transparent")
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: rowQuickActions.timing ? "pause" : "timer"
+                                    size: Theme.px(12)
+                                    color: rowQuickActions.timing ? Theme.accentStrong : (rqaTimerCA.hovered ? Theme.text : Theme.textMuted)
+                                }
+                                ClickArea {
+                                    id: rqaTimerCA
+                                    enabled: rowQuickActions.visible
+                                    label: rowQuickActions.timing ? I18n.t("today.pauseFocus") : I18n.t("task.quickTimer")
+                                    onActivated: {
+                                        if (rowQuickActions.timing) AppController.stopTaskTimer(row.taskId);
+                                        else AppController.startTaskTimer(row.taskId);
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: Theme.px(22); height: Theme.px(22); radius: Theme.px(11)
+                                color: rqaDoneCA.hovered ? Theme.withAlpha(Theme.success, 0.2) : "transparent"
+                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "check"
+                                    size: Theme.px(12)
+                                    color: rqaDoneCA.hovered ? Theme.success : Theme.textMuted
+                                }
+                                ClickArea {
+                                    id: rqaDoneCA
+                                    enabled: rowQuickActions.visible
+                                    label: I18n.t("task.quickDone")
+                                    onActivated: AppController.toggleDone([row.taskId])
+                                }
+                            }
                         }
                         // The archive's main action on the current row (DG-161,
                         // X-Oth-Archive-People): "вернуть", the same restore as
@@ -582,6 +633,7 @@ Item {
                             Layout.preferredWidth: restoreMetrics.advanceWidth
                             opacity: shown ? 1 : 0
                             visible: root._archive
+                            textFormat: Text.PlainText
                             text: I18n.t("list.restore")
                             color: restoreCA.hovered ? Theme.text : Theme.textMuted
                             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
@@ -669,6 +721,7 @@ Item {
                         required property var modelData
                         spacing: Theme.spXs
                         Text {
+                            textFormat: Text.PlainText
                             text: hint.modelData[0]
                             color: Theme.text
                             font.family: Theme.fontMono
@@ -676,6 +729,7 @@ Item {
                             font.weight: Theme.fwTitle
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.t(hint.modelData[1])
                             color: Theme.textMuted
                             font.family: Theme.fontUi

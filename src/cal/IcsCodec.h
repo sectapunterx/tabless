@@ -517,6 +517,34 @@ inline QString icsUtc(const QDateTime& at) {
 
 // Names as a calendar writes them: an attendee's CN, or the address when
 // there is none. "mailto:" and Apple's "invalid:nomail" are not names.
+// "mailto:Me@Corp.Local" → "me@corp.local"; "" for anything that is no address.
+inline QString calAddress(const QString& value) {
+  QString v = value.trimmed();
+  if(v.startsWith(QLatin1String("mailto:"), Qt::CaseInsensitive)) {
+    v = v.mid(7);
+  }
+  return v.contains(QLatin1Char('@')) ? v.toLower() : QString();
+}
+
+// PARTSTAT as CalEvent::response. DELEGATED is someone else's to
+// answer now, which leaves this one without an answer from me.
+inline QString responseOf(const QString& partstat) {
+  const QString p = partstat.trimmed().toUpper();
+  if(p == QLatin1String("ACCEPTED")) {
+    return QStringLiteral("accepted");
+  }
+  if(p == QLatin1String("TENTATIVE")) {
+    return QStringLiteral("tentative");
+  }
+  if(p == QLatin1String("DECLINED")) {
+    return QStringLiteral("declined");
+  }
+  if(p == QLatin1String("NEEDS-ACTION")) {
+    return QStringLiteral("needsAction");
+  }
+  return {};
+}
+
 inline QString attendeeName(const ContentLine& cl) {
   const QString cn = cl.params.value(QStringLiteral("CN")).trimmed();
   if(!cn.isEmpty()) {
@@ -578,9 +606,13 @@ inline QStringList vtimezoneLines(const QTimeZone& zone, int fromYear, int toYea
 // in it, and everything that is not kept in its own zone is converted to it.
 // `uidDomain` is this install's (see toIcs): a UID ending in it is one of our
 // own events coming back and maps to its local id; any other UID is kept whole.
+// `self`: my calendar addresses, lower-case. An ATTENDEE that is
+// one of them gives the event my answer (CalEvent::response); an ORGANIZER
+// that is one makes it accepted. Empty: no answer is read.
 inline IcsImport parseIcs(const QString& text,
                           const QTimeZone& display = QTimeZone::systemTimeZone(),
-                          const QString& uidDomain = QString()) {
+                          const QString& uidDomain = QString(),
+                          const QStringList& self = {}) {
   IcsImport out;
   const QStringList lines = detail::unfold(text);
 
@@ -655,6 +687,8 @@ inline IcsImport parseIcs(const QString& text,
   QString heapContext;
   QString rrule;
   QStringList attendees;
+  QString myResponse;
+  bool iOrganize = false;
   QVector<detail::Instant> exdates;
   detail::Instant dtStart;
   detail::Instant dtEnd;
@@ -687,6 +721,8 @@ inline IcsImport parseIcs(const QString& text,
     heapContext.clear();
     rrule.clear();
     attendees.clear();
+    myResponse.clear();
+    iOrganize = false;
     exdates.clear();
     dtStart = {};
     dtEnd = {};
@@ -776,6 +812,10 @@ inline IcsImport parseIcs(const QString& text,
       e.url = url;
       e.attendees = attendees.join(QStringLiteral(", "));
       e.reminderMinutes = reminder;
+      e.response = myResponse;
+      if(e.response.isEmpty() && iOrganize) {
+        e.response = QStringLiteral("accepted");
+      }
       e.allDay = dtStart.dateOnly;
 
       QString ruleWhy;
@@ -929,6 +969,11 @@ inline IcsImport parseIcs(const QString& text,
       if(!name.isEmpty() && !attendees.contains(name)) {
         attendees << name;
       }
+      if(!self.isEmpty() && self.contains(detail::calAddress(cl.value))) {
+        myResponse = detail::responseOf(cl.params.value(QStringLiteral("PARTSTAT"), QStringLiteral("NEEDS-ACTION")));
+      }
+    } else if(cl.name == QLatin1String("ORGANIZER")) {
+      iOrganize = !self.isEmpty() && self.contains(detail::calAddress(cl.value));
     } else if(cl.name == QLatin1String("X-HEAP-TYPE")) {
       heapType = cl.value.trimmed();
     } else if(cl.name == QLatin1String("X-HEAP-CONTEXT")) {

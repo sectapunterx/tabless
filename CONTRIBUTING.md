@@ -112,7 +112,7 @@ trust under `QT_QPA_PLATFORM=offscreen`; frame gaps are only meaningful on a dis
 │  ├─ query/               ← Notes query-language parser
 │  ├─ notify/              ← cross-platform notifications (tray / D-Bus)
 │  ├─ platform/            ← global hotkey backend (Win32 RegisterHotKey)
-│  ├─ integrations/        ← tracker sync: 12 trackers + Mattermost contacts, OAuth, keychain
+│  ├─ integrations/        ← tracker sync: 12 trackers + Mattermost contacts, OAuth, keychain, opt-in writes
 │  ├─ sync/                ← BYOS serializer + 3-way JSON merge (internal)
 │  └─ update/              ← GitHub-releases update check
 ├─ qml/                    ← all views + singletons (Theme, Brand, I18n) — see below
@@ -143,7 +143,7 @@ Comments are never sent. Local data is never overwritten by a sync.
 ## Brand
 
 Logo, palette, tokens and mark geometry live in [`design/brand-export/`](design/brand-export/README.md) and are wired
-into the runtime via the `Brand` QML singleton. Tagline: *Work, in one place.*
+into the runtime via the `Brand` QML singleton. Tagline: *Just makes your day easier.*
 
 ## License
 
