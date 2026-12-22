@@ -3493,6 +3493,82 @@ Item {
                     onToggled: (checked) => AppController.setSafetySetting("standupDraft", checked)
                 }
             }
+            SettingsGroup {
+                objectName: "settings-devtools-group"
+                title: I18n.t("settings.dev.group")
+                SwitchRow {
+                    objectName: "settings-dev-retro"
+                    label: I18n.t("settings.dev.retro")
+                    hint: I18n.t("settings.dev.retro.hint")
+                    checked: AppController.devTools.retrospective !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("retrospective", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-utils"
+                    label: I18n.t("settings.dev.utils")
+                    hint: I18n.t("settings.dev.utils.hint").arg(AppController.shortcutText("devtools.open"))
+                    checked: AppController.devTools.devUtils !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("devUtils", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-errorMemory"
+                    label: I18n.t("settings.dev.errorMemory")
+                    hint: I18n.t("settings.dev.errorMemory.hint")
+                    checked: AppController.devTools.errorMemory !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("errorMemory", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-debugLog"
+                    label: I18n.t("settings.dev.debugLog")
+                    hint: I18n.t("settings.dev.debugLog.hint")
+                    checked: AppController.devTools.debugLog !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("debugLog", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-wipCycleTime"
+                    label: I18n.t("settings.dev.wipCycleTime")
+                    hint: I18n.t("settings.dev.wipCycleTime.hint")
+                    checked: AppController.devTools.wipCycleTime !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("wipCycleTime", checked)
+                }
+                SegRow {
+                    objectName: "settings-dev-softWipDefault"
+                    visible: AppController.devTools.wipCycleTime !== false
+                    label: I18n.t("settings.dev.softWipDefault")
+                    value: String(root._num(AppController.devTools.softWipDefault, 3))
+                    options: [
+                        ({ value: "0", label: I18n.t("settings.dev.softWip.off") }),
+                        ({ value: "2", label: "2", keepCase: true }),
+                        ({ value: "3", label: "3", keepCase: true }),
+                        ({ value: "4", label: "4", keepCase: true }),
+                        ({ value: "5", label: "5", keepCase: true })
+                    ]
+                    onSelected: (value) => AppController.setDevToolSetting("softWipDefault", parseInt(value))
+                }
+            }
+            MoreBlock {
+                SwitchRow {
+                    objectName: "settings-dev-breadcrumb"
+                    label: I18n.t("settings.dev.breadcrumb")
+                    hint: I18n.t("settings.dev.breadcrumb.hint")
+                    checked: AppController.devTools.contextBreadcrumb === true
+                    onToggled: (checked) => AppController.setDevToolSetting("contextBreadcrumb", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-deepWork"
+                    label: I18n.t("settings.dev.deepWork")
+                    hint: I18n.t("settings.dev.deepWork.hint")
+                    checked: AppController.devTools.deepWorkBudget === true
+                    onToggled: (checked) => AppController.setDevToolSetting("deepWorkBudget", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-branchTodos"
+                    label: I18n.t("settings.dev.branchTodos")
+                    hint: I18n.t("settings.dev.branchTodos.hint")
+                    checked: AppController.devTools.branchTodoScan === true
+                    onToggled: (checked) => AppController.setDevToolSetting("branchTodoScan", checked)
+                }
+            }
         }
     }
 

@@ -50,9 +50,22 @@ FocusScope {
     Connections {
         target: AppController
         function onTaskHistoryChanged(taskId) { if (taskId === root.taskId) root._rev++; }
+        function onContextBreadcrumbChanged(taskId) { if (taskId === root.taskId) root._rev++; }
+        function onBranchTodosReady(taskId, todos) {
+            if (taskId === root.taskId) {
+                root._branchTodos = todos || [];
+                root._branchTodosScanned = true;
+            }
+        }
         // A picture of the ticket's text arrived (dogfood 2026-10-20).
         function onTrackerImagesChanged() { if (root._isTicket) root._rev++; }
     }
+    property var _branchTodos: []
+    property bool _branchTodosScanned: false
+    readonly property string _cycleLabel: root._rev >= 0 && root.taskId.length > 0 && AppController.devTools.wipCycleTime !== false
+                                          ? AppController.taskCycleTimeLabel(root.taskId) : ""
+    readonly property var _breadcrumb: root._rev >= 0 && root.taskId.length > 0 && AppController.devTools.contextBreadcrumb === true
+                                       ? AppController.contextBreadcrumb(root.taskId) : ({})
     readonly property var task: root._rev >= 0 && root.taskId.length > 0 ? AppController.taskById(root.taskId) : ({})
     readonly property bool _exists: !!(root.task && root.task.id)
     readonly property var _ticket: root._exists && root.task.ticket ? root.task.ticket : ({})
@@ -580,7 +593,7 @@ FocusScope {
     readonly property var _localTags: root._exists && root.task.localTags ? root.task.localTags : []
     property bool _tagsEditing: false
     function _visible(key) { return root._has(key) || root._shown.indexOf(key) >= 0; }
-    onTaskIdChanged: { estPopup.close(); root._shown = []; root._tagsEditing = false; }
+    onTaskIdChanged: { estPopup.close(); root._shown = []; root._tagsEditing = false; root._branchTodos = []; root._branchTodosScanned = false; }
 
     // A date typed into a chip ("tomorrow 15:00", "пт"): read like the input.
     function _applyDate(field, text) {
@@ -1715,6 +1728,52 @@ FocusScope {
                                 }
                             }
                             Text {
+                                objectName: "task-doc-cycle-time"
+                                visible: root._cycleLabel.length > 0
+                                textFormat: Text.PlainText
+                                text: I18n.t("taskdoc.cycleTime").arg(root._cycleLabel)
+                                color: Theme.textDim
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                objectName: "task-doc-postmortem"
+                                visible: AppController.devTools.errorMemory !== false && root._exists
+                                textFormat: Text.PlainText
+                                text: I18n.t("taskdoc.postMortem")
+                                color: pmCA.hovered ? Theme.accent : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                font.underline: pmCA.hovered
+                                ClickArea {
+                                    id: pmCA
+                                    label: I18n.t("taskdoc.postMortem")
+                                    activeFocusOnTab: false
+                                    onActivated: {
+                                        const nid = AppController.savePostMortemNote(root.taskId, "", "", "");
+                                        if (nid && nid.length > 0) root.internalLinkActivated("note", nid);
+                                    }
+                                }
+                            }
+                            Text {
+                                objectName: "task-doc-scan-todos"
+                                visible: AppController.devTools.branchTodoScan === true && String(root.task.branch || "").length > 0
+                                textFormat: Text.PlainText
+                                text: root._branchTodosScanned
+                                      ? I18n.t("branchTodos.found").arg(root._branchTodos.length)
+                                      : I18n.t("branchTodos.scan")
+                                color: scanCA.hovered ? Theme.accent : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                font.underline: scanCA.hovered
+                                ClickArea {
+                                    id: scanCA
+                                    label: I18n.t("branchTodos.scan")
+                                    activeFocusOnTab: false
+                                    onActivated: AppController.scanBranchTodos(root.taskId)
+                                }
+                            }
+                            Text {
                                 objectName: "task-doc-meta-more"
                                 textFormat: Text.PlainText
                                 text: I18n.t("taskdoc.meta.more") + (root.metaOpen ? " ▴" : " ▾")
@@ -1740,6 +1799,72 @@ FocusScope {
                             Layout.topMargin: Theme.spLg
                             visible: !root._sideShown && root.metaOpen
                             spacing: 0
+                        }
+                        // Priority 2 (OFF by default): Context Breadcrumb banner.
+                        Rectangle {
+                            objectName: "task-doc-breadcrumb-banner"
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spMd
+                            visible: AppController.devTools.contextBreadcrumb === true && !!(root._breadcrumb && root._breadcrumb.note)
+                            implicitHeight: bcRow.implicitHeight + Theme.spMd
+                            radius: Theme.radiusSm
+                            color: Theme.withAlpha(Theme.accent, 0.10)
+                            border.color: Theme.withAlpha(Theme.accent, 0.35)
+                            border.width: 1
+                            RowLayout {
+                                id: bcRow
+                                anchors.fill: parent
+                                anchors.margins: Theme.spSm
+                                spacing: Theme.spSm
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: I18n.t("breadcrumb.banner.prefix")
+                                    color: Theme.accent
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    font.weight: Theme.fwTitle
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: String((root._breadcrumb && root._breadcrumb.note) || "")
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsSm
+                                }
+                            }
+                        }
+                        // Priority 2 (OFF by default): Branch TODO/FIXME scanner results.
+                        ColumnLayout {
+                            objectName: "task-doc-branch-todos-list"
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spSm
+                            visible: AppController.devTools.branchTodoScan === true && root._branchTodosScanned && root._branchTodos.length > 0
+                            spacing: Theme.sp2xs
+                            Repeater {
+                                model: root._branchTodos
+                                delegate: RowLayout {
+                                    id: todoRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spSm
+                                    Text {
+                                        Layout.fillWidth: true
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideMiddle
+                                        text: todoRow.modelData.tag + " " + todoRow.modelData.file + ":" + todoRow.modelData.line + " — " + todoRow.modelData.text
+                                        color: Theme.textMuted
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    PillButton {
+                                        small: true
+                                        text: I18n.t("branchTodos.addChecklist")
+                                        onClicked: AppController.addChecklistItems(root.taskId, "", todoRow.modelData.tag + " " + todoRow.modelData.file + ":" + todoRow.modelData.line + " " + todoRow.modelData.text, 1)
+                                    }
+                                }
+                            }
                         }
 
                         // Mine over the tracker's (APP-238): what the tracker

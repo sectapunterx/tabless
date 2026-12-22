@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.12.6 LANGUAGES C CXX)
+project(heap VERSION 0.13.0 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -313,6 +313,10 @@ qt_add_library(heap_core STATIC
     src/AppControllerProfiles.cpp
     src/AppControllerSavedViews.cpp
     src/AppControllerSafety.cpp
+    src/AppControllerDevTools.cpp
+    src/devtools/DevUtils.cpp
+    src/recap/PeriodRetro.cpp
+    src/git/BranchTodoScanner.cpp
     src/AppControllerCodeOwners.cpp
     src/AppControllerMr.cpp
     src/AppControllerThreads.cpp
@@ -500,6 +504,9 @@ qt_add_qml_module(heap_core
         qml/CalendarSubscriptionsCard.qml
         qml/SprintMarker.qml
         qml/WeeklyRecapDialog.qml
+        qml/RetroDialog.qml
+        qml/DevToolsWindow.qml
+        qml/ContextBreadcrumbPopup.qml
         qml/EventLogDialog.qml
         qml/TimeMachineDialog.qml
         qml/EndOfDayDialog.qml

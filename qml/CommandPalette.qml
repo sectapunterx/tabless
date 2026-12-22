@@ -157,6 +157,8 @@ Popup {
         "timeMachine.open": "palette.cmd.timeMachine",
         "standup.draft":    "palette.cmd.standupDraft",
         "recap.open":       "palette.cmd.weeklyRecap",
+        "retro.open":       "palette.cmd.retro",
+        "devtools.open":    "palette.cmd.devtools",
         "endOfDay.open":    "palette.cmd.endOfDay",
         "welcome.replay":   "palette.cmd.replayTour"
     })
@@ -191,6 +193,8 @@ Popup {
             }
             // The standup draft (APP-170), once Settings → Safety net turns it on.
             if (c.id === "standup.draft" && !(AppController.safety && AppController.safety.standupDraft)) continue;
+            if (c.id === "retro.open" && AppController.devTools.retrospective === false) continue;
+            if (c.id === "devtools.open" && AppController.devTools.devUtils === false) continue;
             // The 0.6 tools read clearer in the palette with what they do.
             const label = _paletteLabels[c.id] ? I18n.t(_paletteLabels[c.id]) : c.label;
             out.push({ kind: "command", commandId: c.id, label: label, sub: AppController.keyText(c.sequence || ""),
@@ -482,6 +486,23 @@ Popup {
                 // landing on the month would leave the reader to find it again.
                 if (entry.eventDate) AppController.selectedDate = entry.eventDate;
                 AppController.currentView = "week";
+            } else if (entry.kind === "devutil") {
+                AppController.copyToClipboard(String(entry.value || ""));
+                root.close();
+                return;
+            } else if (entry.kind === "seen") {
+                if (entry.hitKind === "note") {
+                    AppController.activeNoteId = entry.hitId;
+                    AppController.currentView = "notes";
+                } else if (entry.hitKind === "docPage") {
+                    AppController.activeDocPageId = entry.hitId;
+                    AppController.currentView = "docs";
+                    root.navigateToDocPage(entry.hitId);
+                } else if (entry.hitKind === "task") {
+                    if (root._taskViews.indexOf(AppController.currentView) < 0)
+                        AppController.currentView = "board";
+                    root.openTask(entry.hitId);
+                }
             } else if (entry.kind === "template") {
                 if (root._taskViews.indexOf(AppController.currentView) < 0)
                     AppController.currentView = "board";
@@ -508,6 +529,8 @@ Popup {
             case "template":  return "✚";
             case "command":   return "›";
             case "setting":   return "⚙";
+            case "devutil":   return "ƒ";
+            case "seen":      return "!";
         }
         return "·";
     }
@@ -706,6 +729,30 @@ Popup {
             if (rest.length > 0) header(I18n.t("cmd.group.recent"));
             for (const e of rest) rows.push(root._cmdRow(e));
         } else {
+            // Instant offline developer utilities at the very top of Ctrl+K.
+            if (AppController.devTools.devUtils !== false && free.length > 0 && root.chips.length === 0) {
+                const utils = AppController.evaluateDevUtils(free);
+                if (utils && utils.length > 0) {
+                    header(I18n.t("cmd.group.devutils"));
+                    for (let ui = 0; ui < utils.length; ui++) {
+                        const u = utils[ui];
+                        rows.push({ kind: "devutil", label: u.title + " · " + u.value, value: u.value,
+                                    sub: u.subtitle || "", keys: "Enter" });
+                    }
+                }
+            }
+            // Error memory ("Seen before"): match pasted errors/stacktraces.
+            if (AppController.devTools.errorMemory !== false && free.length >= 12 && root.chips.length === 0) {
+                const seen = AppController.searchErrorMemory(free, "", 3);
+                if (seen && seen.length > 0) {
+                    header(I18n.t("cmd.group.errorMemory"));
+                    for (let si = 0; si < seen.length; si++) {
+                        const s = seen[si];
+                        rows.push({ kind: "seen", hitKind: s.kind, hitId: s.id, profileId: s.profileId,
+                                    label: s.title, sub: s.date || s.kind, keys: "" });
+                    }
+                }
+            }
             const p = AppController.commandLine(root._fullText(), 50);
             root._parse = p;
             const words = p.text;

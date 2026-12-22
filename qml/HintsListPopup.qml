@@ -86,7 +86,8 @@ Popup {
         }
         // Feature hints: coach.f.<id>.*, each in the view it watches.
         const views = { ciPanel: "board", standupDraft: "today", endOfDay: "today", weekRecap: "today",
-                        savedViews: "board", notesRegions: "notes", eventLog: "board" };
+                        savedViews: "board", notesRegions: "notes", eventLog: "board",
+                        yearRetro: "today", errorMemory: "board", debugLog: "notes" };
         return { title: I18n.t("coach.f." + id + ".title"), body: I18n.t("coach.f." + id + ".body"), view: views[id] || "" };
     }
     // [{id, seen, title, body, view}]: the new ones first, catalogue order.

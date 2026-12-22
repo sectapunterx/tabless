@@ -397,7 +397,7 @@ TestCase {
         tryVerify(function () { return w.active; }, 1000);
         const safetyBefore = JSON.stringify(AppController.safety);
         const ids = ["standupDraft", "endOfDay", "weekRecap", "timeMachineOpen", "savedViews", "quickCapture",
-                     "commandLine", "eventLog", "cheatSheet"];
+                     "commandLine", "eventLog", "cheatSheet", "yearRetro", "devUtils", "errorMemory"];
         for (let i = 0; i < ids.length; i++) {
             AppController.forgetCoachMarks("");
             verify(AppController.offerCoachMark(ids[i]), ids[i]);
@@ -409,7 +409,8 @@ TestCase {
             tryVerify(function () { return featureCard(w) === null; }, 1000, ids[i]);
         }
         compare(w.commands, ["standup.draft", "endOfDay.open", "recap.open", "timeMachine.open", "savedview.save",
-                             "quick-capture", "palette.open", "log.open", "hotkeys.open"]);
+                             "quick-capture", "palette.open", "log.open", "hotkeys.open",
+                             "retro.open", "devtools.open", "palette.open"]);
         compare(JSON.stringify(AppController.safety), safetyBefore);
     }
 

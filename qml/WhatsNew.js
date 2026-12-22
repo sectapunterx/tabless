@@ -7,6 +7,28 @@
 //
 // line: "0.8" for 0.8.0, 0.8.1, …
 var notes = {
+    "0.13": {
+        sections: [
+            { title: { en: "Retrospective & Brag Doc", ru: "Ретроспектива и Brag Doc" },
+              body: { en: "quarter, half-year, year and all-time stats with a 365-day activity heatmap, focus vs meetings, estimate calibration, cycle time and 1-click Markdown Brag Document export (G, Y / Alt+Y)",
+                      ru: "статистика за квартал, полгода, год и всё время с картой активности за 365 дней, кодом против встреч, точностью оценок, cycle time и экспортом Markdown Brag Document в один клик (G, Y / Alt+Y)" } },
+            { title: { en: "Instant Dev Utilities", ru: "Офлайн-утилиты разработчика" },
+              body: { en: "Unix timestamps, JWT with expiry check, Base64, hex/dec/bin, URL encode/decode, byte sizes, date diffs, math and UUID right inside Ctrl+K or over any app via Ctrl+Alt+U",
+                      ru: "Unix-время, JWT с проверкой срока, Base64, hex/dec/bin, URL encode/decode, размеры в байтах, разница дат, математика и UUID прямо в Ctrl+K или поверх любого приложения по Ctrl+Alt+U" } },
+            { title: { en: "Error Memory & Post-Mortems", ru: "Память граблей и постмортемы" },
+              body: { en: "paste an error or stacktrace into Ctrl+K (or run tabless seen) to match past fixes, and save any solved task as a Post-Mortem note in one click",
+                      ru: "вставьте ошибку или стектрейс в Ctrl+K (или выполните tabless seen), чтобы найти прошлые решения, и сохраняйте любую задачу как Post-Mortem-заметку в один клик" } },
+            { title: { en: "Terminal Debug Log & Hypotheses", ru: "Лог отладки и гипотезы" },
+              body: { en: "append timestamped entries to your active task from any terminal with tabless log \"<msg>\", plus /hyp and /log blocks in Notes",
+                      ru: "добавляйте записи со временем в активную задачу из терминала командой tabless log \"<текст>\", а также блоки /hyp и /log в Заметках" } },
+            { title: { en: "Soft WIP Limit & Cycle Time", ru: "Мягкий WIP-лимит и Cycle Time" },
+              body: { en: "gentle active-task warning (default 3) on the board and cycle time on tasks, recaps and retrospectives",
+                      ru: "мягкое предупреждение об активных задачах (по умолчанию 3) на доске и cycle time в задачах, итогах и ретроспективе" } },
+            { title: { en: "Optional Tools (Settings → Safety)", ru: "Дополнительно (Настройки → Подстраховка)" },
+              body: { en: "opt-in Context Breadcrumb when pausing a timer, Deep Work budget slots on Today, and Git diff TODO/FIXME scanner on tasks (all off by default)",
+                      ru: "опциональные «хлебные крошки» контекста при остановке таймера, окна Deep Work на Сегодня и TODO/FIXME-сканер git diff в задачах (выключены по умолчанию)" } }
+        ]
+    },
     "0.12": {
         sections: [
             { title: { en: "Daily flow", ru: "Ритм дня" },

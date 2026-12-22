@@ -725,7 +725,8 @@ ApplicationWindow {
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened
         || hotkeys.opened || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
-        || weeklyRecap.opened || standupDraft.opened || timeMachine.opened || eventLog.opened || endOfDay.opened
+        || weeklyRecap.opened || retroDialog.opened || contextBreadcrumbPopup.opened
+        || standupDraft.opened || timeMachine.opened || eventLog.opened || endOfDay.opened
 
     // ── Keyboard scope ────────────────────────────────────────────────
     // Board and calendar keys (Return, Esc, the arrows, bare letters) are
@@ -1150,6 +1151,15 @@ ApplicationWindow {
         }
         function onCompanionRequested() {
             win._summonCompanion();
+        }
+        function onDevToolsRequested() {
+            if (AppController.devTools.devUtils !== false) win._summonDevTools();
+        }
+        function onRetroRequested() {
+            if (AppController.devTools.retrospective !== false) retroDialog.showNow("year");
+        }
+        function onContextBreadcrumbPromptRequested(taskId) {
+            if (AppController.devTools.contextBreadcrumb === true) contextBreadcrumbPopup.promptFor(taskId);
         }
         function onDeepLinkCaptureRequested(text) {
             win._summon();
@@ -2194,6 +2204,19 @@ ApplicationWindow {
         active: false
         sourceComponent: CompanionWindow {}
     }
+    function _summonDevTools() {
+        AppController.noteFeatureUsed("devUtils");
+        devToolsLoader.active = true;
+        const dw = devToolsLoader.item as DevToolsWindow;
+        dw.summon(win.screen);
+    }
+    Loader {
+        id: devToolsLoader
+        active: false
+        sourceComponent: DevToolsWindow {
+            onCopied: (text) => win.notice(I18n.t("devtools.copied").arg(text), "info")
+        }
+    }
     Connections {
         target: companionLoader.item
         ignoreUnknownSignals: true
@@ -2605,6 +2628,8 @@ ApplicationWindow {
         case "quick-capture":        quickCapture.open(); break;
         case "quick-capture-notes":  quickCaptureNotes.open(); break;
         case "companion.open":       win._summonCompanion(); break;
+        case "devtools.open":        win._summonDevTools(); break;
+        case "retro.open":           retroDialog.showNow("year"); break;
         case "people.open":          peopleDialog.showFor(""); break;
         case "rail.toggle":          win.toggleSideRail(); break;
         case "theme.toggle":         AppController.theme = (Theme.slot === "dark" ? "light" : "dark"); break;
@@ -2737,7 +2762,7 @@ ApplicationWindow {
         "quick-capture-notes", "section.today", "section.tasks", "section.knowledge", "section.calendar", "view.board",
         "view.timeline", "view.week", "view.month", "view.docs", "view.notes", "view.settings", "view.archive",
         "theme.toggle", "person.new", "profile.new", "profile.next", "profile.prev", "profile.exportMd",
-        "profile.weeklyReport", "sync.all", "focus.immersion", "timeMachine.open", "standup.draft", "recap.open",
+        "profile.weeklyReport", "sync.all", "focus.immersion", "timeMachine.open", "standup.draft", "recap.open", "retro.open", "devtools.open",
         "endOfDay.open", "welcome.replay", "example.open", "zoom.in", "zoom.out", "zoom.reset", "tweaks.open", "workspace.customize", "log.open",
         "hotkeys.open", "undo", "redo", "search.focus", "selection.selectAll", "selection.clearSel",
         "selection.deleteSel", "cal.today", "cal.prevDay", "cal.nextDay", "cal.newEvent", "cal.prev", "cal.next", "cal.prev.alt", "cal.next.alt",
@@ -3439,6 +3464,18 @@ ApplicationWindow {
         onActivated: win._summonCompanion()
     }
     Shortcut {
+        sequence: win._kbd("devtools.open")
+        context: Qt.ApplicationShortcut
+        enabled: sequence.length > 0 && win._globalKeysOn && AppController.devTools.devUtils !== false
+        onActivated: win._summonDevTools()
+    }
+    Shortcut {
+        sequence: win._kbd("retro.open")
+        context: Qt.ApplicationShortcut
+        enabled: sequence.length > 0 && win._globalKeysOn && AppController.devTools.retrospective !== false
+        onActivated: retroDialog.showNow("year")
+    }
+    Shortcut {
         sequence: win._kbd("section.today")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
@@ -3992,6 +4029,18 @@ ApplicationWindow {
         id: weeklyRecap
         onTaskActivated: (id) => win.showTask(AppController.taskById(id))
         onStandupDraftRequested: standupDraft.showNow()
+        onRetroRequested: retroDialog.showNow("year")
+    }
+    RetroDialog {
+        id: retroDialog
+        onTaskActivated: (id) => win.showTask(AppController.taskById(id))
+        onNoteCreated: (noteId) => {
+            AppController.activeNoteId = noteId;
+            AppController.currentView = "notes";
+        }
+    }
+    ContextBreadcrumbPopup {
+        id: contextBreadcrumbPopup
     }
     // The recap opens by itself only where it can be seen (APP-211): the
     // window on screen and in front, nothing open over it. A week that
@@ -4578,6 +4627,7 @@ ApplicationWindow {
     Connections { target: timeMachine; function onOpened() { AppController.noteFeatureUsed("timeMachine"); } }
     Connections { target: standupDraft; function onOpened() { AppController.noteFeatureUsed("standupDraft"); } }
     Connections { target: weeklyRecap; function onOpened() { AppController.noteFeatureUsed("weekRecap"); } }
+    Connections { target: retroDialog; function onOpened() { AppController.noteFeatureUsed("yearRetro"); } }
     Connections { target: endOfDay; function onOpened() { AppController.noteFeatureUsed("endOfDay"); } }
     Connections { target: cmdPalette; function onOpened() { AppController.noteFeatureUsed("commandLine"); } }
     Connections { target: eventLog; function onOpened() { AppController.noteFeatureUsed("eventLog"); } }

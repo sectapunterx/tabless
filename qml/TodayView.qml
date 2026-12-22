@@ -857,6 +857,37 @@ FocusScope {
             }
         }
 
+        // Priority 2 (OFF by default): Deep Work Budget bar.
+        RowLayout {
+            id: deepWorkBar
+            objectName: "today-deep-work-bar"
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.spMd
+            readonly property var summary: root.activeView && root.isToday && AppController.devTools.deepWorkBudget === true
+                                           ? AppController.deepWorkSummary(AppController.selectedDate) : ({ count: 0 })
+            visible: !root.firstRun && root.isToday && AppController.devTools.deepWorkBudget === true
+            spacing: Theme.spMd
+            Text {
+                textFormat: Text.PlainText
+                text: deepWorkBar.summary.count > 0
+                      ? I18n.t("today.deepWork.summary").arg(deepWorkBar.summary.count).arg(deepWorkBar.summary.bestLabel || "")
+                      : I18n.t("today.deepWork.none")
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
+            PillButton {
+                objectName: "today-deep-work-protect"
+                small: true
+                visible: deepWorkBar.summary.count > 0
+                text: I18n.t("today.deepWork.protect")
+                onClicked: AppController.protectFocusBlock(AppController.selectedDate,
+                                                           deepWorkBar.summary.bestStart,
+                                                           deepWorkBar.summary.bestEnd, "")
+            }
+            Item { Layout.fillWidth: true }
+        }
+
         FirstRunHero {
             id: firstRunHero
             visible: root.firstRun

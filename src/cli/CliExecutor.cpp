@@ -523,7 +523,8 @@ Response focusCmd(AppController& c, const Request& req) {
       o.insert(QStringLiteral("taskId"), c.immersionTaskId());
       r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
     } else {
-      r.out = c.immersionTaskId().isEmpty() ? QStringLiteral("Focus started\n") : QStringLiteral("Focus started on %1\n").arg(c.immersionTaskId());
+      r.out = c.immersionTaskId().isEmpty() ? QStringLiteral("Focus started\n")
+                                            : QStringLiteral("Focus started on %1\n").arg(c.immersionTaskId());
     }
     return r;
   }
@@ -533,8 +534,57 @@ Response focusCmd(AppController& c, const Request& req) {
     o.insert(QStringLiteral("taskId"), c.immersionTaskId());
     r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
   } else if(c.immersion()) {
-    r.out = c.immersionTaskId().isEmpty() ? QStringLiteral("Focus active\n") : QStringLiteral("Focus active: %1\n").arg(c.immersionTaskId());
+    r.out =
+        c.immersionTaskId().isEmpty() ? QStringLiteral("Focus active\n") : QStringLiteral("Focus active: %1\n").arg(c.immersionTaskId());
   }
+  return r;
+}
+
+Response logCmd(AppController& c, const Request& req) {
+  const Snapshot snap = snapshotOf(c);
+  const NowResult now = resolveNow(snap, req.branch);
+  if(!now.ref.found()) {
+    return failure(kExitNotFound, QStringLiteral("no active task (start a timer or checkout a task branch)"));
+  }
+  const ProfileData& p = snap.profiles.at(now.ref.profile);
+  const Task& t = p.tasks.at(now.ref.task);
+  const ProfileScope scope(c, p.id, /*restore=*/true);
+  if(!c.appendTaskDebugLog(t.id, req.text)) {
+    return failure(kExitData, QStringLiteral("could not append debug log to %1").arg(t.id));
+  }
+  Response r;
+  if(req.json) {
+    QJsonObject o;
+    o.insert(QStringLiteral("taskId"), t.id);
+    o.insert(QStringLiteral("key"), shownKey(t));
+    o.insert(QStringLiteral("logged"), req.text);
+    r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
+  } else {
+    r.out = QStringLiteral("Logged to %1: %2\n").arg(shownKey(t), req.text);
+  }
+  return r;
+}
+
+Response seenCmd(AppController& c, const Request& req) {
+  const QVariantList hits = c.searchErrorMemory(req.text, QString(), 5);
+  Response r;
+  if(req.json) {
+    r.out = QString::fromUtf8(QJsonDocument(QJsonArray::fromVariantList(hits)).toJson(QJsonDocument::Indented));
+    return r;
+  }
+  if(hits.isEmpty()) {
+    r.out = QStringLiteral("No similar past errors found.\n");
+    return r;
+  }
+  QStringList lines;
+  for(const QVariant& v : hits) {
+    const QVariantMap m = v.toMap();
+    lines << QStringLiteral("[%1] %2 (%3)")
+                 .arg(m.value(QStringLiteral("kind")).toString(),
+                      m.value(QStringLiteral("title")).toString(),
+                      m.value(QStringLiteral("date")).toString());
+  }
+  r.out = lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
   return r;
 }
 
@@ -579,6 +629,10 @@ Response execute(AppController& controller, const Request& request, const QDateT
       return focusCmd(controller, request);
     case Verb::Note:
       return noteCmd(controller, request);
+    case Verb::Log:
+      return logCmd(controller, request);
+    case Verb::Seen:
+      return seenCmd(controller, request);
     case Verb::Sync:
       return syncCmd(controller, request);
     case Verb::Now:

@@ -156,4 +156,18 @@ AppMenu {
     // A reference: a titled link (the knowledge base's "RFC 6585 ·
     // 429 Too Many Requests ↗"); the caret on the title.
     AppMenuItem { objectName: "md-slash-ref"; text: I18n.t("md.slash.reference"); onTriggered: menu.put("[](https://)", 11) }
+    AppMenuItem {
+        objectName: "md-slash-hyp"
+        visible: AppController.devTools.debugLog !== false
+        text: I18n.t("md.slash.hypothesis")
+        keyText: "/hyp"
+        onTriggered: { AppController.noteFeatureUsed("debugLog"); menu.put("- [?] "); }
+    }
+    AppMenuItem {
+        objectName: "md-slash-log"
+        visible: AppController.devTools.debugLog !== false
+        text: I18n.t("md.slash.debugLog")
+        keyText: "/log"
+        onTriggered: { AppController.noteFeatureUsed("debugLog"); menu.put("- **" + I18n.fmtTime(new Date()) + "** — "); }
+    }
 }

@@ -68,6 +68,7 @@ changes the key everywhere at once.
 | Block longer / shorter | `Ctrl+Shift+Down` / `Ctrl+Shift+Up` |
 | Back / forward | `Alt+Left` / `Alt+Right` |
 | Week recap | `Alt+R` |
+| Period retrospective & Brag Doc | `Alt+Y` |
 | Command line on its commands | `F1` |
 | Redo | `Ctrl+Y` or `Ctrl+Shift+Z` |
 
@@ -120,6 +121,7 @@ Keys go to the innermost thing that holds the keyboard:
 | Quick-capture task (from any app) | `Ctrl+Shift+Space` |
 | Quick-capture note | `Ctrl+Shift+N` |
 | Mini-panel (from any app) | `Ctrl+Alt+Space` |
+| Dev utilities (from any app) | `Ctrl+Alt+U` |
 | Undo | `U` or `Ctrl+Z` (not while a dialog is open; in a text field `Ctrl+Z` undoes the typing) |
 | Redo | `Ctrl+R` or `Ctrl+Shift+Z` |
 | Cheat sheet | `?` or `Ctrl+/` |
@@ -141,6 +143,7 @@ Keys go to the innermost thing that holds the keyboard:
 | Calendar (on the zoom left last) | `Ctrl+4` or `G, C` |
 | Docs | `Ctrl+5` or `G, D` |
 | The week's summary | `G, W` |
+| Period retrospective & Brag Doc | `G, Y` |
 | My view 1 … 9 | `G, 1` `G, 2` `G, 3` `G, 4` `G, 5` `G, 6` `G, 7` `G, 8` `G, 9`; also `Ctrl+6` `Ctrl+7` `Ctrl+8` `Ctrl+9` for the first four |
 | Open the task in its tracker | `G, X` |
 | Back / forward through where you have been | `Ctrl+O` / `Ctrl+I` |
