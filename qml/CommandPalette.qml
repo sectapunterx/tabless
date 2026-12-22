@@ -345,7 +345,7 @@ Popup {
              + _escapeHtml(frag.substring(mi + q.length)) + tail;
     }
 
-    function _filterAndScore(q) {
+    function _filterAndScore(q, opts) {
         const trimmed = (q || "").trim();
         if (trimmed.length === 0) {
             // Recents, then every command — something to act on, never an
@@ -360,17 +360,28 @@ Popup {
             }
             return out0.slice(0, 80).map(function (e) { const c = Object.assign({}, e); c._snippet = ""; return c; });
         }
+        const commandsOnly = !!(opts && opts.commandsOnly);
+        const skipActiveTasks = !!(opts && opts.skipActiveTasks);
+        const bodyNotesOnly = !!(opts && opts.bodyNotesOnly);
+        const activeProf = AppController.activeProfileId;
         const out = [];
         const firstWord = trimmed.split(/\s+/)[0];
         const ql = trimmed.toLowerCase();
+        const foldedTerms = trimmed.length >= 2 ? Match.fold(trimmed).split(/\s+/).filter(w => w.length > 0) : [];
         for (let i = 0; i < _entries.length; i++) {
             const e = _entries[i];
-            let score = _fuzzyScore(trimmed, e.label + " " + (e.sub || ""));
+            if (commandsOnly && e.kind !== "command" && e.kind !== "setting") continue;
+            if (skipActiveTasks && e.kind === "task" && e.profileId === activeProf) continue;
+            if (e._headText === undefined) e._headText = e.label + " " + (e.sub || "");
+            let score = _fuzzyScore(trimmed, e._headText);
             // A command's other names: whole words only, no typo tolerance.
             if (e.keywords && Match.bodyHit(trimmed, e.keywords)) score = Math.max(score, 60);
             // The words themselves in the label beat a scattered subsequence:
             // "windows" should rank "Release › Windows" above "Release".
-            if (ql.length >= 2 && score >= 0 && e.label.toLowerCase().indexOf(ql) >= 0) score += 20;
+            if (ql.length >= 2 && score >= 0) {
+                if (e._lowerLabel === undefined) e._lowerLabel = e.label.toLowerCase();
+                if (e._lowerLabel.indexOf(ql) >= 0) score += 20;
+            }
             // A person is found as an @-mention finds them: by a login made of
             // the name ("r.losev" for Роман Лосев), by the name in the other
             // script ("roman losev"). Exact login ~ 180, a word prefix 100.
@@ -381,13 +392,29 @@ Popup {
             let snippet = "";
             // Full-text (HEAP-80): every word in the body, with a context
             // snippet. A body hit floors the entry at tier 5, below head matches.
-            if (trimmed.length >= 2 && e.body && Match.bodyHit(trimmed, e.body)) {
-                snippet = _snippetFor(e.body, trimmed.toLowerCase().indexOf(" ") < 0 ? trimmed : firstWord);
-                score = Math.max(score, 5);
+            const checkBody = !commandsOnly && trimmed.length >= 2 && e.body
+                              && (!bodyNotesOnly || e.kind === "note" || e.kind === "docPage");
+            if (checkBody) {
+                if (e._foldedBody === undefined) {
+                    const rawBody = e.body.length > 131072 ? e.body.substring(0, 131072) : e.body;
+                    e._foldedBody = Match.fold(rawBody);
+                }
+                let hit = foldedTerms.length > 0;
+                for (let w = 0; hit && w < foldedTerms.length; w++) {
+                    if (e._foldedBody.indexOf(foldedTerms[w]) < 0) hit = false;
+                }
+                if (hit) {
+                    if (!bodyNotesOnly) {
+                        snippet = _snippetFor(e.body, ql.indexOf(" ") < 0 ? trimmed : firstWord);
+                    } else if (score < 0) {
+                        snippet = " ";
+                    }
+                    score = Math.max(score, 5);
+                }
             }
             if (score < 0) continue;
             // tiny boost so an entry in the active profile floats up
-            const profBonus = (e.profileId === AppController.activeProfileId) ? 1 : 0;
+            const profBonus = (e.profileId === activeProf) ? 1 : 0;
             out.push({ entry: e, score: score + profBonus, snippet: snippet, bodyOnly: score <= 5 && snippet.length > 0 });
         }
         out.sort(function (a, b) { return b.score - a.score; });
@@ -656,7 +683,7 @@ Popup {
         if (root._commandsOnly()) {
             const q = free.slice(1).trim();
             root._parse = { tokens: [], text: q, tasks: [], total: 0, query: "" };
-            const cmds = (q.length > 0 ? root._filterAndScore(q) : root._entries)
+            const cmds = (q.length > 0 ? root._filterAndScore(q, { commandsOnly: true }) : root._entries)
                 .filter(e => e.kind === "command" || e.kind === "setting");
             const extra = root._unavailable(q);
             // ":" and a date goes to that date (HOTKEYS.md): ":fri",
@@ -682,14 +709,15 @@ Popup {
             const p = AppController.commandLine(root._fullText(), 50);
             root._parse = p;
             const words = p.text;
-            const scored = words.length > 0 ? root._filterAndScore(words) : [];
+            const fastOpts = { skipActiveTasks: true, bodyNotesOnly: true };
+            const scored = words.length > 0 ? root._filterAndScore(words, fastOpts) : [];
             const isCmd = e => e.kind === "command" || e.kind === "setting";
             let cmds = scored.filter(e => isCmd(e) && root._nameHit(words, e)).slice(0, 8);
             // A command named by the whole line, even when its words also read
             // as a filter: "end of day" is a command, not "due today" (A2-32).
             const lineText = root.chips.map(c => String(c.words || "")).concat([free]).join(" ").trim();
             if (lineText !== words && lineText.length >= 2) {
-                const byLine = root._filterAndScore(lineText).filter(e => isCmd(e) && root._nameHit(lineText, e));
+                const byLine = root._filterAndScore(lineText, { commandsOnly: true }).filter(e => isCmd(e) && root._nameHit(lineText, e));
                 const have = {};
                 for (const e of cmds) have[e.commandId] = true;
                 cmds = byLine.filter(e => !have[e.commandId]).concat(cmds).slice(0, 8);
@@ -816,7 +844,7 @@ Popup {
                                    archived: t.archived, category: t.category, keys: "" });
                     const altWords = p2.text || "";
                     if (altWords.length > 0)
-                        for (const e of root._filterAndScore(altWords))
+                        for (const e of root._filterAndScore(altWords, fastOpts))
                             if (!e._bodyOnly && root._nameHit(altWords, e) && !(e.kind === "task")) alt.push(Object.assign({}, e, { keys: "" }));
                     if (alt.length > 0) {
                         header(I18n.t("cmd.group.otherLayout").arg(swapped));

@@ -607,6 +607,9 @@ QStringList splitGluedId(const QString& s) {
 }  // namespace
 
 QString gluedTableToMarkdown(const QString& rawText) {
+  if(!rawText.contains(QLatin1Char('$'))) {
+    return {};
+  }
   QString text = rawText;
   text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
   const qsizetype first = text.indexOf(QLatin1Char('$'));
@@ -739,7 +742,7 @@ QString tableMarkdownForPaste(const QString& html, const QString& text) {
   if(lines > kMaxRows || html.count(QLatin1String("<tr"), Qt::CaseInsensitive) > kMaxRows) {
     return {};
   }
-  if(!html.isEmpty()) {
+  if(!html.isEmpty() && html.contains(QLatin1String("<table"), Qt::CaseInsensitive)) {
     if(QString md = htmlTablesToMarkdown(html); !md.isEmpty()) {
       return md;
     }

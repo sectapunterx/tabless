@@ -734,29 +734,31 @@ Rectangle {
             }
             // A task with only a plan, no deadline, says when it is planned
             // here, or it looked undated (TASKS-12). With a deadline too, the
-            // plan is one of the details.
-            Text {
-                id: schedT
-                objectName: "tc-scheduled"
-                readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
-                // Without the clock when the line is short of room (b-20).
-                readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
-                visible: label.length > 0 && !dueT.visible
-                TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
-                textFormat: Text.PlainText
-                text: schedT.width <= 0 || schedT.width >= schedFull.advanceWidth ? label : bare
-                // Inside the card's padding, as the due line is: "tomorrow
-                // 15:00" ran to the card's edge (EYE-13).
+            // plan is one of the details. Wrapped in its own box like dueT so
+            // switching between label and bare never loops on width.
+            Item {
+                id: schedBox
+                visible: schedT.label.length > 0 && !dueT.visible
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                // Its width from the full label, not from the text it picks
-                // by that width, so the two do not chase each other.
                 Layout.preferredWidth: schedFull.advanceWidth + 1
-                elide: Text.ElideRight
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
+                implicitHeight: schedT.implicitHeight
+                Text {
+                    id: schedT
+                    objectName: "tc-scheduled"
+                    width: schedBox.width
+                    readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
+                    // Without the clock when the line is short of room (b-20).
+                    readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
+                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
+                    textFormat: Text.PlainText
+                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? label : bare
+                    elide: Text.ElideRight
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.features: Theme.tabularNums
+                    font.pixelSize: Theme.fsXs
+                }
             }
             // A running timer is the one live fact, so it stays on the line;
             // time already tracked is a detail. Click to stop.

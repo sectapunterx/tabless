@@ -23,10 +23,13 @@
 #include "diag/FrameLog.h"
 #include "diag/PerfLog.h"
 #include "markdown/MdDocument.h"
+#include "markdown/MdHighlighter.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -35,6 +38,10 @@
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTimer>
 
 #include <gtest/gtest.h>
 
@@ -274,6 +281,59 @@ TEST(PerfBudget, HeavyProfileOperationsWithinBudget) {
     doc.flush();
   });
   EXPECT_FALSE(doc.outlineList().isEmpty());
+
+  // ── markdown.liveOpen & markdown.liveNav: the rich-mode Live Preview path
+  // on a 256 KB note — initial highlight + block look + viewport decorations,
+  // followed by 20 cross-document caret jumps, viewport scrolls, and an edit.
+  QTextDocument liveDoc;
+  QFont liveFont = liveDoc.defaultFont();
+  liveFont.setPixelSize(15);
+  liveDoc.setDefaultFont(liveFont);
+  liveDoc.setTextWidth(720);
+  (void)liveDoc.documentLayout();
+  heap::md::MdHighlighter liveHl;
+  liveHl.setDocument(&liveDoc);
+  liveHl.setMetrics(QVariantMap{{QStringLiteral("body"), 15},
+                                {QStringLiteral("leading"), 1.7},
+                                {QStringLiteral("codePad"), 5},
+                                {QStringLiteral("ticketChrome"), 28},
+                                {QStringLiteral("ticketScale"), 13.0 / 15.0},
+                                {QStringLiteral("figureSpace"), 206}});
+  liveHl.setLivePreview(true);
+  int liveDecoCount = 0;
+  measured["markdown.liveOpen"] = measureAgainstBudget("markdown.liveOpen", 3, [&](int i) {
+    liveDoc.setPlainText(i == 0 ? big : (big + QStringLiteral("\nopen %1\n").arg(i)));
+    QCoreApplication::processEvents();
+    (void)liveDoc.documentLayout()->blockBoundingRect(liveDoc.lastBlock());
+    liveDecoCount = static_cast<int>(liveHl.viewportDecorations(0, 900).size());
+  });
+  EXPECT_GT(liveDecoCount, 0);
+  EXPECT_LT(liveDecoCount, 300) << "viewportDecorations must remain windowed on a 256 KB note";
+  // Drain any background progressive block-look slices before measuring liveNav.
+  for(int drain = 0; drain < 12; ++drain) {
+    QEventLoop drainLoop;
+    QTimer::singleShot(2, &drainLoop, &QEventLoop::quit);
+    drainLoop.exec();
+  }
+
+  const int totalBlocks = liveDoc.blockCount();
+  ASSERT_GT(totalBlocks, 1000);
+  measured["markdown.liveNav"] = measureAgainstBudget("markdown.liveNav", 5, [&](int i) {
+    for(int step = 0; step < 20; ++step) {
+      const int idx = ((step * 997) + i * 37) % totalBlocks;
+      const QTextBlock b = liveDoc.findBlockByNumber(idx);
+      const int pos = b.position();
+      liveHl.setRevealRange(pos, pos);
+      const qreal y = liveDoc.documentLayout()->blockBoundingRect(b).top();
+      liveDecoCount = static_cast<int>(liveHl.viewportDecorations(std::max<qreal>(0.0, y - 200.0), 900.0).size());
+    }
+    QTextCursor editCursor(&liveDoc);
+    editCursor.setPosition(liveDoc.findBlockByNumber(totalBlocks / 2).position());
+    editCursor.insertText(QStringLiteral("x"));
+    editCursor.deletePreviousChar();
+    QCoreApplication::processEvents();
+  });
+  EXPECT_GT(liveDecoCount, 0);
 
   // ── the table, then the gate.
   const bool armed = gateArmed();

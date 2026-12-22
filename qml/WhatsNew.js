@@ -25,8 +25,11 @@ var notes = {
               body: { en: "built-in top Studio bar with categorized elements catalog, free 24-column layered canvas, click-to-select Element Inspector (surface, opacity, accent, size, layers), and background wallpaper with blur — with instant Save/Cancel preview and zero-lockout recovery",
                       ru: "встроенная верхняя панель конструктора с каталогом всех элементов по категориям, свободный холст 24 колонок со слоями, инспектор характеристик по клику (поверхность, прозрачность, акцент, размер, слой) и фон с размытием — с живым предпросмотром, кнопкой «Сохранить» и защитой от пустого экрана" } },
             { title: { en: "Themes & Motion", ru: "Темы и анимации" },
-              body: { en: "curated deep-dark and neutral themes (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) and smooth motion across tabs, switches, cards and settings",
-                      ru: "коллекция глубоких тёмных и нейтральных тем (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) и плавные анимации вкладок, переключателей, карточек и настроек" } }
+              body: { en: "curated deep-dark and neutral themes (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) and smooth motion across switches, cards and settings",
+                      ru: "коллекция глубоких тёмных и нейтральных тем (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) и плавные анимации переключателей, карточек и настроек" } },
+            { title: { en: "Instant speed", ru: "Мгновенный отклик" },
+              body: { en: "viewport-virtualized Live Preview for large notes without paste or caret lag, instant zero-rebuild tab switching across kept-alive views, and fast Ctrl K filtering",
+                      ru: "оконная виртуализация Live Preview для больших заметок без подвисаний при вставке и навигации, мгновенное переключение вкладок без пересборки экранов и быстрый поиск в Ctrl K" } }
         ]
     },
     "0.11": {

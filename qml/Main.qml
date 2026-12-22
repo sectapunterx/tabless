@@ -57,40 +57,66 @@ ApplicationWindow {
         }
     }
 
-    // Builds the current view's loader on its first visit. Board and Notes
-    // are never unloaded again. Notes and Docs are one NotesView in two
-    // modes: the notes, or the pages, snippets, links and contacts.
+    // Builds the current view's loader synchronously on visit, and keeps all
+    // main workspace views alive once built so switching tabs costs < 2 ms.
+    // Unvisited main views are quietly pre-warmed asynchronously during idle
+    // moments after startup so even the first click on a tab has no hitch.
+    function _ensureSyncLoaded(loader) {
+        if (loader.asynchronous) loader.asynchronous = false;
+        loader.active = true;
+    }
     function activateCurrentView() {
         const v = AppController.currentView;
-        if (v === "board") boardLoader.active = true;
-        else if (v === "notes" || v === "docs") notesLoader.active = true;
-        else if (v === "settings") settingsLoader.active = true;
+        if (v === "board") win._ensureSyncLoaded(boardLoader);
+        else if (v === "today") win._ensureSyncLoaded(todayLoader);
+        else if (v === "list") win._ensureSyncLoaded(listLoader);
+        else if (v === "day" || v === "week" || v === "month") win._ensureSyncLoaded(calendarLoader);
+        else if (v === "notes" || v === "docs") win._ensureSyncLoaded(notesLoader);
+        else if (v === "settings") win._ensureSyncLoaded(settingsLoader);
     }
-    // One fade for whichever view came on screen; a fade cut short by the
-    // next switch leaves its view fully drawn, not half.
-    property Item _viewFadeTarget: null
-    function fadeInView(loader) {
-        if (viewFade.running && win._viewFadeTarget && win._viewFadeTarget !== loader) {
-            viewFade.stop();
-            win._viewFadeTarget.opacity = 1;
+    Timer {
+        id: idlePrewarmTimer
+        interval: 1800
+        repeat: true
+        running: win.visible && (
+            !todayLoader.active || !boardLoader.active || !listLoader.active
+            || !calendarLoader.active || !notesLoader.active)
+        onTriggered: {
+            interval = 450;
+            if (win._typing || win._modalOpen) return;
+            const queue = [todayLoader, boardLoader, notesLoader, calendarLoader, listLoader];
+            for (let i = 0; i < queue.length; i++) {
+                const ldr = queue[i];
+                if (!ldr.active) {
+                    ldr.asynchronous = true;
+                    ldr.active = true;
+                    return;
+                }
+            }
+            stop();
         }
-        win._viewFadeTarget = loader;
-        viewSlide.y = Theme.reducedMotion ? 0 : Theme.px(8);
-        viewFade.restart();
+    }
+    // Instant view switch: no full-viewport opacity fade or vertical slide,
+    // avoiding offscreen RHI FBO allocation hitches on tab switches.
+    function fadeInView(loader) {
+        if (loader) loader.opacity = 1;
     }
 
-    // Whichever view is on screen. Four loaders now hold them — three kept
-    // alive, one shared — so nothing outside should have to know which.
+    // Whichever view is on screen. All main views have dedicated kept-alive
+    // loaders so nothing outside should have to know which holds which.
     function activeViewItem() {
         if (win._activeCanvasPageId.length > 0) return customPageLoader.item;
         const v = AppController.currentView;
         if (v === "board") return boardLoader.item;
+        if (v === "today") return todayLoader.item;
+        if (v === "list") return listLoader.item;
         if (v === "notes" || v === "docs") return notesLoader.item;
         if (v === "settings") return settingsLoader.item;
-        // The calendar lens wraps its grid (APP-264): the keys act on the grid.
-        const it = viewLoader.item;
-        if (it && it.objectName === "calendar-view") return it["calendarView"];
-        return it;
+        if (v === "day" || v === "week" || v === "month") {
+            const it = calendarLoader.item;
+            return it ? it["calendarView"] : null;
+        }
+        return null;
     }
 
     // A #TICKET clicked in a note or doc page: the heap id, or a tracker key
@@ -459,7 +485,6 @@ ApplicationWindow {
     // archived tasks whatever the toggle says; the timeline hides done ones
     // unless asked.
     function _syncSelectionFilter() {
-        const v = AppController.currentView;
         const pri = [];
         for (const k in win.prioritiesFilter) if (win.prioritiesFilter[k]) pri.push(k);
         AppController.setSelectionFilter(win.searchText, pri, win.tasksShowArchived, false);
@@ -469,10 +494,6 @@ ApplicationWindow {
     onBoardSortModeChanged: _saveFiltersSoon()
     onShowArchivedChanged: { _saveFiltersSoon(); _syncSelectionFilter(); }
     onShowDoneTimelineChanged: { _saveFiltersSoon(); _syncSelectionFilter(); }
-    Connections {
-        target: AppController
-        function onCurrentViewChanged() { win._syncSelectionFilter(); }
-    }
     Timer {
         id: filterSaveTimer
         interval: 400
@@ -844,10 +865,11 @@ ApplicationWindow {
         }
         win.focusActiveView();
     }
-    // Whether `it` sits in one of the four view loaders (any view, shown or not).
+    // Whether `it` sits in one of the view loaders (any view, shown or not).
     function _insideView(it) {
         for (let p = it; p; p = p.parent)
-            if (p === boardLoader || p === notesLoader || p === settingsLoader || p === viewLoader || p === customPageLoader) return true;
+            if (p === boardLoader || p === todayLoader || p === listLoader || p === calendarLoader
+                    || p === notesLoader || p === settingsLoader || p === customPageLoader) return true;
         return false;
     }
     // A modal (or dimming) popup is up somewhere — even one that did not take
@@ -1363,7 +1385,7 @@ ApplicationWindow {
             onRailChosen: win.foldSidebarByEdge()
             onWidthReset: win.resetSidebarWidth()
             firstRun: {
-                const t = viewLoader.item as TodayView;
+                const t = AppController.currentView === "today" ? (todayLoader.item as TodayView) : null;
                 return !!t && t.firstRun;
             }
             onToggleRequested: win.toggleSideRail()
@@ -1611,9 +1633,11 @@ ApplicationWindow {
                     // The board keeps done cards in its folded Done column under the
                     // default "not done", so its count includes them: "0 tasks"
                     // over a Done column of 42 (EYE-27).
-                    readonly property var _fc: AppController.filteredCounts(
-                        AppController.currentView === "board" ? win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim() : win.searchText,
-                        win._activePriorities, win.tasksShowArchived, false, win._counts)
+                    readonly property var _fc: (filterBar.visible || (topBar.visible && topBar.queryShown))
+                        ? AppController.filteredCounts(
+                            AppController.currentView === "board" ? win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim() : win.searchText,
+                            win._activePriorities, win.tasksShowArchived, false, win._counts)
+                        : ({ total: 0, active: 0, blocked: 0, review: 0 })
                     totalCount: _fc.total
                     activeCount: _fc.active
                     blockedCount: _fc.blocked
@@ -1657,7 +1681,6 @@ ApplicationWindow {
                         // A view wider than its column is cut at the column, not
                         // drawn under the right panel (SCALE-3).
                         clip: true
-                        transform: Translate { id: viewSlide; y: 0 }
                         Loader {
                             id: boardLoader
                             anchors.fill: parent
@@ -1692,17 +1715,31 @@ ApplicationWindow {
                         }
 
                         Loader {
-                            id: viewLoader
+                            id: todayLoader
                             anchors.fill: parent
-                            visible: win._activeCanvasPageId.length === 0 && !boardLoader.visible && !notesLoader.visible && !settingsLoader.visible
-                            onVisibleChanged: if (visible) win.fadeInView(viewLoader)
-                            onLoaded: if (visible) win.fadeInView(viewLoader)
-                            sourceComponent: {
-                                if (AppController.currentView === "today") return todayComp;
-                                if (AppController.currentView === "list") return listComp;
-                                if (["day", "week", "month"].indexOf(AppController.currentView) >= 0) return calendarComp;
-                                return null;
-                            }
+                            visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "today"
+                            active: false
+                            sourceComponent: todayComp
+                            onVisibleChanged: if (visible) win.fadeInView(todayLoader)
+                        }
+                        Loader {
+                            id: listLoader
+                            anchors.fill: parent
+                            visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "list"
+                            active: false
+                            sourceComponent: listComp
+                            onVisibleChanged: if (visible) win.fadeInView(listLoader)
+                        }
+                        Loader {
+                            id: calendarLoader
+                            anchors.fill: parent
+                            readonly property bool isCal: AppController.currentView === "day"
+                                                       || AppController.currentView === "week"
+                                                       || AppController.currentView === "month"
+                            visible: win._activeCanvasPageId.length === 0 && isCal
+                            active: false
+                            sourceComponent: calendarComp
+                            onVisibleChanged: if (visible) win.fadeInView(calendarLoader)
                         }
 
                         Loader {
@@ -1736,29 +1773,43 @@ ApplicationWindow {
                             value: win._activeCanvasPageId
                         }
 
+                    // The board, list and calendar only follow the window's
+                    // task query while on screen, so typing a filter in one
+                    // lens never re-filters hidden kept-alive views.
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "searchText"; value: win.searchText }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "scheduleMap"; value: win._scheduleMap }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "showArchived"; value: win.tasksShowArchived }
+                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "sortMode"; value: win.boardSortMode }
+
                     // The list (APP-263) gets the window's query from here,
                     // outside its Component, and hands its clicks back.
-                    Binding { when: win._listOn; target: viewLoader.item; property: "searchText"; value: win.searchText }
-                    Binding { when: win._listOn; target: viewLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
-                    Binding { when: win._listOn; target: viewLoader.item; property: "showArchived"; value: win.tasksShowArchived }
-                    Binding { when: win._listOn; target: viewLoader.item; property: "groupBy"; value: win.listGroupEffective }
+                    Binding { when: win._listOn; target: listLoader.item; property: "searchText"; value: win.searchText }
+                    Binding { when: win._listOn; target: listLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
+                    Binding { when: win._listOn; target: listLoader.item; property: "showArchived"; value: win.tasksShowArchived }
+                    Binding { when: win._listOn; target: listLoader.item; property: "groupBy"; value: win.listGroupEffective }
+
+                    Binding { when: calendarLoader.isCal && calendarLoader.item !== null; target: calendarLoader.item; property: "zoom"; value: AppController.currentView }
+                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "searchText"; value: win.searchText }
+                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
+                    Binding { when: calendarLoader.visible && calendarLoader.item !== null; target: calendarLoader.item; property: "showArchived"; value: win.tasksShowArchived }
                     // "show them" under an all-done list (EYE-27): the default
                     // "not done" lets go. Wired here, not in listComp, where
                     // win is out of qmllint's sight.
                     Connections {
-                        target: win._listOn ? viewLoader.item : null
+                        target: win._listOn ? listLoader.item : null
                         ignoreUnknownSignals: true
                         function onShowDoneRequested() { win.searchText = win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim(); }
                     }
                     Connections {
-                        target: viewLoader.item as TaskListView
+                        target: listLoader.item as TaskListView
                         ignoreUnknownSignals: true
                         function onTaskClicked(id) { win.showTask(AppController.taskById(id)); }
                     }
 
                     // Today's day hands its clicks up here, where the editors are.
                     Connections {
-                        target: viewLoader.item as TodayView
+                        target: todayLoader.item as TodayView
                         ignoreUnknownSignals: true
                         function onEventClicked(id, occurrence) { win.openEvent(id, occurrence); }
                         function onCreateRequested(startHour, endHour, day) { win.createEventAt(startHour, endHour, day); }
@@ -1851,25 +1902,6 @@ ApplicationWindow {
                             onWheel: (wheel) => wheel.accepted = true
                         }
                     }
-                    // A view switched to fades + glides in subtly at pop speed (APP-175):
-                    // only in, never out, so a hotkey still lands at once.
-                    ParallelAnimation {
-                        id: viewFade
-                        NumberAnimation {
-                            target: win._viewFadeTarget
-                            property: "opacity"
-                            from: 0; to: 1
-                            duration: Theme.durPop
-                            easing.type: Theme.easeEnter
-                        }
-                        NumberAnimation {
-                            target: viewSlide
-                            property: "y"
-                            from: Theme.reducedMotion ? 0 : Theme.px(8); to: 0
-                            duration: Theme.durPop
-                            easing.type: Theme.easeEnter
-                        }
-                    }
                     // The task document (APP-265): a panel over the right
                     // half of the content area, or the whole width.
                     // Either way it runs the content area's full height, the
@@ -1936,11 +1968,6 @@ ApplicationWindow {
                 Component {
                     id: boardComp
                     KanbanBoard {
-                        searchText: win.searchText
-                        prioritiesFilter: win.prioritiesFilter
-                        scheduleMap: win._scheduleMap
-                        showArchived: win.tasksShowArchived
-                        sortMode: win.boardSortMode
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onCreateInStatus: (s) => win.newTask(s)
                         onResetFilterRequested: win.resetTaskFilter()
@@ -1948,7 +1975,9 @@ ApplicationWindow {
                 }
                 Component {
                     id: todayComp
-                    TodayView {}
+                    TodayView {
+                        activeView: todayLoader.visible
+                    }
                 }
                 Component {
                     id: customPageComp
@@ -1957,19 +1986,17 @@ ApplicationWindow {
                 Component {
                     id: listComp
                     TaskListView {
+                        activeView: listLoader.visible
                         onResetFilterRequested: win.resetTaskFilter()
                     }
                 }
                 // The Calendar lens (APP-264): Day / Week / Month as one zoom,
-                // with the "Without a date" tray. The zoom follows the view id,
-                // so the grid is kept across Day <-> Week.
+                // with the "Without a date" tray. Kept alive once built so
+                // switching tabs or toggling Week <-> Month never rebuilds the grid.
                 Component {
                     id: calendarComp
                     CalendarView {
-                        zoom: AppController.currentView
-                        searchText: win.searchText
-                        prioritiesFilter: win.prioritiesFilter
-                        showArchived: win.tasksShowArchived
+                        activeView: calendarLoader.visible
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onEventClicked: (id, occurrence) => win.openEvent(id, occurrence)
                         // An empty slot or a dragged stretch opens the editor on
@@ -4030,7 +4057,7 @@ ApplicationWindow {
     function _trayItem() {
         // The calendar lens hands its inner grid to activeViewItem(); the
         // tray sits beside that grid, so look from the lens itself.
-        const outer = viewLoader.item;
+        const outer = calendarLoader.visible ? calendarLoader.item : null;
         const inner = win.activeViewItem();
         const v = outer && outer.objectName === "calendar-view" && outer["calendarView"] === inner ? outer : inner;
         if (!v) return null;
@@ -4194,7 +4221,7 @@ ApplicationWindow {
     readonly property bool _boardOrList: AppController.currentView === "board" || AppController.currentView === "list"
     // The list's query comes from the window (APP-263); see the Bindings
     // beside the view loaders.
-    readonly property bool _listOn: AppController.currentView === "list" && viewLoader.item !== null
+    readonly property bool _listOn: AppController.currentView === "list" && listLoader.item !== null
     component BoardKey: Shortcut {
         context: Qt.ApplicationShortcut
         // Not while a card's menu is up: its arrows and letters belong to it.

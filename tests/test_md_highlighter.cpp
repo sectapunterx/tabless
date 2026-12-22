@@ -11,14 +11,17 @@
 
 #include "markdown/MdHighlighter.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QTimer>
 
 #include <gtest/gtest.h>
 
@@ -912,6 +915,119 @@ TEST(TableGrid, ALongCellWrapsAndItsRowGrows) {
   EXPECT_GE(grid.heights.at(1), 2 * line + 2 * style.padY) << "two lines at least";
   EXPECT_EQ(grid.heights.at(2), std::ceil(line + 2 * style.padY)) << "a short row (fewer cells) is one line";
   EXPECT_DOUBLE_EQ(heap::md::wrappedTextHeight(QString(), style.body, 50), line) << "an empty cell is a line";
+}
+
+TEST(MdHighlighterLive, ViewportDecorationsSlicesLargeNotesAndIncludesMatchedTables) {
+  const QString small = QStringLiteral("# Title\n\n- one\n- [x] two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+  Rich smallRich(small);
+  smallRich.m_doc.setTextWidth(640);
+  (void)smallRich.m_doc.documentLayout()->documentSize();
+  EXPECT_EQ(smallRich.m_hl.viewportDecorations(0, 500).size(), heap::md::MdHighlighter::decorations(small).size())
+      << "notes up to 250 lines return full decorations without slicing";
+
+  QString big;
+  big.reserve(64 * 1024);
+  for(int i = 0; i < 350; ++i) {
+    big += QStringLiteral("## Heading %1\n\n- item **%1** with `code`\n\n").arg(i);
+  }
+  const int offscreenTableOffset = static_cast<int>(big.size());
+  big += QStringLiteral("| Key | Value |\n| --- | --- |\n| matched | cell |\n\n");
+  for(int i = 0; i < 40; ++i) {
+    big += QStringLiteral("Trailing paragraph %1.\n\n").arg(i);
+  }
+
+  Rich bigRich(big);
+  bigRich.m_doc.setTextWidth(640);
+  (void)bigRich.m_doc.documentLayout()->documentSize();
+  ASSERT_GT(bigRich.m_doc.blockCount(), 1200);
+
+  const QVariantList topSlice = bigRich.m_hl.viewportDecorations(0, 600);
+  EXPECT_GT(topSlice.size(), 0);
+  EXPECT_LT(topSlice.size(), 150) << "a 1,200+ line note only materialises decorations near the viewport";
+  const auto hasTableAt = [](const QVariantList& list, int startPos) {
+    return std::any_of(list.begin(), list.end(), [startPos](const QVariant& v) {
+      const QVariantMap m = v.toMap();
+      return m.value(QStringLiteral("kind")).toString() == QStringLiteral("table") && m.value(QStringLiteral("start")).toInt() == startPos;
+    });
+  };
+  EXPECT_FALSE(hasTableAt(topSlice, offscreenTableOffset)) << "off-screen tables are omitted from the top slice";
+
+  const QVariantList withMatch = bigRich.m_hl.viewportDecorations(0, 600, QVariantList{offscreenTableOffset + 10});
+  EXPECT_TRUE(hasTableAt(withMatch, offscreenTableOffset))
+      << "an extra position (such as an active Ctrl+F match) pulls in its off-screen table";
+  EXPECT_LT(withMatch.size(), topSlice.size() + 5);
+}
+
+TEST(MdHighlighterLive, AtomicRevealJumpAndSameLineStepAvoidFullRehighlight) {
+  QString big;
+  big.reserve(64 * 1024);
+  for(int i = 0; i < 2000; ++i) {
+    big += QStringLiteral("Line %1 with **bold** and [link](https://example.test/%1)\n").arg(i);
+  }
+  QTextDocument doc;
+  CountingHighlighter hl;
+  hl.setDocument(&doc);
+  hl.setLivePreview(true);
+  doc.setPlainText(big);
+  doc.documentLayout();
+  hl.setRevealRange(2, 2);
+  QCoreApplication::processEvents();
+
+  // Stepping along the same line does not toggle revealed state on any block.
+  hl.calls = 0;
+  hl.setRevealRange(5, 5);
+  hl.setRevealRange(12, 12);
+  EXPECT_EQ(hl.calls, 0) << "moving the caret within the revealed line rehighlights zero blocks";
+
+  // Clicking across 1,990 lines atomically only hides line 0 and reveals line 1990.
+  const int farPos = doc.findBlockByNumber(1990).position() + 4;
+  hl.calls = 0;
+  hl.setRevealRange(farPos, farPos);
+  EXPECT_EQ(hl.calls, 2) << "setRevealRange jumps across 1,990 lines without rehighlighting intermediate blocks";
+
+  // Editing a single line in the middle rehighlights only that line, not all 2,000.
+  const int midPos = doc.findBlockByNumber(1000).position() + 3;
+  hl.setRevealRange(midPos, midPos);
+  hl.calls = 0;
+  QTextCursor cursor(&doc);
+  cursor.setPosition(midPos);
+  cursor.insertText(QStringLiteral("z"));
+  QCoreApplication::processEvents();
+  EXPECT_LE(hl.calls, 3);
+}
+
+TEST(MdHighlighterRich, MegaDocumentFormatsCaretWindowImmediatelyAndCompletesCleanly) {
+  QString mega;
+  mega.reserve(900 * 1024);
+  for(int i = 0; i < 18000; ++i) {
+    if(i % 4 == 0) {
+      mega += QStringLiteral("- List item %1 with **strong** text\n").arg(i);
+    } else {
+      mega += QStringLiteral("Paragraph line %1 in a huge pasted log.\n").arg(i);
+    }
+  }
+  mega += QStringLiteral("| Col A | Col B |\n| --- | --- |\n| Tail 1 | Tail 2 |\n");
+
+  Rich r(mega);
+  const int tailBlock = r.m_doc.blockCount() - 2;
+  const int tailPos = r.m_doc.findBlockByNumber(tailBlock).position();
+  r.m_hl.setRevealRange(tailPos, tailPos);
+  r.settle();
+
+  // Top blocks and caret neighborhood are formatted on the initial pass.
+  EXPECT_EQ(r.block(0).lineHeightType(), QTextBlockFormat::FixedHeight);
+  EXPECT_GT(r.block(0).leftMargin(), 0.0);
+
+  // Drain any progressive background slices and verify the tail table & undo stack.
+  for(int i = 0; i < 20; ++i) {
+    QEventLoop loop;
+    QTimer::singleShot(2, &loop, &QEventLoop::quit);
+    loop.exec();
+  }
+  EXPECT_EQ(r.block(17996).lineHeightType(), QTextBlockFormat::FixedHeight);
+  EXPECT_GT(r.block(17996).leftMargin(), 0.0);
+  EXPECT_FALSE(r.m_hl.tableLayout(r.m_doc.findBlockByNumber(18000).position()).isEmpty());
+  EXPECT_FALSE(r.m_doc.isUndoAvailable()) << "progressive block-look slices must not dirty the undo stack on load";
 }
 
 int main(int argc, char** argv) {

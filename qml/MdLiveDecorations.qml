@@ -41,9 +41,12 @@ Item {
     // text as shown and the caret in it (MdTableEditor.caretCell).
     // What it hangs on is summed, not just read: a bare read is dropped by
     // the compiled binding, and with it the binding's tie to the caret.
+    readonly property var _noTableCaret: ({ ok: false })
     readonly property var tableCaret: {
         const moved = root.editor.length + root.editor.cursorPosition + root.editor.selectionStart + root.editor.selectionEnd;
-        return moved >= 0 && root.tableEditor !== null && root.editor.activeFocus ? root.tableEditor.caretCell() : ({ ok: false });
+        if (moved < 0 || root.tableEditor === null || !root.editor.activeFocus) return root._noTableCaret;
+        const c = root.tableEditor.caretCell();
+        return c.ok ? c : root._noTableCaret;
     }
     // Find in the note (NoteFindBar): where its matches start in the text,
     // the query and the current one. The bar tints the text, which a
@@ -77,13 +80,13 @@ Item {
     Connections {
         target: root.highlighter
         function onTableGridsChanged() { Qt.callLater(root._bump); }
+        function onLayoutShifted() { Qt.callLater(root._bump); }
     }
     Connections {
         target: root.editor
         function onContentHeightChanged() { Qt.callLater(root._bump); }
         function onWidthChanged() { Qt.callLater(root._bump); }
         function onTextChanged() { Qt.callLater(root._bump); }
-        function onCursorPositionChanged() { Qt.callLater(root._bump); }
     }
     function _rect(pos: int): rect {
         root._rev;
@@ -604,6 +607,7 @@ Item {
                     // The cell being edited's text, for a click's place in it.
                     property TextEdit editItem: null
                     property real scrollX: 0
+                    onStartChanged: grid.scrollX = 0
                     readonly property real maxScroll: Math.max(0, grid.full - port.width)
                     onMaxScrollChanged: grid.scrollX = Math.min(grid.scrollX, grid.maxScroll)
                     onCaretChanged: grid.reveal()

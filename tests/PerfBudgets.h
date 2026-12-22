@@ -47,6 +47,8 @@ inline constexpr Budget kBudgets[] = {
     {"filter.reset", "task model reset under 7 columns", 13.5, 80.0},
     {"chrono.capture1k", "1k capture strings through ChronoParser", 33.0, 150.0},
     {"markdown.render", "256 KB note: parse + rows + outline", 43.0, 200.0},
+    {"markdown.liveOpen", "256 KB note: live highlight + look + viewport", 350.0, 1400.0},
+    {"markdown.liveNav", "256 KB note: 20 caret jumps + edit + viewport", 115.0, 450.0},
 };
 
 }  // namespace heap::perf
