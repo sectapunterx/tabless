@@ -59,10 +59,10 @@ ApplicationWindow {
 
     // Builds the current view's loader synchronously on visit, and keeps all
     // main workspace views alive once built so switching tabs costs < 2 ms.
-    // Unvisited main views are quietly pre-warmed asynchronously during idle
-    // moments after startup so even the first click on a tab has no hitch.
+    // Unvisited main views are quietly pre-warmed synchronously one per idle
+    // tick after startup so even the first click on a tab has no hitch and
+    // teardown never races an in-flight incubator.
     function _ensureSyncLoaded(loader) {
-        if (loader.asynchronous) loader.asynchronous = false;
         loader.active = true;
     }
     function activateCurrentView() {
@@ -88,7 +88,6 @@ ApplicationWindow {
             for (let i = 0; i < queue.length; i++) {
                 const ldr = queue[i];
                 if (!ldr.active) {
-                    ldr.asynchronous = true;
                     ldr.active = true;
                     return;
                 }
@@ -578,6 +577,7 @@ ApplicationWindow {
         // A patch release: one quiet line, with the changelog a key away (A5-19).
         Qt.callLater(win._showUpdatedFrom);
     }
+    Component.onDestruction: idlePrewarmTimer.stop()
     function _showUpdatedFrom() {
         const from = AppController.takeUpdatedFrom();
         if (from.length === 0) return;
@@ -814,7 +814,8 @@ ApplicationWindow {
                 Qt.callLater(function () {
                     const f = win.activeFocusItem;
                     const fellToView = win._panelOpen && win._insideActiveView(f);
-                    if ((f === landed || win._isIdleSearch(f) || fellToView) && !win._focusInPopup) win.returnFocusHome();
+                    const fellToHidden = !!f && ((win._insideView(f) && !win._insideActiveView(f)) || !f.visible);
+                    if ((f === landed || win._isIdleSearch(f) || fellToView || fellToHidden) && !win._focusInPopup) win.returnFocusHome();
                 });
             }
             return;
@@ -1685,6 +1686,7 @@ ApplicationWindow {
                             id: boardLoader
                             anchors.fill: parent
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "board"
+                            enabled: visible
                             active: false
                             sourceComponent: boardComp
                             onVisibleChanged: if (visible) win.fadeInView(boardLoader)
@@ -1693,6 +1695,7 @@ ApplicationWindow {
                             id: notesLoader
                             anchors.fill: parent
                             visible: win._activeCanvasPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
+                            enabled: visible
                             active: false
                             sourceComponent: notesComp
                             onVisibleChanged: if (visible) win.fadeInView(notesLoader)
@@ -1703,6 +1706,7 @@ ApplicationWindow {
                             id: settingsLoader
                             anchors.fill: parent
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "settings"
+                            enabled: visible
                             active: false
                             sourceComponent: settingsComp
                             onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
@@ -1718,6 +1722,7 @@ ApplicationWindow {
                             id: todayLoader
                             anchors.fill: parent
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "today"
+                            enabled: visible
                             active: false
                             sourceComponent: todayComp
                             onVisibleChanged: if (visible) win.fadeInView(todayLoader)
@@ -1726,6 +1731,7 @@ ApplicationWindow {
                             id: listLoader
                             anchors.fill: parent
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "list"
+                            enabled: visible
                             active: false
                             sourceComponent: listComp
                             onVisibleChanged: if (visible) win.fadeInView(listLoader)
@@ -1737,6 +1743,7 @@ ApplicationWindow {
                                                        || AppController.currentView === "week"
                                                        || AppController.currentView === "month"
                             visible: win._activeCanvasPageId.length === 0 && isCal
+                            enabled: visible
                             active: false
                             sourceComponent: calendarComp
                             onVisibleChanged: if (visible) win.fadeInView(calendarLoader)
@@ -1747,6 +1754,7 @@ ApplicationWindow {
                             anchors.fill: parent
                             active: win._activeCanvasPageId.length > 0
                             visible: active
+                            enabled: visible
                             sourceComponent: customPageComp
                             onVisibleChanged: if (visible) win.fadeInView(customPageLoader)
                         }

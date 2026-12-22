@@ -183,6 +183,7 @@ class KeyRouter : public QObject, public QQmlParserStatus {
   bool m_enabled = true;
   bool m_holdUnlive = false;
   QPointer<QObject> m_window;
+  QPointer<QObject> m_pendingOrigin;
   QVariantList m_bindings;
   QList<Binding> m_parsed;
   QJSValue m_handler;

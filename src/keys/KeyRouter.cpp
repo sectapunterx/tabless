@@ -6,7 +6,6 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
-#include <QHash>
 #include <QInputMethod>
 #include <QKeyEvent>
 #include <QLocale>
@@ -15,15 +14,6 @@
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QWindow>
-
-namespace {
-
-QHash<const KeyRouter*, QPointer<QObject>>& pendingFocusMap() {
-  static QHash<const KeyRouter*, QPointer<QObject>> map;
-  return map;
-}
-
-}  // namespace
 
 KeyRouter::KeyRouter(QObject* parent) : QObject(parent) {
   m_timeout.setSingleShot(true);
@@ -52,7 +42,7 @@ KeyRouter::KeyRouter(QObject* parent) : QObject(parent) {
       if(m_pending.isEmpty()) {
         return;
       }
-      const QObject* origin = pendingFocusMap().value(this).data();
+      const QObject* origin = m_pendingOrigin.data();
       if(origin != nullptr && next != nullptr && !heap::platform::AltGrGuard::isEditableText(next)) {
         for(const auto* it = qobject_cast<const QQuickItem*>(next); it != nullptr; it = it->parentItem()) {
           if(static_cast<const QObject*>(it) == origin) {
@@ -67,7 +57,7 @@ KeyRouter::KeyRouter(QObject* parent) : QObject(parent) {
 }
 
 KeyRouter::~KeyRouter() {
-  pendingFocusMap().remove(this);
+  m_pendingOrigin.clear();
   if(QCoreApplication::instance() != nullptr) {
     QCoreApplication::instance()->removeEventFilter(this);
   }
@@ -196,7 +186,7 @@ void KeyRouter::cancel() {
   m_timeout.stop();
   m_pendingText.clear();
   m_noticeChord.clear();
-  pendingFocusMap().remove(this);
+  m_pendingOrigin.clear();
   setPending(QString());
 }
 
@@ -205,9 +195,9 @@ void KeyRouter::setPending(const QString& chord) {
     return;
   }
   if(!chord.isEmpty()) {
-    pendingFocusMap().insert(this, QGuiApplication::focusObject());
+    m_pendingOrigin = QGuiApplication::focusObject();
   } else {
-    pendingFocusMap().remove(this);
+    m_pendingOrigin.clear();
   }
   m_pending = chord;
   emit pendingChanged();
