@@ -171,6 +171,8 @@ ApplicationWindow {
         if (!ldr.active) ldr.active = true;
         return ldr.item;
     }
+    function ensureTaskEditor() { return win._ensureDialog(taskEditorLoader); }
+    function ensureEventLog() { return win._ensureDialog(eventLogLoader); }
     function _openTimeMachine() { win._ensureDialog(timeMachineLoader).showNow(); }
     function _openReportIssue() { win._ensureDialog(reportIssueLoader).showNow(); }
     function _settleTaskEditor(fn) {

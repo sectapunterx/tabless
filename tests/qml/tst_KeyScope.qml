@@ -45,6 +45,7 @@ TestCase {
     }
 
     function init() {
+        tc.win._setNewTaskMode("quick");
         seed();
         closeAll();
     }
@@ -84,6 +85,7 @@ TestCase {
         return out;
     }
     function popup(prefix) {
+        if (prefix === "TaskEditor") return tc.win.ensureTaskEditor();
         const ps = popups();
         for (let i = 0; i < ps.length; i++)
             if (typeName(ps[i]).indexOf(prefix) === 0 || ps[i].objectName === prefix) return ps[i];
@@ -106,6 +108,8 @@ TestCase {
         return null;
     }
     function closeAll() {
+        if (tc.win._taskEditor && tc.win._taskEditor.opened) tc.win._taskEditor.close();
+        if (tc.win._eventLog && tc.win._eventLog.opened) tc.win._eventLog.close();
         const ps = popups();
         for (let i = 0; i < ps.length; i++) if (ps[i].opened) ps[i].close();
         const b = tc.win.activeViewItem();

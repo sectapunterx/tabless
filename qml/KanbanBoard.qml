@@ -82,7 +82,8 @@ Item {
     property var collapsed: ({})
     function _loadCollapsed() {
         const s = AppController.appSettings;
-        const ids = Array.isArray(s.boardCollapsed) ? s.boardCollapsed : [];
+        const raw = s.boardCollapsed;
+        const ids = (raw && raw.length !== undefined) ? raw : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
         root.collapsed = out;
@@ -92,7 +93,8 @@ Item {
     property var doneShown: ({})
     function _loadDoneShown() {
         const s = AppController.appSettings;
-        const ids = Array.isArray(s.boardDoneShown) ? s.boardDoneShown : [];
+        const raw = s.boardDoneShown;
+        const ids = (raw && raw.length !== undefined) ? raw : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
         root.doneShown = out;
@@ -122,7 +124,8 @@ Item {
     property var emptyOpen: ({})
     function _loadEmptyOpen() {
         const s = AppController.appSettings;
-        const ids = Array.isArray(s.boardEmptyOpen) ? s.boardEmptyOpen : [];
+        const raw = s.boardEmptyOpen;
+        const ids = (raw && raw.length !== undefined) ? raw : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
         root.emptyOpen = out;

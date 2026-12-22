@@ -37,7 +37,7 @@ TestCase {
     }
 
     function init() {
-        const log = popup("EventLogDialog");
+        const log = tc.win._eventLog;
         if (log && log.opened) log.close();
         const t = toast();
         if (t) t.clear();
@@ -53,6 +53,7 @@ TestCase {
         return i > 0 ? s.slice(0, i) : s;
     }
     function popup(prefix) {
+        if (prefix === "EventLogDialog") return tc.win.ensureEventLog();
         const cd = tc.win.contentData;
         for (let i = 0; i < cd.length; i++) {
             const o = cd[i];

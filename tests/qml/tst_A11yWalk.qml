@@ -79,6 +79,7 @@ TestCase {
     }
 
     function popup(prefix) {
+        if (prefix === "TaskEditor") return tc.win.ensureTaskEditor();
         const cd = tc.win.contentData;
         for (let i = 0; i < cd.length; i++) {
             const o = cd[i];
