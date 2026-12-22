@@ -39,7 +39,7 @@ ScrollBar {
              : sb.hovered ? Theme.withAlpha(Theme.text, 0.35)
              :              Theme.withAlpha(Theme.text, 0.18)
         opacity: sb.policy === ScrollBar.AlwaysOn || sb.active || sb.hovered || sb.pressed || sb._wake ? 1
-               : sb.cue && sb.overflowing ? 0.85 : 0
+               : sb.cue && sb.overflowing ? 1 : 0
         Behavior on opacity {
             NumberAnimation {
                 duration: sb.active || sb.hovered || sb.pressed || sb._wake ? Theme.durPop : Theme.durPopOut
