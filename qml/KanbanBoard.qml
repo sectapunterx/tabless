@@ -81,7 +81,7 @@ Item {
     // its width to the others. Remembered per column in the UI settings.
     property var collapsed: ({})
     function _loadCollapsed() {
-        const s = AppController.appSettings || {};
+        const s = AppController.appSettings;
         const ids = Array.isArray(s.boardCollapsed) ? s.boardCollapsed : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
@@ -91,7 +91,7 @@ Item {
     // it (APP-262); which done-stage columns are open is remembered.
     property var doneShown: ({})
     function _loadDoneShown() {
-        const s = AppController.appSettings || {};
+        const s = AppController.appSettings;
         const ids = Array.isArray(s.boardDoneShown) ? s.boardDoneShown : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
@@ -121,7 +121,7 @@ Item {
     // not (boardEmptyOpen).
     property var emptyOpen: ({})
     function _loadEmptyOpen() {
-        const s = AppController.appSettings || {};
+        const s = AppController.appSettings;
         const ids = Array.isArray(s.boardEmptyOpen) ? s.boardEmptyOpen : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
@@ -137,7 +137,7 @@ Item {
     }
     function _saveEmptyOpen(next) {
         root.emptyOpen = next;
-        const s = Object.assign({}, AppController.appSettings || {});
+        const s = Object.assign({}, AppController.appSettings);
         s.boardEmptyOpen = Object.keys(next);
         AppController.appSettingsJson = JSON.stringify(s);
     }
@@ -154,7 +154,7 @@ Item {
             const shown = Object.assign({}, root.doneShown);
             if (shown[statusId]) delete shown[statusId]; else shown[statusId] = true;
             root.doneShown = shown;
-            const st = Object.assign({}, AppController.appSettings || {});
+            const st = Object.assign({}, AppController.appSettings);
             st.boardDoneShown = Object.keys(shown);
             AppController.appSettingsJson = JSON.stringify(st);
             return;
@@ -162,7 +162,7 @@ Item {
         const next = Object.assign({}, root.collapsed);
         if (next[statusId]) delete next[statusId]; else next[statusId] = true;
         root.collapsed = next;
-        const s = Object.assign({}, AppController.appSettings || {});
+        const s = Object.assign({}, AppController.appSettings);
         s.boardCollapsed = Object.keys(next);
         AppController.appSettingsJson = JSON.stringify(s);
     }

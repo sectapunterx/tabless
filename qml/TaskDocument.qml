@@ -907,7 +907,7 @@ FocusScope {
     function toggleFull() { root.full = !root.full; }
     // The UI settings, read where a binding needs them and written whole.
     function _settings() {
-        return AppController.appSettings || ({});
+        return AppController.appSettings;
     }
     function _writeSetting(key, value) {
         const s = Object.assign({}, root._settings());

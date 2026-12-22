@@ -127,7 +127,7 @@ FocusScope {
         root._save("text");
     }
     readonly property int defaultLead: {
-        const s = AppController.appSettings || ({});
+        const s = AppController.appSettings;
         const n = s.notifications && s.notifications.meetingLead;
         return (n === undefined || n === null) ? 5 : Number(n);
     }

@@ -678,7 +678,7 @@ Rectangle {
                                 id: swTileCA
                                 label: swTile.modelData.name
                                 onActivated: {
-                                    const s = Object.assign({}, AppController.appSettings || ({}));
+                                    const s = Object.assign({}, AppController.appSettings);
                                     const a = Object.assign({}, s.appearance || {});
                                     const targetBase = swTile.modelData.base === "light" ? "light" : "dark";
                                     a[targetBase === "light" ? "lightPreset" : "darkPreset"] = swTile.modelData.id;

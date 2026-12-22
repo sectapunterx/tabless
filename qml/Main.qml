@@ -147,7 +147,7 @@ ApplicationWindow {
     }
     function _setNewTaskMode(mode) {
         const next = mode === "full" ? "full" : "quick";
-        const s = Object.assign({}, AppController.appSettings || {});
+        const s = Object.assign({}, AppController.appSettings);
         const tasks = Object.assign({}, s.tasks || {}, { newTaskMode: next });
         s.tasks = tasks;
         AppController.appSettingsJson = JSON.stringify(s);

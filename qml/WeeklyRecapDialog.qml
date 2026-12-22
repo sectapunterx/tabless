@@ -60,7 +60,7 @@ Popup {
     }
 
     function _settings() {
-        return AppController.appSettings || ({});
+        return AppController.appSettings;
     }
 
     // The week whose recap was last seen, and whether the recap opens by

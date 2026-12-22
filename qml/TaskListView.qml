@@ -67,9 +67,12 @@ Item {
     // Folded groups by groupId; "No date" is folded until opened. Kept in
     // the UI settings, so a group stays the way it was left.
     property var _folds: ({})
+    function _asObject(v) {
+        return (v && typeof v === "object") ? v : ({});
+    }
     function _loadFolds() {
-        const s = AppController.appSettings || {};
-        root._folds = (s.listFolds && typeof s.listFolds === "object") ? s.listFolds : ({});
+        const s = AppController.appSettings;
+        root._folds = root._asObject(s.listFolds);
     }
     // "решить" on a row's tracker mark: the same here-vs-tracker dialog the
     // card opens (R3-144). Made on first use.
@@ -98,7 +101,7 @@ Item {
         const next = Object.assign({}, root._folds);
         next[groupId] = !root.isFolded(groupId);
         root._folds = next;
-        const s = Object.assign({}, AppController.appSettings || {});
+        const s = Object.assign({}, AppController.appSettings);
         s.listFolds = next;
         AppController.appSettingsJson = JSON.stringify(s);
         root._layout();
