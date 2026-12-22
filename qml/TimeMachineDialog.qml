@@ -103,7 +103,8 @@ Popup {
         restoreAllBtn.armed = false;
     }
     function setData(key, value) {
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         const d = Object.assign({}, s.data || {});
         d[key] = value;
         s.data = d;

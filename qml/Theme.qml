@@ -56,7 +56,8 @@ QtObject {
         return { meetings: on("meetings"), timed: on("timed"), reminders: on("reminders"), deadlines: on("deadlines") };
     }
     function setCalendarLayer(key: string, on: bool) {
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         const cal = Object.assign({}, s.calendar || {});
         cal.layers = Object.assign({}, cal.layers || {});
         cal.layers[key] = on;

@@ -101,7 +101,8 @@ Item {
         const next = Object.assign({}, root._folds);
         next[groupId] = !root.isFolded(groupId);
         root._folds = next;
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         s.listFolds = next;
         AppController.appSettingsJson = JSON.stringify(s);
         root._layout();

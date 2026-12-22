@@ -910,7 +910,8 @@ FocusScope {
         return AppController.appSettings;
     }
     function _writeSetting(key, value) {
-        const s = Object.assign({}, root._settings());
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         if (value === undefined || value === null) delete s[key];
         else s[key] = value;
         AppController.appSettingsJson = JSON.stringify(s);
@@ -921,7 +922,7 @@ FocusScope {
     // settings (Pick-SideOpen). Folded until opened: the rare ones.
     readonly property var _foldSaved: {
         const f = root._settings().taskBlocksFolded;
-        return f && typeof f === "object" ? f : ({});
+        return f ? f : ({});
     }
     function _foldDefault(kind) {
         return kind === "owners" || kind === "mentions" || kind === "history";
@@ -931,7 +932,8 @@ FocusScope {
         return v === undefined ? !root._foldDefault(kind) : !v;
     }
     function toggleBlock(kind) {
-        const s = root._settings();
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         const f = Object.assign({}, s.taskBlocksFolded && typeof s.taskBlocksFolded === "object" ? s.taskBlocksFolded : {});
         f[kind] = root.isOpen(kind);
         s.taskBlocksFolded = f;
