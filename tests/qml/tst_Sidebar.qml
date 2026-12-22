@@ -192,7 +192,8 @@ TestCase {
         tryVerify(() => r.countText.length > 0, 1000, "bold: a count");
         Style.apply("quiet");
         compare(r.countText, "");
-        verify(!findChild(sb, "sidebar-palette-hint").visible);
+        verify(!findChild(sb, "sidebar-palette-key").visible);
+        verify(findChild(sb, "sidebar-palette-hint").visible);
     }
 
     function test_a_long_name_elides_and_says_it_in_full() {

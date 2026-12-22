@@ -3962,5 +3962,5 @@
   "tools.palette.sub": "Search tasks, notes, settings, and actions",
   "coach.f.toolsHub.title": "All tools in one click",
   "coach.f.toolsHub.body": "Open Retrospective, Dev Utilities, Weekly Recap, Time Machine, and Event Log from the lightning button without memorizing shortcuts.",
-  "coach.f.toolsHub.caption": "or search anything in the command palette"
+  "coach.f.toolsHub.caption": "or search anything in the command line"
 }
