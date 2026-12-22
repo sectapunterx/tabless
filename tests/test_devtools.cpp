@@ -8,6 +8,7 @@
 //     error memory, post-mortem note, context breadcrumb, deep work summary.
 
 #include "AppController.h"
+#include "DebugSeedData.h"
 
 #include "cli/CliCore.h"
 #include "cli/CliExecutor.h"
@@ -324,6 +325,61 @@ TEST(PerfOptimizations0131, AppSettingsCachedMapAndFullTextIndex) {
   const QVariantMap r2 = app.periodRetrospective(QStringLiteral("year"), {}, {}, true);
   EXPECT_EQ(r1.value(QStringLiteral("closedCount")), r2.value(QStringLiteral("closedCount")));
   EXPECT_TRUE(r2.value(QStringLiteral("allProfiles")).toBool());
+}
+
+TEST(DebugAndSearch0133, DebugSeedDataAndProfileLifecycle) {
+  const QDate today(2026, 12, 23);
+  const auto light = DebugSeedData::build(DebugSeedData::Scale::Light, today, DebugSeedData::Lang::Ru);
+  EXPECT_EQ(light.tasks.size(), 8);
+  EXPECT_EQ(light.events.size(), 3);
+  EXPECT_EQ(light.people.size(), 3);
+  EXPECT_EQ(light.notes.size(), 4);
+  for(const Task& t : light.tasks) {
+    EXPECT_TRUE(t.externalProvider.isEmpty());
+  }
+
+  const auto heavy = DebugSeedData::build(DebugSeedData::Scale::Heavy, today, DebugSeedData::Lang::En);
+  EXPECT_EQ(heavy.tasks.size(), 240);
+  EXPECT_GE(heavy.events.size(), 40);
+  EXPECT_EQ(heavy.people.size(), 20);
+  EXPECT_EQ(heavy.notes.size(), 36);
+  EXPECT_GE(heavy.notes[0].body.count(QLatin1Char('\n')), 450);
+  int doneLastYear = 0;
+  for(const Task& t : heavy.tasks) {
+    EXPECT_TRUE(t.externalProvider.isEmpty());
+    if(t.status == QLatin1String("done") && !t.archived && t.statusChangedAt.isValid() && t.statusChangedAt.date().daysTo(today) <= 365) {
+      ++doneLastYear;
+    }
+  }
+  EXPECT_GE(doneLastYear, 120);
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
+  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+  AppController app;
+  EXPECT_FALSE(app.hasDebugProfile());
+  EXPECT_TRUE(app.debugProfileScale().isEmpty());
+
+  EXPECT_EQ(app.openDebugProfile(QStringLiteral("light")), QString::fromLatin1(AppController::kDebugProfileId));
+  EXPECT_TRUE(app.hasDebugProfile());
+  EXPECT_EQ(app.debugProfileScale(), QStringLiteral("light"));
+  EXPECT_EQ(app.tasks()->rowCount(), 8);
+
+  EXPECT_TRUE(app.seedDebugProfile(QStringLiteral("heavy")));
+  EXPECT_EQ(app.debugProfileScale(), QStringLiteral("heavy"));
+  EXPECT_EQ(app.tasks()->rowCount(), 240);
+  EXPECT_GE(app.notes()->rowCount(), 36);
+  const QVariantMap retro = app.periodRetrospective(QStringLiteral("year"), {}, {}, false);
+  EXPECT_GE(retro.value(QStringLiteral("closedCount")).toInt(), 120);
+
+  EXPECT_TRUE(app.i18nHas(QStringLiteral("en"), QStringLiteral("settings.data.debugProfile")));
+  EXPECT_TRUE(app.i18nHas(QStringLiteral("ru"), QStringLiteral("tools.retro.title")));
+  EXPECT_FALSE(app.i18nHas(QStringLiteral("en"), QStringLiteral("no.such.key.xyz")));
+
+  app.removeDebugProfile();
+  EXPECT_FALSE(app.hasDebugProfile());
+  EXPECT_TRUE(app.debugProfileScale().isEmpty());
 }
 
 }  // namespace

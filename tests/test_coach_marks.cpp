@@ -24,7 +24,7 @@ using namespace heap::hints;
 
 TEST(CoachMarkRules, EveryIdIsKnownOnce) {
   QStringList ids = coachMarkIds();
-  EXPECT_EQ(ids.size(), 30);
+  EXPECT_EQ(ids.size(), 31);
   EXPECT_EQ(ids.removeDuplicates(), 0);
   for(const char* id : {"reviewFold",
                         "trackerMove",
@@ -550,8 +550,8 @@ TEST_F(CoachMarks, HintsModeIsSavedAndGatesOffers) {
   QSignalSpy mode(app_.get(), &AppController::hintsModeChanged);
   QSignalSpy read(app_.get(), &AppController::coachMarksReadChanged);
   EXPECT_EQ(app_->hintsMode(), QStringLiteral("batch"));
-  EXPECT_EQ(app_->coachMarkCount(), 30);
-  EXPECT_EQ(app_->coachMarkList().size(), 30);
+  EXPECT_EQ(app_->coachMarkCount(), 31);
+  EXPECT_EQ(app_->coachMarkList().size(), 31);
   ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("sprint")));
   app_->setHintsMode(QStringLiteral("off"));
   EXPECT_EQ(mode.count(), 1);

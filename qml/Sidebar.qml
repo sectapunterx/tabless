@@ -88,6 +88,7 @@ Rectangle {
     signal customPageRequested(string pageId)
     signal sectionActivated()
     signal customizeRequested()
+    signal toolCommandRequested(string commandId)
 
     // ── My views ──
     // The list is AppController.savedViews; which one is active and whether
@@ -107,6 +108,15 @@ Rectangle {
 
     // Popovers opened from the keyboard sit by the Settings row.
     property alias hotkeysAnchor: settingsRow
+
+    // Transient arrival/origin beacon used when navigation jumps here or a
+    // secondary tool is opened via keyboard/palette.
+    property string _beaconKey: ""
+    property int _beaconSeq: 0
+    function pulseDestination(key) {
+        root._beaconKey = key;
+        root._beaconSeq++;
+    }
 
     // A section is active only while no saved view or custom page is: one row lit at a time.
     readonly property string _section: root.activeCustomPageId.length > 0 ? ""
@@ -811,6 +821,7 @@ Rectangle {
     signal customPageRequested(string pageId)
     signal sectionActivated()
     signal customizeRequested()
+    signal toolCommandRequested(string commandId)
 
     // ── My views ──
         // Empty, bold shows the head and "Появятся, когда сохраните фильтр";
@@ -1037,14 +1048,14 @@ Rectangle {
         // mode (0 extra height) and stacked above Settings in collapsed rail.
         GridLayout {
             Layout.fillWidth: true
-            columns: root.wide ? 2 : 1
+            columns: root.wide ? 3 : 1
             columnSpacing: Theme.sp2xs
             rowSpacing: Theme.sp2xs
 
             NavRow {
                 id: settingsRow
                 objectName: "sidebar-section-settings"
-                Layout.row: root.wide ? 0 : 1
+                Layout.row: root.wide ? 0 : 2
                 Layout.column: 0
                 Layout.fillWidth: true
                 section: "settings"
@@ -1079,10 +1090,53 @@ Rectangle {
             }
 
             Item {
+                id: toolsRow
+                objectName: "sidebar-tools"
+                Layout.row: root.wide ? 0 : 1
+                Layout.column: root.wide ? 1 : 0
+                Layout.fillWidth: !root.wide
+                Layout.preferredWidth: root.wide ? (Theme.chipH + Theme.sp2xs) : -1
+                Layout.preferredHeight: Theme.chipH + Theme.sp2xs
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.radiusMd
+                    color: toolsCA.hovered && !toolsPopover.opened ? Theme.panel2
+                         : toolsPopover.opened ? Theme.accentSoft : "transparent"
+                    border.width: toolsPopover.opened ? 1 : 0
+                    border.color: Theme.withAlpha(Theme.accent, 0.55)
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                }
+                SpotlightPulse {
+                    objectName: "sidebar-tools-beacon"
+                    radius: Theme.radiusMd
+                    showBar: false
+                    pulseSeq: root._beaconKey === "tools" ? root._beaconSeq : 0
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "bolt"
+                    size: Theme.px(15)
+                    color: toolsPopover.opened ? Theme.accentStrong : (toolsCA.hovered ? Theme.text : Theme.textMuted)
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                }
+                ClickArea {
+                    id: toolsCA
+                    objectName: "sidebar-tools-btn"
+                    label: I18n.t("sidebar.tools")
+                    showTip: true
+                    onActivated: toolsPopover.opened ? toolsPopover.close() : toolsPopover.openAt(toolsRow)
+                }
+                ToolsPopover {
+                    id: toolsPopover
+                    onCommandActivated: (commandId) => root.toolCommandRequested(commandId)
+                }
+            }
+
+            Item {
                 id: customizeRow
                 objectName: "sidebar-customize"
                 Layout.row: 0
-                Layout.column: root.wide ? 1 : 0
+                Layout.column: root.wide ? 2 : 0
                 Layout.fillWidth: !root.wide
                 Layout.preferredWidth: root.wide ? (Theme.chipH + Theme.sp2xs) : -1
                 Layout.preferredHeight: Theme.chipH + Theme.sp2xs
@@ -1091,12 +1145,14 @@ Rectangle {
                     radius: Theme.radiusMd
                     color: custCA.hovered && !Workspace.editMode ? Theme.panel2
                          : Workspace.editMode ? Theme.accentSoft : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
                 Icon {
                     anchors.centerIn: parent
                     name: "layout"
                     size: Theme.px(16)
                     color: Workspace.editMode ? Theme.accentStrong : (custCA.hovered ? Theme.text : Theme.textMuted)
+                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
                 ClickArea {
                     id: custCA
@@ -1206,7 +1262,7 @@ Rectangle {
 
             Item {
                 objectName: "sidebar-palette-hint"
-                visible: root.wide && root._hints && paletteKey.keys.length > 0
+                visible: root.wide && !root.firstRun
                 Layout.fillWidth: true
                 implicitHeight: Math.max(Theme.px(28), palHintRow.implicitHeight + Theme.spXs)
                 Rectangle {
@@ -1221,14 +1277,23 @@ Rectangle {
                     anchors.leftMargin: Theme.spXs
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: Theme.spXs
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "search"
+                        size: Theme.px(12)
+                        color: palHintCA.hovered ? Theme.text : Theme.textDim
+                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                    }
                     KeyHint {
                         id: paletteKey
                         objectName: "sidebar-palette-key"
+                        visible: root._hints && keys.length > 0
                         keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
                         font.weight: Theme.fwTitle
                         color: palHintCA.hovered ? Theme.text : Theme.textMuted
                     }
                     Text {
+                        anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: I18n.t("sidebar.everythingElse")
                         color: palHintCA.hovered ? Theme.text : Theme.textDim
@@ -1689,6 +1754,12 @@ Rectangle {
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.width: nav.editSelected ? 1 : 0
             border.color: Theme.accent
+        }
+        SpotlightPulse {
+            radius: Theme.radiusMd
+            showBar: false
+            pulseSeq: (root._beaconKey === nav.section
+                       || (nav.view.length > 0 && root._beaconKey === nav.view)) ? root._beaconSeq : 0
         }
         Rectangle {
             visible: nav.active && root.wide

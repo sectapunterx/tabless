@@ -1333,6 +1333,9 @@ Item {
         const cr = editor.positionToRectangle(off);
         const maxY = Math.max(0, notesScroll.contentHeight - notesScroll.height);
         notesScroll.contentY = Math.max(0, Math.min(cr.y - 40, maxY));
+        lineArrivalFlash.y = editor.y + cr.y - Theme.sp2xs;
+        lineArrivalFlash.height = Math.max(Theme.px(20), cr.height + 2 * Theme.sp2xs);
+        lineSpot.trigger();
     }
     function _jumpToHeading(name) {
         _jumpToOffset(AppController.noteHeadingOffset(editor.text, name));
@@ -1516,7 +1519,10 @@ Item {
                     contentHeight: editor.implicitHeight + 48
                     flickableDirection: Flickable.VerticalFlick
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ThinScrollBar {}
+                    ScrollBar.vertical: ThinScrollBar {
+                        objectName: "notes-scrollbar"
+                        cue: true
+                    }
 
                     // The wheel is ScrollFeel's, as in every view (it moved
                     // 3x the notch here, dogfood 2026-10-20).
@@ -1795,6 +1801,32 @@ Item {
                         }
                     }
 
+                    // Brief horizontal highlight when jumping to a line/heading/search hit.
+                    Item {
+                        id: lineArrivalFlash
+                        objectName: "notes-line-arrival"
+                        z: editor.z + 2
+                        x: editor.x - Theme.spSm
+                        width: editor.width + 2 * Theme.spSm
+                        height: Theme.px(24)
+                        SpotlightPulse {
+                            id: lineSpot
+                            radius: Theme.radiusSm
+                            showBar: true
+                        }
+                    }
+
+                    // Top scroll-edge hairline stuck to the visible top of the viewport.
+                    Rectangle {
+                        z: 10
+                        x: 0
+                        y: notesScroll.contentY
+                        width: notesScroll.width
+                        height: 1
+                        visible: notesScroll.contentY > 2
+                        color: Theme.border
+                    }
+
                     // The right edges of the text column and the code column:
                     // drawn, and dragged to set them (dogfood 2026-10-19).
                     // Over the viewport, not the text, so they stay in view.
@@ -1849,10 +1881,12 @@ Item {
                     // be selected and copied; a double-click puts the caret on
                     // the source line it came from.
                     visible: root.viewMode === "split" && root._noteShown
+                    onVisibleChanged: if (visible && mdDocument.text !== editor.text) mdDocument.text = editor.text
                     Layout.preferredWidth: 1
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     document: mdDocument
+                    scrollCue: true
                     editorDocument: editor.textDocument
                     // The same columns as the source beside it.
                     textColumn: Theme.px(root._dragText >= 0 ? root._dragText : root.textWidthPref)
@@ -2042,7 +2076,7 @@ Item {
                 clip: true
                 contentHeight: linksCol.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
+                ScrollBar.vertical: ThinScrollBar { cue: true }
                 ColumnLayout {
                     id: linksCol
                     width: parent.width
@@ -2631,7 +2665,7 @@ Item {
         // just because another note's images were allowed (KNOW-18).
         if (root._loadedNoteId !== AppController.activeNoteId) mdDocument.allowRemoteImages = false;
         root._loadedNoteId = AppController.activeNoteId;
-        if (preview.visible || next.length < 200000) mdDocument.text = next;
+        if (preview.visible) mdDocument.text = next;
         _reloading = false;
         root._refreshTitle();
         root._stats = AppController.noteStats(next);

@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "DebugSeedData.h"
 #include "Logger.h"
 #include "RecoveryLog.h"
 #include "SampleData.h"
@@ -11455,6 +11456,109 @@ void AppController::removeExample() {
     const CalEvent& e = m_events.items().at(r);
     if(e.profileId == id && isSampleEvent(e)) {
       m_events.removeById(e.id);
+    }
+  }
+  deleteProfile(id);
+}
+
+bool AppController::hasDebugProfile() const {
+  return profileIndexOf(QString::fromLatin1(kDebugProfileId)) >= 0;
+}
+
+QString AppController::debugProfileScale() const {
+  const int i = profileIndexOf(QString::fromLatin1(kDebugProfileId));
+  if(i < 0) {
+    return {};
+  }
+  const Profile& p = m_profiles[i];
+  const int count = (p.id == m_activeProfileId) ? m_tasks.rowCount() : p.tasks.size();
+  return count >= 50 ? QStringLiteral("heavy") : QStringLiteral("light");
+}
+
+QString AppController::openDebugProfile(const QString& scale) {
+  const QString id = QString::fromLatin1(kDebugProfileId);
+  if(!hasDebugProfile()) {
+    seedDebugProfile(scale);
+    return id;
+  }
+  if(m_activeProfileId != id) {
+    setActiveProfileId(id);
+  }
+  return id;
+}
+
+bool AppController::seedDebugProfile(const QString& scale) {
+  const QString id = QString::fromLatin1(kDebugProfileId);
+  const bool heavy = (scale.trimmed().toLower() == QLatin1String("heavy"));
+  const DebugSeedData::Scale targetScale = heavy ? DebugSeedData::Scale::Heavy : DebugSeedData::Scale::Light;
+  const DebugSeedData::Lang seedLang = (m_language == QLatin1String("ru")) ? DebugSeedData::Lang::Ru : DebugSeedData::Lang::En;
+
+  snapshotActiveProfile();
+  parkWorkspaceUndo(m_activeProfileId);
+  clearPendingUndo();
+
+  // Drop old synthetic events belonging to the Debug profile.
+  for(int r = m_events.rowCount() - 1; r >= 0; --r) {
+    if(m_events.items().at(r).profileId == id) {
+      m_events.removeById(m_events.items().at(r).id);
+    }
+  }
+
+  DebugSeedData::Payload payload = DebugSeedData::build(targetScale, m_today, seedLang);
+
+  Profile p;
+  p.id = id;
+  p.name = QStringLiteral("Debug");
+  p.color = QStringLiteral("#a855f7");
+  p.createdAt = QDateTime::currentDateTime();
+  p.tasks = std::move(payload.tasks);
+  p.people = std::move(payload.people);
+  QVariantList st;
+  for(const auto& m : payload.statuses) {
+    st.push_back(m);
+  }
+  p.statuses = st;
+  p.docsState = std::move(payload.docsState);
+  p.notes = std::move(payload.notes);
+  p.activeNoteId = p.notes.isEmpty() ? QString() : p.notes.constFirst().id;
+  p.notesState = p.notes.isEmpty() ? QString() : p.notes.constFirst().body;
+  p.savedViews = std::move(payload.savedViews);
+  p.waitingOn = std::move(payload.waitingOn);
+
+  for(CalEvent& e : payload.events) {
+    e.profileId = id;
+    m_events.upsert(e);
+  }
+
+  const int existingIdx = profileIndexOf(id);
+  if(existingIdx >= 0) {
+    m_profiles[existingIdx] = p;
+  } else {
+    m_profiles.push_back(p);
+  }
+  m_activeProfileId = id;
+  applyProfileToModels(p);
+  emit profilesChanged();
+  emit activeProfileChanged();
+  scheduleSave();
+  return true;
+}
+
+void AppController::removeDebugProfile() {
+  const QString id = QString::fromLatin1(kDebugProfileId);
+  if(!hasDebugProfile()) {
+    return;
+  }
+  if(m_profiles.size() <= 1) {
+    snapshotActiveProfile();
+    Profile own = makeStartingProfile(tr_("profile.personal"), QString());
+    own.id = makeProfileId(own.name);
+    own.docsState = QStringLiteral(R"({"sections":[],"snippets":[],"contacts":[]})");
+    m_profiles.push_back(own);
+  }
+  for(int r = m_events.rowCount() - 1; r >= 0; --r) {
+    if(m_events.items().at(r).profileId == id) {
+      m_events.removeById(m_events.items().at(r).id);
     }
   }
   deleteProfile(id);

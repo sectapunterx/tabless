@@ -76,6 +76,8 @@ Item {
                        tryIt: fh._run("palette.open") },
         debugLog: { anchors: ["notes-list-pane", "view-header-title"], side: "right", isNew: true,
                     keys: "/hyp", caption: I18n.t("coach.f.debugLog.caption") },
+        toolsHub: { anchors: ["sidebar-tools-btn", "view-header-title"], side: "right", isNew: true,
+                    keysId: "palette.open", caption: I18n.t("coach.f.toolsHub.caption") },
         // Middle-click autoscroll: a gesture, not a key - text only, no "Try it".
         autoscroll: { anchors: ["view-header-title"], side: "below", isNew: true }
     })

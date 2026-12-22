@@ -24,6 +24,13 @@ Rectangle {
     // is where the next key acts, a selection is what a bulk action acts on,
     // and a card can be either, both or neither.
     property bool cursored: false
+    // Incremented by KanbanBoard.revealTask to briefly spotlight this card.
+    property int spotlightSeq: 0
+    SpotlightPulse {
+        objectName: "task-card-spotlight"
+        radius: Theme.radiusMd
+        pulseSeq: card.spotlightSeq
+    }
     // On the board, where Return / E act on the card under the cursor: its
     // menu shows those keys (APP-166).
     property bool boardKeys: false
@@ -154,7 +161,7 @@ Rectangle {
         : (Workspace.surfaceStyle === "minimal" ? "transparent" : Theme.surfaceCard)
     color: _baseSurfaceColor === "transparent" ? "transparent"
          : (Workspace.hasBackground ? Theme.withAlpha(_baseSurfaceColor, 0.88) : _baseSurfaceColor)
-    Behavior on color { enabled: card.hovered && !card._selected; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+    Behavior on color { enabled: !card._selected; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     border.color: card._dragging ? "transparent"
                 : _isStuck ? Theme.danger
                 : markT.conflict ? (Style.urgency ? Theme.danger : Theme.borderStrong)

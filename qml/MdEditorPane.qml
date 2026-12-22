@@ -246,6 +246,7 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 clip: true
+                QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
 
                 QQC.TextArea {
                     id: area
@@ -336,6 +337,7 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 document: previewDoc
+                scrollCue: true
                 // Checkboxes write through the editor, so a tick is one undo
                 // step there; links follow the same rules as in notes.
                 editorDocument: area.textDocument

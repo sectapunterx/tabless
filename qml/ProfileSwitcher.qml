@@ -337,6 +337,12 @@ Item {
                 onTriggered: { picker.close(); root.renameProfileRequested(); }
             }
             AppMenuItem {
+                objectName: "sidebar-profile-debug"
+                Layout.fillWidth: true
+                text: AppController.hasDebugProfile ? I18n.t("debug.menu.open") : I18n.t("debug.menu.create")
+                onTriggered: { picker.close(); AppController.openDebugProfile("light"); }
+            }
+            AppMenuItem {
                 objectName: "sidebar-profile-remove-example"
                 Layout.fillWidth: true
                 visible: AppController.activeProfileId === "tabless-example"
@@ -345,9 +351,17 @@ Item {
                 onTriggered: { picker.close(); root.removeExampleRequested(); }
             }
             AppMenuItem {
+                objectName: "sidebar-profile-remove-debug"
+                Layout.fillWidth: true
+                visible: AppController.activeProfileId === "tabless-debug"
+                text: I18n.t("debug.remove")
+                danger: true
+                onTriggered: { picker.close(); AppController.removeDebugProfile(); }
+            }
+            AppMenuItem {
                 objectName: "sidebar-profile-delete"
                 Layout.fillWidth: true
-                visible: AppController.activeProfileId !== "tabless-example"
+                visible: AppController.activeProfileId !== "tabless-example" && AppController.activeProfileId !== "tabless-debug"
                 text: I18n.t("sidebar.profile.delete")
                 danger: true
                 enabled: AppController.profiles.length > 1

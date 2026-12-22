@@ -53,6 +53,12 @@ Window {
         root.visible = true;
         root.raise();
         root.requestActivate();
+        if (!Theme.reducedMotion) {
+            cardFrame.opacity = 0;
+            openFade.restart();
+        } else {
+            cardFrame.opacity = 1;
+        }
         Qt.callLater(function () {
             input.forceActiveFocus();
             if (prefilled) input.selectAll();
@@ -92,11 +98,22 @@ Window {
     }
 
     Rectangle {
+        id: cardFrame
         anchors.fill: parent
         radius: Theme.radiusLg
         color: Theme.panel
         border.color: Theme.border
         border.width: 1
+
+        NumberAnimation {
+            id: openFade
+            target: cardFrame
+            property: "opacity"
+            from: 0
+            to: 1
+            duration: Theme.durPop
+            easing.type: Theme.easeEnter
+        }
 
         ColumnLayout {
             id: cardCol

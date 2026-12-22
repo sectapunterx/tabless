@@ -58,16 +58,16 @@ Item {
     // A task reference reads as its key in a pill (a-05), so the key is
     // what is drawn over "#APP-1" and what its hidden source is as wide as.
     readonly property var _ticketLabels: AppController.taskKeys
-    // Quantized viewport window (overscan 900 px, quantized in 300 px steps so
-    // smooth scrolling does zero C++ calls inside each 300 px band; small notes
+    // Quantized viewport window (overscan 1400 px, quantized in 600 px steps so
+    // smooth scrolling does zero C++ calls inside each 600 px band; small notes
     // under 250 lines bypass windowing altogether).
     readonly property bool _windowed: root.flickable !== null && root.flickable.height > 0 && root.editor.lineCount > 250
     readonly property real _rawTop: root._windowed ? Math.max(0, root.flickable.contentY - root.editor.y) : 0
     readonly property real _rawBottom: root._windowed
         ? Math.max(root._rawTop + 1, root.flickable.contentY + root.flickable.height - root.editor.y)
         : 0
-    readonly property real _winTop: root._windowed ? Math.max(0, Math.floor((root._rawTop - 900) / 300) * 300) : 0
-    readonly property real _winHeight: root._windowed ? Math.ceil((root._rawBottom + 900) / 300) * 300 - root._winTop : 0
+    readonly property real _winTop: root._windowed ? Math.max(0, Math.floor((root._rawTop - 1400) / 600) * 600) : 0
+    readonly property real _winHeight: root._windowed ? Math.ceil((root._rawBottom + 1400) / 600) * 600 - root._winTop : 0
     readonly property var decorations: {
         const rev = hl.documentRevision;
         return rev >= 0 && root.rich ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];

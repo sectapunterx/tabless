@@ -9,6 +9,10 @@ QString AppController::i18nLookup(const QString& lang, const QString& key) const
   return m_i18n.lookup(lang, key);
 }
 
+bool AppController::i18nHas(const QString& lang, const QString& key) const {
+  return m_i18n.hasKey(lang, key);
+}
+
 QVariantMap AppController::i18nDict(const QString& lang) const {
   return m_i18n.dictFor(lang);
 }
