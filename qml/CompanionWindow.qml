@@ -53,7 +53,8 @@ Window {
 
     readonly property bool _timerRunning: {
         void(root._rev);
-        return !!(AppController.runningTimer() || ({})).id;
+        const rt = AppController.runningTimer();
+        return !!(rt && rt.id);
     }
     Timer {
         interval: root._timerRunning ? 1000 : 30000
