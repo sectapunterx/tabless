@@ -2,10 +2,12 @@
 
 #include "markdown/TableGrid.h"
 
+#include <QFontMetricsF>
 #include <QHash>
 #include <QPointer>
 #include <qqmlregistration.h>
 #include <QQuickTextDocument>
+#include <QSizeF>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -60,6 +62,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   // that names a known task is drawn as its title in rich mode, as the
   // drawn note has it.
   Q_PROPERTY(QVariantMap ticketTitles READ ticketTitles WRITE setTicketTitles NOTIFY ticketTitlesChanged)
+  Q_PROPERTY(int documentRevision READ documentRevision NOTIFY documentRevisionChanged)
   // What rich mode lays out around the text, in pixels of the editor (the
   // overlay draws with the same numbers, so what is hidden and what is drawn
   // over it stay the same width):
@@ -117,6 +120,11 @@ class MdHighlighter : public QSyntaxHighlighter {
   }
 
   void setRevealEnd(int position);
+  Q_INVOKABLE void setRevealRange(int start, int end);
+
+  int documentRevision() const {
+    return m_documentRevision;
+  }
 
   QString monoFamily() const {
     return m_monoFamily;
@@ -164,11 +172,16 @@ class MdHighlighter : public QSyntaxHighlighter {
   //   link: at, to (the text of a [link](url), or a bare address)
   //   image: at, src, alt (a line that is only ![alt](src))
   Q_INVOKABLE static QVariantList decorations(const QString& text, const QVariantMap& ticketTitles = {});
+  Q_INVOKABLE QVariantList viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions = {}) const;
 
   // What a click at pos opens, in MdView's link form: "heap://task/<id>",
   // "heap://note/<target>", "heap://fn/<id>", "heap://tag/<t>",
   // "heap://person/<p>", an address, or "" when it is on none.
   Q_INVOKABLE static QString linkAt(const QString& text, int pos, const QVariantMap& ticketTitles = {});
+  Q_INVOKABLE QString linkAtPosition(int pos) const;
+  Q_INVOKABLE QVariantList documentImages() const;
+  Q_INVOKABLE QVariantMap imageAtPosition(int pos) const;
+  Q_INVOKABLE int footnoteOffset(const QString& id) const;
 
   // The grid of the table whose header's line starts at `position`
   // (TableGrid, dogfood 2026-10-30), as its rows' hidden lines are sized:
@@ -239,6 +252,8 @@ class MdHighlighter : public QSyntaxHighlighter {
   void metricsChanged();
   // A table's grid was laid out anew (tableLayout reads differently).
   void tableGridsChanged();
+  void documentRevisionChanged();
+  void layoutShifted();
 
  protected:
   void highlightBlock(const QString& text) override;
@@ -256,6 +271,8 @@ class MdHighlighter : public QSyntaxHighlighter {
     // such table is text and stays in view (dogfood 2026-10-20: a row torn
     // by Enter hid every row under it).
     InTable,
+    InCallout,
+    InListContext,
   };
 
   void rebuildFormats();
@@ -292,6 +309,10 @@ class MdHighlighter : public QSyntaxHighlighter {
   // them (or none, off rich): one pass, after the highlighter has run.
   void scheduleBlockLook();
   void applyBlockLook();
+  void ensureDocumentConnected() const;
+  void bumpDocumentRevision();
+  void markDirtyBlocks(int firstBlock, int lastBlock);
+  ListIndent listIndentWithMetrics(const QString& line, const QFontMetricsF& fm) const;
   // The grid of the table `header` is the first line of; no widths when it
   // is none. Kept by the table's text, the caret's cell and the room.
   TableGrid tableGridOf(const QTextBlock& header) const;
@@ -302,6 +323,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   bool m_livePreview = false;
   int m_revealStart = -1;
   int m_revealEnd = -1;
+  int m_documentRevision = 0;
   QString m_monoFamily;
   QString m_displayFamily;
   QVariantMap m_ticketTitles;
@@ -312,14 +334,23 @@ class MdHighlighter : public QSyntaxHighlighter {
   mutable QPair<int, int> m_tableUnit{-1, -1};
   mutable int m_tableUnitRevision = -1;
   bool m_textSteady = false;
+  bool m_inRevealMoved = false;
   bool m_lookPending = false;
   bool m_applyingLook = false;
+  bool m_lookAllDirty = true;
+  int m_dirtyBlockMin = -1;
+  int m_dirtyBlockMax = -1;
+  int m_lookSliceCursor = -1;
+  bool m_lookSliceScheduled = false;
+  QList<qreal> m_lookSliceLaidOut;
   mutable QHash<QString, TableGrid> m_tableGrids;
   // The grids as last laid out (room, widths, heights), to say when they
   // change; the document whose width is watched, and that width.
   QList<qreal> m_gridsLaidOut;
-  QPointer<QTextDocument> m_widthWatched;
-  QMetaObject::Connection m_widthWatch;
+  mutable QPointer<QTextDocument> m_watchedDoc;
+  mutable QMetaObject::Connection m_contentsWatch;
+  mutable QMetaObject::Connection m_layoutSizeWatch;
+  mutable QSizeF m_lastDocSize;
   qreal m_lookTextWidth = -1;
   QTextCharFormat m_hidden;  // collapsed: "## ", "**", "[", "](url)"
   QTextCharFormat m_ghost;   // invisible, keeping its width: what a drawn element sits on

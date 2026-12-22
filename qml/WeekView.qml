@@ -14,6 +14,7 @@ import "TaskDates.js" as TaskDates
 Item {
     id: root
 
+    property bool activeView: true
     property string searchText: ""
     property var prioritiesFilter: ({})
     property bool showArchived: false
@@ -445,18 +446,33 @@ Item {
     // the scroll used to land on a zero-height grid and the week opened on
     // 00:00–09:00, empty. Try again each frame until there is something to
     // scroll, for at most a second.
+    property bool _workdayScrolledOnce: false
     Timer {
         id: workdayScroll
         interval: 16
         repeat: true
         property int tries: 0
-        onTriggered: if (root.scrollToWorkday() || ++tries > 60) stop()
+        onTriggered: {
+            if (!root.activeView) return;
+            if (root.scrollToWorkday()) {
+                root._workdayScrolledOnce = true;
+                stop();
+            } else if (++tries > 60) {
+                stop();
+            }
+        }
+    }
+    onActiveViewChanged: {
+        if (root.activeView && !root._workdayScrolledOnce && !workdayScroll.running) {
+            workdayScroll.tries = 0;
+            workdayScroll.start();
+        }
     }
 
     // The "Needs a slot" rail, when the window has room for it. The header
     // button hides it for good on a window that has room but no need.
     property bool railWanted: true
-    Timer { interval: 60000; repeat: true; running: true; onTriggered: root.now = new Date() }
+    Timer { interval: 60000; repeat: true; running: root.activeView; onTriggered: root.now = new Date() }
     readonly property int hourH: Theme.px(50)
     // A block's gap to its column edge: the day stands its blocks 8px
     // in from both sides (N-Oth-DayMonth, R4-048), the week 2px.
@@ -525,8 +541,8 @@ Item {
     }
 
     // A burst of model changes (a tracker sync) rebuilds once, not per row (APP-203).
-    ChangeTick { id: taskTick }
-    ChangeTick { id: eventTick }
+    ChangeTick { id: taskTick; active: root.activeView }
+    ChangeTick { id: eventTick; active: root.activeView }
     readonly property int taskRev: taskTick.rev
     readonly property int eventRev: eventTick.rev
     Connections {

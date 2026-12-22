@@ -18,6 +18,7 @@ Item {
     id: root
     objectName: "task-list-view"
 
+    property bool activeView: true
     property string searchText: ""
     property var prioritiesFilter: ({})
     // H2-List insets rows 8px, Q-List 10px (R3-034).
@@ -142,8 +143,21 @@ Item {
             else root.cursorTaskId = ids[Math.min(oldAt, ids.length - 1)];
         }
     }
+    property bool _dirtyWhileHidden: false
     Timer { id: refreshSoon; interval: 0; onTriggered: root.refresh() }
-    function _refreshSoon() { refreshSoon.restart(); }
+    function _refreshSoon() {
+        if (!root.activeView) {
+            root._dirtyWhileHidden = true;
+            return;
+        }
+        refreshSoon.restart();
+    }
+    onActiveViewChanged: {
+        if (root.activeView && root._dirtyWhileHidden) {
+            root._dirtyWhileHidden = false;
+            root.refresh();
+        }
+    }
     onSearchTextChanged: _refreshSoon()
     onActivePrioritiesChanged: _refreshSoon()
     onShowArchivedChanged: _refreshSoon()

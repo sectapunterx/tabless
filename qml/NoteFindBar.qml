@@ -239,6 +239,55 @@ Rectangle {
     // positionToRectangle is not a binding source: the layout's own size and
     // the text stand in for "the lines moved".
     readonly property int _layoutKey: root.visible ? Math.round(root.editor.contentHeight) * 100000 + Math.round(root.editor.width) : 0
+    readonly property real _viewTop: root.visible ? Math.max(0, Math.floor((root.flickable.contentY - root.editor.y - 400) / 200) * 200) : 0
+    readonly property real _viewBottom: root.visible && root.flickable.height > 0
+        ? Math.ceil((root.flickable.contentY + root.flickable.height - root.editor.y + 400) / 200) * 200
+        : 0
+    readonly property var _visibleMatches: {
+        if (!root.visible || root.matches.length === 0) return [];
+        const list = root.matches;
+        if (list.length <= 150 || root._viewBottom <= 0) {
+            const all = [];
+            for (let i = 0; i < list.length; i++) all.push({ idx: i, pos: list[i] });
+            return all;
+        }
+        const minPos = Math.max(0, root.editor.positionAt(0, root._viewTop) - root.query.length);
+        const maxPos = Math.max(minPos, root.editor.positionAt(root.editor.width, root._viewBottom));
+        let lo = 0, hi = list.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (list[mid] < minPos) lo = mid + 1;
+            else hi = mid;
+        }
+        const out = [];
+        let hasCur = false;
+        for (let i = lo; i < list.length && list[i] <= maxPos && out.length < 200; i++) {
+            if (i === root.current) hasCur = true;
+            out.push({ idx: i, pos: list[i] });
+        }
+        if (!hasCur && root.current >= 0 && root.current < list.length)
+            out.push({ idx: root.current, pos: list[root.current] });
+        return out;
+    }
+    readonly property var _scrollbarMarks: {
+        if (!root.visible || root.matches.length === 0) return [];
+        const list = root.matches;
+        if (list.length <= 150) {
+            const all = [];
+            for (let i = 0; i < list.length; i++) all.push({ pos: list[i], cur: i === root.current, exact: true });
+            return all;
+        }
+        const out = [];
+        const step = Math.max(1, Math.ceil(list.length / 120));
+        let hasCur = false;
+        for (let i = 0; i < list.length; i += step) {
+            if (i === root.current) hasCur = true;
+            out.push({ pos: list[i], cur: i === root.current, exact: false });
+        }
+        if (!hasCur && root.current >= 0 && root.current < list.length)
+            out.push({ pos: list[root.current], cur: true, exact: true });
+        return out;
+    }
     function _rect(p: int): rect {
         return root.editor.positionToRectangle(Math.min(p, root.editor.length));
     }
@@ -272,14 +321,13 @@ Rectangle {
         z: root.editor.z - 0.5
         visible: root.visible
         Repeater {
-            model: root.visible ? root.matches : []
+            model: root._visibleMatches
             delegate: Item {
                 id: hit
-                required property int modelData
-                required property int index
-                readonly property bool isCurrent: hit.index === root.current
+                required property var modelData
+                readonly property bool isCurrent: hit.modelData.idx === root.current
                 Repeater {
-                    model: root._layoutKey >= 0 ? root._spans(hit.modelData, hit.modelData + root.query.length) : []
+                    model: root._layoutKey >= 0 ? root._spans(hit.modelData.pos, hit.modelData.pos + root.query.length) : []
                     delegate: Rectangle {
                         required property rect modelData
                         objectName: hit.isCurrent ? "note-find-current" : "note-find-match"
@@ -308,15 +356,20 @@ Rectangle {
         z: 19
         visible: root.visible && root.flickable.contentHeight > root.flickable.height
         Repeater {
-            model: root.visible ? root.matches : []
+            model: root._scrollbarMarks
             delegate: Rectangle {
-                required property int modelData
-                required property int index
+                id: markBar
+                required property var modelData
                 width: parent ? parent.width : 0
                 height: 2
-                y: root._layoutKey >= 0 && root.flickable.contentHeight > 0
-                   ? Math.round((root.editor.y + root._rect(modelData).y) / root.flickable.contentHeight * (parent ? parent.height : 0)) : 0
-                color: index === root.current ? Theme.warning : Theme.withAlpha(Theme.warning, 0.5)
+                y: {
+                    if (root._layoutKey < 0 || root.flickable.contentHeight <= 0) return 0;
+                    const h = parent ? parent.height : 0;
+                    if (markBar.modelData.exact)
+                        return Math.round((root.editor.y + root._rect(markBar.modelData.pos).y) / root.flickable.contentHeight * h);
+                    return Math.round(markBar.modelData.pos / Math.max(1, root.editor.length) * h);
+                }
+                color: markBar.modelData.cur ? Theme.warning : Theme.withAlpha(Theme.warning, 0.5)
             }
         }
     }

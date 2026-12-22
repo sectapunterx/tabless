@@ -7,19 +7,23 @@
 #include "markdown/TableText.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QElapsedTimer>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QHash>
 #include <QMutex>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace heap::md {
 
@@ -115,15 +119,131 @@ QStringList drawnCells(const QString& line) {
 // The |---| line's own height: a hairline in the header's box.
 constexpr qreal kTableRuleHeight = 1;
 
-// How a table row was last drawn - hidden under its grid, or as source -
-// so revealMoved re-highlights only the rows whose look changes (E2-1).
-class TableRowLook : public QTextBlockUserData {
+// Per-block metadata kept across incremental re-highlights:
+// - fenceLanguage: open fence language relayed down fenced code lines
+// - calloutKind: active "[!kind]" relayed O(1) down contiguous '>' lines
+// - listContext: true inside a list item or blank/indented continuation under one (O(1) indented-code disambiguation)
+// - hasTableRowLook / tableRowHidden: how a table row was last drawn (E2-1)
+// - wasRevealed / hasCollapsibleMarkup: skips rehighlightBlock on caret moves that do not change hidden markup
+// - lastTableLayoutSig: last laid-out grid dimensions for incremental tableGridsChanged detection
+class BlockMeta : public QTextBlockUserData {
  public:
-  explicit TableRowLook(bool hiddenLook) : hidden(hiddenLook) {
-  }
-
-  bool hidden = false;
+  QString fenceLanguage;
+  QString calloutKind;
+  QList<qreal> lastTableLayoutSig;
+  bool hasTableRowLook = false;
+  bool tableRowHidden = false;
+  bool wasRevealed = false;
+  bool hasCollapsibleMarkup = false;
+  bool listContext = false;
 };
+
+const BlockMeta* blockMetaOf(const QTextBlock& block) {
+  return block.isValid() ? dynamic_cast<const BlockMeta*>(block.userData()) : nullptr;
+}
+
+bool mayBeFenceLine(const QString& s) {
+  qsizetype k = 0;
+  while(k < s.size() && k < 4 && s.at(k) == QLatin1Char(' ')) {
+    ++k;
+  }
+  return k < s.size() && (s.at(k) == QLatin1Char('`') || s.at(k) == QLatin1Char('~'));
+}
+
+enum LineCharBits : uint32_t {
+  kChStar = 1u << 0,
+  kChUnder = 1u << 1,
+  kChBacktick = 1u << 2,
+  kChTilde = 1u << 3,
+  kChEq = 1u << 4,
+  kChLBracket = 1u << 5,
+  kChLParen = 1u << 6,
+  kChBang = 1u << 7,
+  kChHash = 1u << 8,
+  kChAt = 1u << 9,
+  kChLt = 1u << 10,
+  kChDollar = 1u << 11,
+  kChBackslash = 1u << 12,
+  kChColon = 1u << 13,
+  kChGt = 1u << 14,
+};
+
+uint32_t scanLineChars(const QString& line) {
+  uint32_t mask = 0;
+  const QChar* d = line.constData();
+  const qsizetype n = line.size();
+  for(qsizetype i = 0; i < n; ++i) {
+    switch(d[i].unicode()) {
+      case '*':
+        mask |= kChStar;
+        break;
+      case '_':
+        mask |= kChUnder;
+        break;
+      case '`':
+        mask |= kChBacktick;
+        break;
+      case '~':
+        mask |= kChTilde;
+        break;
+      case '=':
+        mask |= kChEq;
+        break;
+      case '[':
+        mask |= kChLBracket;
+        break;
+      case '(':
+        mask |= kChLParen;
+        break;
+      case '!':
+        mask |= kChBang;
+        break;
+      case '#':
+        mask |= kChHash;
+        break;
+      case '@':
+        mask |= kChAt;
+        break;
+      case '<':
+        mask |= kChLt;
+        break;
+      case '$':
+        mask |= kChDollar;
+        break;
+      case '\\':
+        mask |= kChBackslash;
+        break;
+      case ':':
+        mask |= kChColon;
+        break;
+      case '>':
+        mask |= kChGt;
+        break;
+      default:
+        break;
+    }
+  }
+  return mask;
+}
+
+bool mayHaveInlineCollapsible(const QString& line) {
+  constexpr uint32_t kCollapsibleMask =
+      kChStar | kChUnder | kChBacktick | kChLBracket | kChTilde | kChEq | kChDollar | kChHash | kChLt | kChAt | kChBackslash | kChColon;
+  return (scanLineChars(line) & kCollapsibleMask) != 0;
+}
+
+const QFontMetricsF& cachedFontMetrics(const QFont& font) {
+  thread_local QHash<QString, QFontMetricsF> cache;
+  const QString key = font.key();
+  auto it = cache.find(key);
+  if(it == cache.end()) {
+    if(cache.size() >= 16) {
+      cache.clear();
+    }
+    it = cache.insert(key, QFontMetricsF(font));
+  }
+  return *it;
+}
 
 // A line that is only a picture: drawn as a figure, its alt text the caption
 // under it (a-09). Group 1 is the alt text, 2 the address.
@@ -146,7 +266,43 @@ MdHighlighter::MdHighlighter(QObject* parent) : QSyntaxHighlighter(parent) {
 }
 
 MdHighlighter::~MdHighlighter() {
-  disconnect(m_widthWatch);
+  disconnect(m_contentsWatch);
+  disconnect(m_layoutSizeWatch);
+}
+
+void MdHighlighter::bumpDocumentRevision() {
+  ++m_documentRevision;
+  emit documentRevisionChanged();
+}
+
+void MdHighlighter::markDirtyBlocks(int firstBlock, int lastBlock) {
+  if(firstBlock < 0 || lastBlock < firstBlock) {
+    return;
+  }
+  m_dirtyBlockMin = m_dirtyBlockMin < 0 ? firstBlock : std::min(m_dirtyBlockMin, firstBlock);
+  m_dirtyBlockMax = std::max(m_dirtyBlockMax, lastBlock);
+}
+
+void MdHighlighter::ensureDocumentConnected() const {
+  QTextDocument* doc = document();
+  if(doc != m_watchedDoc) {
+    disconnect(m_contentsWatch);
+    disconnect(m_layoutSizeWatch);
+    m_watchedDoc = doc;
+    m_lastDocSize = QSizeF();
+    if(doc != nullptr) {
+      auto* self = const_cast<MdHighlighter*>(this);
+      m_contentsWatch = connect(doc, &QTextDocument::contentsChange, self, [self](int from, int charsRemoved, int charsAdded) {
+        if(self->m_applyingLook || self->m_inRevealMoved) {
+          return;
+        }
+        if(from == 0 && charsRemoved > 0 && charsAdded > 0) {
+          self->m_lookAllDirty = true;
+        }
+        self->bumpDocumentRevision();
+      });
+    }
+  }
 }
 
 void MdHighlighter::setTarget(QQuickTextDocument* target) {
@@ -155,9 +311,16 @@ void MdHighlighter::setTarget(QQuickTextDocument* target) {
   }
   m_target = target;
   m_tableUnit = {-1, -1};
+  m_lookAllDirty = true;
+  m_dirtyBlockMin = -1;
+  m_dirtyBlockMax = -1;
+  m_lookSliceCursor = -1;
+  m_lookSliceLaidOut.clear();
   setDocument(target != nullptr ? target->textDocument() : nullptr);
+  ensureDocumentConnected();
   // Sizes measured from the document's font (`code`, captions) come now.
   rebuildFormats();
+  bumpDocumentRevision();
   emit targetChanged();
 }
 
@@ -176,6 +339,7 @@ void MdHighlighter::setHeadingScale(qreal scale) {
     return;
   }
   m_headingScale = scale;
+  m_lookAllDirty = true;
   rebuildFormats();
   rehighlight();
   emit headingScaleChanged();
@@ -186,9 +350,11 @@ void MdHighlighter::setLivePreview(bool on) {
     return;
   }
   m_livePreview = on;
+  m_lookAllDirty = true;
   // Links and `code` read differently drawn than as source (a-06, b-25).
   rebuildFormats();
   rehighlight();
+  bumpDocumentRevision();
   emit livePreviewChanged();
 }
 
@@ -212,11 +378,24 @@ void MdHighlighter::setRevealEnd(int position) {
   emit revealChanged();
 }
 
+void MdHighlighter::setRevealRange(int start, int end) {
+  if(m_revealStart == start && m_revealEnd == end) {
+    return;
+  }
+  const int oldStart = m_revealStart;
+  const int oldEnd = m_revealEnd;
+  m_revealStart = start;
+  m_revealEnd = end;
+  revealMoved(oldStart, oldEnd);
+  emit revealChanged();
+}
+
 void MdHighlighter::setMonoFamily(const QString& family) {
   if(m_monoFamily == family) {
     return;
   }
   m_monoFamily = family;
+  m_lookAllDirty = true;
   rebuildFormats();
   rehighlight();
   emit monoFamilyChanged();
@@ -227,6 +406,7 @@ void MdHighlighter::setDisplayFamily(const QString& family) {
     return;
   }
   m_displayFamily = family;
+  m_lookAllDirty = true;
   rebuildFormats();
   rehighlight();
   emit displayFamilyChanged();
@@ -239,6 +419,7 @@ void MdHighlighter::setTicketTitles(const QVariantMap& titles) {
   m_ticketTitles = titles;
   if(m_livePreview) {
     rehighlight();
+    bumpDocumentRevision();
   }
   emit ticketTitlesChanged();
 }
@@ -248,6 +429,7 @@ void MdHighlighter::setMetrics(const QVariantMap& metrics) {
     return;
   }
   m_metrics = metrics;
+  m_lookAllDirty = true;
   rebuildFormats();
   rehighlight();
   emit metricsChanged();
@@ -290,13 +472,12 @@ void MdHighlighter::spaceAfter(int pos, qreal spacing) {
   setFormat(pos, 1, f);
 }
 
-MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
+MdHighlighter::ListIndent MdHighlighter::listIndentWithMetrics(const QString& line, const QFontMetricsF& fm) const {
   ListIndent out;
   const auto m = listMarkerRx().match(line);
   if(!m.hasMatch()) {
     return out;
   }
-  const QFontMetricsF fm(bodyFont());
   const qreal gutter = std::round(bodyPx() * kListGutter);
   const QString lead = m.captured(1);
   const QString prefix = line.mid(m.capturedStart(2), m.capturedEnd() - m.capturedStart(2));
@@ -311,6 +492,10 @@ MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
   out.prefixSpacing = room - natural;
   out.indent = leadWidth + room;
   return out;
+}
+
+MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
+  return listIndentWithMetrics(line, cachedFontMetrics(bodyFont()));
 }
 
 QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block) const {
@@ -419,7 +604,13 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
   // No text changes from here to the end, so what revealUnit learns of a
   // table holds for all of it.
   m_textSteady = true;
+  m_inRevealMoved = true;
   m_tableUnit = {-1, -1};
+  bool heightShifted = false;
+  const auto blockLayoutHeight = [](const QTextBlock& b) -> qreal {
+    const QTextLayout* tl = b.layout();
+    return (tl != nullptr && tl->lineCount() > 0) ? tl->boundingRect().height() : -1.0;
+  };
   const auto refresh = [&](int a, int b) {
     if(a < 0) {
       return;
@@ -427,12 +618,34 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
     QTextBlock block = revealUnit(doc->findBlock(a)).first;
     const QTextBlock last = revealUnit(doc->findBlock(b)).second;
     while(block.isValid()) {
-      // A table row already drawn as the new range wants it is left alone:
-      // the caret moving in a table, or a keystroke in a cell, re-highlit
-      // every row of it twice - 5 s a keystroke at 200 rows (E2-1).
-      const auto* look = dynamic_cast<const TableRowLook*>(block.userData());
-      if(look == nullptr || look->hidden == revealed(block) || !tableRowRx().match(block.text()).hasMatch()) {
+      // Only re-highlight blocks whose visible/hidden markup look actually changes:
+      // moving the caret within a line or across plain prose touches nothing.
+      // Never wrap two distant blocks in one QTextCursor edit block: QTextDocument
+      // merges dirty spans inside an edit block into [minPos..maxPos], which would
+      // re-layout the entire document when clicking across a large note.
+      const auto* meta = blockMetaOf(block);
+      bool need = false;
+      if(meta == nullptr) {
+        need = true;
+      } else if(meta->hasTableRowLook) {
+        need = meta->tableRowHidden == revealed(block);
+      } else {
+        const bool wantRevealed = m_livePreview && revealed(block);
+        if(meta->wasRevealed != wantRevealed) {
+          if(meta->hasCollapsibleMarkup) {
+            need = true;
+          } else {
+            const_cast<BlockMeta*>(meta)->wasRevealed = wantRevealed;
+          }
+        }
+      }
+      if(need) {
+        const qreal beforeH = blockLayoutHeight(block);
         rehighlightBlock(block);
+        const qreal afterH = blockLayoutHeight(block);
+        if(beforeH >= 0.0 && afterH >= 0.0 && std::abs(afterH - beforeH) > 0.5) {
+          heightShifted = true;
+        }
       }
       if(block == last) {
         break;
@@ -440,28 +653,50 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
       block = block.next();
     }
   };
-  // One edit block around it all: the text area lays itself out again once
-  // for the lines that changed, not once a line - entering a 200-row table
-  // took seconds that way.
-  QTextCursor batch(doc);
-  batch.beginEditBlock();
   refresh(oa, ob);
   refresh(na, nb);
-  batch.endEditBlock();
+  m_inRevealMoved = false;
   m_textSteady = false;
   m_tableUnit = {-1, -1};
+  if(heightShifted) {
+    emit layoutShifted();
+  }
   // The cell with the caret is measured as its source: into, out of and
   // across a table its rows are sized again.
-  const auto inTable = [doc](int pos) {
-    return pos >= 0 && doc->findBlock(pos).userState() == InTable;
+  const auto markTableAt = [this, doc](int pos) {
+    if(pos < 0) {
+      return false;
+    }
+    const QTextBlock b = doc->findBlock(pos);
+    if(!b.isValid() || b.userState() != InTable) {
+      return false;
+    }
+    QTextBlock first = b;
+    QTextBlock last = b;
+    while(first.previous().isValid() && first.previous().userState() == InTable) {
+      first = first.previous();
+    }
+    while(last.next().isValid() && last.next().userState() == InTable) {
+      last = last.next();
+    }
+    markDirtyBlocks(first.blockNumber(), last.blockNumber());
+    return true;
   };
-  if(inTable(oa) || inTable(ob) || inTable(na) || inTable(nb)) {
+  const bool t1 = markTableAt(oa);
+  const bool t2 = ob != oa && markTableAt(ob);
+  const bool t3 = markTableAt(na);
+  const bool t4 = nb != na && markTableAt(nb);
+  if(t1 || t2 || t3 || t4) {
     scheduleBlockLook();
   }
 }
 
 QList<QPair<int, int>> MdHighlighter::hiddenMarkup(const QString& line) {
   QList<QPair<int, int>> out;
+  const uint32_t mask = scanLineChars(line);
+  if(mask == 0) {
+    return out;
+  }
   const auto add = [&out](qsizetype start, qsizetype length) {
     if(length > 0) {
       out.append({static_cast<int>(start), static_cast<int>(length)});
@@ -470,23 +705,27 @@ QList<QPair<int, int>> MdHighlighter::hiddenMarkup(const QString& line) {
   // "## " of a heading.
   // A bare "#" is an empty heading, and "1. # Title" a heading in a list
   // item: their "#" is markup too, not a character of the text.
-  static const QRegularExpression headingRx(QStringLiteral("^(\\s{0,3}#{1,6}(?:\\s+|$))"));
-  if(const auto m = headingRx.match(line); m.hasMatch()) {
-    add(m.capturedStart(1), m.capturedLength(1));
-  } else if(const auto item = listMarkerRx().match(line); item.hasMatch()) {
-    static const QRegularExpression itemHeadingRx(QStringLiteral("\\G#{1,6}(?:\\s+|$)"));
-    if(const auto h = itemHeadingRx.match(line, item.capturedEnd()); h.hasMatch()) {
-      add(h.capturedStart(), h.capturedLength());
+  if((mask & kChHash) != 0) {
+    static const QRegularExpression headingRx(QStringLiteral("^(\\s{0,3}#{1,6}(?:\\s+|$))"));
+    if(const auto m = headingRx.match(line); m.hasMatch()) {
+      add(m.capturedStart(1), m.capturedLength(1));
+    } else if(const auto item = listMarkerRx().match(line); item.hasMatch()) {
+      static const QRegularExpression itemHeadingRx(QStringLiteral("\\G#{1,6}(?:\\s+|$)"));
+      if(const auto h = itemHeadingRx.match(line, item.capturedEnd()); h.hasMatch()) {
+        add(h.capturedStart(), h.capturedLength());
+      }
     }
   }
   // Inline code first: what is inside backticks is not markup.
   static const QRegularExpression codeRx(QStringLiteral("(`)([^`\\n]+)(`)"));
   QList<QPair<int, int>> code;
-  for(auto it = codeRx.globalMatch(line); it.hasNext();) {
-    const auto m = it.next();
-    add(m.capturedStart(1), 1);
-    add(m.capturedStart(3), 1);
-    code.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedEnd())});
+  if((mask & kChBacktick) != 0) {
+    for(auto it = codeRx.globalMatch(line); it.hasNext();) {
+      const auto m = it.next();
+      add(m.capturedStart(1), 1);
+      add(m.capturedStart(3), 1);
+      code.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedEnd())});
+    }
   }
   const auto inCode = [&code](qsizetype at) {
     for(const auto& [a, b] : code) {
@@ -501,18 +740,22 @@ QList<QPair<int, int>> MdHighlighter::hiddenMarkup(const QString& line) {
     QRegularExpression rx;
     int open;
     int close;
+    uint32_t needMask;
   };
 
   // The delimiters of a span: the opening and closing groups are hidden, the
   // text between keeps its style.
   static const Pair pairs[] = {
-      {QRegularExpression(QStringLiteral("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")), 1, 1},
-      {QRegularExpression(QStringLiteral("(?<![*\\w])(\\*)(?!\\s)([^*\\n]+?)(\\*)(?!\\w)")), 1, 3},
-      {QRegularExpression(QStringLiteral("(?<![_\\w])(_)(?!\\s)([^_\\n]+?)(_)(?!\\w)")), 1, 3},
-      {QRegularExpression(QStringLiteral("(~~)([^~\\n]+)(~~)")), 1, 3},
-      {QRegularExpression(QStringLiteral("(==)([^=\\n]+)(==)")), 1, 3},
+      {QRegularExpression(QStringLiteral("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")), 1, 1, kChStar | kChUnder},
+      {QRegularExpression(QStringLiteral("(?<![*\\w])(\\*)(?!\\s)([^*\\n]+?)(\\*)(?!\\w)")), 1, 3, kChStar},
+      {QRegularExpression(QStringLiteral("(?<![_\\w])(_)(?!\\s)([^_\\n]+?)(_)(?!\\w)")), 1, 3, kChUnder},
+      {QRegularExpression(QStringLiteral("(~~)([^~\\n]+)(~~)")), 1, 3, kChTilde},
+      {QRegularExpression(QStringLiteral("(==)([^=\\n]+)(==)")), 1, 3, kChEq},
   };
   for(const Pair& p : pairs) {
+    if((mask & p.needMask) == 0) {
+      continue;
+    }
     for(auto it = p.rx.globalMatch(line); it.hasNext();) {
       const auto m = it.next();
       if(inCode(m.capturedStart())) {
@@ -524,66 +767,80 @@ QList<QPair<int, int>> MdHighlighter::hiddenMarkup(const QString& line) {
     }
   }
   // [text](url): the brackets and the address go, the text stays as a link.
-  static const QRegularExpression linkRx(QStringLiteral("(?<!!)(\\[)([^\\]\\n]+)(\\]\\([^)\\n]*\\))"));
-  for(auto it = linkRx.globalMatch(line); it.hasNext();) {
-    const auto m = it.next();
-    if(inCode(m.capturedStart())) {
-      continue;
+  if((mask & (kChLBracket | kChLParen)) == (kChLBracket | kChLParen)) {
+    static const QRegularExpression linkRx(QStringLiteral("(?<!!)(\\[)([^\\]\\n]+)(\\]\\([^)\\n]*\\))"));
+    for(auto it = linkRx.globalMatch(line); it.hasNext();) {
+      const auto m = it.next();
+      if(inCode(m.capturedStart())) {
+        continue;
+      }
+      add(m.capturedStart(1), 1);
+      add(m.capturedStart(3), m.capturedLength(3));
     }
-    add(m.capturedStart(1), 1);
-    add(m.capturedStart(3), m.capturedLength(3));
   }
   // "> [!note] Title": the kind is drawn as the callout's colour, the title stays.
-  if(const auto callout = calloutRx().match(line); callout.hasMatch()) {
-    add(callout.capturedStart(1), callout.capturedLength(1));
+  if((mask & (kChGt | kChLBracket | kChBang)) == (kChGt | kChLBracket | kChBang)) {
+    if(const auto callout = calloutRx().match(line); callout.hasMatch()) {
+      add(callout.capturedStart(1), callout.capturedLength(1));
+    }
   }
   // [^1] is drawn as a raised "1"; a definition line "[^1]: text" as "1 text".
-  static const QRegularExpression footnoteDefRx(QStringLiteral("^(\\[\\^)[^\\]\\s]+(\\]:)"));
-  const auto def = footnoteDefRx.match(line);
-  if(def.hasMatch()) {
-    add(def.capturedStart(1), 2);
-    add(def.capturedStart(2), 2);
+  if((mask & (kChLBracket | kChColon)) == (kChLBracket | kChColon)) {
+    static const QRegularExpression footnoteDefRx(QStringLiteral("^(\\[\\^)[^\\]\\s]+(\\]:)"));
+    const auto def = footnoteDefRx.match(line);
+    if(def.hasMatch()) {
+      add(def.capturedStart(1), 2);
+      add(def.capturedStart(2), 2);
+    }
   }
   // <kbd>Ctrl</kbd>: the key stays, in a key's face.
-  static const QRegularExpression kbdRx(QStringLiteral("(<kbd>)[^<\\n]*(</kbd>)"), QRegularExpression::CaseInsensitiveOption);
-  for(auto it = kbdRx.globalMatch(line); it.hasNext();) {
-    const auto m = it.next();
-    if(inCode(m.capturedStart())) {
-      continue;
+  if((mask & kChLt) != 0) {
+    static const QRegularExpression kbdRx(QStringLiteral("(<kbd>)[^<\\n]*(</kbd>)"), QRegularExpression::CaseInsensitiveOption);
+    for(auto it = kbdRx.globalMatch(line); it.hasNext();) {
+      const auto m = it.next();
+      if(inCode(m.capturedStart())) {
+        continue;
+      }
+      add(m.capturedStart(1), m.capturedLength(1));
+      add(m.capturedStart(2), m.capturedLength(2));
     }
-    add(m.capturedStart(1), m.capturedLength(1));
-    add(m.capturedStart(2), m.capturedLength(2));
   }
   // ![alt](src): the alt text stays, read as the image's name (rich mode
   // draws no picture in the source).
-  static const QRegularExpression imageRx(QStringLiteral("(!\\[)([^\\]\\n]*)(\\]\\([^)\\n]*\\))"));
-  for(auto it = imageRx.globalMatch(line); it.hasNext();) {
-    const auto m = it.next();
-    if(inCode(m.capturedStart())) {
-      continue;
+  if((mask & (kChBang | kChLBracket | kChLParen)) == (kChBang | kChLBracket | kChLParen)) {
+    static const QRegularExpression imageRx(QStringLiteral("(!\\[)([^\\]\\n]*)(\\]\\([^)\\n]*\\))"));
+    for(auto it = imageRx.globalMatch(line); it.hasNext();) {
+      const auto m = it.next();
+      if(inCode(m.capturedStart())) {
+        continue;
+      }
+      add(m.capturedStart(1), 2);
+      add(m.capturedStart(3), m.capturedLength(3));
     }
-    add(m.capturedStart(1), 2);
-    add(m.capturedStart(3), m.capturedLength(3));
   }
   // [[target]] and [[target|alias]]: what is read is the target, or the alias.
-  static const QRegularExpression wikiRx(QStringLiteral("(\\[\\[)([^\\]|\\n]+\\|)?([^\\]\\n]+)(\\]\\])"));
-  for(auto it = wikiRx.globalMatch(line); it.hasNext();) {
-    const auto m = it.next();
-    if(inCode(m.capturedStart())) {
-      continue;
+  if((mask & kChLBracket) != 0) {
+    static const QRegularExpression wikiRx(QStringLiteral("(\\[\\[)([^\\]|\\n]+\\|)?([^\\]\\n]+)(\\]\\])"));
+    for(auto it = wikiRx.globalMatch(line); it.hasNext();) {
+      const auto m = it.next();
+      if(inCode(m.capturedStart())) {
+        continue;
+      }
+      add(m.capturedStart(1), 2);
+      if(m.capturedLength(2) > 0) {
+        add(m.capturedStart(2), m.capturedLength(2));
+      }
+      add(m.capturedStart(4), 2);
     }
-    add(m.capturedStart(1), 2);
-    if(m.capturedLength(2) > 0) {
-      add(m.capturedStart(2), m.capturedLength(2));
-    }
-    add(m.capturedStart(4), 2);
   }
   // A backslash escape (\$, \*, \#): the backslash goes, the character stays.
-  static const QRegularExpression escapeRx(QStringLiteral("\\\\[!-/:-@\\[-`{-~]"));
-  for(auto it = escapeRx.globalMatch(line); it.hasNext();) {
-    const auto m = it.next();
-    if(!inCode(m.capturedStart())) {
-      add(m.capturedStart(), 1);
+  if((mask & kChBackslash) != 0) {
+    static const QRegularExpression escapeRx(QStringLiteral("\\\\[!-/:-@\\[-`{-~]"));
+    for(auto it = escapeRx.globalMatch(line); it.hasNext();) {
+      const auto m = it.next();
+      if(!inCode(m.capturedStart())) {
+        add(m.capturedStart(), 1);
+      }
     }
   }
   return out;
@@ -889,6 +1146,515 @@ QVariantList MdHighlighter::decorations(const QString& text, const QVariantMap& 
   return out;
 }
 
+namespace {
+
+void appendBlockRangeDecorations(QVariantList* out,
+                                 QTextBlock first,
+                                 const std::function<bool(const QTextBlock&)>& pastEnd,
+                                 const QVariantMap& ticketTitles,
+                                 QSet<int>* emittedTables) {
+  if(!first.isValid()) {
+    return;
+  }
+  QString callout;
+  if(const auto* pm = blockMetaOf(first.previous())) {
+    callout = pm->calloutKind;
+  } else if(first.previous().isValid() && quoteRx().match(first.previous().text()).hasMatch()) {
+    for(QTextBlock q = first.previous(); q.isValid() && quoteRx().match(q.text()).hasMatch(); q = q.previous()) {
+      if(const auto head = calloutRx().match(q.text()); head.hasMatch()) {
+        callout = head.captured(2).toLower();
+        break;
+      }
+    }
+  }
+
+  static const QRegularExpression indentedRx(QStringLiteral("^(?: {4}|\\t)"));
+  static const QRegularExpression codeSpanRx(QStringLiteral("`[^`\\n]+`"));
+  static const QRegularExpression linkTextRx(QStringLiteral("(?<!!)\\[([^\\]\\n]+)\\]\\([^)\\n]*\\)"));
+  static const QRegularExpression bareUrlRx(QStringLiteral("\\bhttps?://[^\\s)\\]>]+"));
+  const QRegularExpression& separatorRx = tableSeparatorRx();
+
+  QTextBlock b = first;
+  while(b.isValid()) {
+    if(b != first && pastEnd && pastEnd(b)) {
+      break;
+    }
+    const QString line = b.text();
+    const int lineStart = b.position();
+    const int lineEndPos = lineStart + static_cast<int>(line.size());
+
+    // Fenced code: one box from the opening fence to the closing one.
+    if(mayBeFenceLine(line)) {
+      if(const auto f = fenceRx().match(line); f.hasMatch()) {
+        QTextBlock cur = b.next();
+        QTextBlock last = b;
+        QStringList body;
+        bool closed = false;
+        while(cur.isValid()) {
+          const QString cl = cur.text();
+          if(mayBeFenceLine(cl)) {
+            if(const auto cf = fenceRx().match(cl); cf.hasMatch() && cf.captured(2).isEmpty()) {
+              closed = true;
+              last = cur;
+              break;
+            }
+          }
+          body << cl;
+          last = cur;
+          cur = cur.next();
+        }
+        const int lastEnd = last.position() + static_cast<int>(last.text().size());
+        const QString joined = body.join(QLatin1Char('\n'));
+        if(const QChar sep = separatorForLanguage(f.captured(2), joined); closed && !sep.isNull() && !body.isEmpty()) {
+          QVariantList rows;
+          bool quoted = false;
+          QString record;
+          int recordPos = -1;
+          QTextBlock rb = b.next();
+          for(int k = 0; k < body.size() && rb.isValid(); ++k, rb = rb.next()) {
+            const QString& l = body.at(k);
+            if(!quoted) {
+              if(recordPos >= 0) {
+                const QStringList cells = parseDelimited(record, sep).value(0);
+                rows.append(QVariantMap{{"start", recordPos}, {"cells", cells}, {"header", rows.isEmpty()}, {"separator", false}});
+              }
+              record = l;
+              recordPos = rb.position();
+            } else {
+              record += QLatin1Char('\n') + l;
+            }
+            quoted = (quoted ? 1 : 0) + static_cast<int>(l.count(QLatin1Char('"'))) % 2 == 1;
+          }
+          if(recordPos >= 0) {
+            rows.append(QVariantMap{
+                {"start", recordPos}, {"cells", parseDelimited(record, sep).value(0)}, {"header", rows.isEmpty()}, {"separator", false}});
+          }
+          out->append(QVariantMap{{"kind", "table"}, {"start", lineStart}, {"end", lastEnd}, {"rows", rows}, {"align", QVariantList()}});
+          b = last.next();
+          continue;
+        }
+        out->append(QVariantMap{{"kind", "code"},
+                                {"start", lineStart},
+                                {"end", lastEnd},
+                                {"bodyAt", b.next().isValid() ? b.next().position() : lineEndPos},
+                                {"language", f.captured(2)},
+                                {"closed", closed},
+                                {"fenced", true},
+                                {"code", joined}});
+        b = last.next();
+        continue;
+      }
+    }
+
+    // Indented code: four spaces (or a tab) after a blank line, not under a list item.
+    const bool blankAbove = !b.previous().isValid() || b.previous().text().trimmed().isEmpty();
+    const auto underItem = [&b]() {
+      if(const auto* pm = blockMetaOf(b.previous())) {
+        return pm->listContext;
+      }
+      for(QTextBlock prev = b.previous(); prev.isValid(); prev = prev.previous()) {
+        const QString pt = prev.text();
+        if(!pt.trimmed().isEmpty()) {
+          return listMarkerRx().match(pt).hasMatch() || indentedRx.match(pt).hasMatch();
+        }
+      }
+      return false;
+    };
+    if(blankAbove && indentedRx.match(line).hasMatch() && !line.trimmed().isEmpty() && !underItem()) {
+      QTextBlock cur = b;
+      QTextBlock last = b;
+      while(cur.isValid()) {
+        const QString cl = cur.text();
+        const bool empty = cl.trimmed().isEmpty();
+        if(!empty && !indentedRx.match(cl).hasMatch()) {
+          break;
+        }
+        if(!empty) {
+          last = cur;
+        }
+        cur = cur.next();
+      }
+      QStringList body;
+      for(QTextBlock kb = b; kb.isValid(); kb = kb.next()) {
+        const QString kl = kb.text();
+        body << kl.mid(kl.startsWith(QLatin1Char('\t')) ? 1 : 4);
+        if(kb == last) {
+          break;
+        }
+      }
+      const int lastEnd = last.position() + static_cast<int>(last.text().size());
+      out->append(QVariantMap{{"kind", "code"},
+                              {"start", lineStart},
+                              {"end", lastEnd},
+                              {"language", QString()},
+                              {"closed", true},
+                              {"fenced", false},
+                              {"code", body.join(QLatin1Char('\n'))}});
+      b = last.next();
+      continue;
+    }
+
+    // $$ on its own line opens display maths, to the next $$.
+    if(line.trimmed() == QStringLiteral("$$")) {
+      QTextBlock cur = b.next();
+      QTextBlock last = b;
+      QStringList body;
+      while(cur.isValid()) {
+        last = cur;
+        if(cur.text().trimmed() == QStringLiteral("$$")) {
+          break;
+        }
+        body << cur.text();
+        cur = cur.next();
+      }
+      const int lastEnd = last.position() + static_cast<int>(last.text().size());
+      const MathRender math = renderMath(body.join(QLatin1Char('\n')), true);
+      if(math.ok) {
+        out->append(QVariantMap{
+            {"kind", "math"}, {"display", true}, {"start", lineStart}, {"end", lastEnd}, {"at", lineStart}, {"html", math.html}});
+      }
+      b = last.next();
+      continue;
+    }
+
+    // A table: a header row, the |---| line, then rows.
+    if(line.contains(QLatin1Char('|')) && tableRowRx().match(line).hasMatch() && b.next().isValid() &&
+       separatorRx.match(b.next().text()).hasMatch()) {
+      QTextBlock last = b.next();
+      while(last.next().isValid() && last.next().text().contains(QLatin1Char('|')) && tableRowRx().match(last.next().text()).hasMatch()) {
+        last = last.next();
+      }
+      if(emittedTables == nullptr || !emittedTables->contains(lineStart)) {
+        if(emittedTables != nullptr) {
+          emittedTables->insert(lineStart);
+        }
+        QVariantList rows;
+        QVariantList align;
+        for(const QString& cell : drawnCells(b.next().text())) {
+          const bool l = cell.startsWith(QLatin1Char(':'));
+          const bool r = cell.endsWith(QLatin1Char(':'));
+          align << QString(l && r ? "c" : r ? "r" : l ? "l" : "");
+        }
+        int rowIdx = 0;
+        for(QTextBlock kb = b; kb.isValid(); kb = kb.next(), ++rowIdx) {
+          if(rowIdx == 1) {
+            rows.append(QVariantMap{{"start", kb.position()}, {"separator", true}, {"cells", QStringList()}});
+          } else {
+            const QStringList cells = drawnCells(kb.text());
+            QStringList html;
+            QStringList plain;
+            for(const QString& cell : cells) {
+              html << MdHighlighter::cellHtml(cell, &plain);
+            }
+            rows.append(QVariantMap{{"start", kb.position()},
+                                    {"header", rowIdx == 0},
+                                    {"separator", false},
+                                    {"cells", cells},
+                                    {"html", html},
+                                    {"plain", plain}});
+          }
+          if(kb == last) {
+            break;
+          }
+        }
+        const int lastEnd = last.position() + static_cast<int>(last.text().size());
+        out->append(QVariantMap{{"kind", "table"}, {"start", lineStart}, {"end", lastEnd}, {"rows", rows}, {"align", align}});
+      }
+      b = last.next();
+      continue;
+    }
+
+    const auto underText = [&b, &line]() {
+      if(!b.previous().isValid() || !line.trimmed().startsWith(QLatin1Char('-'))) {
+        return false;
+      }
+      const QString above = b.previous().text();
+      return !above.trimmed().isEmpty() && !quoteRx().match(above).hasMatch() && !listMarkerRx().match(above).hasMatch() &&
+             !atxHeadingRx().match(above).hasMatch();
+    };
+    if((line.contains(QLatin1Char('-')) || line.contains(QLatin1Char('*')) || line.contains(QLatin1Char('_'))) &&
+       thematicBreakRx().match(line).hasMatch() && !underText()) {
+      out->append(QVariantMap{{"kind", "rule"}, {"start", lineStart}, {"end", lineEndPos}});
+      b = b.next();
+      continue;
+    }
+
+    if(line.contains(QLatin1String("!["))) {
+      if(const auto img = imageLineRx().match(line); img.hasMatch()) {
+        out->append(QVariantMap{{"kind", "image"},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"at", lineStart},
+                                {"src", img.captured(2)},
+                                {"alt", img.captured(1)}});
+        b = b.next();
+        continue;
+      }
+    }
+
+    if(line.contains(QLatin1Char('`')) || line.contains(QLatin1Char('[')) || line.contains(QLatin1String("http"))) {
+      QList<QPair<qsizetype, qsizetype>> taken;
+      const auto inTaken = [&taken](qsizetype pos) {
+        return std::any_of(taken.cbegin(), taken.cend(), [pos](const auto& r) {
+          return pos >= r.first && pos < r.second;
+        });
+      };
+      const auto span = [&](const QString& kind, qsizetype from, qsizetype to) {
+        out->append(QVariantMap{{"kind", kind},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"at", lineStart + static_cast<int>(from)},
+                                {"to", lineStart + static_cast<int>(to)}});
+      };
+      if(line.contains(QLatin1Char('`'))) {
+        for(auto it = codeSpanRx.globalMatch(line); it.hasNext();) {
+          const auto m = it.next();
+          taken.append({m.capturedStart(), m.capturedEnd()});
+          span(QStringLiteral("inlineCode"), m.capturedStart(), m.capturedEnd());
+        }
+      }
+      if(line.contains(QLatin1Char('['))) {
+        for(auto it = linkTextRx.globalMatch(line); it.hasNext();) {
+          const auto m = it.next();
+          if(inTaken(m.capturedStart())) {
+            continue;
+          }
+          taken.append({m.capturedStart(), m.capturedEnd()});
+          span(QStringLiteral("link"), m.capturedStart(1), m.capturedEnd(1));
+        }
+      }
+      if(line.contains(QLatin1String("http"))) {
+        for(auto it = bareUrlRx.globalMatch(line); it.hasNext();) {
+          const auto m = it.next();
+          if(!inTaken(m.capturedStart())) {
+            span(QStringLiteral("link"), m.capturedStart(), m.capturedEnd());
+          }
+        }
+      }
+    }
+
+    if(line.contains(QLatin1Char('$'))) {
+      for(const MdHighlighter::MathSpan& span : MdHighlighter::mathSpans(line)) {
+        const MathRender math = renderMath(span.tex, span.display);
+        if(!math.ok) {
+          continue;
+        }
+        const bool whole = span.display && line.trimmed().size() == span.length;
+        out->append(QVariantMap{{"kind", "math"},
+                                {"display", whole},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"at", lineStart + span.start},
+                                {"html", math.html}});
+      }
+    }
+
+    const bool hasQuoteChar = line.contains(QLatin1Char('>'));
+    const auto qMatch = hasQuoteChar ? quoteRx().match(line) : QRegularExpressionMatch();
+    if(!qMatch.hasMatch() || qMatch.capturedLength() == 0) {
+      callout.clear();
+    }
+
+    if(line.contains(QLatin1String("[^"))) {
+      for(const MdHighlighter::TicketSpan& span : MdHighlighter::footnoteSpans(line)) {
+        out->append(QVariantMap{{"kind", "footnote"},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"at", lineStart + span.start},
+                                {"length", span.length},
+                                {"label", span.title}});
+      }
+    }
+
+    if(!ticketTitles.isEmpty() && line.contains(QLatin1Char('#'))) {
+      for(const MdHighlighter::TicketSpan& span : MdHighlighter::ticketSpans(line, ticketTitles)) {
+        out->append(QVariantMap{{"kind", "ticket"},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"at", lineStart + span.start},
+                                {"length", span.length},
+                                {"id", span.id},
+                                {"label", span.title}});
+      }
+    }
+
+    if(qMatch.hasMatch() && qMatch.capturedLength() > 0) {
+      const auto head = line.contains(QLatin1String("[!")) ? calloutRx().match(line) : QRegularExpressionMatch();
+      if(head.hasMatch()) {
+        callout = head.captured(2).toLower();
+      }
+      out->append(QVariantMap{{"kind", "quote"},
+                              {"start", lineStart},
+                              {"end", lineEndPos},
+                              {"depth", static_cast<int>(qMatch.captured(0).count(QLatin1Char('>')))},
+                              {"callout", callout},
+                              {"head", head.hasMatch()}});
+    } else if(const auto m = listMarkerRx().match(line); m.hasMatch() && !m.captured(2).at(0).isDigit()) {
+      if(!m.captured(4).isEmpty()) {
+        out->append(QVariantMap{{"kind", "task"},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"text", lineStart + static_cast<int>(m.capturedEnd())},
+                                {"at", lineStart + static_cast<int>(m.capturedStart(2))},
+                                {"box", lineStart + static_cast<int>(m.capturedStart(4))},
+                                {"checked", m.captured(5).toLower() == QStringLiteral("x")}});
+      } else {
+        out->append(QVariantMap{{"kind", "bullet"},
+                                {"start", lineStart},
+                                {"end", lineEndPos},
+                                {"text", lineStart + static_cast<int>(m.capturedEnd())},
+                                {"at", lineStart + static_cast<int>(m.capturedStart(2))},
+                                {"depth", static_cast<int>(m.captured(1).size()) / 2}});
+      }
+    }
+
+    b = b.next();
+  }
+}
+
+QTextBlock stepBackToMultiLineOpen(QTextBlock first) {
+  if(!first.isValid()) {
+    return first;
+  }
+  while(first.previous().isValid() && first.previous().userState() == 5 /* InTable */) {
+    first = first.previous();
+  }
+  const auto closesFence = [](const QTextBlock& b) {
+    if(!b.isValid() || !mayBeFenceLine(b.text())) {
+      return false;
+    }
+    const auto m = fenceRx().match(b.text());
+    return m.hasMatch() && m.captured(2).isEmpty();
+  };
+  if(first.userState() == 1 /* InFence */ || (first.previous().isValid() && first.previous().userState() == 1 && closesFence(first))) {
+    while(first.previous().isValid() && first.previous().userState() == 1) {
+      first = first.previous();
+    }
+  }
+  if(first.userState() == 3 /* InMathBlock */ ||
+     (first.previous().isValid() && first.previous().userState() == 3 && first.text().trimmed() == QStringLiteral("$$"))) {
+    while(first.previous().isValid() && first.previous().userState() == 3) {
+      first = first.previous();
+    }
+  }
+  while(first.previous().isValid() && first.previous().userState() == 4 /* InIndentedCode */) {
+    first = first.previous();
+  }
+  return first;
+}
+
+}  // namespace
+
+QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportHeight, const QVariantList& extraPositions) const {
+  if(!m_livePreview || document() == nullptr) {
+    return {};
+  }
+  ensureDocumentConnected();
+  QTextDocument* doc = document();
+  const int totalBlocks = doc->blockCount();
+  if(totalBlocks <= 0) {
+    return {};
+  }
+
+  QAbstractTextDocumentLayout* layout = doc->documentLayout();
+  if(layout != nullptr && !m_layoutSizeWatch) {
+    auto* self = const_cast<MdHighlighter*>(this);
+    m_lastDocSize = layout->documentSize();
+    m_layoutSizeWatch = connect(layout, &QAbstractTextDocumentLayout::documentSizeChanged, self, [self](const QSizeF& sz) {
+      QTextDocument* d = self->document();
+      if(d != nullptr && std::abs(d->textWidth() - self->m_lookTextWidth) > 0.5) {
+        self->m_lookAllDirty = true;
+        self->scheduleBlockLook();
+      }
+      if(std::abs(sz.width() - self->m_lastDocSize.width()) > 0.5 || std::abs(sz.height() - self->m_lastDocSize.height()) > 0.5) {
+        self->m_lastDocSize = sz;
+        if(!self->m_applyingLook) {
+          self->bumpDocumentRevision();
+        }
+      }
+    });
+  }
+
+  constexpr int kSmallDocBlocks = 250;
+  QVariantList out;
+  QSet<int> emittedTables;
+
+  if(totalBlocks <= kSmallDocBlocks) {
+    appendBlockRangeDecorations(&out, doc->begin(), nullptr, m_ticketTitles, &emittedTables);
+    return out;
+  }
+
+  const bool hasLayout = layout != nullptr && viewportHeight > 0.0 && layout->documentSize().height() > 0.0;
+  if(!hasLayout) {
+    const QTextBlock anchor = m_revealStart >= 0 ? doc->findBlock(m_revealStart) : doc->begin();
+    const int startNum = std::max(0, (anchor.isValid() ? anchor.blockNumber() : 0) - 60);
+    const int stopNum = startNum + kSmallDocBlocks;
+    const QTextBlock first = stepBackToMultiLineOpen(doc->findBlockByNumber(startNum));
+    appendBlockRangeDecorations(
+        &out,
+        first,
+        [stopNum](const QTextBlock& b) {
+          return b.blockNumber() > stopNum;
+        },
+        m_ticketTitles,
+        &emittedTables);
+  } else {
+    const qreal top = std::max<qreal>(0.0, viewportY);
+    const qreal bottom = std::max(top + 1.0, viewportY + viewportHeight);
+    const int hitPos = layout->hitTest(QPointF(0.0, top), Qt::FuzzyHit);
+    QTextBlock first = hitPos >= 0 ? doc->findBlock(hitPos) : doc->begin();
+    if(!first.isValid()) {
+      first = doc->begin();
+    }
+    while(first.previous().isValid() && layout->blockBoundingRect(first.previous()).bottom() >= top) {
+      first = first.previous();
+    }
+    first = stepBackToMultiLineOpen(first);
+    const int firstNum = first.blockNumber();
+    appendBlockRangeDecorations(
+        &out,
+        first,
+        [layout, bottom, firstNum](const QTextBlock& b) {
+          return b.blockNumber() > firstNum && layout->blockBoundingRect(b).top() > bottom;
+        },
+        m_ticketTitles,
+        &emittedTables);
+  }
+
+  if(!extraPositions.isEmpty()) {
+    constexpr int kMaxExtraTables = 48;
+    for(const QVariant& v : extraPositions) {
+      if(emittedTables.size() >= kMaxExtraTables) {
+        break;
+      }
+      const int pos = v.toInt();
+      if(pos < 0) {
+        continue;
+      }
+      QTextBlock mb = doc->findBlock(pos);
+      if(!mb.isValid() || mb.userState() != InTable) {
+        continue;
+      }
+      while(mb.previous().isValid() && mb.previous().userState() == InTable) {
+        mb = mb.previous();
+      }
+      if(emittedTables.contains(mb.position())) {
+        continue;
+      }
+      const int headerNum = mb.blockNumber();
+      appendBlockRangeDecorations(
+          &out,
+          mb,
+          [headerNum](const QTextBlock& b) {
+            return b.blockNumber() > headerNum;
+          },
+          m_ticketTitles,
+          &emittedTables);
+    }
+  }
+  return out;
+}
+
 QString MdHighlighter::cellHtml(const QString& cell, QStringList* plainOut) {
   // decorations() runs on every keystroke and a pasted spec table is a
   // formula a cell: kept by the cell's text, a keystroke elsewhere
@@ -1137,13 +1903,78 @@ QString MdHighlighter::linkAt(const QString& text, int pos, const QVariantMap& t
   return {};
 }
 
+QString MdHighlighter::linkAtPosition(int pos) const {
+  QTextDocument* doc = document();
+  if(doc == nullptr || pos < 0) {
+    return {};
+  }
+  const QTextBlock b = doc->findBlock(pos);
+  if(!b.isValid() || b.userState() == InFence || b.userState() == InIndentedCode || b.userState() == InFrontmatter) {
+    return {};
+  }
+  return linkAt(b.text(), pos - b.position(), m_ticketTitles);
+}
+
+QVariantList MdHighlighter::documentImages() const {
+  QVariantList out;
+  QTextDocument* doc = document();
+  if(doc == nullptr) {
+    return out;
+  }
+  for(QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+    if(b.userState() == InFence || b.userState() == InIndentedCode || b.userState() == InFrontmatter) {
+      continue;
+    }
+    const QString line = b.text();
+    if(!line.contains(QLatin1String("!["))) {
+      continue;
+    }
+    if(const auto img = imageLineRx().match(line); img.hasMatch()) {
+      out.append(QVariantMap{{"src", img.captured(2)}, {"alt", img.captured(1)}});
+    }
+  }
+  return out;
+}
+
+QVariantMap MdHighlighter::imageAtPosition(int pos) const {
+  QTextDocument* doc = document();
+  if(doc == nullptr || pos < 0) {
+    return {};
+  }
+  const QTextBlock b = doc->findBlock(pos);
+  if(!b.isValid() || b.userState() == InFence || b.userState() == InIndentedCode || b.userState() == InFrontmatter) {
+    return {};
+  }
+  const QString line = b.text();
+  if(!line.contains(QLatin1String("!["))) {
+    return {};
+  }
+  if(const auto img = imageLineRx().match(line); img.hasMatch()) {
+    return QVariantMap{{"src", img.captured(2)}, {"alt", img.captured(1)}};
+  }
+  return {};
+}
+
+int MdHighlighter::footnoteOffset(const QString& id) const {
+  QTextDocument* doc = document();
+  if(doc == nullptr || id.isEmpty()) {
+    return -1;
+  }
+  const QString mark = QStringLiteral("[^") + id + QStringLiteral("]:");
+  for(QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+    if(b.text().startsWith(mark)) {
+      return b.position();
+    }
+  }
+  return -1;
+}
+
 void MdHighlighter::ghostTo(int start, int length, qreal width) {
   if(length <= 0 || document() == nullptr) {
     return;
   }
-  const QFont font = document()->defaultFont();
   const QString source = currentBlock().text().mid(start, length);
-  const qreal own = QFontMetricsF(font).horizontalAdvance(source);
+  const qreal own = cachedFontMetrics(document()->defaultFont()).horizontalAdvance(source);
   QTextCharFormat f;
   f.setForeground(QColor(0, 0, 0, 0));
   f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
@@ -1155,51 +1986,72 @@ void MdHighlighter::hideDrawn(const QString& text) {
   if(document() == nullptr) {
     return;
   }
-  for(const MathSpan& span : mathSpans(text)) {
-    const MathRender math = renderMath(span.tex, span.display);
-    if(!math.ok) {
-      continue;  // shown as its source, which is what is drawn instead
+  const uint32_t mask = scanLineChars(text);
+  if((mask & (kChDollar | kChLBracket | kChHash | kChColon | kChBacktick)) == 0) {
+    return;
+  }
+  if((mask & kChDollar) != 0) {
+    for(const MathSpan& span : mathSpans(text)) {
+      const MathRender math = renderMath(span.tex, span.display);
+      if(!math.ok) {
+        continue;  // shown as its source, which is what is drawn instead
+      }
+      QTextDocument measure;
+      measure.setDocumentMargin(0);
+      measure.setDefaultFont(document()->defaultFont());
+      measure.setHtml(math.html);
+      ghostTo(span.start, span.length, measure.idealWidth());
     }
-    QTextDocument measure;
-    measure.setDocumentMargin(0);
-    measure.setDefaultFont(document()->defaultFont());
-    measure.setHtml(math.html);
-    ghostTo(span.start, span.length, measure.idealWidth());
   }
   // A footnote's number is drawn small and raised over its "[^1]".
-  QFont small = document()->defaultFont();
-  if(small.pixelSize() > 0) {
-    small.setPixelSize(std::max(1, static_cast<int>(std::round(small.pixelSize() * kFootnoteScale))));
-  } else {
-    small.setPointSizeF(small.pointSizeF() * kFootnoteScale);
-  }
-  const QFontMetricsF smallMetrics(small);
-  for(const TicketSpan& span : footnoteSpans(text)) {
-    ghostTo(span.start, span.length, smallMetrics.horizontalAdvance(span.title) + 2);
+  if((mask & kChLBracket) != 0 && text.contains(QLatin1String("[^"))) {
+    const auto spans = footnoteSpans(text);
+    if(!spans.isEmpty()) {
+      QFont small = document()->defaultFont();
+      if(small.pixelSize() > 0) {
+        small.setPixelSize(std::max(1, static_cast<int>(std::round(small.pixelSize() * kFootnoteScale))));
+      } else {
+        small.setPointSizeF(small.pointSizeF() * kFootnoteScale);
+      }
+      const QFontMetricsF& smallMetrics = cachedFontMetrics(small);
+      for(const TicketSpan& span : spans) {
+        ghostTo(span.start, span.length, smallMetrics.horizontalAdvance(span.title) + 2);
+      }
+    }
   }
   // A known task is drawn over its id: what ticketTitles names it (the key,
   // in the rich editor) and the ring and padding around it (a-05).
-  QFont label = bodyFont();
-  const qreal labelScale = metric("ticketScale") > 0 ? metric("ticketScale") : 1.0;
-  label.setPixelSize(std::max(1, static_cast<int>(std::round(bodyPx() * labelScale))));
-  const QFontMetricsF metrics(label);
-  for(const TicketSpan& span : ticketSpans(text, m_ticketTitles)) {
-    ghostTo(span.start, span.length, metrics.horizontalAdvance(span.title) + metric("ticketChrome"));
+  if(!m_ticketTitles.isEmpty() && (mask & kChHash) != 0) {
+    const auto spans = ticketSpans(text, m_ticketTitles);
+    if(!spans.isEmpty()) {
+      QFont label = bodyFont();
+      const qreal labelScale = metric("ticketScale") > 0 ? metric("ticketScale") : 1.0;
+      label.setPixelSize(std::max(1, static_cast<int>(std::round(bodyPx() * labelScale))));
+      const QFontMetricsF& metrics = cachedFontMetrics(label);
+      const qreal chrome = metric("ticketChrome");
+      for(const TicketSpan& span : spans) {
+        ghostTo(span.start, span.length, metrics.horizontalAdvance(span.title) + chrome);
+      }
+    }
   }
+  const bool wantLinkTail = (mask & (kChLBracket | kChLParen)) == (kChLBracket | kChLParen);
+  const bool wantScheme = (mask & kChColon) != 0 && m_palette.value(QStringLiteral("quiet")).toBool();
+  const auto code = (wantLinkTail || wantScheme) && (mask & kChBacktick) != 0 ? codeRanges(text) : QList<QPair<qsizetype, qsizetype>>{};
   // A link's "](address)" takes no room (b-25): collapsed to 1px glyphs, a
   // long address still left a word's gap between the link and the text.
-  static const QRegularExpression linkTailRx(QStringLiteral("(?<!!)\\[[^\\]\\n]+(\\]\\([^)\\n]*\\))"));
-  const auto code = codeRanges(text);
-  for(auto it = linkTailRx.globalMatch(text); it.hasNext();) {
-    const auto m = it.next();
-    if(within(code, m.capturedStart())) {
-      continue;
+  if(wantLinkTail) {
+    static const QRegularExpression linkTailRx(QStringLiteral("(?<!!)\\[[^\\]\\n]+(\\]\\([^)\\n]*\\))"));
+    for(auto it = linkTailRx.globalMatch(text); it.hasNext();) {
+      const auto m = it.next();
+      if(within(code, m.capturedStart())) {
+        continue;
+      }
+      ghostTo(static_cast<int>(m.capturedStart(1)), static_cast<int>(m.capturedLength(1)), 0);
     }
-    ghostTo(static_cast<int>(m.capturedStart(1)), static_cast<int>(m.capturedLength(1)), 0);
   }
   // A tracker's text (quiet): a bare address reads without its "https://"
   // (dogfood 2026-10-30 #10); the whole of it shows on hover.
-  if(m_palette.value(QStringLiteral("quiet")).toBool()) {
+  if(wantScheme) {
     static const QRegularExpression schemeRx(QStringLiteral("(?<![\\w/(<\\[])https?://(?=[^\\s)\\]>])"),
                                              QRegularExpression::CaseInsensitiveOption);
     for(auto it = schemeRx.globalMatch(text); it.hasNext();) {
@@ -1210,12 +2062,14 @@ void MdHighlighter::hideDrawn(const QString& text) {
     }
   }
   // `code`: its backticks become the pill's padding (a-06).
-  if(const qreal pad = metric("codePad"); pad > 0) {
-    static const QRegularExpression codeRx(QStringLiteral("`[^`\\n]+`"));
-    for(auto it = codeRx.globalMatch(text); it.hasNext();) {
-      const auto m = it.next();
-      ghostTo(static_cast<int>(m.capturedStart()), 1, pad);
-      ghostTo(static_cast<int>(m.capturedEnd()) - 1, 1, pad);
+  if((mask & kChBacktick) != 0) {
+    if(const qreal pad = metric("codePad"); pad > 0) {
+      static const QRegularExpression codeRx(QStringLiteral("`[^`\\n]+`"));
+      for(auto it = codeRx.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        ghostTo(static_cast<int>(m.capturedStart()), 1, pad);
+        ghostTo(static_cast<int>(m.capturedEnd()) - 1, 1, pad);
+      }
     }
   }
 }
@@ -1358,23 +2212,9 @@ void MdHighlighter::rebuildFormats() {
 
 namespace {
 
-// Carries the open fence's language down every line inside it. It cannot be a
-// member of the highlighter: highlightBlock() runs for one changed line at a
-// time, so a member holds whichever fence was opened last during the most
-// recent full pass, not the one this line is actually inside.
-class FenceLanguage : public QTextBlockUserData {
- public:
-  explicit FenceLanguage(QString lang) : language(std::move(lang)) {
-  }
-
-  QString language;
-};
-
 QString fenceLanguageOf(const QTextBlock& block) {
-  if(const auto* data = dynamic_cast<const FenceLanguage*>(block.userData())) {
-    return data->language;
-  }
-  return {};
+  const auto* meta = blockMetaOf(block);
+  return meta != nullptr ? meta->fenceLanguage : QString();
 }
 
 // Which line-comment marker a fence's language actually uses. An unknown or
@@ -1575,10 +2415,17 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
 }
 
 void MdHighlighter::highlightInline(const QString& text) {
+  const uint32_t mask = scanLineChars(text);
+  if(mask == 0) {
+    return;
+  }
+
   struct Rule {
     const QRegularExpression* pattern;
     const QTextCharFormat* format;
     int group;
+    uint32_t needAny;
+    uint32_t needAll;
   };
 
   static const QRegularExpression codeRx(QStringLiteral("`[^`\\n]+`"));
@@ -1597,21 +2444,27 @@ void MdHighlighter::highlightInline(const QString& text) {
   static const QRegularExpression kbdRx(QStringLiteral("<kbd>([^<\\n]*)</kbd>"), QRegularExpression::CaseInsensitiveOption);
 
   const Rule rules[] = {
-      {&strongRx, &m_strong, 0},
-      {&emphasisRx, &m_emphasis, 0},
-      {&strikeRx, &m_strike, 0},
-      {&highlightRx, &m_highlight, 0},
-      {&wikiRx, &m_wiki, 0},
-      {&linkRx, &m_link, 0},
-      {&urlRx, &m_link, 0},
-      {&ticketRx, &m_ticket, 0},
-      {&tagRx, &m_tag, 0},
-      {&mentionRx, &m_mention, 0},
-      {&footnoteRx, &m_wiki, 0},
-      {&kbdRx, &m_codeInline, 1},
+      {&strongRx, &m_strong, 0, kChStar | kChUnder, 0},
+      {&emphasisRx, &m_emphasis, 0, kChStar | kChUnder, 0},
+      {&strikeRx, &m_strike, 0, kChTilde, 0},
+      {&highlightRx, &m_highlight, 0, kChEq, 0},
+      {&wikiRx, &m_wiki, 0, kChLBracket, 0},
+      {&linkRx, &m_link, 0, 0, kChLBracket | kChLParen},
+      {&urlRx, &m_link, 0, kChColon, 0},
+      {&ticketRx, &m_ticket, 0, kChHash, 0},
+      {&tagRx, &m_tag, 0, kChHash, 0},
+      {&mentionRx, &m_mention, 0, kChAt, 0},
+      {&footnoteRx, &m_wiki, 0, kChLBracket, 0},
+      {&kbdRx, &m_codeInline, 1, kChLt, 0},
   };
 
   for(const Rule& rule : rules) {
+    if(rule.needAny != 0 && (mask & rule.needAny) == 0) {
+      continue;
+    }
+    if(rule.needAll != 0 && (mask & rule.needAll) != rule.needAll) {
+      continue;
+    }
     auto it = rule.pattern->globalMatch(text);
     while(it.hasNext()) {
       const auto match = it.next();
@@ -1619,16 +2472,20 @@ void MdHighlighter::highlightInline(const QString& text) {
     }
   }
 
-  for(const MathSpan& span : mathSpans(text)) {
-    setFormat(span.start, span.length, m_math);
+  if((mask & kChDollar) != 0) {
+    for(const MathSpan& span : mathSpans(text)) {
+      setFormat(span.start, span.length, m_math);
+    }
   }
 
   // Inline code last: what is inside backticks is not markdown, so nothing
   // else should have coloured it. "#tag" in a snippet is a comment.
-  auto it = codeRx.globalMatch(text);
-  while(it.hasNext()) {
-    const auto match = it.next();
-    setFormat(static_cast<int>(match.capturedStart()), static_cast<int>(match.capturedLength()), m_codeInline);
+  if((mask & kChBacktick) != 0) {
+    auto it = codeRx.globalMatch(text);
+    while(it.hasNext()) {
+      const auto match = it.next();
+      setFormat(static_cast<int>(match.capturedStart()), static_cast<int>(match.capturedLength()), m_codeInline);
+    }
   }
 }
 
@@ -1669,6 +2526,8 @@ void MdHighlighter::applyBlockLook() {
   // code, tables and csv grids by wideRight. In every mode, not just rich.
   const qreal proseRight = std::max<qreal>(0, metric("proseRight"));
   const qreal wideRight = std::max<qreal>(0, metric("wideRight"));
+  const QFont curBodyFont = bodyFont();
+  const QFontMetricsF& bodyFm = cachedFontMetrics(curBodyFont);
   const auto rightOf = [&](const QTextBlock& b) {
     const int state = b.userState();
     const int prev = b.previous().isValid() ? b.previous().userState() : static_cast<int>(Normal);
@@ -1712,9 +2571,6 @@ void MdHighlighter::applyBlockLook() {
       look.fixed = false;
     } else if(const auto img = c == QLatin1Char('!') ? imageLineRx().match(t) : QRegularExpressionMatch(); img.hasMatch()) {
       look.fixed = false;
-      // As tall as the picture drawn there once its size is known (its own
-      // aspect, no wider than the column, dogfood 2026-10-30), so the lines
-      // under it start under it; the stand-in's height until then.
       const qreal fit =
           m_metrics.value(QStringLiteral("figures")).toMap().value(img.captured(2)).toMap().value(QStringLiteral("h")).toReal();
       look.top = fit > 0 ? fit + metric("figureGap") : metric("figureSpace");
@@ -1723,32 +2579,63 @@ void MdHighlighter::applyBlockLook() {
       look.fixed = false;
     } else if((c == QLatin1Char('-') || c == QLatin1Char('*') || c == QLatin1Char('+') || c.isDigit()) &&
               !thematicBreakRx().match(t).hasMatch()) {
-      if(const ListIndent li = listIndent(t); li.ok) {
+      if(const ListIndent li = listIndentWithMetrics(t, bodyFm); li.ok) {
         look.indent = li.indent;
       }
     }
     return look;
   };
-  // A drawn table's rows (dogfood 2026-10-30): each hidden line as tall as
-  // its row of the grid, its cells' text wrapped, so the row grows and the
-  // text under the table moves down with it; the |---| line a hairline.
-  QHash<int, qreal> rowHeights;
-  QList<qreal> laidOut;
-  m_lookTextWidth = doc->textWidth();
-  // A table's rows wrap to the text's width: when the document is laid out
-  // at another width (the editor resized), they are measured again. Hooked
-  // here, out of the highlighting pass, which must not make the layout.
-  if(doc != m_widthWatched) {
-    m_widthWatched = doc;
-    disconnect(m_widthWatch);
-    m_widthWatch = connect(doc->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this]() {
-      if(document() != nullptr && std::abs(document()->textWidth() - m_lookTextWidth) > 0.5) {
-        scheduleBlockLook();
-      }
-    });
+  ensureDocumentConnected();
+
+  const int totalBlocks = doc->blockCount();
+  if(totalBlocks <= 0) {
+    m_lookAllDirty = false;
+    m_dirtyBlockMin = -1;
+    m_dirtyBlockMax = -1;
+    m_lookSliceCursor = -1;
+    m_lookSliceLaidOut.clear();
+    return;
   }
-  if(m_livePreview) {
-    for(QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+
+  const bool startFullPass = m_lookAllDirty || std::abs(doc->textWidth() - m_lookTextWidth) > 0.5;
+  if(startFullPass) {
+    m_lookAllDirty = false;
+    m_dirtyBlockMin = -1;
+    m_dirtyBlockMax = -1;
+    m_lookTextWidth = doc->textWidth();
+    m_lookSliceCursor = 0;
+    m_lookSliceLaidOut.clear();
+  }
+
+  const bool hasDirtyEdit = !startFullPass && m_dirtyBlockMin >= 0;
+  int dirtyFrom = -1;
+  int dirtyTo = -1;
+  if(hasDirtyEdit) {
+    dirtyFrom = std::max(0, m_dirtyBlockMin - 1);
+    dirtyTo = std::min(totalBlocks - 1, m_dirtyBlockMax + 1);
+    while(dirtyFrom > 0 &&
+          (doc->findBlockByNumber(dirtyFrom).userState() == InTable || doc->findBlockByNumber(dirtyFrom - 1).userState() == InTable)) {
+      --dirtyFrom;
+    }
+    while(dirtyTo + 1 < totalBlocks &&
+          (doc->findBlockByNumber(dirtyTo).userState() == InTable || doc->findBlockByNumber(dirtyTo + 1).userState() == InTable)) {
+      ++dirtyTo;
+    }
+    m_dirtyBlockMin = -1;
+    m_dirtyBlockMax = -1;
+  }
+
+  if(!hasDirtyEdit && m_lookSliceCursor < 0) {
+    return;
+  }
+
+  QHash<int, qreal> rowHeights;
+  bool tableGridSigChanged = false;
+  const auto collectTableHeights = [&](int rangeFrom, int rangeTo, QList<qreal>* recordSigs) {
+    if(!m_livePreview || rangeFrom < 0 || rangeFrom > rangeTo) {
+      return;
+    }
+    for(QTextBlock b = doc->findBlockByNumber(rangeFrom); b.isValid() && b.blockNumber() <= rangeTo; b = b.next()) {
       if(b.userState() != InTable || (b.previous().isValid() && b.previous().userState() == InTable)) {
         continue;
       }
@@ -1756,7 +2643,19 @@ void MdHighlighter::applyBlockLook() {
       if(grid.heights.isEmpty()) {
         continue;
       }
-      laidOut << grid.room << grid.widths << grid.heights;
+      QList<qreal> sig;
+      sig << grid.room << grid.widths << grid.heights;
+      if(recordSigs != nullptr) {
+        *recordSigs << sig;
+      }
+      if(auto* meta = dynamic_cast<BlockMeta*>(b.userData())) {
+        if(meta->lastTableLayoutSig != sig) {
+          meta->lastTableLayoutSig = sig;
+          tableGridSigChanged = true;
+        }
+      } else {
+        tableGridSigChanged = true;
+      }
       int line = 0;
       for(QTextBlock r = b; r.isValid() && r.userState() == InTable; r = r.next(), ++line) {
         rowHeights.insert(r.blockNumber(),
@@ -1764,7 +2663,8 @@ void MdHighlighter::applyBlockLook() {
         b = r;
       }
     }
-  }
+  };
+
   const auto lookOf = [&](const QTextBlock& b) {
     Look look = lookOfText(b);
     if(const auto it = rowHeights.constFind(b.blockNumber()); it != rowHeights.constEnd()) {
@@ -1786,32 +2686,134 @@ void MdHighlighter::applyBlockLook() {
     return (!fixed || eq(f.lineHeight(), w.height)) && eq(f.leftMargin(), w.indent) && eq(f.textIndent(), -w.indent) &&
            eq(f.topMargin(), w.top) && eq(f.rightMargin(), w.right);
   };
+  const auto sameLook = [](const Look& a, const Look& b) {
+    const auto eq = [](qreal x, qreal y) {
+      return std::abs(x - y) < 0.01;
+    };
+    return a.fixed == b.fixed && (!a.fixed || eq(a.height, b.height)) && eq(a.indent, b.indent) && eq(a.top, b.top) && eq(a.right, b.right);
+  };
 
   m_applyingLook = true;
-  // Text set from code (setPlainText) leaves no undo history: the layout
-  // must not become the first thing Ctrl+Z takes back. After an edit it
-  // joins that edit, so one Ctrl+Z takes back both (as TextLeading does).
   const bool fresh = !doc->isUndoAvailable();
   bool changed = false;
   QTextCursor cursor(doc);
-  for(QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+  int runStartPos = -1;
+  int runEndPos = -1;
+  Look runLook;
+  QTextBlockFormat runSourceFormat;
+  QTextBlockFormat runTargetFormat;
+  const auto flushRun = [&]() {
+    if(runStartPos < 0) {
+      return;
+    }
+    cursor.setPosition(runStartPos);
+    if(runEndPos > runStartPos) {
+      cursor.setPosition(runEndPos, QTextCursor::KeepAnchor);
+    }
+    cursor.setBlockFormat(runTargetFormat);
+    runStartPos = -1;
+    runEndPos = -1;
+  };
+  const auto formatOneBlock = [&](const QTextBlock& b) {
+    const QTextBlockFormat curFmt = b.blockFormat();
     const Look want = lookOf(b);
-    if(same(b.blockFormat(), want)) {
-      continue;
+    if(same(curFmt, want)) {
+      flushRun();
+      return;
     }
     if(!changed) {
-      cursor.joinPreviousEditBlock();
+      if(fresh) {
+        cursor.beginEditBlock();
+      } else {
+        cursor.joinPreviousEditBlock();
+      }
       changed = true;
     }
-    QTextBlockFormat f = b.blockFormat();
-    f.setLineHeight(want.fixed ? want.height : 0, want.fixed ? QTextBlockFormat::FixedHeight : QTextBlockFormat::SingleHeight);
-    f.setLeftMargin(want.indent);
-    f.setTextIndent(-want.indent);
-    f.setTopMargin(want.top);
-    f.setRightMargin(want.right);
-    cursor.setPosition(b.position());
-    cursor.setBlockFormat(f);
+    if(runStartPos >= 0 && sameLook(want, runLook) && curFmt == runSourceFormat) {
+      runEndPos = b.position();
+      return;
+    }
+    flushRun();
+    runStartPos = b.position();
+    runEndPos = b.position();
+    runLook = want;
+    runSourceFormat = curFmt;
+    runTargetFormat = curFmt;
+    runTargetFormat.setLineHeight(want.fixed ? want.height : 0,
+                                  want.fixed ? QTextBlockFormat::FixedHeight : QTextBlockFormat::SingleHeight);
+    runTargetFormat.setLeftMargin(want.indent);
+    runTargetFormat.setTextIndent(-want.indent);
+    runTargetFormat.setTopMargin(want.top);
+    runTargetFormat.setRightMargin(want.right);
+  };
+
+  if(hasDirtyEdit) {
+    collectTableHeights(dirtyFrom, dirtyTo, nullptr);
+    for(QTextBlock b = doc->findBlockByNumber(dirtyFrom); b.isValid() && b.blockNumber() <= dirtyTo; b = b.next()) {
+      formatOneBlock(b);
+    }
+    flushRun();
   }
+
+  bool completedFullPass = false;
+  if(m_lookSliceCursor >= 0) {
+    if(m_lookSliceCursor >= totalBlocks) {
+      m_lookSliceCursor = -1;
+      completedFullPass = true;
+    } else {
+      // Frame-budgeted progressive formatting: finish notes of a few thousand
+      // blocks synchronously, and yield every ~10 ms on mega-pastes (50k+
+      // lines) so UI input and 60-120 Hz rendering never stall.
+      constexpr int kMinSliceBlocks = 2000;
+      constexpr qint64 kFrameBudgetNs = 10'000'000;
+      QElapsedTimer sliceTimer;
+      sliceTimer.start();
+      const bool firstSlice = m_lookSliceCursor == 0;
+      int processed = 0;
+      int nextCursor = -1;
+      for(QTextBlock b = doc->findBlockByNumber(m_lookSliceCursor); b.isValid(); b = b.next()) {
+        if(m_livePreview && b.userState() == InTable && (!b.previous().isValid() || b.previous().userState() != InTable)) {
+          int tableEnd = b.blockNumber();
+          for(QTextBlock r = b; r.isValid() && r.userState() == InTable; r = r.next()) {
+            tableEnd = r.blockNumber();
+          }
+          collectTableHeights(b.blockNumber(), tableEnd, &m_lookSliceLaidOut);
+        }
+        formatOneBlock(b);
+        ++processed;
+        if(processed >= kMinSliceBlocks && (processed & 255) == 0 && b.userState() != InTable && b.next().isValid() &&
+           b.next().userState() != InTable && sliceTimer.nsecsElapsed() >= kFrameBudgetNs) {
+          nextCursor = b.blockNumber() + 1;
+          break;
+        }
+      }
+      flushRun();
+      m_lookSliceCursor = nextCursor;
+      if(m_lookSliceCursor < 0) {
+        completedFullPass = true;
+      } else if(firstSlice && m_revealStart > 0) {
+        const QTextBlock caretBlk = doc->findBlock(m_revealStart);
+        if(caretBlk.isValid() && caretBlk.blockNumber() >= m_lookSliceCursor) {
+          int cFrom = std::max(m_lookSliceCursor, caretBlk.blockNumber() - 120);
+          int cTo = std::min(totalBlocks - 1, caretBlk.blockNumber() + 240);
+          while(cFrom > m_lookSliceCursor &&
+                (doc->findBlockByNumber(cFrom).userState() == InTable || doc->findBlockByNumber(cFrom - 1).userState() == InTable)) {
+            --cFrom;
+          }
+          while(cTo + 1 < totalBlocks &&
+                (doc->findBlockByNumber(cTo).userState() == InTable || doc->findBlockByNumber(cTo + 1).userState() == InTable)) {
+            ++cTo;
+          }
+          collectTableHeights(cFrom, cTo, nullptr);
+          for(QTextBlock b = doc->findBlockByNumber(cFrom); b.isValid() && b.blockNumber() <= cTo; b = b.next()) {
+            formatOneBlock(b);
+          }
+          flushRun();
+        }
+      }
+    }
+  }
+
   if(changed) {
     cursor.endEditBlock();
     if(fresh) {
@@ -1819,9 +2821,40 @@ void MdHighlighter::applyBlockLook() {
     }
   }
   m_applyingLook = false;
-  if(laidOut != m_gridsLaidOut) {
-    m_gridsLaidOut = laidOut;
+  if(QAbstractTextDocumentLayout* layout = doc->documentLayout(); layout != nullptr && !m_layoutSizeWatch) {
+    m_lastDocSize = QSizeF(-1.0, -1.0);
+    m_layoutSizeWatch = connect(layout, &QAbstractTextDocumentLayout::documentSizeChanged, this, [this](const QSizeF& sz) {
+      QTextDocument* d = document();
+      if(d != nullptr && std::abs(d->textWidth() - m_lookTextWidth) > 0.5) {
+        m_lookAllDirty = true;
+        scheduleBlockLook();
+      }
+      if(std::abs(sz.width() - m_lastDocSize.width()) > 0.5 || std::abs(sz.height() - m_lastDocSize.height()) > 0.5) {
+        m_lastDocSize = sz;
+        if(!m_applyingLook) {
+          bumpDocumentRevision();
+        }
+      }
+    });
+  }
+  if(changed) {
+    bumpDocumentRevision();
+  }
+  if(completedFullPass) {
+    if(m_lookSliceLaidOut != m_gridsLaidOut) {
+      m_gridsLaidOut = m_lookSliceLaidOut;
+      emit tableGridsChanged();
+    }
+    m_lookSliceLaidOut.clear();
+  } else if(tableGridSigChanged) {
     emit tableGridsChanged();
+  }
+  if(m_lookSliceCursor >= 0 && !m_lookSliceScheduled) {
+    m_lookSliceScheduled = true;
+    QTimer::singleShot(1, this, [this]() {
+      m_lookSliceScheduled = false;
+      applyBlockLook();
+    });
   }
 }
 
@@ -1929,20 +2962,42 @@ QVariantMap MdHighlighter::tableLayout(int position) const {
 }
 
 void MdHighlighter::tablesResized() {
+  m_lookAllDirty = true;
   scheduleBlockLook();
 }
 
 void MdHighlighter::highlightBlock(const QString& text) {
+  ensureDocumentConnected();
+  const QTextBlock curBlock = currentBlock();
   const int previous = previousBlockState();
   const int length = static_cast<int>(text.size());
-  scheduleBlockLook();
+  if(!m_inRevealMoved) {
+    markDirtyBlocks(curBlock.blockNumber(), curBlock.blockNumber());
+    scheduleBlockLook();
+  }
+
+  auto* meta = dynamic_cast<BlockMeta*>(currentBlockUserData());
+  if(meta == nullptr) {
+    meta = new BlockMeta();
+    setCurrentBlockUserData(meta);
+  }
+  const BlockMeta* prevMeta = blockMetaOf(curBlock.previous());
+  const bool isBlank = text.trimmed().isEmpty();
+  meta->fenceLanguage.clear();
+  meta->calloutKind.clear();
+  meta->hasTableRowLook = false;
+  meta->tableRowHidden = false;
+  meta->wasRevealed = m_livePreview && revealed(curBlock);
+  meta->hasCollapsibleMarkup = false;
+  meta->listContext = isBlank && prevMeta != nullptr ? prevMeta->listContext : false;
 
   // A header is a header by the line under it: this line turning into or
   // out of a |---| line changes what the line above is, and a highlighter
   // only goes on downwards. The line above is done again, once this pass ends.
-  if(const QTextBlock above = currentBlock().previous(); above.isValid() && (above.userState() == Normal || above.userState() == InTable) &&
-                                                         tableRowRx().match(above.text()).hasMatch() &&
-                                                         above.previous().userState() != InTable) {
+  if(const QTextBlock above = curBlock.previous(); above.isValid() && above.userState() != InFence && above.userState() != InFrontmatter &&
+                                                   above.userState() != InMathBlock && above.userState() != InIndentedCode &&
+                                                   above.text().contains(QLatin1Char('|')) && tableRowRx().match(above.text()).hasMatch() &&
+                                                   above.previous().userState() != InTable) {
     const bool header = tableSeparatorRx().match(text).hasMatch();
     if(header != (above.userState() == InTable)) {
       QMetaObject::invokeMethod(
@@ -1960,43 +3015,47 @@ void MdHighlighter::highlightBlock(const QString& text) {
   }
 
   // ── Multi-line state ────────────────────────────────────────────
-  // A line on its own cannot tell code from prose, which is what the old
-  // per-line highlighter got wrong.
   if(previous == InFrontmatter) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
     setFormat(0, length, m_frontmatter);
     setCurrentBlockState(text.trimmed() == QStringLiteral("---") || text.trimmed() == QStringLiteral("...") ? Normal : InFrontmatter);
     return;
   }
-  if(currentBlock().blockNumber() == 0 && text.trimmed() == QStringLiteral("---")) {
+  if(curBlock.blockNumber() == 0 && text.trimmed() == QStringLiteral("---")) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
     setFormat(0, length, m_frontmatter);
     setCurrentBlockState(InFrontmatter);
     return;
   }
 
   if(previous == InFence) {
-    // The language was captured on the opening fence and relayed line by line;
-    // reading it from the previous block is what lets a re-highlight of a
-    // single line in the middle of a fence still know what it is inside.
-    const QString language = fenceLanguageOf(currentBlock().previous());
-    const auto fence = fenceRx().match(text);
-    if(fence.hasMatch() && fence.captured(2).isEmpty()) {
-      setFormat(0, length, m_codeFence);
-      setCurrentBlockUserData(nullptr);
-      setCurrentBlockState(Normal);
-      if(hides()) {
-        // Under a ```csv grid nothing of the fence shows, its box included.
-        if(!separatorForLanguage(language, QStringLiteral("a,b")).isNull()) {
-          setFormat(0, length, m_ghost);
-        } else {
-          ghost(0, length);
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
+    const QString language = prevMeta != nullptr ? prevMeta->fenceLanguage : QString();
+    if(mayBeFenceLine(text)) {
+      const auto fence = fenceRx().match(text);
+      if(fence.hasMatch() && fence.captured(2).isEmpty()) {
+        meta->hasCollapsibleMarkup = true;
+        setFormat(0, length, m_codeFence);
+        setCurrentBlockState(Normal);
+        if(hides()) {
+          if(!separatorForLanguage(language, QStringLiteral("a,b")).isNull()) {
+            setFormat(0, length, m_ghost);
+          } else {
+            ghost(0, length);
+          }
         }
+        return;
       }
-      return;
     }
-    setCurrentBlockUserData(new FenceLanguage(language));
+    meta->fenceLanguage = language;
+    const bool isDelimitedFence = !separatorForLanguage(language, QStringLiteral("a,b")).isNull();
+    meta->hasCollapsibleMarkup = isDelimitedFence;
     setCurrentBlockState(InFence);
-    if(hides() && !separatorForLanguage(language, QStringLiteral("a,b")).isNull()) {
-      ghostTableRow(length, false);  // a ```csv record: the grid is drawn over it
+    if(hides() && isDelimitedFence) {
+      ghostTableRow(length, false);
       return;
     }
     highlightCodeLine(text, language);
@@ -2004,32 +3063,41 @@ void MdHighlighter::highlightBlock(const QString& text) {
   }
 
   if(previous == InMathBlock) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
+    meta->hasCollapsibleMarkup = true;
     setFormat(0, length, m_math);
     setCurrentBlockState(text.trimmed() == QStringLiteral("$$") ? Normal : InMathBlock);
     if(hides()) {
-      ghost(0, length);  // the formula is drawn over its lines
+      ghost(0, length);
     }
     return;
   }
 
-  const auto fence = fenceRx().match(text);
-  if(fence.hasMatch()) {
-    setFormat(0, length, m_codeFence);
-    // The opening fence carries the language for every line that follows.
-    setCurrentBlockUserData(new FenceLanguage(fence.captured(2)));
-    setCurrentBlockState(InFence);
-    if(hides()) {
-      if(!separatorForLanguage(fence.captured(2), QStringLiteral("a,b")).isNull()) {
-        setFormat(0, length, m_ghost);
-      } else {
-        ghost(0, length);
+  if(mayBeFenceLine(text)) {
+    const auto fence = fenceRx().match(text);
+    if(fence.hasMatch()) {
+      meta->listContext = false;
+      meta->lastTableLayoutSig.clear();
+      meta->fenceLanguage = fence.captured(2);
+      meta->hasCollapsibleMarkup = true;
+      setFormat(0, length, m_codeFence);
+      setCurrentBlockState(InFence);
+      if(hides()) {
+        if(!separatorForLanguage(fence.captured(2), QStringLiteral("a,b")).isNull()) {
+          setFormat(0, length, m_ghost);
+        } else {
+          ghost(0, length);
+        }
       }
+      return;
     }
-    return;
   }
   if(text.trimmed() == QStringLiteral("$$")) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
+    meta->hasCollapsibleMarkup = true;
     setFormat(0, length, m_math);
-    setCurrentBlockUserData(nullptr);
     setCurrentBlockState(InMathBlock);
     if(hides()) {
       ghost(0, length);
@@ -2037,66 +3105,65 @@ void MdHighlighter::highlightBlock(const QString& text) {
     return;
   }
 
-  // A line that is no longer inside a fence must not keep the language it had
-  // when it was, or deleting a fence would leave the stale value behind for
-  // whatever re-highlight reads this block next.
-  setCurrentBlockUserData(nullptr);
   setCurrentBlockState(Normal);
 
-  // Indented code: four spaces (or a tab) after a blank line or more such
-  // code, and not under a list item, where the indent continues the item.
-  // Set in the code's face, as decorations() draws its box.
   static const QRegularExpression indentedRx(QStringLiteral("^(?: {4}|\\t)\\S"));
-  if(indentedRx.match(text).hasMatch()) {
+  if((text.startsWith(QLatin1String("    ")) || text.startsWith(QLatin1Char('\t'))) && indentedRx.match(text).hasMatch()) {
     bool code = previous == InIndentedCode;
-    if(!code && currentBlock().previous().isValid() && currentBlock().previous().text().trimmed().isEmpty()) {
-      code = true;
-      for(QTextBlock b = currentBlock().previous(); b.isValid(); b = b.previous()) {
-        if(!b.text().trimmed().isEmpty()) {
-          code = !listMarkerRx().match(b.text()).hasMatch() && !indentedRx.match(b.text()).hasMatch();
-          break;
-        }
-      }
+    if(!code && curBlock.previous().isValid() && curBlock.previous().text().trimmed().isEmpty()) {
+      code = !(previous == InListContext || (prevMeta != nullptr && prevMeta->listContext));
     }
     if(code) {
+      meta->listContext = false;
+      meta->lastTableLayoutSig.clear();
       setFormat(0, length, m_code);
       setCurrentBlockState(InIndentedCode);
       return;
     }
+    if(previous == InListContext || (prevMeta != nullptr && prevMeta->listContext)) {
+      meta->listContext = true;
+    }
   }
-  // A blank line inside indented code keeps it open for the next line.
-  if(previous == InIndentedCode && text.trimmed().isEmpty()) {
+  if(previous == InIndentedCode && isBlank) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
     setCurrentBlockState(InIndentedCode);
     return;
   }
 
   // ── Line-level structure ────────────────────────────────────────
-  const auto heading = atxHeadingRx().match(text);
+  const auto heading = text.contains(QLatin1Char('#')) ? atxHeadingRx().match(text) : QRegularExpressionMatch();
   if(heading.hasMatch()) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
+    meta->hasCollapsibleMarkup = true;
     const int level = static_cast<int>(heading.captured(1).size());
     QTextCharFormat format = m_heading[std::clamp(level, 1, 6) - 1];
-    // Sized from the editor's own font, so its size setting stays the
-    // baseline (a-07).
     format.setProperty(QTextFormat::FontPixelSize, headingPx(level));
     setFormat(0, length, format);
     highlightInline(text);
-    if(m_livePreview && !revealed(currentBlock())) {
+    if(m_livePreview && !revealed(curBlock)) {
       hideMarkup(text);
       hideDrawn(text);
     }
     return;
   }
 
-  const QString above = currentBlock().blockNumber() > 0 ? currentBlock().previous().text() : QString();
-  if(setextRx().match(text).hasMatch() && !above.trimmed().isEmpty() && !quoteRx().match(above).hasMatch() &&
-     !listMarkerRx().match(above).hasMatch() && !atxHeadingRx().match(above).hasMatch()) {
-    // The underline of a setext heading. The old highlighter saw nothing here
-    // at all, so such a heading looked like ordinary text with a rule under it.
+  const QString above = curBlock.blockNumber() > 0 ? curBlock.previous().text() : QString();
+  if((text.contains(QLatin1Char('=')) || text.contains(QLatin1Char('-'))) && setextRx().match(text).hasMatch() &&
+     !above.trimmed().isEmpty() && !quoteRx().match(above).hasMatch() && !listMarkerRx().match(above).hasMatch() &&
+     !atxHeadingRx().match(above).hasMatch()) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
     setFormat(0, length, m_heading[0]);
     return;
   }
 
-  if(thematicBreakRx().match(text).hasMatch()) {
+  if((text.contains(QLatin1Char('-')) || text.contains(QLatin1Char('*')) || text.contains(QLatin1Char('_'))) &&
+     thematicBreakRx().match(text).hasMatch()) {
+    meta->listContext = false;
+    meta->lastTableLayoutSig.clear();
+    meta->hasCollapsibleMarkup = true;
     setFormat(0, length, m_rule);
     if(hides()) {
       ghost(0, length);
@@ -2104,45 +3171,36 @@ void MdHighlighter::highlightBlock(const QString& text) {
     return;
   }
 
-  // Drawn as a table only where decorations() draws one: the rows under a
-  // header, or a header with its |---| line under it. Any other "|" line is
-  // text: hidden, nothing was drawn over it and the line was lost.
-  const bool tableRow =
-      tableRowRx().match(text).hasMatch() && (previous == InTable || tableSeparatorRx().match(currentBlock().next().text()).hasMatch());
+  const bool tableRow = text.contains(QLatin1Char('|')) && tableRowRx().match(text).hasMatch() &&
+                        (previous == InTable || tableSeparatorRx().match(curBlock.next().text()).hasMatch());
   if(tableRow) {
+    meta->listContext = false;
+    meta->hasTableRowLook = true;
+    meta->tableRowHidden = m_livePreview;
     setCurrentBlockState(InTable);
     setFormat(0, length, m_table);
     highlightInline(text);
-    // Hidden with the caret on it too: the grid stays and its cell is edited
-    // in place (dogfood 2026-10-30).
-    const bool hidden = m_livePreview;
-    // How it was drawn, for revealMoved to leave it be while that holds.
-    setCurrentBlockUserData(new TableRowLook(hidden));
-    if(hidden) {
-      // The grid is drawn over it, in a big, narrow invisible face; a
-      // drawn table's line is then as tall as its row (applyBlockLook).
-      // The |---| line under the header all but goes, being part of the
-      // header's box.
+    if(m_livePreview) {
       static const QRegularExpression separatorRx(QStringLiteral("^\\s*\\|?(\\s*:?-+:?\\s*\\|)+\\s*(:?-+:?)?\\s*$"));
       ghostTableRow(length, separatorRx.match(text).hasMatch());
     }
     return;
   }
+  meta->lastTableLayoutSig.clear();
 
-  const auto quote = quoteRx().match(text);
+  const auto quote = text.contains(QLatin1Char('>')) ? quoteRx().match(text) : QRegularExpressionMatch();
   if(quote.hasMatch() && quote.capturedLength() > 0) {
-    // A callout ("> [!note] Title" and the quote under it) reads as a box of
-    // plain text with a bold title, not as a quotation.
-    const auto head = calloutRx().match(text);
-    bool inCallout = head.hasMatch();
-    for(QTextBlock b = currentBlock().previous(); !inCallout && b.isValid(); b = b.previous()) {
-      const auto q = quoteRx().match(b.text());
-      if(!q.hasMatch() || q.capturedLength() == 0) {
-        break;
-      }
-      inCallout = calloutRx().match(b.text()).hasMatch();
+    meta->listContext = false;
+    meta->hasCollapsibleMarkup = true;
+    const auto head = text.contains(QLatin1String("[!")) ? calloutRx().match(text) : QRegularExpressionMatch();
+    if(head.hasMatch()) {
+      meta->calloutKind = head.captured(2).toLower();
+    } else if(previous == InCallout && prevMeta != nullptr) {
+      meta->calloutKind = prevMeta->calloutKind;
     }
+    const bool inCallout = !meta->calloutKind.isEmpty();
     if(inCallout) {
+      setCurrentBlockState(InCallout);
       QTextCharFormat body;
       body.setForeground(colorAt(m_palette, "text", QColor(0xE6, 0xE6, 0xE6)));
       setFormat(0, length, body);
@@ -2159,45 +3217,46 @@ void MdHighlighter::highlightBlock(const QString& text) {
     if(hides()) {
       hideMarkup(text);
       hideDrawn(text);
-      ghost(0, static_cast<int>(quote.capturedLength()));  // the bar is drawn there
+      ghost(0, static_cast<int>(quote.capturedLength()));
     }
     return;
   }
 
-  const auto list = listMarkerRx().match(text);
-  // Rich measures a marker to lay the item's text on its column (a-04), so
-  // it keeps the text's weight there.
+  const auto list = !isBlank ? listMarkerRx().match(text) : QRegularExpressionMatch();
+  if(list.hasMatch()) {
+    meta->listContext = true;
+  }
+  if(meta->listContext) {
+    setCurrentBlockState(InListContext);
+  }
+  meta->hasCollapsibleMarkup = list.hasMatch() || (!isBlank && mayHaveInlineCollapsible(text));
+
   const QTextCharFormat& marker = m_livePreview ? m_markerLive : m_marker;
   if(list.hasMatch()) {
     setFormat(static_cast<int>(list.capturedStart(2)), static_cast<int>(list.capturedLength(2)), marker);
     if(!list.captured(4).isEmpty()) {
       setFormat(static_cast<int>(list.capturedStart(4)), static_cast<int>(list.capturedLength(4)), marker);
-      // A finished task reads as finished, the way it does in the rendered
-      // view.
       if(list.captured(5).toLower() == QStringLiteral("x")) {
         setFormat(static_cast<int>(list.capturedEnd(4)), length - static_cast<int>(list.capturedEnd(4)), m_taskDone);
       }
     }
   }
 
-  highlightInline(text);
-  // A picture's alt text is its caption, small and dim under it (a-09).
-  const auto image = m_livePreview ? imageLineRx().match(text) : QRegularExpressionMatch();
+  if(!isBlank) {
+    highlightInline(text);
+  }
+  const auto image = m_livePreview && text.contains(QLatin1String("![")) ? imageLineRx().match(text) : QRegularExpressionMatch();
   if(image.hasMatch() && image.capturedLength(1) > 0) {
     setFormat(static_cast<int>(image.capturedStart(1)), static_cast<int>(image.capturedLength(1)), m_caption);
   }
-  if(hides()) {
+  if(meta->hasCollapsibleMarkup && hides()) {
     hideMarkup(text);
     hideDrawn(text);
-    // The bullet or the box is drawn over its marker, which keeps its width.
     if(list.hasMatch() && !list.captured(2).at(0).isDigit()) {
       const int to = list.captured(4).isEmpty() ? static_cast<int>(list.capturedEnd(2)) : static_cast<int>(list.capturedEnd(4)) - 1;
       ghost(static_cast<int>(list.capturedStart(2)), to - static_cast<int>(list.capturedStart(2)));
     }
   }
-  // The item's text on a fixed column, drawn or shown as source, so the
-  // hanging indent its lines wrap to fits either way (a-04): the room goes
-  // after the last space of the nesting and of the marker.
   if(m_livePreview && list.hasMatch()) {
     const ListIndent li = listIndent(text);
     if(li.leadEnd > 0) {

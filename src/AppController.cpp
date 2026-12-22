@@ -2195,21 +2195,20 @@ QString titleFromBody(const QString& body) {
   // list said "/" (dogfood 2026-10-20).
   static const QRegularExpression kSlashQuery(QStringLiteral(R"(^/[\p{L}\p{N}_-]*$)"));
   bool inFence = false;
-  for(const QString& raw : body.split(QLatin1Char('\n'))) {
-    QString line = raw.trimmed();
-    if(line.startsWith(QStringLiteral("```")) || line.startsWith(QStringLiteral("~~~"))) {
+  for(qsizetype pos = 0; pos < body.size();) {
+    const qsizetype nl = body.indexOf(QLatin1Char('\n'), pos);
+    const QStringView s = QStringView(body).mid(pos, nl < 0 ? body.size() - pos : nl - pos).trimmed();
+    pos = nl < 0 ? body.size() : nl + 1;
+    if(s.startsWith(QLatin1String("```")) || s.startsWith(QLatin1String("~~~"))) {
       inFence = !inFence;
       continue;
     }
-    if(inFence || line.startsWith(QLatin1Char('|')) || kRule.match(line).hasMatch()) {
+    if(s.isEmpty() || inFence || s.startsWith(QLatin1Char('|')) || kRule.matchView(s).hasMatch()) {
       continue;
     }
-    line.remove(kMarkers);
-    line = withoutInlineMarks(line);
-    if(kSlashQuery.match(line).hasMatch()) {
-      continue;
-    }
-    if(!line.isEmpty()) {
+    QString line = s.toString();
+    line = withoutInlineMarks(line.remove(kMarkers));
+    if(!line.isEmpty() && !kSlashQuery.match(line).hasMatch()) {
       return line.left(60).trimmed();
     }
   }

@@ -21,6 +21,9 @@ Item {
     objectName: "md-live-preview"
 
     required property QQC.TextArea editor
+    // Optional enclosing Flickable: when given, decorations are windowed to
+    // the visible viewport (+ overscan) rather than built for the whole note.
+    property Flickable flickable: null
     property bool rich: true
     // Read-only text (the tracker's): all of it drawn, boxes not clickable.
     property bool readOnly: false
@@ -55,7 +58,20 @@ Item {
     // A task reference reads as its key in a pill (a-05), so the key is
     // what is drawn over "#APP-1" and what its hidden source is as wide as.
     readonly property var _ticketLabels: AppController.taskKeys
-    readonly property var decorations: root.rich ? hl.decorations(root.editor.text, root._ticketLabels) : []
+    // Quantized viewport window (overscan 900 px, quantized in 300 px steps so
+    // smooth scrolling does zero C++ calls inside each 300 px band; small notes
+    // under 250 lines bypass windowing altogether).
+    readonly property bool _windowed: root.flickable !== null && root.flickable.height > 0 && root.editor.lineCount > 250
+    readonly property real _rawTop: root._windowed ? Math.max(0, root.flickable.contentY - root.editor.y) : 0
+    readonly property real _rawBottom: root._windowed
+        ? Math.max(root._rawTop + 1, root.flickable.contentY + root.flickable.height - root.editor.y)
+        : 0
+    readonly property real _winTop: root._windowed ? Math.max(0, Math.floor((root._rawTop - 900) / 300) * 300) : 0
+    readonly property real _winHeight: root._windowed ? Math.ceil((root._rawBottom + 900) / 300) * 300 - root._winTop : 0
+    readonly property var decorations: {
+        const rev = hl.documentRevision;
+        return rev >= 0 && root.rich ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
+    }
     // The sizes both the highlighter (what it hides) and the overlay (what
     // it draws there) go by, from the sheet's 15px text (H2/Q-Knowledge).
     readonly property int _body: root.editor.font.pixelSize
@@ -128,6 +144,7 @@ Item {
         metrics: root.metrics
         revealStart: hl.revealStart
         revealEnd: hl.revealEnd
+        highlighter: hl
     }
     // Ctrl+click on a link, between the text and what is drawn over it. Any
     // other press goes on to the text.
@@ -196,14 +213,27 @@ Item {
         enabled: root.rich && !root.readOnly
     }
     // A table's rows wrap to the editor's width: measured again with it.
+    // Reveal range updates atomically so clicking across a long note never
+    // sweeps an intermediate [oldStart .. newEnd] span over the whole document.
+    function _syncReveal() {
+        if (root.editor.activeFocus && !root.readOnly)
+            hl.setRevealRange(root.editor.selectionStart, root.editor.selectionEnd);
+        else
+            hl.setRevealRange(-1, -1);
+    }
+    onReadOnlyChanged: root._syncReveal()
     Connections {
         target: root.editor
         function onWidthChanged() { hl.tablesResized(); }
+        function onCursorPositionChanged() { root._syncReveal(); }
+        function onSelectionStartChanged() { root._syncReveal(); }
+        function onSelectionEndChanged() { root._syncReveal(); }
+        function onActiveFocusChanged() { root._syncReveal(); }
     }
 
     // The link under a point of the editor, "" for none.
     function linkAt(x: real, y: real): string {
-        return hl.linkAt(root.editor.text, root.editor.positionAt(x, y), root._ticketLabels);
+        return hl.linkAtPosition(root.editor.positionAt(x, y));
     }
 
     // As MdView opens a link it draws.
@@ -236,8 +266,8 @@ Item {
     function openImage(src: string): bool {
         if (!ImageGallery.openable(src)) return false;
         const doc = [];
-        for (const d of root.decorations)
-            if (d.kind === "image") doc.push({ src: String(d.src || ""), alt: String(d.alt || "") });
+        for (const d of hl.documentImages())
+            doc.push({ src: String(d.src || ""), alt: String(d.alt || "") });
         const ticket = root.imageTaskId.length > 0 ? AppController.trackerImages(root.imageTaskId) : [];
         const g = ImageGallery.build(src, root.imageTaskId, ticket, doc, root.imageOrder);
         if (g.items.length === 0) return false;
@@ -248,11 +278,8 @@ Item {
     // The picture whose line the caret is on, opened; false for none (the
     // key is then the text's own).
     function openImageAtCaret(): bool {
-        const at = root.editor.cursorPosition;
-        for (const d of root.decorations) {
-            if (d.kind === "image" && at >= d.start && at <= d.end) return root.openImage(String(d.src || ""));
-        }
-        return false;
+        const hit = hl.imageAtPosition(root.editor.cursorPosition);
+        return hit.src !== undefined ? root.openImage(String(hit.src || "")) : false;
     }
     property var _imageViewer: null
     Component {
@@ -262,12 +289,10 @@ Item {
 
     // The caret to the footnote's own line ("[^id]: …").
     function _toFootnote(id: string) {
-        const t = root.editor.text;
-        const mark = "[^" + id + "]:";
-        const at = t.startsWith(mark) ? 0 : t.indexOf("\n" + mark);
+        const at = hl.footnoteOffset(id);
         if (at < 0) return;
         root.editor.forceActiveFocus();
-        root.editor.cursorPosition = at === 0 ? 0 : at + 1;
+        root.editor.cursorPosition = at;
     }
 
     LinkConfirmDialog { id: linkConfirm }
@@ -286,8 +311,6 @@ Item {
         displayFamily: root.rich ? Theme.fontDisplay : ""
         ticketTitles: root.rich ? root._ticketLabels : ({})
         metrics: root.metrics
-        revealStart: root.editor.activeFocus && !root.readOnly ? root.editor.selectionStart : -1
-        revealEnd: root.editor.activeFocus && !root.readOnly ? root.editor.selectionEnd : -1
         palette: ({
             text:          Theme.text,
             strong:        Theme.textStrong,
@@ -323,5 +346,8 @@ Item {
     }
     // Wired here, not bound: a binding can fire before the text area's
     // document is ready.
-    Component.onCompleted: hl.target = root.editor.textDocument
+    Component.onCompleted: {
+        hl.target = root.editor.textDocument;
+        root._syncReveal();
+    }
 }

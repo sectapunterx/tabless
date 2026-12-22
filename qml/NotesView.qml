@@ -26,12 +26,14 @@ Item {
 
     // The note's text without its title: past a "# " heading on the first
     // line and the blank lines under it. {start: 0, end} when there is none.
-    function _bodyRange(t: string): var {
-        const first = t.indexOf("\n");
-        if (first < 0 || !/^#\s+\S/.test(t.substring(0, first))) return { start: 0, end: t.length };
+    function _bodyRange(): var {
+        const total = editor.length;
+        const head = editor.getText(0, Math.min(total, 1024));
+        const first = head.indexOf("\n");
+        if (first < 0 || !/^#\s+\S/.test(head.substring(0, first))) return { start: 0, end: total };
         let at = first + 1;
-        while (at < t.length && t.charAt(at) === "\n") at++;
-        return { start: at, end: t.length };
+        while (at < head.length && head.charAt(at) === "\n") at++;
+        return { start: at, end: total };
     }
 
     function _readViewMode() {
@@ -54,7 +56,10 @@ Item {
         s.notes = Object.assign({}, s.notes || {}, { view: mode });
         AppController.appSettingsJson = JSON.stringify(s);
     }
-    onViewModeChanged: if (_loadedOnce) _writeViewMode(viewMode)
+    onViewModeChanged: {
+        if (_loadedOnce) _writeViewMode(viewMode);
+        if (viewMode === "live" && _loadedOnce) root._wiki = AppController.wikiTargets(editor.text);
+    }
 
     // Set by the command palette when a search hit lands in this note; the
     // caret goes to that line and the property is handed back for clearing.
@@ -85,8 +90,12 @@ Item {
         Qt.callLater(root.filterConsumed);
     }
     onJumpToLineChanged: _consumeJump()
+    function _consumeJumpSyncDoc() {
+        if (mdDocument.text !== editor.text) mdDocument.text = editor.text;
+    }
     function _consumeJump() {
         if (jumpToLine < 0) return;
+        root._consumeJumpSyncDoc();
         _jumpToOffset(mdDocument.positionForLine(jumpToLine));
         // Later, not from inside the change handler: the caller clears the
         // line it bound this to, which re-entered the binding while it was
@@ -123,10 +132,11 @@ Item {
     property var  _external: []
     function _externalLinks(text) {
         const out = [], seen = {};
+        const sample = text.length > 262144 ? text.substring(0, 262144) : text;
         // [label](url "title") reads "label · title" in the column.
         const rx = /\[([^\]\n]+)\]\((https?:[^)\s]+)(?:\s+"([^"\n]*)")?\)|(https?:\/\/[^\s)>\]]+)/g;
         let m;
-        while ((m = rx.exec(text)) !== null && out.length < 50) {
+        while ((m = rx.exec(sample)) !== null && out.length < 50) {
             const url = m[2] || m[4];
             if (seen[url]) continue;
             seen[url] = true;
@@ -137,32 +147,38 @@ Item {
     // Something to list beside the note (or under it, when narrow).
     readonly property bool _hasLinks: root._taskRefs.length + root._incoming.length + root._taskLinks.length
                                       + (Style.quiet ? 0 : root._external.length) > 0
-    function _refreshLinks() {
+    function _refreshLinks(snapText) {
         // Beside the note when there is room, under its text when there is
         // not (A4-12): computed whenever a note is on screen.
         if (!root._noteShown) {
             root._incoming = []; root._taskRefs = []; root._taskLinks = []; root._external = [];
             return;
         }
+        const snap = snapText !== undefined ? snapText : editor.text;
         root._incoming = AppController.backlinksToNote(AppController.activeNoteId);
-        root._taskRefs = AppController.noteTaskRefs(editor.text);
+        root._taskRefs = AppController.noteTaskRefs(snap);
         root._taskLinks = AppController.tasksLinkingToNote(AppController.activeNoteId);
-        root._external = root._externalLinks(editor.text);
+        root._external = root._externalLinks(snap);
     }
     // How each [[target]] reads in the drawn note: a task chip, "no such".
     property var _wiki: ({})
     onShowBacklinksChanged: _refreshLinks()
-    Timer { id: linksTimer; interval: 400; onTriggered: root._refreshLinks() }
+    Timer {
+        id: linksTimer
+        interval: editor.length > 100000 ? 1000 : 400
+        onTriggered: root._refreshLinks()
+    }
 
     // The header's counts, on the same pause.
     property var _stats: ({ lines: 0, mentions: 0, tickets: 0 })
     Timer {
         id: statsTimer
-        interval: 300
+        interval: editor.length > 100000 ? 900 : 300
         onTriggered: {
-            root._stats = AppController.noteStats(editor.text);
-            root._wiki = AppController.wikiTargets(editor.text);
-            root._refreshAttachments();
+            const snap = editor.text;
+            root._stats = AppController.noteStats(snap);
+            if (root.viewMode === "live") root._wiki = AppController.wikiTargets(snap);
+            root._refreshAttachments(snap);
         }
     }
 
@@ -170,9 +186,10 @@ Item {
     // A note's files are the ones its text links ("attachments/<id>"), so the
     // chips are read from the text and removing one takes the link out.
     property var _noteAttachments: []
-    function _refreshAttachments() {
-        root._noteAttachments = editor.text.indexOf("attachments/") >= 0
-            ? AppController.markdownAttachments(editor.text) : [];
+    function _refreshAttachments(snapText) {
+        const snap = snapText !== undefined ? snapText : editor.text;
+        root._noteAttachments = snap.indexOf("attachments/") >= 0
+            ? AppController.markdownAttachments(snap) : [];
     }
     // Puts markdown links to stored files at the caret, each in a paragraph of
     // its own so an image renders as an image. One edit: one Ctrl+Z.
@@ -195,11 +212,11 @@ Item {
         // back out (it was a remove and an insert, two).
         const from = editor.selectionStart;
         const to = editor.selectionEnd;
-        const text = editor.text;
+        const total = editor.length;
         let before = "";
-        if (from > 0 && text.charAt(from - 1) !== "\n") before = "\n\n";
-        else if (from > 1 && text.charAt(from - 2) !== "\n") before = "\n";
-        const after = (to < text.length && text.charAt(to) !== "\n") ? "\n\n" : "\n";
+        if (from > 0 && editor.getText(from - 1, from) !== "\n") before = "\n\n";
+        else if (from > 1 && editor.getText(from - 2, from - 1) !== "\n") before = "\n";
+        const after = (to < total && editor.getText(to, to + 1) !== "\n") ? "\n\n" : "\n";
         mdEditor.replaceRange(from, to, before + refs + after);
         root._refreshAttachments();
         return added.length;
@@ -260,11 +277,11 @@ Item {
     }
     function insertTableMarkdown(md: string) {
         const s = editor.selectionStart, e = editor.selectionEnd;
-        const t = editor.text;
+        const len = editor.length;
         // A blank line above and below unless the text already has one: a
         // table right under a line of text reads as that paragraph's pipes.
-        const lead = s === 0 ? "" : t.charAt(s - 1) !== "\n" ? "\n\n" : s > 1 && t.charAt(s - 2) !== "\n" ? "\n" : "";
-        const tail = e >= t.length ? "\n" : t.charAt(e) !== "\n" ? "\n\n" : e + 1 < t.length && t.charAt(e + 1) !== "\n" ? "\n" : "";
+        const lead = s === 0 ? "" : editor.getText(s - 1, s) !== "\n" ? "\n\n" : s > 1 && editor.getText(s - 2, s - 1) !== "\n" ? "\n" : "";
+        const tail = e >= len ? "\n" : editor.getText(e, e + 1) !== "\n" ? "\n\n" : e + 1 < len && editor.getText(e + 1, e + 2) !== "\n" ? "\n" : "";
         mdEditor.setSelection(s, e);
         mdEditor.paste(lead + md + tail);
         editor.cursorPosition = s + lead.length + md.length;
@@ -280,16 +297,18 @@ Item {
     }
     function caretInTable(): bool {
         return root._noteShown && root.viewMode !== "live" && mdEditor.tableAnchor(editor.cursorPosition) === editor.cursorPosition
-               && editor.text.length > 0;
+               && editor.length > 0;
     }
     // The caret alone in an empty cell of a table: "/" there is the menu.
     function _caretInEmptyCell(): bool {
         if (editor.selectionStart !== editor.selectionEnd) return false;
-        const t = editor.text, at = editor.cursorPosition;
-        const ls = t.lastIndexOf("\n", at - 1) + 1;
-        let le = t.indexOf("\n", at);
-        if (le < 0) le = t.length;
-        const line = t.substring(ls, le), off = at - ls;
+        const at = editor.cursorPosition;
+        const from = Math.max(0, at - 1024), to = Math.min(editor.length, at + 1024);
+        const sub = editor.getText(from, to), rel = at - from;
+        const ls = sub.lastIndexOf("\n", rel - 1) + 1;
+        let le = sub.indexOf("\n", rel);
+        if (le < 0) le = sub.length;
+        const line = sub.substring(ls, le), off = rel - ls;
         if (off <= 0 || !/^\s*\|.*\|\s*$/.test(line)) return false;
         const l = line.lastIndexOf("|", off - 1), r = line.indexOf("|", off);
         return l >= 0 && r >= off && line.substring(l + 1, r).trim().length === 0 && mdEditor.tableAnchor(at) >= 0;
@@ -362,8 +381,8 @@ Item {
     function _caretOnEmptyLine() {
         if (editor.selectionStart !== editor.selectionEnd) return false;
         const at = editor.cursorPosition;
-        const t = editor.text;
-        return (at === 0 || t.charAt(at - 1) === "\n") && (at === t.length || t.charAt(at) === "\n");
+        return (at === 0 || editor.getText(at - 1, at) === "\n")
+            && (at === editor.length || editor.getText(at, at + 1) === "\n");
     }
     // What "/" inserts in the rich editor (a-03); a file is picked and
     // linked where the "/" was.
@@ -782,7 +801,10 @@ Item {
                 return;
             }
             editor.forceActiveFocus();
-            const m = /^(#{1,6}\s+)(.*)$/.exec(editor.text.split("\n")[0]);
+            const head = editor.getText(0, Math.min(editor.length, 256));
+            const nl = head.indexOf("\n");
+            const firstLine = nl >= 0 ? head.substring(0, nl) : head;
+            const m = /^(#{1,6}\s+)(.*)$/.exec(firstLine);
             if (m && m[2].length > 0) editor.select(m[1].length, m[1].length + m[2].length);
             else editor.cursorPosition = editor.length;
         });
@@ -1079,6 +1101,7 @@ Item {
         // headings of editor.text parsed the whole note on every keystroke
         // typed inside [[ ]], 150 ms a key at 3 MB.
         // Fresh for an ordinary note; a huge one keeps its last parse.
+        if (editor.length < 200000 && mdDocument.text !== editor.text) mdDocument.text = editor.text;
         if (mdDocument.lastParseMs < 30) mdDocument.flush();
         const hs = mdDocument.outline;
         const seen = ({});
@@ -1256,9 +1279,10 @@ Item {
     // and a path, and rewriting them on Enter mangled both.
     function _expandSlashDate() {
         const pos = editor.cursorPosition;
-        const txt = editor.text;
-        const lineStart = txt.lastIndexOf("\n", pos - 1) + 1;
-        const m = txt.substring(lineStart, pos).match(/(^|[\s(\[{])\/([A-Za-zА-Яа-яЁё]+)$/);
+        const from = Math.max(0, pos - 96);
+        const sub = editor.getText(from, pos);
+        const lineStart = sub.lastIndexOf("\n") + 1;
+        const m = sub.substring(lineStart).match(/(^|[\s(\[{])\/([A-Za-zА-Яа-яЁё]+)$/);
         if (!m) return false;
         const word = m[2];
         const parsed = AppController.parseDateTime(word, new Date());
@@ -1503,6 +1527,7 @@ Item {
                     MdLivePreview {
                         id: livePreview
                         editor: editor
+                        flickable: notesScroll
                         rich: root.viewMode === "rich"
                         // The note's text at 1.7, as the drawn note (a-02, R3-083).
                         leading: 1.7
@@ -1552,7 +1577,7 @@ Item {
                             objectName: "notes-starter-bar"
                             visible: root._noteShown && root.viewMode === "rich"
                                      && AppController.isFreshNote(AppController.activeNoteId)
-                                     && editor.text.length === 0
+                                     && editor.length === 0
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top
@@ -1707,7 +1732,7 @@ Item {
                             // (the "# " heading on the first line); pressed again
                             // over that, everything.
                             if (root.viewMode === "rich" && event.matches(StandardKey.SelectAll)) {
-                                const r = root._bodyRange(editor.text);
+                                const r = root._bodyRange();
                                 if (r.start > 0 && !(editor.selectionStart === r.start && editor.selectionEnd === r.end)) {
                                     editor.select(r.start, r.end);
                                     event.accepted = true;
@@ -1875,9 +1900,9 @@ Item {
                     visible: root.viewMode === "live" && root._noteShown
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    text: editor.text
+                    text: root.viewMode === "live" ? editor.text : ""
                     placeholder: I18n.t("notes.placeholderBody")
-                    wikiTargets: root._wiki
+                    wikiTargets: root.viewMode === "live" ? root._wiki : ({})
                     headingRules: false
                     noteType: true
                     textColumn: Theme.px(root.textWidthPref)
@@ -1887,7 +1912,7 @@ Item {
                     // No room beside the note: its links under the text.
                     tail: !root.showBacklinks && root._hasLinks ? inlineLinks : null
                     onBlockKey: (event) => { if (root._acKey(event)) event.accepted = true; }
-                    onEdited: (t) => root._applyFromLive(t)
+                    onEdited: (t) => { if (root.viewMode === "live") root._applyFromLive(t); }
                     onInternalLinkActivated: (kind, target) => root._followLink(kind, target)
                     onEscaped: if (root._listShown) notesList.focusList()
                 }
@@ -2606,12 +2631,14 @@ Item {
         // just because another note's images were allowed (KNOW-18).
         if (root._loadedNoteId !== AppController.activeNoteId) mdDocument.allowRemoteImages = false;
         root._loadedNoteId = AppController.activeNoteId;
+        if (preview.visible || next.length < 200000) mdDocument.text = next;
         _reloading = false;
         root._refreshTitle();
-        root._stats = AppController.noteStats(editor.text);
-        root._wiki = AppController.wikiTargets(editor.text);
-        root._refreshLinks();
-        root._refreshAttachments();
+        root._stats = AppController.noteStats(next);
+        if (root.viewMode === "live") root._wiki = AppController.wikiTargets(next);
+        else root._wiki = ({});
+        root._refreshLinks(next);
+        root._refreshAttachments(next);
     }
     // Markdown editing, in C++ so the rules can be tested directly rather
     // than only by driving the UI.
@@ -2632,7 +2659,6 @@ Item {
     // the rendered rows, the outline, and which row a line belongs to.
     MdDocument {
         id: mdDocument
-        text: editor.text
         allowRemoteImages: false
         // Relative image paths resolve here; absolute local paths work anywhere.
         imageBaseDir: AppController.dataDir + "/attachments"
@@ -2640,6 +2666,12 @@ Item {
         ticketTitles: AppController.taskTitles
         // No preview on screen, no parse per pause; lookups still parse.
         live: preview.visible
+    }
+    Binding {
+        when: preview.visible
+        target: mdDocument
+        property: "text"
+        value: editor.text
     }
 
     // A pending edit is only in the editor until the 250 ms debounce fires.

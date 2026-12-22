@@ -235,4 +235,40 @@ TestCase {
         nv.destroy();
         wait(0);
     }
+
+    function test_large_note_paste_and_navigation_stay_windowed_and_responsive() {
+        const n = AppController.newNote("large perf note");
+        tc.madeNotes.push(n);
+        AppController.activeNoteId = n;
+        const nv = make();
+        const ed = editorOf(nv);
+        const live = findChild(nv, "md-live-preview");
+        verify(live !== null);
+
+        const chunk = "## Section\n\nParagraph with **bold**, _italic_, `code`, [link](https://example.com) and [[wiki]].\n\n"
+                    + "- [ ] open item\n- [x] done item\n\n| col1 | col2 |\n|---|---|\n| val | 42 |\n\n```cpp\nint x = 1;\n```\n\n";
+        let big = "# Large Note\n\n";
+        for (let i = 0; i < 250; i++) big += chunk;
+        verify(big.length > 40000);
+
+        const t0 = Date.now();
+        ed.text = big;
+        wait(10);
+        verify(ed.lineCount > 2000);
+        verify(live._windowed, "large note activates viewport windowing");
+        verify(live.decorations.length > 0);
+        verify(live.decorations.length < 250, "decorations remain bounded to the viewport slice");
+
+        ed.cursorPosition = 10;
+        ed.cursorPosition = 14;
+        ed.cursorPosition = Math.floor(ed.length / 2);
+        ed.cursorPosition = ed.length - 20;
+        ed.cursorPosition = 5;
+        wait(0);
+        const elapsedMs = Date.now() - t0;
+        verify(elapsedMs < 15000, "large note load and cross-file caret jumps took " + elapsedMs + " ms");
+
+        nv.destroy();
+        wait(0);
+    }
 }

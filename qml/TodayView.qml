@@ -104,17 +104,35 @@ FocusScope {
     readonly property bool plain: Style.plainRows || root.stacked
     readonly property bool cards: Style.sideCards && !root.stacked
 
-    // Rebuilt when tasks, meetings or people change; the minute ticks too.
-    property int _rev: 0
-    Connections { target: AppController.tasks; function onDataChanged() { root._rev++; } function onRowsInserted() { root._rev++; } function onRowsRemoved() { root._rev++; } function onModelReset() { root._rev++; } }
-    Connections { target: AppController.events; function onDataChanged() { root._rev++; } function onRowsInserted() { root._rev++; } function onRowsRemoved() { root._rev++; } function onModelReset() { root._rev++; } }
-    Connections { target: AppController.people; function onDataChanged() { root._rev++; } function onRowsInserted() { root._rev++; } function onRowsRemoved() { root._rev++; } function onModelReset() { root._rev++; } }
-    Connections { target: AppController; function onTodayChanged() { root._rev++; } function onFocusedGitChanged() { root._rev++; }
-        // The horizon changed in Settings or in the menu beside the tabs.
-        function onAppSettingsJsonChanged() { if (AppController.deadlineHorizon() !== root.dlHorizon) root._rev++; } }
-    Timer { interval: 60000; repeat: true; running: root.visible; onTriggered: root._rev++ }
+    property bool activeView: true
 
-    readonly property var dayData: root._rev >= 0 ? AppController.todayData(root.day, root.allProfiles) : ({})
+    // Rebuilt when tasks, meetings or people change; the minute ticks too.
+    // Paused while hidden so background model ticks cost nothing off-screen.
+    property int _rev: 0
+    property bool _dirtyWhileInactive: false
+    function _bumpRev() {
+        if (root.activeView) root._rev++;
+        else root._dirtyWhileInactive = true;
+    }
+    onActiveViewChanged: {
+        if (root.activeView && root._dirtyWhileInactive) {
+            root._dirtyWhileInactive = false;
+            root._rev++;
+        }
+    }
+    onDayChanged: root._bumpRev()
+    onAllProfilesChanged: root._bumpRev()
+    Connections { target: AppController.tasks; function onDataChanged() { root._bumpRev(); } function onRowsInserted() { root._bumpRev(); } function onRowsRemoved() { root._bumpRev(); } function onModelReset() { root._bumpRev(); } }
+    Connections { target: AppController.events; function onDataChanged() { root._bumpRev(); } function onRowsInserted() { root._bumpRev(); } function onRowsRemoved() { root._bumpRev(); } function onModelReset() { root._bumpRev(); } }
+    Connections { target: AppController.people; function onDataChanged() { root._bumpRev(); } function onRowsInserted() { root._bumpRev(); } function onRowsRemoved() { root._bumpRev(); } function onModelReset() { root._bumpRev(); } }
+    Connections { target: AppController; function onTodayChanged() { root._bumpRev(); } function onFocusedGitChanged() { root._bumpRev(); }
+        // The horizon changed in Settings or in the menu beside the tabs.
+        function onAppSettingsJsonChanged() { if (AppController.deadlineHorizon() !== root.dlHorizon) root._bumpRev(); } }
+    Timer { interval: 60000; repeat: true; running: root.visible && root.activeView; onTriggered: root._bumpRev() }
+
+    property var _cachedDayData: AppController.todayData(root.day, root.allProfiles)
+    on_RevChanged: root._cachedDayData = AppController.todayData(root.day, root.allProfiles)
+    readonly property var dayData: root._cachedDayData
     // Until the first task (APP-271): the input line, three keys, and the
     // way in for tasks that live elsewhere — instead of a tour. Closed
     // before a task was made, it is here again on the next start.

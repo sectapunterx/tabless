@@ -22,6 +22,7 @@ Item {
     id: root
 
     // Wired by Main.qml (mirrors WeekView).
+    property bool activeView: true
     property string searchText: ""
     property var prioritiesFilter: ({})
     property bool showArchived: false
@@ -84,8 +85,8 @@ Item {
     }
 
     // A burst of model changes (a tracker sync) rebuilds once, not per row (APP-203).
-    ChangeTick { id: taskTick }
-    ChangeTick { id: eventTick }
+    ChangeTick { id: taskTick; active: root.activeView }
+    ChangeTick { id: eventTick; active: root.activeView }
     readonly property int taskRev: taskTick.rev
     readonly property int eventRev: eventTick.rev
     Connections {

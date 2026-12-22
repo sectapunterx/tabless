@@ -12,6 +12,7 @@ Item {
     id: root
     objectName: "calendar-view"
 
+    property bool activeView: true
     // "day" | "week" | "month"
     property string zoom: "week"
     property string searchText: ""
@@ -31,8 +32,14 @@ Item {
     signal resetFilterRequested()
 
     // What the shell's keys act on (step, moves): the grid on screen.
-    readonly property var calendarView: inner.item
+    readonly property var calendarView: root.zoom === "month" ? monthLoader.item : gridLoader.item
     function step(dir) { if (root.calendarView) root.calendarView.step(dir); }
+    function _activateZoom() {
+        if (root.zoom === "month") monthLoader.active = true;
+        else gridLoader.active = true;
+    }
+    onZoomChanged: root._activateZoom()
+    Component.onCompleted: root._activateZoom()
 
     // The sprints ending inside the grid's range: the week (or day) from its
     // first day, the month from its first cell. Rebuilt when the tasks change.
@@ -113,15 +120,28 @@ Item {
                     }
                 }
             }
-            Loader {
-                id: inner
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                sourceComponent: root.zoom === "month" ? monthComp : gridComp
+                Loader {
+                    id: gridLoader
+                    anchors.fill: parent
+                    active: false
+                    visible: root.zoom !== "month"
+                    sourceComponent: gridComp
+                }
+                Loader {
+                    id: monthLoader
+                    anchors.fill: parent
+                    active: false
+                    visible: root.zoom === "month"
+                    sourceComponent: monthComp
+                }
             }
         }
         UndatedTray {
             id: tray
+            hostVisible: root.activeView
             Layout.fillHeight: true
             Layout.preferredWidth: root.trayW
             compact: root.trayCompact
@@ -141,6 +161,7 @@ Item {
     Component {
         id: gridComp
         WeekView {
+            activeView: root.activeView && root.zoom !== "month"
             chrome: false
             zoom: root.zoom === "day" ? "day" : "week"
             searchText: root.searchText
@@ -162,6 +183,7 @@ Item {
     Component {
         id: monthComp
         MonthView {
+            activeView: root.activeView && root.zoom === "month"
             chrome: false
             searchText: root.searchText
             prioritiesFilter: root.prioritiesFilter

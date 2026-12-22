@@ -468,12 +468,16 @@ bool clipboardImageWins(const QMimeData* mime) {
   if(mime == nullptr || !mime->hasImage()) {
     return false;
   }
+  const QString text = mime->hasText() ? mime->text() : QString();
+  if(text.size() > 256 * 1024) {
+    return true;
+  }
   const QString html = mime->hasHtml() ? mime->html() : QString();
   if(html.contains(QLatin1String("<table"), Qt::CaseInsensitive) ||
      html.contains(QLatin1String("urn:schemas-microsoft-com:office:excel"), Qt::CaseInsensitive)) {
     return false;
   }
-  return heap::md::tableMarkdownForPaste(html, mime->hasText() ? mime->text() : QString()).isEmpty();
+  return heap::md::tableMarkdownForPaste(html, text).isEmpty();
 }
 
 }  // namespace
@@ -490,7 +494,14 @@ QString AppController::clipboardTableMarkdown() const {
   if(mime == nullptr || !clipboardFiles(mime).isEmpty()) {
     return {};
   }
-  return heap::md::tableMarkdownForPaste(mime->hasHtml() ? mime->html() : QString(), mime->hasText() ? mime->text() : QString());
+  // Check plain text length first so pasting multi-megabyte rich text from an
+  // IDE or browser never materialises tens of megabytes of syntax-coloured HTML.
+  const QString text = mime->hasText() ? mime->text() : QString();
+  if(text.size() > 256 * 1024) {
+    return {};
+  }
+  const QString html = mime->hasHtml() ? mime->html() : QString();
+  return heap::md::tableMarkdownForPaste(html, text);
 }
 
 QString AppController::clipboardPlainText() const {

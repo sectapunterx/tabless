@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QHash>
 #include <QInputMethod>
 #include <QKeyEvent>
 #include <QLocale>
@@ -14,6 +15,15 @@
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QWindow>
+
+namespace {
+
+QHash<const KeyRouter*, QPointer<QObject>>& pendingFocusMap() {
+  static QHash<const KeyRouter*, QPointer<QObject>> map;
+  return map;
+}
+
+}  // namespace
 
 KeyRouter::KeyRouter(QObject* parent) : QObject(parent) {
   m_timeout.setSingleShot(true);
@@ -35,14 +45,29 @@ KeyRouter::KeyRouter(QObject* parent) : QObject(parent) {
   connect(&m_holdTimer, &QTimer::timeout, this, &KeyRouter::flushHeld);
   // A prefix waits for the next key where it was pressed: once the keyboard
   // is somewhere else, "g" then a click into the query ate the b of "bug"
-  // (IDIOT-TASKS-17).
+  // (IDIOT-TASKS-17). Ignore internal polish hand-offs from a focused container
+  // (e.g. QQuickListView) to its own non-editable delegate child.
   if(auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
-    connect(app, &QGuiApplication::focusObjectChanged, this, &KeyRouter::cancel);
+    connect(app, &QGuiApplication::focusObjectChanged, this, [this](QObject* next) {
+      if(m_pending.isEmpty()) {
+        return;
+      }
+      const QObject* origin = pendingFocusMap().value(this).data();
+      if(origin != nullptr && next != nullptr && !heap::platform::AltGrGuard::isEditableText(next)) {
+        for(const auto* it = qobject_cast<const QQuickItem*>(next); it != nullptr; it = it->parentItem()) {
+          if(static_cast<const QObject*>(it) == origin) {
+            return;
+          }
+        }
+      }
+      cancel();
+    });
   }
   QCoreApplication::instance()->installEventFilter(this);
 }
 
 KeyRouter::~KeyRouter() {
+  pendingFocusMap().remove(this);
   if(QCoreApplication::instance() != nullptr) {
     QCoreApplication::instance()->removeEventFilter(this);
   }
@@ -171,12 +196,18 @@ void KeyRouter::cancel() {
   m_timeout.stop();
   m_pendingText.clear();
   m_noticeChord.clear();
+  pendingFocusMap().remove(this);
   setPending(QString());
 }
 
 void KeyRouter::setPending(const QString& chord) {
   if(m_pending == chord) {
     return;
+  }
+  if(!chord.isEmpty()) {
+    pendingFocusMap().insert(this, QGuiApplication::focusObject());
+  } else {
+    pendingFocusMap().remove(this);
   }
   m_pending = chord;
   emit pendingChanged();
