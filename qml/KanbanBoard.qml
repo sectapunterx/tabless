@@ -389,6 +389,27 @@ Item {
     // ── Column focus (sidebar Blocked / Code Review buttons) ──────────
     // Scroll the target status column into view and briefly highlight it.
     property string _focusPulseStatus: ""
+    property string _spotlightTaskId: ""
+    property int _spotlightSeq: 0
+    function revealTask(taskId) {
+        if (!taskId || taskId.length === 0) return;
+        for (let c = 0; c < colRepeater.count; c++) {
+            const col = colRepeater.itemAt(c);
+            const taskList = col ? col["taskList"] : null;
+            const taskFilter = col ? col["taskFilter"] : null;
+            if (!col || !taskList || !taskFilter) continue;
+            const ids = taskFilter.ids();
+            const row = ids.indexOf(taskId);
+            if (row < 0) continue;
+            const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
+            colScrollAnim.to = Math.max(0, Math.min(col.x, maxX));
+            colScrollAnim.restart();
+            taskList.positionViewAtIndex(row, ListView.Center);
+            root._spotlightTaskId = taskId;
+            root._spotlightSeq++;
+            return;
+        }
+    }
     NumberAnimation {
         id: colScrollAnim
         target: hscroll; property: "contentX"
@@ -1956,6 +1977,7 @@ Item {
                                             }
                                             task: taskData
                                             cursored: root.cursorVisible && root.cursorTaskId === tc.id
+                                            spotlightSeq: root._spotlightTaskId === tc.id ? root._spotlightSeq : 0
                                             dragLayer: boardDragLayer
                                             // Moved aside for the slot a
                                             // dragged card opens above it, or

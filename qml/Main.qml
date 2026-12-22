@@ -95,10 +95,33 @@ ApplicationWindow {
             stop();
         }
     }
-    // Instant view switch: no full-viewport opacity fade or vertical slide,
-    // avoiding offscreen RHI FBO allocation hitches on tab switches.
+    // Lightweight GPU-composited view entrance without offscreen FBO layers:
+    // slides up Theme.spSm and fades opacity in Theme.durPop (snaps under reducedMotion).
+    property Item _viewFadeTarget: null
+    ParallelAnimation {
+        id: viewFade
+        NumberAnimation { id: viewFadeOpacity; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
+        NumberAnimation { id: viewFadeSlide; property: "slideY"; to: 0; duration: Theme.durPop; easing.type: Theme.easeEnter }
+    }
     function fadeInView(loader) {
-        if (loader) loader.opacity = 1;
+        if (!loader) return;
+        if (viewFade.running && win._viewFadeTarget && win._viewFadeTarget !== loader) {
+            viewFade.stop();
+            win._viewFadeTarget.opacity = 1;
+            if (win._viewFadeTarget.slideY !== undefined) win._viewFadeTarget.slideY = 0;
+        }
+        if (Theme.reducedMotion) {
+            viewFade.stop();
+            loader.opacity = 1;
+            if (loader.slideY !== undefined) loader.slideY = 0;
+            return;
+        }
+        win._viewFadeTarget = loader;
+        loader.opacity = 0;
+        if (loader.slideY !== undefined) loader.slideY = Theme.spSm * Theme.motion;
+        viewFadeOpacity.target = loader;
+        viewFadeSlide.target = loader;
+        viewFade.restart();
     }
 
     // Whichever view is on screen. All main views have dedicated kept-alive
@@ -1474,6 +1497,11 @@ ApplicationWindow {
             onSectionActivated: win.activeCustomPageId = ""
             onPaletteRequested: cmdPalette.open()
             onCustomizeRequested: Workspace.editMode ? Workspace.cancelDraft() : Workspace.enterEdit()
+            onToolCommandRequested: (cmdId) => {
+                win._fromToolsPopover = true;
+                win.runCommand(cmdId);
+                win._fromToolsPopover = false;
+            }
         }
 
         // Main column: filter bar + active view
@@ -1486,6 +1514,71 @@ ApplicationWindow {
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
+
+                // Compact switcher bar shown only while the synthetic Debug test profile is active.
+                Rectangle {
+                    id: debugBar
+                    objectName: "debug-profile-bar"
+                    Layout.fillWidth: true
+                    visible: AppController.activeProfileId === "tabless-debug"
+                    implicitHeight: visible ? Theme.px(36) : 0
+                    color: Theme.accentSoft
+                    Rectangle {
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                        height: 1; color: Theme.border
+                    }
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spLg
+                        anchors.rightMargin: Theme.spLg
+                        spacing: Theme.spSm
+                        Icon {
+                            name: "bolt"
+                            size: Theme.px(13)
+                            color: Theme.accentStrong
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.t("debug.bar.label")
+                            color: Theme.accentStrong
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.weight: Theme.fwTitle
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.t("debug.bar.counts")
+                                .arg(AppController.tasks.rowCount())
+                                .arg(AppController.notes.rowCount())
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            font.features: Theme.tabularNums
+                        }
+                        Item { Layout.fillWidth: true }
+                        PillButton {
+                            objectName: "debug-bar-light"
+                            small: true
+                            text: I18n.t("debug.scale.light")
+                            selected: AppController.debugProfileScale === "light"
+                            onClicked: AppController.seedDebugProfile("light")
+                        }
+                        PillButton {
+                            objectName: "debug-bar-heavy"
+                            small: true
+                            text: I18n.t("debug.scale.heavy")
+                            selected: AppController.debugProfileScale === "heavy"
+                            onClicked: AppController.seedDebugProfile("heavy")
+                        }
+                        PillButton {
+                            objectName: "debug-bar-remove"
+                            small: true
+                            danger: true
+                            text: I18n.t("debug.scale.remove")
+                            onClicked: AppController.removeDebugProfile()
+                        }
+                    }
+                }
 
                 // Workspace Studio built-in top toolbar (unobstructed free-canvas editing)
                 StudioTopBar {
@@ -1713,6 +1806,8 @@ ApplicationWindow {
                         Loader {
                             id: boardLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: boardLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "board"
                             enabled: visible
                             active: false
@@ -1722,6 +1817,8 @@ ApplicationWindow {
                         Loader {
                             id: notesLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: notesLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && (AppController.currentView === "notes" || AppController.currentView === "docs")
                             enabled: visible
                             active: false
@@ -1748,6 +1845,8 @@ ApplicationWindow {
                         Loader {
                             id: settingsLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: settingsLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "settings"
                             enabled: visible
                             active: false
@@ -1770,6 +1869,8 @@ ApplicationWindow {
                         Loader {
                             id: todayLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: todayLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "today"
                             enabled: visible
                             active: false
@@ -1779,6 +1880,8 @@ ApplicationWindow {
                         Loader {
                             id: listLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: listLoader.slideY }
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "list"
                             enabled: visible
                             active: false
@@ -1788,6 +1891,8 @@ ApplicationWindow {
                         Loader {
                             id: calendarLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: calendarLoader.slideY }
                             readonly property bool isCal: AppController.currentView === "day"
                                                        || AppController.currentView === "week"
                                                        || AppController.currentView === "month"
@@ -1801,6 +1906,8 @@ ApplicationWindow {
                         Loader {
                             id: customPageLoader
                             anchors.fill: parent
+                            property real slideY: 0
+                            transform: Translate { y: customPageLoader.slideY }
                             active: win._activeCanvasPageId.length > 0
                             visible: active
                             enabled: visible
@@ -1877,8 +1984,10 @@ ApplicationWindow {
                         function onOverdueRequested() { win.showQuery("due:overdue", "list"); }
                         function onDeadlinesRequested(query) { win.showQuery(query, "list"); }
                         function onRecapRequested() { win.runCommand("recap.open"); }
-                        function onStandupRequested() { win.runCommand("standup.open"); }
-                        function onEndOfDayRequested() { win.runCommand("eod.open"); }
+                        function onRetroRequested() { win.runCommand("retro.open"); }
+                        function onDevToolsRequested() { win.runCommand("devtools.open"); }
+                        function onStandupRequested() { win.runCommand("standup.draft"); }
+                        function onEndOfDayRequested() { win.runCommand("endOfDay.open"); }
                         function onDailyNoteRequested() {
                             const id = AppController.openDailyNote();
                             if (id && id.length > 0) {
@@ -2526,6 +2635,16 @@ ApplicationWindow {
         if (cheatSheet.opened) cheatSheet.close();
         else cheatSheet.open();
     }
+    property bool _fromToolsPopover: false
+    function _revealTaskInActiveView(taskId) {
+        if (!taskId || taskId.length === 0) return;
+        const v = AppController.currentView;
+        if (v === "board" && boardLoader.item && typeof boardLoader.item.revealTask === "function") {
+            boardLoader.item.revealTask(taskId);
+        } else if (v === "list" && listLoader.item && typeof listLoader.item.revealTask === "function") {
+            listLoader.item.revealTask(taskId);
+        }
+    }
     function _toastCaptured(title, taskId) {
         const line = taskId ? quickCapture.headline(taskId) : "";
         if (line.length === 0) {
@@ -2540,6 +2659,7 @@ ApplicationWindow {
         // It carries an Undo: the next action's Undo replaces it. A "Готово"
         // after three captures waited many seconds behind them (A2-28).
         toast.showWithActions(msg, [open, undo], 8, "info", 1);
+        if (seen) Qt.callLater(() => win._revealTaskInActiveView(taskId));
     }
     // The calendar lens opens on the calendar last used (week or month).
     property string _calendarView: "week"
@@ -2550,7 +2670,13 @@ ApplicationWindow {
             if (v === "day" || v === "week" || v === "month") win._calendarView = v;
             win._noteNav(v);
             // One more coach mark may show; feature hints due here go on offer.
-            if (win.coachMarksAwake) AppController.noteHintVisit(v);
+            if (win.coachMarksAwake) {
+                AppController.noteHintVisit(v);
+                const dest = (v === "board" || v === "list") ? "tasks"
+                           : (v === "day" || v === "week" || v === "month") ? "calendar"
+                           : v;
+                rail.pulseDestination(dest);
+            }
         }
     }
     function openLens(id) {
@@ -2659,6 +2785,11 @@ ApplicationWindow {
             Qt.callLater(savedViewsHost.openSave);
             return;
         }
+        const toolBeaconIds = ["retro.open", "devtools.open", "recap.open", "endOfDay.open",
+                               "standup.draft", "timeMachine.open", "log.open", "people.open",
+                               "focus.immersion", "companion.open", "hotkeys.open"];
+        if (!win._fromToolsPopover && win.coachMarksAwake && toolBeaconIds.indexOf(id) >= 0)
+            rail.pulseDestination("tools");
         switch (id) {
         case "task.new":             win.newTask(""); break;
         case "task.done":            win.markDone(); break;
@@ -2692,6 +2823,8 @@ ApplicationWindow {
         case "welcome.replay":       win.openGuide(); break;
         case "recap.open":           weeklyRecap.showNow(); break;
         case "example.open":         win.openExample(); break;
+        case "debug.light":          AppController.seedDebugProfile("light"); break;
+        case "debug.heavy":          AppController.seedDebugProfile("heavy"); break;
         case "focus.immersion":      win.toggleImmersion(); break;
         case "standup.draft":        win._ensureDialog(standupDraftLoader).showNow(); break;
         case "timeMachine.open":     win._ensureDialog(timeMachineLoader).showNow(); break;

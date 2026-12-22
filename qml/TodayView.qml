@@ -37,6 +37,8 @@ FocusScope {
     // "ещё N" under the deadlines: Tasks · List with the deadlines it holds.
     signal deadlinesRequested(string query)
     signal recapRequested()
+    signal retroRequested()
+    signal devToolsRequested()
     signal standupRequested()
     signal endOfDayRequested()
     signal dailyNoteRequested()
@@ -844,6 +846,30 @@ FocusScope {
                     QQC.ToolTip.text: I18n.t("today.eodBtn")
                         + (AppController.shortcuts.length >= 0 && AppController.shortcutText("endOfDay.open").length > 0
                            ? " · " + AppController.shortcutText("endOfDay.open") : "")
+                }
+                PillButton {
+                    objectName: "today-retro-btn"
+                    visible: root.isToday && AppController.devTools.retrospective !== false
+                    small: true
+                    text: I18n.t("today.retroBtn")
+                    onClicked: root.retroRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("tools.retro.title")
+                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("retro.open").length > 0
+                           ? " · " + AppController.shortcutText("retro.open") : "")
+                }
+                PillButton {
+                    objectName: "today-devtools-btn"
+                    visible: root.isToday && AppController.devTools.devUtils !== false
+                    small: true
+                    text: I18n.t("today.devtoolsBtn")
+                    onClicked: root.devToolsRequested()
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: I18n.t("tools.devtools.title")
+                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("devtools.open").length > 0
+                           ? " · " + AppController.shortcutText("devtools.open") : "")
                 }
                 Rectangle {
                     visible: root.isToday

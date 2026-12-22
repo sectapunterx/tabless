@@ -249,6 +249,10 @@ Popup {
                            keywords: root._enOf("palette.cmd.column." + cc) });
         out.push({ kind: "command", commandId: "workspace.customize", label: I18n.t("ws.cmd.customize"),
                    sub: "", keywords: root._enOf("ws.cmd.customize") });
+        out.push({ kind: "command", commandId: "debug.light", label: I18n.t("palette.cmd.debugLight"),
+                   sub: "", keywords: root._enOf("palette.cmd.debugLight") });
+        out.push({ kind: "command", commandId: "debug.heavy", label: I18n.t("palette.cmd.debugHeavy"),
+                   sub: "", keywords: root._enOf("palette.cmd.debugHeavy") });
         // Integrations health (APP-164) lives at the top of that section.
         out.push({ kind: "setting", commandId: "settings:integrations", label: I18n.t("palette.cmd.integrationsHealth"),
                    sub: I18n.t("health.hint"), keywords: root._enOf("palette.cmd.integrationsHealth") });

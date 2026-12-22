@@ -199,6 +199,15 @@ Item {
             if (root._rows[i].kind === "task" && root._rows[i].id === id) return i;
         return -1;
     }
+    property string _spotlightTaskId: ""
+    property int _spotlightSeq: 0
+    function revealTask(taskId) {
+        const i = root._indexOfTask(taskId);
+        if (i < 0) return;
+        list.positionViewAtIndex(i, ListView.Center);
+        root._spotlightTaskId = taskId;
+        root._spotlightSeq++;
+    }
     function clearCursor() {
         root.cursorTaskId = "";
         root.cursorVisible = false;
@@ -430,6 +439,12 @@ Item {
                         height: 1
                         color: Theme.border
                         visible: Style.chipFill && !taskRow.cursored && !taskRow.selected
+                    }
+                    SpotlightPulse {
+                        objectName: "list-row-spotlight"
+                        radius: Theme.radiusMd
+                        showBar: true
+                        pulseSeq: !row.isGroup && root._spotlightTaskId === row.taskId ? root._spotlightSeq : 0
                     }
                     HoverHandler {
                         id: rowHover

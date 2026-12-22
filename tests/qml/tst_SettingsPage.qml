@@ -357,6 +357,12 @@ TestCase {
         verify(titles.indexOf(I18n.t("coach.waits.title1")) >= 0, "the sidebar's hint is listed");
         verify(titles.every(t => t.length > 0 && t.indexOf("coach.") !== 0), "a title is missing: " + titles.join(" | "));
         verify(list.items.every(m => m.body.length > 0 && m.body.indexOf("coach.") !== 0), "a text is missing");
+        const lv = findChild(list.contentItem, "hints-list-view");
+        verify(lv !== null);
+        const waitsIdx = list.items.findIndex(m => m.id === "waitsIntro");
+        verify(waitsIdx >= 0);
+        wait(50);  // let HintsListPopup's onOpened Qt.callLater(_focusFirst) settle at row 0 first
+        lv.positionViewAtIndex(waitsIdx, ListView.Center);
         tryVerify(() => findChild(list.contentItem, "hints-list-row-waitsIntro") !== null, 1000);
         findChild(findChild(list.contentItem, "hints-list-row-waitsIntro"), "hints-list-open").activated();
         compare(list.openId, "waitsIntro");

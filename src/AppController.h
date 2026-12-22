@@ -808,6 +808,17 @@ class AppController : public QObject {
   Q_INVOKABLE void removeExample();
   Q_INVOKABLE bool hasExample() const;
   Q_INVOKABLE int exampleChanges() const;
+  // Synthetic "Debug" test profile with Light ("light") and Heavy ("heavy")
+  // datasets for exercising UI, animations, search, retrospective heatmaps,
+  // error memory, and large-document performance.
+  Q_PROPERTY(bool hasDebugProfile READ hasDebugProfile NOTIFY profilesChanged)
+  Q_PROPERTY(QString debugProfileScale READ debugProfileScale NOTIFY profilesChanged)
+  bool hasDebugProfile() const;
+  QString debugProfileScale() const;
+  Q_INVOKABLE QString openDebugProfile(const QString& scale = QStringLiteral("light"));
+  Q_INVOKABLE bool seedDebugProfile(const QString& scale);
+  Q_INVOKABLE void removeDebugProfile();
+  static constexpr const char* kDebugProfileId = "tabless-debug";
   // The id named the product until APP-283; an old one is renamed on load,
   // with everything that points at it (migrateExampleProfileId).
   static constexpr const char* kExampleProfileId = "tabless-example";
@@ -2216,6 +2227,7 @@ class AppController : public QObject {
   Q_INVOKABLE void copyToClipboard(const QString& text);
   Q_INVOKABLE QString clipboardText() const;
   Q_INVOKABLE QString i18nLookup(const QString& lang, const QString& key) const;
+  Q_INVOKABLE bool i18nHas(const QString& lang, const QString& key) const;
   Q_INVOKABLE QVariantMap i18nDict(const QString& lang) const;
   // A task's key ("APP-123") onto the clipboard, and a toast that says so.
   Q_INVOKABLE void copyTaskKey(const QString& key);

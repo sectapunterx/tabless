@@ -500,7 +500,9 @@ Item {
                         objectName: "settings-search"
                         anchors.fill: parent
                         leftPadding: searchGlyph.x + searchGlyph.width + Theme.spSm
-                        rightPadding: Theme.spMd + (slashCap.visible ? slashCap.width + Theme.spSm : 0)
+                        rightPadding: Theme.spMd + (clearSearchBtn.visible ? clearSearchBtn.width + Theme.spSm : 0)
+                                      + (searchCountLabel.visible ? searchCountLabel.width + Theme.spXs : 0)
+                                      + (slashCap.visible ? slashCap.width + Theme.spSm : 0)
                         verticalAlignment: TextInput.AlignVCenter
                         placeholderText: I18n.t(root.quiet ? "settings.searchShort" : "settings.search")
                         color: Theme.text
@@ -521,6 +523,51 @@ Item {
                                 event.accepted = true;
                             } else {
                                 event.accepted = false;
+                            }
+                        }
+                    }
+                    Text {
+                        id: searchCountLabel
+                        objectName: "settings-search-count"
+                        visible: root.searching
+                        anchors.right: clearSearchBtn.left
+                        anchors.rightMargin: Theme.spXs
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
+                        text: String(root.searchMatches.length)
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.features: Theme.tabularNums
+                    }
+                    Item {
+                        id: clearSearchBtn
+                        objectName: "settings-search-clear"
+                        visible: root.searchText.length > 0
+                        width: Theme.px(20)
+                        height: Theme.px(20)
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spSm
+                        anchors.verticalCenter: parent.verticalCenter
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: clearSearchCA.hovered ? Theme.panel3 : "transparent"
+                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                        }
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "close"
+                            size: Theme.px(11)
+                            color: clearSearchCA.hovered ? Theme.text : Theme.textDim
+                        }
+                        ClickArea {
+                            id: clearSearchCA
+                            label: I18n.t("settings.search.clear")
+                            showTip: false
+                            onActivated: {
+                                root.searchText = "";
+                                settingsSearch.forceActiveFocus();
                             }
                         }
                     }
@@ -702,7 +749,27 @@ Item {
                 contentWidth: width
                 contentHeight: bodyCol.implicitHeight + root.pageTop + root.pageBottom
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
+                ScrollBar.vertical: ThinScrollBar { cue: true }
+
+                Item {
+                    id: bodySpotlight
+                    objectName: "settings-body-spotlight"
+                    z: 50
+                    SpotlightPulse {
+                        id: bodySpot
+                        radius: Theme.radiusMd
+                        showBar: true
+                    }
+                }
+                Rectangle {
+                    z: 40
+                    x: 0
+                    y: bodyScroll.contentY
+                    width: bodyScroll.width
+                    height: 1
+                    visible: bodyScroll.contentY > 2
+                    color: Theme.border
+                }
 
                 NumberAnimation {
                     id: scrollAnim
@@ -722,6 +789,140 @@ Item {
                     y: root.pageTop + (root.quiet ? Theme.spSm : 0)
                     width: Math.max(0, Math.min(bodyScroll.width - x - Theme.sp3xl, root.pageWidth))
                     spacing: 0
+
+                    // Cross-section search results card: lets users jump directly
+                    // to any matching setting across all sections in one click.
+                    Rectangle {
+                        id: searchResultsCard
+                        objectName: "settings-search-results"
+                        visible: root.searching && root.searchMatches.length > 0
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: Theme.spXl
+                        implicitHeight: searchResCol.implicitHeight + 2 * Theme.spMd
+                        radius: Theme.radiusLg
+                        color: Theme.panel
+                        border.color: Theme.borderStrong
+                        border.width: 1
+                        ColumnLayout {
+                            id: searchResCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.spMd
+                            spacing: Theme.sp2xs
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Theme.spSm
+                                Layout.rightMargin: Theme.spSm
+                                Layout.bottomMargin: Theme.spXs
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: I18n.t("settings.search.results")
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    font.weight: Theme.fwTitle
+                                }
+                                Item { Layout.fillWidth: true }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: String(root.searchMatches.length)
+                                    color: Theme.textDim
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    font.features: Theme.tabularNums
+                                }
+                            }
+                            Repeater {
+                                model: root.searchMatches.slice(0, 25)
+                                delegate: Item {
+                                    id: resRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    implicitHeight: resInner.implicitHeight + 2 * Theme.spXs
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: Theme.radiusMd
+                                        color: resCA.hovered || resCA.keyboardFocused ? Theme.panel2 : "transparent"
+                                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                    }
+                                    RowLayout {
+                                        id: resInner
+                                        anchors.fill: parent
+                                        anchors.leftMargin: Theme.spSm
+                                        anchors.rightMargin: Theme.spSm
+                                        spacing: Theme.spMd
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: String(resRow.modelData.title || "")
+                                                color: Theme.text
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsSm
+                                                font.weight: Theme.fwTitle
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                visible: String(resRow.modelData.hint || "").length > 0
+                                                textFormat: Text.PlainText
+                                                text: String(resRow.modelData.hint || "")
+                                                color: Theme.textDim
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsXs
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        KeyHint {
+                                            visible: resRow.modelData.kind === "key" && resRow.modelData.keys && resRow.modelData.keys.length > 0
+                                            always: true
+                                            keys: (resRow.modelData.keys && resRow.modelData.keys.length > 0)
+                                                ? AppController.keyText(String(resRow.modelData.keys[0])) : ""
+                                        }
+                                        Rectangle {
+                                            radius: Theme.radiusSm
+                                            color: Theme.panel2
+                                            border.color: Theme.border
+                                            border.width: 1
+                                            implicitWidth: secBadge.implicitWidth + 2 * Theme.spXs
+                                            implicitHeight: secBadge.implicitHeight + Theme.sp2xs
+                                            Text {
+                                                id: secBadge
+                                                anchors.centerIn: parent
+                                                textFormat: Text.PlainText
+                                                text: {
+                                                    const m = root._sectionMeta(String(resRow.modelData.section || ""));
+                                                    return m ? m.title : String(resRow.modelData.section || "");
+                                                }
+                                                color: Theme.textMuted
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsXs
+                                            }
+                                        }
+                                    }
+                                    ClickArea {
+                                        id: resCA
+                                        label: String(resRow.modelData.title || "")
+                                        showTip: false
+                                        onActivated: root.revealItem(resRow.modelData)
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: root.searchMatches.length > 25
+                                Layout.leftMargin: Theme.spSm
+                                Layout.topMargin: Theme.spXs
+                                textFormat: Text.PlainText
+                                text: I18n.t("settings.search.more").arg(root.searchMatches.length - 25)
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                        }
+                    }
 
                     // Every section, one on screen at a time (the picked
                     // one), in the order of SettingsIndex.SECTIONS
@@ -977,6 +1178,16 @@ Item {
         if (f && _isRow(target) && f !== target && !_isInside(f, target)) f = null;
         if (f) f.forceActiveFocus(Qt.TabFocusReason);
         _applySearchMarks();
+        if (typeof target.pulseArrival === "function") {
+            target.pulseArrival();
+        } else {
+            const p = target.mapToItem(bodyScroll.contentItem, 0, 0);
+            bodySpotlight.x = p.x;
+            bodySpotlight.y = p.y;
+            bodySpotlight.width = target.width;
+            bodySpotlight.height = target.height;
+            bodySpot.trigger();
+        }
     }
     function _isInside(item, ancestor) {
         for (let p = item; p; p = p.parent)
@@ -5596,6 +5807,36 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                SettingsRow {
+                    objectName: "settings-debug-profile"
+                    label: I18n.t("settings.data.debugProfile")
+                    hint: I18n.t("settings.data.debugProfile.hint")
+                    Row {
+                        spacing: Theme.spXs
+                        PillButton {
+                            objectName: "settings-debug-light"
+                            small: true
+                            text: I18n.t("debug.scale.light")
+                            selected: AppController.debugProfileScale === "light"
+                            onClicked: AppController.seedDebugProfile("light")
+                        }
+                        PillButton {
+                            objectName: "settings-debug-heavy"
+                            small: true
+                            text: I18n.t("debug.scale.heavy")
+                            selected: AppController.debugProfileScale === "heavy"
+                            onClicked: AppController.seedDebugProfile("heavy")
+                        }
+                        PillButton {
+                            objectName: "settings-debug-remove"
+                            visible: AppController.hasDebugProfile
+                            small: true
+                            danger: true
+                            text: I18n.t("debug.scale.remove")
+                            onClicked: AppController.removeDebugProfile()
                         }
                     }
                 }

@@ -34,6 +34,10 @@ QtObject {
         return AppController.i18nLookup(String(code), String(key));
     }
 
+    function hasLang(code, key) {
+        return AppController.i18nHas(String(code), String(key));
+    }
+
     // ── Counts ───────────────────────────────────────────────────────
     function _plural(n, one, few, many) {
         const abs = Math.abs(n);
