@@ -150,7 +150,7 @@ Popup {
     readonly property bool vim: AppController.keymapScheme === "vim"
     function groupTitle(id) {
         const own = "keys.group." + id + ".classic";
-        return !root.vim && I18n.dict.en[own] !== undefined ? I18n.t(own) : I18n.t("keys.group." + id);
+        return !root.vim && I18n.tLang("en", own) !== own ? I18n.t(own) : I18n.t("keys.group." + id);
     }
     function _seq(id) {
         const list = AppController.shortcuts;

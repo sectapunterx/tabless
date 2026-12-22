@@ -127,11 +127,9 @@ FocusScope {
         root._save("text");
     }
     readonly property int defaultLead: {
-        try {
-            const s = JSON.parse(AppController.appSettingsJson || "{}");
-            const n = s.notifications && s.notifications.meetingLead;
-            return (n === undefined || n === null) ? 5 : Number(n);
-        } catch (e) { return 5; }
+        const s = AppController.appSettings || ({});
+        const n = s.notifications && s.notifications.meetingLead;
+        return (n === undefined || n === null) ? 5 : Number(n);
     }
 
     property bool _loading: false

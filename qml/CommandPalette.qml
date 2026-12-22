@@ -172,7 +172,10 @@ Popup {
         if (I18n.lang === "en" || !enLabel) return words || "";
         return ((words || "") + " " + enLabel).trim();
     }
-    function _enOf(key) { return root._withEnglish("", I18n.dict.en[key] || ""); }
+    function _enOf(key) {
+        const v = I18n.tLang("en", key);
+        return root._withEnglish("", v === key ? "" : v);
+    }
 
     // Commands: every app-wide action in the shortcut catalog (so the palette
     // and the keys never disagree on what exists or what it is called), each
@@ -200,7 +203,7 @@ Popup {
             out.push({ kind: "command", commandId: c.id, label: label, sub: AppController.keyText(c.sequence || ""),
                        body: c.description || "",
                        keywords: root._withEnglish(root._keywordsFor(c.id),
-                                                   _paletteLabels[c.id] ? I18n.dict.en[_paletteLabels[c.id]] : c.labelEn) });
+                                                   _paletteLabels[c.id] ? I18n.tLang("en", _paletteLabels[c.id]) : c.labelEn) });
         }
         // What Ctrl+Z can still take back, newest first, with when it was
         // done (dogfood 2026-10-30): the history has no time limit, and here
@@ -210,7 +213,7 @@ Popup {
             out.push({ kind: "command", commandId: "undo:" + hist[u].serial,
                        label: I18n.t("palette.cmd.undoEntry").arg(hist[u].label),
                        sub: I18n.fmtTime(new Date(hist[u].at)),
-                       keywords: root._withEnglish(I18n.t("palette.cmd.undoWords"), I18n.dict.en["palette.cmd.undoWords"]) });
+                       keywords: root._withEnglish(I18n.t("palette.cmd.undoWords"), I18n.tLang("en", "palette.cmd.undoWords")) });
         }
         // A new event at 9:00 of the selected day; the catalog's key for a
         // new event (at the next free slot) is the nearest thing to a hint.
@@ -254,12 +257,13 @@ Popup {
             // "Стабильная 0.9.5" / "Feature-сборка · …": which build, as the
             // page's header has it (F3-EYES-3).
             const sub = I18n.t("settings.section." + id + ".sub");
-            const enTitle = I18n.dict.en["settings.section." + id + ".title"] || "";
+            const enTitleRaw = I18n.tLang("en", "settings.section." + id + ".title");
+            const enTitle = enTitleRaw === ("settings.section." + id + ".title") ? "" : enTitleRaw;
             out.push({ kind: "setting", commandId: "settings:" + id,
                        label: I18n.t("palette.cmd.settings").arg(I18n.t("settings.section." + id + ".title")),
                        sub: id === "about" ? sub.replace("%1", Brand.buildLine()) : sub,
                        keywords: root._withEnglish(root._keywordsFor("settings:" + id),
-                                                   enTitle ? I18n.dict.en["palette.cmd.settings"].arg(enTitle) : "") });
+                                                   enTitle ? I18n.tLang("en", "palette.cmd.settings").arg(enTitle) : "") });
         }
         return out;
     }

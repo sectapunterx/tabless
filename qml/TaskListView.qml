@@ -68,8 +68,7 @@ Item {
     // the UI settings, so a group stays the way it was left.
     property var _folds: ({})
     function _loadFolds() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = AppController.appSettings || {};
         root._folds = (s.listFolds && typeof s.listFolds === "object") ? s.listFolds : ({});
     }
     // "решить" on a row's tracker mark: the same here-vs-tracker dialog the
@@ -99,8 +98,7 @@ Item {
         const next = Object.assign({}, root._folds);
         next[groupId] = !root.isFolded(groupId);
         root._folds = next;
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = Object.assign({}, AppController.appSettings || {});
         s.listFolds = next;
         AppController.appSettingsJson = JSON.stringify(s);
         root._layout();

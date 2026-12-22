@@ -83,8 +83,10 @@ Popup {
         // ring stayed on the description above it (dogfood 2026-10-22). Its
         // place in the window has no signal of its own: looked at each frame
         // while the ring is up (one mapToItem).
-        FrameAnimation {
-            running: root.spotlight && root.opened
+        Timer {
+            interval: 80
+            repeat: true
+            running: root.spotlight && root.opened && AppController.appActive
             onTriggered: spot._measure()
         }
         // A card of steps stands by another item on the next one.

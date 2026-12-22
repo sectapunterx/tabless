@@ -58,7 +58,7 @@ ColumnLayout {
     // "· 2 ч" ages.
     Timer {
         interval: 60 * 1000
-        running: root.visible
+        running: root.visible && AppController.appActive
         repeat: true
         onTriggered: root._rev++
     }

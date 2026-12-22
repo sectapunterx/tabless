@@ -353,25 +353,95 @@ QQC.Popup {
                             }
                         }
 
-                        Flow {
+                        Item {
+                            id: heatWrap
                             Layout.fillWidth: true
-                            spacing: Theme.px(3)
-                            Repeater {
-                                model: root.report.heatmap || []
-                                delegate: Rectangle {
-                                    id: hCell
-                                    required property var modelData
-                                    width: Theme.px(10)
-                                    height: Theme.px(10)
-                                    radius: Theme.px(2)
-                                    color: root._heatColor(Number(hCell.modelData.level || 0))
-                                    HoverHandler { id: hHover }
-                                    QQC.ToolTip.visible: hHover.hovered
-                                    QQC.ToolTip.text: hCell.modelData.date + " · "
-                                                      + I18n.t("retro.heatmap.tip")
-                                                        .arg(hCell.modelData.closedCount || 0)
-                                                        .arg(hCell.modelData.trackedMinutes || 0)
+                            readonly property var cells: root.report.heatmap || []
+                            readonly property real cellSize: Theme.px(10)
+                            readonly property real cellGap: Theme.px(3)
+                            readonly property real step: heatWrap.cellSize + heatWrap.cellGap
+                            readonly property int cols: Math.max(1, Math.floor((heatWrap.width + heatWrap.cellGap) / heatWrap.step))
+                            readonly property int rows: Math.max(1, Math.ceil(heatWrap.cells.length / heatWrap.cols))
+                            property int hoveredIdx: -1
+                            implicitHeight: heatWrap.cells.length > 0
+                                            ? heatWrap.rows * heatWrap.cellSize + (heatWrap.rows - 1) * heatWrap.cellGap
+                                            : heatWrap.cellSize
+
+                            onCellsChanged: {
+                                heatWrap.hoveredIdx = -1;
+                                heatCanvas.requestPaint();
+                            }
+                            onWidthChanged: heatCanvas.requestPaint()
+
+                            Canvas {
+                                id: heatCanvas
+                                objectName: "retro-heatmap-canvas"
+                                anchors.fill: parent
+                                readonly property bool darkMode: Theme.dark
+                                readonly property color accentColor: Theme.accent
+                                readonly property color borderColor: Theme.border
+                                onDarkModeChanged: requestPaint()
+                                onAccentColorChanged: requestPaint()
+                                onBorderColorChanged: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d");
+                                    ctx.reset();
+                                    const cells = heatWrap.cells;
+                                    const n = cells.length;
+                                    if (n === 0) return;
+                                    const sz = heatWrap.cellSize;
+                                    const step = heatWrap.step;
+                                    const cols = heatWrap.cols;
+                                    const rad = Math.min(Theme.px(2), sz * 0.25);
+                                    const colors = [
+                                        root._heatColor(0),
+                                        root._heatColor(1),
+                                        root._heatColor(2),
+                                        root._heatColor(3),
+                                        root._heatColor(4)
+                                    ];
+                                    for (let i = 0; i < n; i++) {
+                                        const c = i % cols;
+                                        const r = Math.floor(i / cols);
+                                        const x = c * step;
+                                        const y = r * step;
+                                        const lvl = Math.max(0, Math.min(4, Number(cells[i].level || 0)));
+                                        ctx.fillStyle = colors[lvl];
+                                        ctx.beginPath();
+                                        ctx.roundedRect(x, y, sz, sz, rad, rad);
+                                        ctx.fill();
+                                    }
                                 }
+                            }
+
+                            HoverHandler {
+                                id: heatHover
+                                onPointChanged: {
+                                    const col = Math.floor(heatHover.point.position.x / heatWrap.step);
+                                    const row = Math.floor(heatHover.point.position.y / heatWrap.step);
+                                    const rx = heatHover.point.position.x - col * heatWrap.step;
+                                    const ry = heatHover.point.position.y - row * heatWrap.step;
+                                    const idx = row * heatWrap.cols + col;
+                                    if (col >= 0 && col < heatWrap.cols && row >= 0
+                                            && rx <= heatWrap.cellSize && ry <= heatWrap.cellSize
+                                            && idx >= 0 && idx < heatWrap.cells.length) {
+                                        heatWrap.hoveredIdx = idx;
+                                    } else {
+                                        heatWrap.hoveredIdx = -1;
+                                    }
+                                }
+                                onHoveredChanged: if (!heatHover.hovered) heatWrap.hoveredIdx = -1
+                            }
+
+                            QQC.ToolTip.visible: heatHover.hovered && heatWrap.hoveredIdx >= 0 && heatWrap.hoveredIdx < heatWrap.cells.length
+                            QQC.ToolTip.text: {
+                                const idx = heatWrap.hoveredIdx;
+                                if (idx < 0 || idx >= heatWrap.cells.length) return "";
+                                const d = heatWrap.cells[idx];
+                                return d.date + " · "
+                                       + I18n.t("retro.heatmap.tip")
+                                         .arg(d.closedCount || 0)
+                                         .arg(d.trackedMinutes || 0);
                             }
                         }
                     }

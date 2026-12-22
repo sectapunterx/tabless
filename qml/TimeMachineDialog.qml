@@ -40,7 +40,8 @@ Popup {
                                    ? root.snapshots[snapList.currentIndex] : null
 
     readonly property var dataSettings: {
-        try { return (JSON.parse(AppController.appSettingsJson || "{}") || {}).data || {}; } catch (e) { return {}; }
+        const s = AppController.appSettings;
+        return (s && s.data) ? s.data : ({});
     }
     readonly property int keepDays: root.dataSettings.historyDays || 30
     readonly property int capMb: root.dataSettings.historyMaxMb || 200
@@ -102,8 +103,7 @@ Popup {
         restoreAllBtn.armed = false;
     }
     function setData(key, value) {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = Object.assign({}, AppController.appSettings || {});
         const d = Object.assign({}, s.data || {});
         d[key] = value;
         s.data = d;

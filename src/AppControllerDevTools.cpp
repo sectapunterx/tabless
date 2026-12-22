@@ -166,6 +166,16 @@ QVariantMap AppController::periodRetrospective(const QString& preset,
       from = today.addDays(-364);
     }
   }
+  const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9")
+                               .arg(p, from.toString(Qt::ISODate), to.toString(Qt::ISODate))
+                               .arg(allProfiles ? 1 : 0)
+                               .arg(m_activeProfileId, m_language)
+                               .arg(m_tasks.rowCount())
+                               .arg(m_events.rowCount())
+                               .arg(m_saveGeneration);
+  if(m_retroCacheKey == cacheKey && !m_retroCacheValue.isEmpty()) {
+    return m_retroCacheValue;
+  }
   heap::recap::RetroInput in;
   in.profiles = m_profiles;
   in.events = m_events.items();
@@ -176,7 +186,9 @@ QVariantMap AppController::periodRetrospective(const QString& preset,
   in.activeProfileId = m_activeProfileId;
   in.preset = p;
   in.ru = (m_language == QLatin1String("ru"));
-  return heap::recap::buildRetro(in).toVariantMap();
+  m_retroCacheValue = heap::recap::buildRetro(in).toVariantMap();
+  m_retroCacheKey = cacheKey;
+  return m_retroCacheValue;
 }
 
 QString AppController::saveBragDocumentNote(const QString& title, const QString& markdown) {
@@ -212,24 +224,28 @@ QVariantList AppController::searchErrorMemory(const QString& text, const QString
   };
 
   QVector<Hit> hits;
-  const auto consider = [&](const heap::safety::SeenCandidate& c) {
-    const double s = heap::safety::matchScore(sig, c.title + QLatin1Char('\n') + c.text);
+  const auto consider = [&](const QString& scopeKey, const heap::safety::SeenCandidate& c) {
+    const QString lowerHay = m_fullTextIndex.cachedLowerText(scopeKey, c.id, c.title, c.text);
+    const double s = heap::safety::matchScore(sig, lowerHay);
     if(s >= 0.45) {
       hits.append({.score = s, .c = c});
     }
   };
   for(const Profile& p : m_profiles) {
     for(const Note& n : p.notes) {
-      consider({.kind = QStringLiteral("note"), .id = n.id, .title = n.title, .profileId = p.id, .when = n.updated, .text = n.body});
+      consider(QStringLiteral("en:") + p.id,
+               {.kind = QStringLiteral("note"), .id = n.id, .title = n.title, .profileId = p.id, .when = n.updated, .text = n.body});
     }
     for(const DocPage& d : p.docPages) {
-      consider({.kind = QStringLiteral("docPage"), .id = d.id, .title = d.title, .profileId = p.id, .when = d.updated, .text = d.body});
+      consider(QStringLiteral("ed:") + p.id,
+               {.kind = QStringLiteral("docPage"), .id = d.id, .title = d.title, .profileId = p.id, .when = d.updated, .text = d.body});
     }
     for(const Task& t : p.tasks) {
       if(t.id == excludeTaskId) {
         continue;
       }
       consider(
+          QStringLiteral("et:") + p.id,
           {.kind = QStringLiteral("task"), .id = t.id, .title = t.title, .profileId = p.id, .when = t.statusChangedAt, .text = t.desc});
     }
   }
@@ -502,33 +518,47 @@ void AppController::scanBranchTodos(const QString& taskId) {
     return;
   }
   auto* runner = new heap::git::LocalGitRunner(gitPath, m_focusedRepo, this);
-  const QList<QStringList> cmds = {
-      {QStringLiteral("diff"), QStringLiteral("--unified=0"), QStringLiteral("HEAD~1..HEAD")},
-      {QStringLiteral("diff"), QStringLiteral("--unified=0")},
+  const QList<QStringList> baseCmds = {
+      {QStringLiteral("merge-base"), QStringLiteral("HEAD"), QStringLiteral("main")},
+      {QStringLiteral("merge-base"), QStringLiteral("HEAD"), QStringLiteral("master")},
   };
-  runner->runBatch(cmds, 8000, [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
-    QVariantList list;
-    QSet<QString> seen;
-    for(const heap::git::GitResult& res : results) {
-      if(res.code != 0) {
-        continue;
-      }
-      const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
-      for(const heap::git::BranchTodo& todo : found) {
-        const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
-        if(seen.contains(key)) {
-          continue;
-        }
-        seen.insert(key);
-        list.append(QVariantMap{
-            {QStringLiteral("file"), todo.file},
-            {QStringLiteral("line"), todo.line},
-            {QStringLiteral("tag"), todo.tag},
-            {QStringLiteral("text"), todo.text},
-        });
+  runner->runBatch(baseCmds, 3000, [this, runner, taskId](const QList<heap::git::GitResult>& baseResults, const heap::git::GitResult&) {
+    QString baseRef = QStringLiteral("HEAD~1");
+    for(const heap::git::GitResult& br : baseResults) {
+      const QString sha = QString::fromUtf8(br.out).trimmed();
+      if(br.code == 0 && !sha.isEmpty()) {
+        baseRef = sha;
+        break;
       }
     }
-    emit branchTodosReady(taskId, list);
-    runner->deleteLater();
+    const QList<QStringList> cmds = {
+        {QStringLiteral("diff"), QStringLiteral("--unified=0"), baseRef + QStringLiteral("..HEAD")},
+        {QStringLiteral("diff"), QStringLiteral("--unified=0")},
+    };
+    runner->runBatch(cmds, 8000, [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
+      QVariantList list;
+      QSet<QString> seen;
+      for(const heap::git::GitResult& res : results) {
+        if(res.code != 0) {
+          continue;
+        }
+        const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
+        for(const heap::git::BranchTodo& todo : found) {
+          const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
+          if(seen.contains(key)) {
+            continue;
+          }
+          seen.insert(key);
+          list.append(QVariantMap{
+              {QStringLiteral("file"), todo.file},
+              {QStringLiteral("line"), todo.line},
+              {QStringLiteral("tag"), todo.tag},
+              {QStringLiteral("text"), todo.text},
+          });
+        }
+      }
+      emit branchTodosReady(taskId, list);
+      runner->deleteLater();
+    });
   });
 }

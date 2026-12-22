@@ -15,6 +15,7 @@
 #include "devtools/DevUtils.h"
 #include "git/BranchTodoScanner.h"
 #include "recap/PeriodRetro.h"
+#include "search/FullTextIndex.h"
 
 #include <QApplication>
 #include <QDate>
@@ -273,6 +274,56 @@ TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
   const QVariantMap dw = app.deepWorkSummary(QDate(2026, 12, 22));
   EXPECT_GE(dw.value(QStringLiteral("count")).toInt(), 1);
   EXPECT_GE(dw.value(QStringLiteral("bestMinutes")).toInt(), 90);
+}
+
+TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+  AppController app;
+  EXPECT_EQ(app.i18nLookup(QStringLiteral("en"), QStringLiteral("common.save")), QStringLiteral("Save"));
+  EXPECT_EQ(app.i18nLookup(QStringLiteral("ru"), QStringLiteral("retro.scope.all")), QStringLiteral("Все профили"));
+  EXPECT_EQ(app.i18nLookup(QStringLiteral("en"), QStringLiteral("retro.scope.current")), QStringLiteral("Current profile"));
+  EXPECT_EQ(app.i18nLookup(QStringLiteral("ru"), QStringLiteral("no.such.key.xyz")), QStringLiteral("no.such.key.xyz"));
+  const QVariantMap enDict = app.i18nDict(QStringLiteral("en"));
+  const QVariantMap ruDict = app.i18nDict(QStringLiteral("ru"));
+  EXPECT_GT(enDict.size(), 3000);
+  EXPECT_EQ(enDict.size(), ruDict.size());
+}
+
+TEST(PerfOptimizations0131, AppSettingsCachedMapAndFullTextIndex) {
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
+  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+  AppController app;
+  app.setAppSettingsJson(QStringLiteral(R"({"boardCollapsed":["done"],"customNum":42})"));
+  EXPECT_EQ(app.appSettings().value(QStringLiteral("customNum")).toInt(), 42);
+  app.setAppSettingsJson(QStringLiteral(R"({"boardCollapsed":["done"],"customNum":99})"));
+  EXPECT_EQ(app.appSettings().value(QStringLiteral("customNum")).toInt(), 99);
+
+  // FullTextIndex caching, update invalidation, and deletion pruning
+  heap::search::FullTextIndex idx;
+  Profile p;
+  p.id = QStringLiteral("p1");
+  p.name = QStringLiteral("Work");
+  Note n;
+  n.id = QStringLiteral("n1");
+  n.title = QStringLiteral("Alpha");
+  n.body = QStringLiteral("Initial needle token");
+  p.notes.append(n);
+
+  EXPECT_EQ(idx.search({p}, QStringLiteral("needle"), 10, QStringLiteral("Notes"), QStringLiteral("Docs")).size(), 1);
+  p.notes[0].body = QStringLiteral("Updated beacon token");
+  EXPECT_TRUE(idx.search({p}, QStringLiteral("needle"), 10, QStringLiteral("Notes"), QStringLiteral("Docs")).isEmpty());
+  EXPECT_EQ(idx.search({p}, QStringLiteral("beacon"), 10, QStringLiteral("Notes"), QStringLiteral("Docs")).size(), 1);
+  p.notes.clear();
+  EXPECT_TRUE(idx.search({p}, QStringLiteral("beacon"), 10, QStringLiteral("Notes"), QStringLiteral("Docs")).isEmpty());
+
+  // Multi-profile retrospective cache returns identical report on repeat call
+  const QVariantMap r1 = app.periodRetrospective(QStringLiteral("year"), {}, {}, true);
+  const QVariantMap r2 = app.periodRetrospective(QStringLiteral("year"), {}, {}, true);
+  EXPECT_EQ(r1.value(QStringLiteral("closedCount")), r2.value(QStringLiteral("closedCount")));
+  EXPECT_TRUE(r2.value(QStringLiteral("allProfiles")).toBool());
 }
 
 }  // namespace

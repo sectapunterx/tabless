@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.13.0 LANGUAGES C CXX)
+project(heap VERSION 0.13.1 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -314,6 +314,9 @@ qt_add_library(heap_core STATIC
     src/AppControllerSavedViews.cpp
     src/AppControllerSafety.cpp
     src/AppControllerDevTools.cpp
+    src/AppControllerSearch.cpp
+    src/i18n/I18nCatalog.cpp
+    src/search/FullTextIndex.cpp
     src/devtools/DevUtils.cpp
     src/recap/PeriodRetro.cpp
     src/git/BranchTodoScanner.cpp
@@ -1067,6 +1070,15 @@ qt_add_resources(heap_core "brand"
         design/brand-export/surfaces/heap-readme-banner.svg
         design/brand-export/surfaces/heap-marketing-hero.svg
         design/brand-export/surfaces/heap-og-card.svg
+)
+
+# ── Runtime I18n JSON tables loaded lazily into C++ QHash ──
+qt_add_resources(heap_core "i18n"
+    PREFIX "/i18n"
+    BASE "resources/i18n"
+    FILES
+        resources/i18n/en.json
+        resources/i18n/ru.json
 )
 
 # ── macOS .app bundle metadata (HEAP-68) ──

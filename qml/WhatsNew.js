@@ -26,7 +26,10 @@ var notes = {
                       ru: "мягкое предупреждение об активных задачах (по умолчанию 3) на доске и cycle time в задачах, итогах и ретроспективе" } },
             { title: { en: "Optional Tools (Settings → Safety)", ru: "Дополнительно (Настройки → Подстраховка)" },
               body: { en: "opt-in Context Breadcrumb when pausing a timer, Deep Work budget slots on Today, and Git diff TODO/FIXME scanner on tasks (all off by default)",
-                      ru: "опциональные «хлебные крошки» контекста при остановке таймера, окна Deep Work на Сегодня и TODO/FIXME-сканер git diff в задачах (выключены по умолчанию)" } }
+                      ru: "опциональные «хлебные крошки» контекста при остановке таймера, окна Deep Work на Сегодня и TODO/FIXME-сканер git diff в задачах (выключены по умолчанию)" } },
+            { title: { en: "0.13.1 Speed, Power & Thermals", ru: "Скорость, батарея и охлаждение (0.13.1)" },
+              body: { en: "lazy C++ I18n JSON catalog, cached full-text & error-memory search (59x faster), lazy-loaded dialogs, zero JSON.parse settings fan-out, compact state.json saves, Canvas heatmap & dashed rules, clipboard auto-prefill in Dev Utilities, branch-wide TODO scan, and macOS idle power fixes (no idle 1s timers, no 120 FPS spotlight FrameAnimation, background caret pause, Qt::VeryCoarseTimer coalescing)",
+                      ru: "ленивый C++ каталог переводов (JSON), кэшированный поиск и память граблей (в 59 раз быстрее), ленивая загрузка диалогов, убран шторм JSON.parse настроек, компактный state.json, Canvas-карта активности и разделители, автоподстановка буфера в окне утилит, TODO-сканер по ветке и снижение нагрева/расхода батареи на macOS (убраны холостые 1-секундные таймеры, 120 FPS FrameAnimation, фоновое мигание курсора и включена коалесценция таймеров)" } }
         ]
     },
     "0.12": {

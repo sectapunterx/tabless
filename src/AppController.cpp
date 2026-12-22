@@ -1287,6 +1287,7 @@ AppController::AppController(QObject* parent) :
     logEvent(QStringLiteral("info"), message, {}, QStringLiteral("settings:integrations"));
   });
 
+  m_automationTimer->setTimerType(Qt::VeryCoarseTimer);
   m_automationTimer->setInterval(60 * 1000);
   connect(m_automationTimer, &QTimer::timeout, this, &AppController::runAutomation);
 
@@ -1302,7 +1303,12 @@ AppController::AppController(QObject* parent) :
   // qApp would cast to QApplication, which the QML tests' app is not.
   if(auto* gui = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
     connect(gui, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-      if(state == Qt::ApplicationActive) {
+      const bool active = (state == Qt::ApplicationActive);
+      if(m_appActive != active) {
+        m_appActive = active;
+        emit appActiveChanged();
+      }
+      if(active) {
         refreshToday();
         armMidnightTimer();
       }
@@ -1311,12 +1317,26 @@ AppController::AppController(QObject* parent) :
       const QDateTime now = QDateTime::currentDateTime();
       if(state == Qt::ApplicationActive) {
         m_livePresence = heap::integrations::live::Presence::Active;
+        if(m_liveTimer && m_liveTimer->isActive()) {
+          m_liveTimer->setInterval(heap::integrations::live::kTickSecs * 1000);
+        }
+        if(m_gitWatcher) {
+          m_gitWatcher->setRemotePollMs(60 * 1000);
+        }
         if(!QStandardPaths::isTestModeEnabled() && heap::integrations::live::returnedAfterAway(m_liveLeftAt, now)) {
           liveCatchUpAt(now);
         }
         m_liveLeftAt = QDateTime();
-      } else if(!m_liveLeftAt.isValid()) {
-        m_liveLeftAt = now;
+      } else {
+        if(m_liveTimer && m_liveTimer->isActive()) {
+          m_liveTimer->setInterval(60 * 1000);
+        }
+        if(m_gitWatcher) {
+          m_gitWatcher->setRemotePollMs(5 * 60 * 1000);
+        }
+        if(!m_liveLeftAt.isValid()) {
+          m_liveLeftAt = now;
+        }
       }
     });
   }
@@ -1515,6 +1535,7 @@ AppController::AppController(QObject* parent) :
   // Periodic background personal Git sync (every 10 minutes) when enabled;
   // skipped in headless CLI and automated tests.
   m_gitAutoSyncTimer = new QTimer(this);
+  m_gitAutoSyncTimer->setTimerType(Qt::VeryCoarseTimer);
   m_gitAutoSyncTimer->setInterval(10 * 60 * 1000);
   connect(m_gitAutoSyncTimer, &QTimer::timeout, this, [this]() {
     if(m_gitSyncRunning) {
@@ -1711,6 +1732,7 @@ AppController::AppController(QObject* parent) :
     // A window left open for days still hears of a release: hourly ticks,
     // of which the updater's gate lets one a day through.
     m_updateTimer = new QTimer(this);
+    m_updateTimer->setTimerType(Qt::VeryCoarseTimer);
     m_updateTimer->setInterval(60 * 60 * 1000);
     connect(m_updateTimer, &QTimer::timeout, this, &AppController::autoCheckForUpdates);
     m_updateTimer->start();
@@ -1792,6 +1814,7 @@ AppController::AppController(QObject* parent) :
     });
     // Calendar subscriptions (APP-118): a minute tick fetches whichever is due.
     m_calTimer = new QTimer(this);
+    m_calTimer->setTimerType(Qt::VeryCoarseTimer);
     m_calTimer->setInterval(60 * 1000);
     connect(m_calTimer, &QTimer::timeout, this, &AppController::applyCalendarSubscriptions);
     m_calTimer->start();
@@ -1819,6 +1842,7 @@ AppController::AppController(QObject* parent) :
     // whether a tracker is asked "what changed?", and its own lateness says
     // the machine slept.
     m_liveTimer = new QTimer(this);
+    m_liveTimer->setTimerType(Qt::VeryCoarseTimer);
     m_liveTimer->setInterval(heap::integrations::live::kTickSecs * 1000);
     connect(m_liveTimer, &QTimer::timeout, this, [this]() {
       namespace live = heap::integrations::live;
@@ -7577,6 +7601,13 @@ bool AppController::refuseSubscriptionEdit(const QString& id, const QString& mas
 void AppController::applyCalendarSubscriptions() {
   const heap::frame::Span span("applyCalendarSubscriptions");
   const QVariantList list = calendarSubscriptionSettings();
+  if(m_calTimer) {
+    if(list.isEmpty()) {
+      m_calTimer->stop();
+    } else if(!m_calTimer->isActive()) {
+      m_calTimer->start();
+    }
+  }
   // My addresses or "hide declined" changed: every calendar is read again,
   // not at its next turn.
   const QString readKey = calendarSelfAddresses().join(QLatin1Char(',')) + (hideDeclinedMeetings() ? QStringLiteral("|h") : QString());
@@ -16557,7 +16588,7 @@ bool AppController::saveStateCopyTo(const QUrl& fileUrl) {
     root["taskHistory"] = m_history.toJson();
   }
   QString error;
-  const bool ok = heap::storage::writeAtomically(path, QJsonDocument(root).toJson(QJsonDocument::Indented), &error);
+  const bool ok = heap::storage::writeAtomically(path, QJsonDocument(root).toJson(QJsonDocument::Compact), &error);
   emit toast(ok ? tr_("storage.copySaved").arg(QDir::toNativeSeparators(path)) : tr_("storage.copyFailed").arg(error));
   return ok;
 }
@@ -16615,7 +16646,7 @@ void AppController::saveStateNow() {
     }
 
     heap::storage::SaveOutcome outcome;
-    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
     outcome.bytes = bytes.size();
     QString error;
     outcome.ok = writer ? writer(path, bytes) : defaultStateWriter(path, bytes, &error);
@@ -17803,97 +17834,8 @@ bool AppController::replaceStateFile(const QByteArray& bytes) {
 }
 
 // ───────────────────────────────────────────── Command palette source ──
-
-QVariantList AppController::fullTextEntries(const Profile& p) const {
-  QVariantList out;
-  // One entry per heading rather than one per document: a section gives the
-  // reader a place to land and a snippet worth showing.
-  const auto sectionsOf =
-      [&out, &p](
-          const QString& kind, const QString& idKey, const QString& id, const QString& title, const QString& where, const QString& body) {
-        bool any = false;
-        for(const heap::md::MdSection& section : heap::md::searchSections(body)) {
-          if(section.body.trimmed().isEmpty() && section.title.trimmed().isEmpty()) {
-            continue;
-          }
-          // The note's own H1 is its title; repeating it as "Standup › Standup"
-          // says nothing.
-          QString sec = section.title;
-          if(sec.startsWith(title + QStringLiteral(" · "), Qt::CaseInsensitive)) {
-            sec = sec.mid(title.size() + 3);
-          }
-          const bool isTitle = sec.isEmpty() || sec.compare(title, Qt::CaseInsensitive) == 0;
-          QVariantMap m;
-          m["kind"] = kind;
-          m["label"] = isTitle ? title : QStringLiteral("%1 › %2").arg(title, sec);
-          m["sub"] = where;
-          m["body"] = section.body;
-          m["profileId"] = p.id;
-          m[idKey] = id;
-          m["line"] = section.line;
-          out.append(m);
-          any = true;
-        }
-        if(!any) {
-          // An empty note is still somewhere to go by its title.
-          QVariantMap m;
-          m["kind"] = kind;
-          m["label"] = title;
-          m["sub"] = where;
-          m["body"] = QString();
-          m["profileId"] = p.id;
-          m[idKey] = id;
-          m["line"] = 0;
-          out.append(m);
-        }
-      };
-  for(const Note& n : p.notes) {
-    const QString where = n.folder.isEmpty() ? QStringLiteral("%1 · %2").arg(p.name, tr_("search.notes"))
-                                             : QStringLiteral("%1 · %2 / %3").arg(p.name, tr_("search.notes"), n.folder);
-    sectionsOf(QStringLiteral("note"), QStringLiteral("noteId"), n.id, n.title, where, n.body);
-  }
-  for(const DocPage& d : p.docPages) {
-    sectionsOf(QStringLiteral("docPage"),
-               QStringLiteral("pageId"),
-               d.id,
-               d.title,
-               QStringLiteral("%1 · %2").arg(p.name, tr_("search.docs")),
-               d.body);
-  }
-  return out;
-}
-
-QVariantList AppController::searchFullText(const QString& query, int limit) const {
-  const QStringList terms = query.simplified().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-  QVariantList out;
-  if(terms.isEmpty()) {
-    return out;
-  }
-  emit const_cast<AppController*>(this)->flushEditorsRequested();
-  const_cast<AppController*>(this)->snapshotActiveProfile();
-  for(const Profile& p : m_profiles) {
-    for(const QVariant& v : fullTextEntries(p)) {
-      QVariantMap m = v.toMap();
-      const QString hay = (m.value("label").toString() + QLatin1Char(' ') + m.value("body").toString()).toLower();
-      bool all = true;
-      for(const QString& t : terms) {
-        if(!hay.contains(t)) {
-          all = false;
-          break;
-        }
-      }
-      if(!all) {
-        continue;
-      }
-      m["color"] = p.color;
-      out.append(m);
-      if(limit > 0 && out.size() >= limit) {
-        return out;
-      }
-    }
-  }
-  return out;
-}
+// fullTextEntries() and searchFullText() live in src/AppControllerSearch.cpp
+// backed by heap::search::FullTextIndex.
 
 namespace {
 // The same keys in the other keyboard layout, ЙЦУКЕН ↔ QWERTY: "cjpdjy" is

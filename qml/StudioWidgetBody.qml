@@ -450,7 +450,17 @@ Item {
         visible: root.wType === "focusTimer"
         spacing: Theme.spSm
         property int tick: 0
-        Timer { interval: 1000; repeat: true; running: ftCol.visible; onTriggered: ftCol.tick++ }
+        Timer {
+            interval: 1000
+            repeat: true
+            running: ftCol.visible && ftCol.active && AppController.appActive
+            onTriggered: ftCol.tick++
+        }
+        Connections {
+            target: AppController.tasks
+            function onDataChanged() { ftCol.tick++; }
+            function onModelReset() { ftCol.tick++; }
+        }
         readonly property var rt: { void(ftCol.tick); void(root.rev); return AppController.runningTimer() || ({}); }
         readonly property bool active: !!rt.id
 

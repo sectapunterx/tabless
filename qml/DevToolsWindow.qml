@@ -31,22 +31,55 @@ Window {
             root.x = Math.round(targetScreen.virtualX + (targetScreen.width - root.width) / 2);
             root.y = Math.round(targetScreen.virtualY + targetScreen.height * 0.22);
         }
-        input.text = "";
-        root.results = [];
-        root.selectedIdx = 0;
+        evalTimer.stop();
+        const clip = AppController.clipboardText().trim();
+        let prefilled = false;
+        if (clip.length > 0 && clip.length <= 4096) {
+            const pre = AppController.evaluateDevUtils(clip);
+            if (pre.length > 0) {
+                input.text = clip;
+                evalTimer.stop();
+                root.results = pre;
+                root.selectedIdx = 0;
+                prefilled = true;
+            }
+        }
+        if (!prefilled) {
+            input.text = "";
+            evalTimer.stop();
+            root.results = [];
+            root.selectedIdx = 0;
+        }
         root.visible = true;
         root.raise();
         root.requestActivate();
-        Qt.callLater(function () { input.forceActiveFocus(); });
+        Qt.callLater(function () {
+            input.forceActiveFocus();
+            if (prefilled) input.selectAll();
+        });
+    }
+
+    function _evaluateNow() {
+        evalTimer.stop();
+        root.results = AppController.evaluateDevUtils(input.text);
+        root.selectedIdx = 0;
     }
 
     function _copySelected() {
+        if (evalTimer.running) root._evaluateNow();
         if (root.selectedIdx < 0 || root.selectedIdx >= root.results.length) return;
         const val = String(root.results[root.selectedIdx].value || "");
         if (val.length === 0) return;
         AppController.copyToClipboard(val);
         root.copied(val);
         root.visible = false;
+    }
+
+    Timer {
+        id: evalTimer
+        interval: 60
+        repeat: false
+        onTriggered: root._evaluateNow()
     }
 
     onActiveChanged: {
@@ -111,8 +144,13 @@ Window {
                     border.width: 1
                 }
                 onTextChanged: {
-                    root.results = AppController.evaluateDevUtils(input.text);
-                    root.selectedIdx = 0;
+                    if (input.text.length === 0) {
+                        evalTimer.stop();
+                        root.results = [];
+                        root.selectedIdx = 0;
+                    } else {
+                        evalTimer.restart();
+                    }
                 }
                 Keys.onEscapePressed: root.visible = false
                 Keys.onReturnPressed: root._copySelected()

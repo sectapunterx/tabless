@@ -81,8 +81,7 @@ Item {
     // its width to the others. Remembered per column in the UI settings.
     property var collapsed: ({})
     function _loadCollapsed() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = AppController.appSettings || {};
         const ids = Array.isArray(s.boardCollapsed) ? s.boardCollapsed : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
@@ -92,8 +91,7 @@ Item {
     // it (APP-262); which done-stage columns are open is remembered.
     property var doneShown: ({})
     function _loadDoneShown() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = AppController.appSettings || {};
         const ids = Array.isArray(s.boardDoneShown) ? s.boardDoneShown : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
@@ -123,8 +121,7 @@ Item {
     // not (boardEmptyOpen).
     property var emptyOpen: ({})
     function _loadEmptyOpen() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = AppController.appSettings || {};
         const ids = Array.isArray(s.boardEmptyOpen) ? s.boardEmptyOpen : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
@@ -140,8 +137,7 @@ Item {
     }
     function _saveEmptyOpen(next) {
         root.emptyOpen = next;
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = Object.assign({}, AppController.appSettings || {});
         s.boardEmptyOpen = Object.keys(next);
         AppController.appSettingsJson = JSON.stringify(s);
     }
@@ -158,8 +154,7 @@ Item {
             const shown = Object.assign({}, root.doneShown);
             if (shown[statusId]) delete shown[statusId]; else shown[statusId] = true;
             root.doneShown = shown;
-            let st = {};
-            try { st = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { st = {}; }
+            const st = Object.assign({}, AppController.appSettings || {});
             st.boardDoneShown = Object.keys(shown);
             AppController.appSettingsJson = JSON.stringify(st);
             return;
@@ -167,8 +162,7 @@ Item {
         const next = Object.assign({}, root.collapsed);
         if (next[statusId]) delete next[statusId]; else next[statusId] = true;
         root.collapsed = next;
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = Object.assign({}, AppController.appSettings || {});
         s.boardCollapsed = Object.keys(next);
         AppController.appSettingsJson = JSON.stringify(s);
     }

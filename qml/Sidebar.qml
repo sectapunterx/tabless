@@ -344,12 +344,19 @@ Rectangle {
             objectName: "sidebar-timer"
             property var timer: ({})
             function refresh() { timerLine.timer = AppController.runningTimer(); }
+            Component.onCompleted: timerLine.refresh()
             Timer {
                 interval: 1000
                 repeat: true
-                running: root.visible
-                triggeredOnStart: true
+                running: root.visible && timerLine.on && AppController.appActive
+                         && (!root.Window.window || (root.Window.window.visible && root.Window.window.visibility !== Window.Minimized))
                 onTriggered: timerLine.refresh()
+            }
+            Connections {
+                target: AppController
+                function onAppActiveChanged() {
+                    if (AppController.appActive) timerLine.refresh();
+                }
             }
             Connections {
                 target: AppController.tasks
