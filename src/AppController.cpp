@@ -1056,8 +1056,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.tweaks.open.label", {"Appearance settings", "Настройки внешнего вида"}},
       {"shortcut.tweaks.open.desc", {"Settings, scrolled to Appearance.", "Настройки на разделе «Внешний вид»."}},
       {"shortcut.workspace.customize.label", {"Workspace Studio", "Конструктор интерфейса"}},
-      {"shortcut.workspace.customize.desc",
-       {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
+      {"shortcut.workspace.customize.desc", {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
       {"shortcut.hotkeys.open.label", {"Keyboard cheat sheet", "Шпаргалка клавиш"}},
       {"shortcut.hotkeys.open.desc", {"Every key by area, with a search.", "Все клавиши по разделам, с поиском."}},
       {"shortcut.hotkeys.edit.label", {"Change shortcuts…", "Изменить сочетания…"}},
@@ -1082,6 +1081,14 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.companion.open.desc",
        {"Open the compact companion panel over any app (active task, next meeting, waiting on me).",
         "Открыть компактную мини-панель поверх любого приложения (текущая задача, встреча, ждут меня)."}},
+      {"shortcut.devtools.open.label", {"Dev utilities", "Dev-утилиты"}},
+      {"shortcut.devtools.open.desc",
+       {"Open instant offline converter (timestamp, JWT, base64, hex, diff, bytes, UUID) over any app.",
+        "Открыть быстрый офлайн-конвертер (timestamp, JWT, base64, hex, diff, байты, UUID) поверх любого окна."}},
+      {"shortcut.retro.open.label", {"Year / Quarter Retro", "Ретроспектива и Brag Doc"}},
+      {"shortcut.retro.open.desc",
+       {"Review shipped tasks, heatmap, focus vs meetings, cycle time and export a Brag Document.",
+        "Итоги за период: закрытые задачи, heatmap, баланс фокуса и встреч, Cycle Time и Brag Document."}},
       {"tray.companion", {"Mini-panel", "Мини-панель"}},
       {"shortcut.view.archive.label", {"Go to Archive", "Перейти к архиву"}},
       {"shortcut.view.archive.desc", {"The list with \"is:archived\", by month.", "Список с условием «в архиве», по месяцам."}},
@@ -2635,6 +2642,7 @@ bool AppController::renameNote(const QString& id, const QString& title) {
   scheduleSave();
   return true;
 }
+
 void AppController::deleteNote(const QString& id) {
   if(m_notes.indexOfId(id) < 0) {
     return;
@@ -2839,6 +2847,7 @@ int AppController::removeNoteFolder(const QString& folder) {
   const qsizetype slash = from.lastIndexOf(QLatin1Char('/'));
   return renameNoteFolder(from, slash > 0 ? from.left(slash) : QString());
 }
+
 QStringList AppController::noteFolders() const {
   QStringList out;
   for(const Note& n : m_notes.items()) {
@@ -3468,9 +3477,9 @@ void AppController::syncNoteChecklistsForTask(const QString& taskId, bool done) 
   for(const QString& tok : tokens) {
     escapedTokens << QRegularExpression::escape(tok);
   }
-  const QRegularExpression lineRe(
-      QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*(?:\[\[(?:%1)\]\]|\((?:%1)\)).*)$)").arg(escapedTokens.join(QLatin1Char('|'))),
-      QRegularExpression::CaseInsensitiveOption);
+  const QRegularExpression lineRe(QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*(?:\[\[(?:%1)\]\]|\((?:%1)\)).*)$)")
+                                      .arg(escapedTokens.join(QLatin1Char('|'))),
+                                  QRegularExpression::CaseInsensitiveOption);
 
   const QString targetMark = done ? QStringLiteral("x") : QStringLiteral(" ");
   const QVector<Note> notes = m_notes.items();
@@ -4092,40 +4101,40 @@ void AppController::fetchTrackerImage(
         }
         // One connection per fetch, dropped once it answers.
         auto* guard = new QObject(this);
-        connect(live,
-                &heap::integrations::IntegrationProvider::attachmentFetched,
-                guard,
-                [this, guard, attachmentId, name, mime, key, fail, maxBytes](
-                    const QString& id, const QByteArray& bytes, const QString& error) {
-                  if(id != attachmentId) {
-                    return;
-                  }
-                  guard->deleteLater();
-                  if(!error.isEmpty() || bytes.isEmpty()) {
-                    fail(providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
-                    return;
-                  }
-                  const heap::attachments::AddResult r = heap::attachments::Store(attachmentsDir()).addBytes(bytes, name, mime, maxBytes);
-                  if(!r.ok()) {
-                    fail(r.error == heap::attachments::AddResult::TooLarge ? QStringLiteral("tooBig") : QStringLiteral("failed"));
-                    return;
-                  }
-                  m_trackerImageBackoff.succeeded(key, fetchNow());
-                  heap::net::FeatureGate::instance().report(heap::net::features::trackerImages(), 200);
-                  m_trackerImageIds.insert(key, r.attachment.id);
-                  QJsonObject files;
-                  for(auto it = m_trackerImageIds.constBegin(); it != m_trackerImageIds.constEnd(); ++it) {
-                    files.insert(it.key(), it.value());
-                  }
-                  QDir().mkpath(dataDir());
-                  QSaveFile f(dataDir() + QStringLiteral("/tracker-images.json"));
-                  if(f.open(QIODevice::WriteOnly)) {
-                    f.write(QJsonDocument(QJsonObject{{QStringLiteral("version"), 1}, {QStringLiteral("files"), files}})
-                                .toJson(QJsonDocument::Compact));
-                    static_cast<void>(f.commit());
-                  }
-                  emit trackerImagesChanged();
-                });
+        connect(
+            live,
+            &heap::integrations::IntegrationProvider::attachmentFetched,
+            guard,
+            [this, guard, attachmentId, name, mime, key, fail, maxBytes](const QString& id, const QByteArray& bytes, const QString& error) {
+              if(id != attachmentId) {
+                return;
+              }
+              guard->deleteLater();
+              if(!error.isEmpty() || bytes.isEmpty()) {
+                fail(providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
+                return;
+              }
+              const heap::attachments::AddResult r = heap::attachments::Store(attachmentsDir()).addBytes(bytes, name, mime, maxBytes);
+              if(!r.ok()) {
+                fail(r.error == heap::attachments::AddResult::TooLarge ? QStringLiteral("tooBig") : QStringLiteral("failed"));
+                return;
+              }
+              m_trackerImageBackoff.succeeded(key, fetchNow());
+              heap::net::FeatureGate::instance().report(heap::net::features::trackerImages(), 200);
+              m_trackerImageIds.insert(key, r.attachment.id);
+              QJsonObject files;
+              for(auto it = m_trackerImageIds.constBegin(); it != m_trackerImageIds.constEnd(); ++it) {
+                files.insert(it.key(), it.value());
+              }
+              QDir().mkpath(dataDir());
+              QSaveFile f(dataDir() + QStringLiteral("/tracker-images.json"));
+              if(f.open(QIODevice::WriteOnly)) {
+                f.write(QJsonDocument(QJsonObject{{QStringLiteral("version"), 1}, {QStringLiteral("files"), files}})
+                            .toJson(QJsonDocument::Compact));
+                static_cast<void>(f.commit());
+              }
+              emit trackerImagesChanged();
+            });
         if(avatar) {
           live->fetchAvatar(attachmentId);
         } else {
@@ -11167,6 +11176,9 @@ void AppController::stopTaskTimer(const QString& id) {
   m_tasks.stopTiming(id);
   scheduleSave();
   refreshTray();
+  if(devToolsSettings().value(QStringLiteral("contextBreadcrumb"), false).toBool()) {
+    emit contextBreadcrumbPromptRequested(id);
+  }
 }
 
 int AppController::elapsedSecondsFor(const QString& id) const {
@@ -14004,49 +14016,48 @@ void AppController::applyIntegrationSettings() {
             });
     // A failed pull used to arrive as an empty task list, so a bad token read
     // as "Synced 0 issue(s)" — say what the tracker actually answered.
-    connect(
-        provider,
-        &heap::integrations::IntegrationProvider::pullFailed,
-        this,
-        [this, provider, providerId, label](int status, const QString& error) {
-          setSyncInFlight(providerId, false);
-          // The live updates wait out a failure, a 429's Retry-After first,
-          // instead of pulling again at the next minute.
-          heap::integrations::live::pullFailed(
-              m_liveProbe[providerId], status, provider->lastRetryAfterSecs(), QDateTime::currentDateTime());
-          // A failed follow-up pull is not news: the pull before it answered.
-          // It still counts toward the tracker's health (FeatureGate).
-          if(m_settlePulls.remove(providerId)) {
-            heap::net::FeatureGate::instance().report(
-                heap::net::features::sync(providerId), status, featureHostOf(providerId), provider->lastRetryAfterSecs());
-            return;
-          }
-          // A session connected before expiry tracking existed has no
-          // tokenExpiresAt, so its first warning is the 401 itself: refresh once
-          // and retry rather than making the user sign in again. Only worth it
-          // when there is actually a refresh token to spend — otherwise the
-          // failure has to reach the user.
-          const QVariantMap cfg = integrationConfig(providerId);
-          if(status == 401 && !m_retriedAfter401.contains(providerId) &&
-             cfg.value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth") &&
-             !cfg.value(QStringLiteral("refreshToken")).toString().isEmpty()) {
-            m_retriedAfter401.insert(providerId);
-            refreshOAuthToken(providerId, [this, providerId, label, error, status](bool ok) {
-              if(ok) {
-                syncProviderNow(providerId);
-              } else {
-                recordSyncHealth(providerId, false, -1, status, error);
-                emit integrationActionFinished(
-                    providerId, QStringLiteral("sync"), false, tr_("sync.failed").arg(label, providerReason(error)));
+    connect(provider,
+            &heap::integrations::IntegrationProvider::pullFailed,
+            this,
+            [this, provider, providerId, label](int status, const QString& error) {
+              setSyncInFlight(providerId, false);
+              // The live updates wait out a failure, a 429's Retry-After first,
+              // instead of pulling again at the next minute.
+              heap::integrations::live::pullFailed(
+                  m_liveProbe[providerId], status, provider->lastRetryAfterSecs(), QDateTime::currentDateTime());
+              // A failed follow-up pull is not news: the pull before it answered.
+              // It still counts toward the tracker's health (FeatureGate).
+              if(m_settlePulls.remove(providerId)) {
+                heap::net::FeatureGate::instance().report(
+                    heap::net::features::sync(providerId), status, featureHostOf(providerId), provider->lastRetryAfterSecs());
+                return;
               }
+              // A session connected before expiry tracking existed has no
+              // tokenExpiresAt, so its first warning is the 401 itself: refresh once
+              // and retry rather than making the user sign in again. Only worth it
+              // when there is actually a refresh token to spend — otherwise the
+              // failure has to reach the user.
+              const QVariantMap cfg = integrationConfig(providerId);
+              if(status == 401 && !m_retriedAfter401.contains(providerId) &&
+                 cfg.value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth") &&
+                 !cfg.value(QStringLiteral("refreshToken")).toString().isEmpty()) {
+                m_retriedAfter401.insert(providerId);
+                refreshOAuthToken(providerId, [this, providerId, label, error, status](bool ok) {
+                  if(ok) {
+                    syncProviderNow(providerId);
+                  } else {
+                    recordSyncHealth(providerId, false, -1, status, error);
+                    emit integrationActionFinished(
+                        providerId, QStringLiteral("sync"), false, tr_("sync.failed").arg(label, providerReason(error)));
+                  }
+                });
+                return;
+              }
+              recordSyncHealth(providerId, false, -1, status, error);
+              const QString message = tr_("sync.failed").arg(label, providerReason(error));
+              toastAndLog(message, QStringLiteral("error"), {}, QStringLiteral("settings:integrations"));
+              emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
             });
-            return;
-          }
-          recordSyncHealth(providerId, false, -1, status, error);
-          const QString message = tr_("sync.failed").arg(label, providerReason(error));
-          toastAndLog(message, QStringLiteral("error"), {}, QStringLiteral("settings:integrations"));
-          emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
-        });
     connect(
         provider,
         &heap::integrations::IntegrationProvider::taskPushed,
@@ -18665,6 +18676,7 @@ void AppController::seedShortcutCatalog() {
   add("quick-capture", "Ctrl+Shift+Space", "Ctrl+Shift+Space");
   add("quick-capture-notes", "Ctrl+Shift+N", "Ctrl+Shift+N");
   add("companion.open", "Ctrl+Alt+Space", "Ctrl+Alt+Space");
+  add("devtools.open", "Ctrl+Alt+U", "Ctrl+Alt+U");
   add("theme.toggle", "Ctrl+Shift+T", "Ctrl+Shift+T");
   add("workspace.customize", "Ctrl+Alt+C", "Ctrl+Alt+C");
   // The legacy right panel is gone (DG-002); its people have a dialog.
@@ -18822,6 +18834,7 @@ void AppController::seedShortcutCatalog() {
   // The week's summary had no key and was found only on the last working day
   // (dogfood 2026-10-16): "g w", beside "g t" / "g n".
   add("recap.open", "G, W", "Alt+R");
+  add("retro.open", "G, Y", "Alt+Y");
   add("endOfDay.open", "", "");
   add("welcome.replay", "", "");
   // The example profile from anywhere (PERSONA-1): the first-run link was the
@@ -18876,6 +18889,11 @@ void AppController::registerGlobalHotkeys() {
   arm(HotkeyQuickCapture, QStringLiteral("quick-capture"));
   arm(HotkeyQuickCaptureNotes, QStringLiteral("quick-capture-notes"));
   arm(HotkeyCompanion, QStringLiteral("companion.open"));
+  if(devToolsSettings().value(QStringLiteral("devUtils"), true).toBool()) {
+    arm(HotkeyDevTools, QStringLiteral("devtools.open"));
+  } else {
+    m_globalHotkey->unregister(HotkeyDevTools);
+  }
 }
 
 void AppController::onGlobalHotkey(int id) {
@@ -18891,6 +18909,10 @@ void AppController::onGlobalHotkey(int id) {
     case HotkeyCompanion:
       heap::perf::begin(QStringLiteral("companion"));
       emit companionRequested();
+      break;
+    case HotkeyDevTools:
+      heap::perf::begin(QStringLiteral("devtools"));
+      emit devToolsRequested();
       break;
     default:
       break;

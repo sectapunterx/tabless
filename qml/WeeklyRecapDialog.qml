@@ -48,6 +48,7 @@ Popup {
     signal taskActivated(string id)
     // "Standup draft" in the footer (APP-170), when that is switched on.
     signal standupDraftRequested()
+    signal retroRequested()
 
     // The Monday of the week `d` falls in, as "yyyy-MM-dd": the key a week is
     // remembered by.
@@ -757,6 +758,15 @@ Popup {
                 // the calendar, mostly on this very week (dogfood 2026-10-16).
                 enabled: !root._isCurrentWeek
                 onClicked: root.stepWeek(1)
+            }
+            PillButton {
+                objectName: "weekly-recap-retro"
+                visible: AppController.devTools.retrospective !== false
+                text: I18n.t("recap.openRetro")
+                onClicked: {
+                    root.close();
+                    root.retroRequested();
+                }
             }
             Item { Layout.fillWidth: true }
         }

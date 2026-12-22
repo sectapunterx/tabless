@@ -46,6 +46,10 @@ inline const QStringList& coachMarkIds() {
       QStringLiteral("eventLog"),
       QStringLiteral("notesRegions"),
       QStringLiteral("cheatSheet"),
+      QStringLiteral("yearRetro"),
+      QStringLiteral("devUtils"),
+      QStringLiteral("errorMemory"),
+      QStringLiteral("debugLog"),
       // Wheel-driven (noteLongWheel below), not visit-driven.
       QStringLiteral("autoscroll"),
       // The sidebar's blocks and the CI (dogfood 2026-10-22, Hints.dc.html).
@@ -275,8 +279,8 @@ struct FeatureHintRule {
 
 inline constexpr int kWeekend = (1 << 5) | (1 << 6) | (1 << 7);  // Fri, Sat, Sun
 
-inline const std::array<FeatureHintRule, 12>& featureHintRules() {
-  static const std::array<FeatureHintRule, 12> rules{{
+inline const std::array<FeatureHintRule, 16>& featureHintRules() {
+  static const std::array<FeatureHintRule, 16> rules{{
       {"ciPanel", "ciPanel", "board,list,timeline", 1, 0, -1, -1, 0},
       {"standupDraft", "standupDraft", "today", 5, 3, 7, 12, 0},
       {"endOfDay", "endOfDay", "today", 3, 3, 17, 24, 0},
@@ -289,6 +293,10 @@ inline const std::array<FeatureHintRule, 12>& featureHintRules() {
       {"eventLog", "eventLog", "board,list,timeline", 15, 7, -1, -1, 0},
       {"notesRegions", "notesRegions", "notes,docs", 6, 2, -1, -1, 0},
       {"cheatSheet", "cheatSheet", "", 40, 5, -1, -1, 0},
+      {"yearRetro", "yearRetro", "today,week", 4, 1, -1, -1, 0},
+      {"devUtils", "devUtils", "", 10, 1, -1, -1, 0},
+      {"errorMemory", "errorMemory", "board,list,notes", 6, 2, -1, -1, 0},
+      {"debugLog", "debugLog", "notes,docs", 4, 1, -1, -1, 0},
   }};
   return rules;
 }

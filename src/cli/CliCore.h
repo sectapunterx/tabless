@@ -31,7 +31,30 @@ inline constexpr int kExitUsage = 1;     // the command line is wrong
 inline constexpr int kExitNotFound = 2;  // no such task, profile or column
 inline constexpr int kExitData = 3;      // state.json unreadable, a save failed, the window did not answer
 
-enum class Verb : std::uint8_t { Help, Version, Add, Now, Status, List, Today, Standup, Done, Open, Sched, Due, Est, Someday, Waits, Next, Timer, Focus, Note, Sync };
+enum class Verb : std::uint8_t {
+  Help,
+  Version,
+  Add,
+  Now,
+  Status,
+  List,
+  Today,
+  Standup,
+  Done,
+  Open,
+  Sched,
+  Due,
+  Est,
+  Someday,
+  Waits,
+  Next,
+  Timer,
+  Focus,
+  Note,
+  Log,
+  Seen,
+  Sync
+};
 
 struct Request {
   Verb verb = Verb::Help;

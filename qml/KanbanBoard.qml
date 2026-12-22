@@ -1065,7 +1065,7 @@ Item {
                     // limit the badge turns, and that is all it does: a hard
                     // cap would make a drag silently do nothing, which reads
                     // as a bug rather than as a rule.
-                    readonly property int wipLimit: col.swip
+                    readonly property int wipLimit: col.swip > 0 ? col.swip : AppController.effectiveWipLimit(col.statusId)
                     // The column's real load, not what a filter leaves on
                     // screen (IDIOT-TASKS-12).
                     readonly property int loadCount: Number(AppController.statusCounts[col.statusId] || 0)

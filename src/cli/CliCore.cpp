@@ -32,24 +32,10 @@ struct VerbName {
 };
 
 constexpr VerbName kVerbNames[] = {
-    {"add", Verb::Add},
-    {"now", Verb::Now},
-    {"status", Verb::Status},
-    {"list", Verb::List},
-    {"today", Verb::Today},
-    {"standup", Verb::Standup},
-    {"done", Verb::Done},
-    {"open", Verb::Open},
-    {"sched", Verb::Sched},
-    {"due", Verb::Due},
-    {"est", Verb::Est},
-    {"someday", Verb::Someday},
-    {"waits", Verb::Waits},
-    {"next", Verb::Next},
-    {"timer", Verb::Timer},
-    {"focus", Verb::Focus},
-    {"note", Verb::Note},
-    {"sync", Verb::Sync},
+    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status}, {"list", Verb::List},   {"today", Verb::Today},
+    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},     {"sched", Verb::Sched}, {"due", Verb::Due},
+    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},   {"next", Verb::Next},   {"timer", Verb::Timer},
+    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},       {"seen", Verb::Seen},   {"sync", Verb::Sync},
     {"help", Verb::Help},
 };
 
@@ -120,6 +106,9 @@ QString helpText() {
              "  focus [start [<ID>]|stop|status] [--json]\n"
              "                                          control or inspect immersion focus mode\n"
              "  note \"<text>\" [--json]                  append a quick note to Inbox\n"
+             "  log \"<message>\" [--profile <p>] [--json]\n"
+             "                                          append a timestamped debug log line to the active task\n"
+             "  seen \"<error>\" [--json]                 search past notes, docs and tasks for a similar error\n"
              "  sync [--json]                           run personal Git state sync\n"
              "  help                                    this text\n"
              "\n"
@@ -395,6 +384,30 @@ ParsedArgs parseArgs(const QStringList& args) {
       r.text = positional.join(QChar(' ')).trimmed();
       if(r.text.isEmpty()) {
         return fail(QStringLiteral("note needs text, e.g. tabless note \"check staging logs\""));
+      }
+      break;
+    case Verb::Log:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      r.text = positional.join(QChar(' ')).trimmed();
+      if(r.text.isEmpty()) {
+        return fail(QStringLiteral("log needs a message, e.g. tabless log \"checked redis cache\""));
+      }
+      break;
+    case Verb::Seen:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      r.text = positional.join(QChar(' ')).trimmed();
+      if(r.text.isEmpty()) {
+        return fail(QStringLiteral("seen needs an error string, e.g. tabless seen \"TypeError: undefined\""));
       }
       break;
     case Verb::Sync:

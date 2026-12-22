@@ -24,7 +24,7 @@ using namespace heap::hints;
 
 TEST(CoachMarkRules, EveryIdIsKnownOnce) {
   QStringList ids = coachMarkIds();
-  EXPECT_EQ(ids.size(), 26);
+  EXPECT_EQ(ids.size(), 30);
   EXPECT_EQ(ids.removeDuplicates(), 0);
   for(const char* id : {"reviewFold",
                         "trackerMove",
@@ -230,6 +230,39 @@ TEST(FeatureHintRules, VisitsCountOnlyInsideTheWindow) {
   }
   EXPECT_TRUE(due.contains(QStringLiteral("standupDraft")));
   EXPECT_FALSE(due.contains(QStringLiteral("weekRecap"))) << "a Tuesday is not the week's end";
+}
+
+TEST(FeatureHintRules, DevTools013HintsWaitUntilDay1AndAreMootWhenUsed) {
+  QJsonObject s;
+  const QDateTime day0(QDate(2026, 10, 1), QTime(10, 0));
+  for(int i = 0; i < 12; ++i) {
+    const QStringList todayDue = noteViewVisit(s, QStringLiteral("today"), day0);
+    const QStringList notesDue = noteViewVisit(s, QStringLiteral("notes"), day0);
+    EXPECT_FALSE(todayDue.contains(QStringLiteral("yearRetro")));
+    EXPECT_FALSE(todayDue.contains(QStringLiteral("devUtils")));
+    EXPECT_FALSE(notesDue.contains(QStringLiteral("errorMemory")));
+    EXPECT_FALSE(notesDue.contains(QStringLiteral("debugLog")));
+  }
+
+  const QDateTime day1 = day0.addDays(1);
+  EXPECT_TRUE(noteViewVisit(s, QStringLiteral("today"), day1).contains(QStringLiteral("yearRetro")));
+  EXPECT_TRUE(noteViewVisit(s, QStringLiteral("today"), day1).contains(QStringLiteral("devUtils")));
+  EXPECT_TRUE(noteViewVisit(s, QStringLiteral("notes"), day1).contains(QStringLiteral("debugLog")));
+  EXPECT_FALSE(noteViewVisit(s, QStringLiteral("notes"), day1).contains(QStringLiteral("errorMemory")));
+
+  const QDateTime day2 = day0.addDays(2);
+  EXPECT_TRUE(noteViewVisit(s, QStringLiteral("notes"), day2).contains(QStringLiteral("errorMemory")));
+
+  noteFeatureUse(s, QStringLiteral("yearRetro"));
+  noteFeatureUse(s, QStringLiteral("devUtils"));
+  noteFeatureUse(s, QStringLiteral("errorMemory"));
+  noteFeatureUse(s, QStringLiteral("debugLog"));
+  const QStringList afterToday = noteViewVisit(s, QStringLiteral("today"), day2);
+  const QStringList afterNotes = noteViewVisit(s, QStringLiteral("notes"), day2);
+  EXPECT_FALSE(afterToday.contains(QStringLiteral("yearRetro")));
+  EXPECT_FALSE(afterToday.contains(QStringLiteral("devUtils")));
+  EXPECT_FALSE(afterNotes.contains(QStringLiteral("errorMemory")));
+  EXPECT_FALSE(afterNotes.contains(QStringLiteral("debugLog")));
 }
 
 class CoachMarks : public ::testing::Test {
@@ -517,8 +550,8 @@ TEST_F(CoachMarks, HintsModeIsSavedAndGatesOffers) {
   QSignalSpy mode(app_.get(), &AppController::hintsModeChanged);
   QSignalSpy read(app_.get(), &AppController::coachMarksReadChanged);
   EXPECT_EQ(app_->hintsMode(), QStringLiteral("batch"));
-  EXPECT_EQ(app_->coachMarkCount(), 26);
-  EXPECT_EQ(app_->coachMarkList().size(), 26);
+  EXPECT_EQ(app_->coachMarkCount(), 30);
+  EXPECT_EQ(app_->coachMarkList().size(), 30);
   ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("sprint")));
   app_->setHintsMode(QStringLiteral("off"));
   EXPECT_EQ(mode.count(), 1);

@@ -66,6 +66,16 @@ Item {
                         caption: I18n.t("coach.f.notesRegions.caption") },
         cheatSheet: { anchors: ["view-header-title"], side: "below", keysId: "hotkeys.open.alt",
                       tryIt: fh._run("hotkeys.open") },
+        yearRetro: { anchors: ["recap-button", "today-header", "view-header-title"], side: "below", isNew: true,
+                     keysId: "retro.open", tryIt: fh._run("retro.open") },
+        devUtils: { anchors: ["topbar-search", "view-header-title"], side: "below", isNew: true,
+                    keysId: "devtools.open", caption: I18n.t("coach.f.devUtils.caption"),
+                    tryIt: fh._run("devtools.open") },
+        errorMemory: { anchors: ["topbar-search", "view-header-title"], side: "below", isNew: true,
+                       keysId: "palette.open", caption: I18n.t("coach.f.errorMemory.caption"),
+                       tryIt: fh._run("palette.open") },
+        debugLog: { anchors: ["notes-list-pane", "view-header-title"], side: "right", isNew: true,
+                    keys: "/hyp", caption: I18n.t("coach.f.debugLog.caption") },
         // Middle-click autoscroll: a gesture, not a key - text only, no "Try it".
         autoscroll: { anchors: ["view-header-title"], side: "below", isNew: true }
     })
