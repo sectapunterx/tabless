@@ -141,7 +141,8 @@ ColumnLayout {
         return /^https:\/\/[^\s\/]+/i.test(String(u || ""));
     }
     function setOpen(on) {
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         s.sidebarPingsOpen = on;
         AppController.appSettingsJson = JSON.stringify(s);
     }

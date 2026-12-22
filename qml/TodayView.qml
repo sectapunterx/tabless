@@ -412,7 +412,8 @@ FocusScope {
     }
     // The tab and the horizon are kept with the other calendar settings.
     function _setCalendar(key, value) {
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         const c = Object.assign({}, s.calendar || {});
         c[key] = value;
         s.calendar = c;

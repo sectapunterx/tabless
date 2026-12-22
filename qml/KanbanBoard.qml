@@ -140,7 +140,8 @@ Item {
     }
     function _saveEmptyOpen(next) {
         root.emptyOpen = next;
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         s.boardEmptyOpen = Object.keys(next);
         AppController.appSettingsJson = JSON.stringify(s);
     }
@@ -157,7 +158,8 @@ Item {
             const shown = Object.assign({}, root.doneShown);
             if (shown[statusId]) delete shown[statusId]; else shown[statusId] = true;
             root.doneShown = shown;
-            const st = Object.assign({}, AppController.appSettings);
+            let st = {};
+            try { st = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { st = {}; }
             st.boardDoneShown = Object.keys(shown);
             AppController.appSettingsJson = JSON.stringify(st);
             return;
@@ -165,7 +167,8 @@ Item {
         const next = Object.assign({}, root.collapsed);
         if (next[statusId]) delete next[statusId]; else next[statusId] = true;
         root.collapsed = next;
-        const s = Object.assign({}, AppController.appSettings);
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         s.boardCollapsed = Object.keys(next);
         AppController.appSettingsJson = JSON.stringify(s);
     }

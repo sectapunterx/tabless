@@ -106,7 +106,8 @@ Popup {
 
     function _markSeen(today) {
         const key = root.weekKey(today);
-        const s = root._settings();
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         const n = Object.assign({}, s.notifications || {});
         if (n.recapSeenWeek === key) return;
         n.recapSeenWeek = key;
