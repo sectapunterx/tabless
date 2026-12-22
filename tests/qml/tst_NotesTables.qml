@@ -262,8 +262,8 @@ TestCase {
         tryCompare(ed, "text", "| A | B |\n| --- | --- |\n|  | 2 |\n|  |  |");
         menu.close();
         tryVerify(function () { return !menu.visible; });
-        // Closed, the menu is its six rows again.
-        tryCompare(menu, "count", 6);
+        // Closed, the menu is its eight rows again.
+        tryCompare(menu, "count", 8);
         // In a cell with text "/" is typed.
         ed.cursorPosition = ed.text.indexOf("2") + 1;
         verify(!nv._caretInEmptyCell());
