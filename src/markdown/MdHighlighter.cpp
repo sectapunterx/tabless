@@ -232,19 +232,6 @@ bool mayHaveInlineCollapsible(const QString& line) {
   return (scanLineChars(line) & kCollapsibleMask) != 0;
 }
 
-const QFontMetricsF& cachedFontMetrics(const QFont& font) {
-  thread_local QHash<QString, QFontMetricsF> cache;
-  const QString key = font.key();
-  auto it = cache.find(key);
-  if(it == cache.end()) {
-    if(cache.size() >= 16) {
-      cache.clear();
-    }
-    it = cache.insert(key, QFontMetricsF(font));
-  }
-  return *it;
-}
-
 // A line that is only a picture: drawn as a figure, its alt text the caption
 // under it (a-09). Group 1 is the alt text, 2 the address.
 const QRegularExpression& imageLineRx() {
@@ -268,6 +255,19 @@ MdHighlighter::MdHighlighter(QObject* parent) : QSyntaxHighlighter(parent) {
 MdHighlighter::~MdHighlighter() {
   disconnect(m_contentsWatch);
   disconnect(m_layoutSizeWatch);
+  m_fontMetricsCache.clear();
+}
+
+const QFontMetricsF& MdHighlighter::fontMetricsFor(const QFont& font) const {
+  const QString key = font.key();
+  auto it = m_fontMetricsCache.find(key);
+  if(it == m_fontMetricsCache.end()) {
+    if(m_fontMetricsCache.size() >= 16) {
+      m_fontMetricsCache.clear();
+    }
+    it = m_fontMetricsCache.insert(key, QFontMetricsF(font));
+  }
+  return *it;
 }
 
 void MdHighlighter::bumpDocumentRevision() {
@@ -495,7 +495,7 @@ MdHighlighter::ListIndent MdHighlighter::listIndentWithMetrics(const QString& li
 }
 
 MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
-  return listIndentWithMetrics(line, cachedFontMetrics(bodyFont()));
+  return listIndentWithMetrics(line, fontMetricsFor(bodyFont()));
 }
 
 QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block) const {
@@ -1974,7 +1974,7 @@ void MdHighlighter::ghostTo(int start, int length, qreal width) {
     return;
   }
   const QString source = currentBlock().text().mid(start, length);
-  const qreal own = cachedFontMetrics(document()->defaultFont()).horizontalAdvance(source);
+  const qreal own = fontMetricsFor(document()->defaultFont()).horizontalAdvance(source);
   QTextCharFormat f;
   f.setForeground(QColor(0, 0, 0, 0));
   f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
@@ -2013,7 +2013,7 @@ void MdHighlighter::hideDrawn(const QString& text) {
       } else {
         small.setPointSizeF(small.pointSizeF() * kFootnoteScale);
       }
-      const QFontMetricsF& smallMetrics = cachedFontMetrics(small);
+      const QFontMetricsF& smallMetrics = fontMetricsFor(small);
       for(const TicketSpan& span : spans) {
         ghostTo(span.start, span.length, smallMetrics.horizontalAdvance(span.title) + 2);
       }
@@ -2027,7 +2027,7 @@ void MdHighlighter::hideDrawn(const QString& text) {
       QFont label = bodyFont();
       const qreal labelScale = metric("ticketScale") > 0 ? metric("ticketScale") : 1.0;
       label.setPixelSize(std::max(1, static_cast<int>(std::round(bodyPx() * labelScale))));
-      const QFontMetricsF& metrics = cachedFontMetrics(label);
+      const QFontMetricsF& metrics = fontMetricsFor(label);
       const qreal chrome = metric("ticketChrome");
       for(const TicketSpan& span : spans) {
         ghostTo(span.start, span.length, metrics.horizontalAdvance(span.title) + chrome);
@@ -2093,6 +2093,7 @@ void MdHighlighter::hideMarkup(const QString& text) {
 }
 
 void MdHighlighter::rebuildFormats() {
+  m_fontMetricsCache.clear();
   const QColor text = colorAt(m_palette, "text", QColor(0xE6, 0xE6, 0xE6));
   const QColor dim = colorAt(m_palette, "dim", QColor(0x8A, 0x8E, 0x98));
   const QColor accent = colorAt(m_palette, "accent", QColor(0x5A, 0xC8, 0xD8));
@@ -2527,7 +2528,7 @@ void MdHighlighter::applyBlockLook() {
   const qreal proseRight = std::max<qreal>(0, metric("proseRight"));
   const qreal wideRight = std::max<qreal>(0, metric("wideRight"));
   const QFont curBodyFont = bodyFont();
-  const QFontMetricsF& bodyFm = cachedFontMetrics(curBodyFont);
+  const QFontMetricsF& bodyFm = fontMetricsFor(curBodyFont);
   const auto rightOf = [&](const QTextBlock& b) {
     const int state = b.userState();
     const int prev = b.previous().isValid() ? b.previous().userState() : static_cast<int>(Normal);

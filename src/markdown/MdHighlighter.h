@@ -312,6 +312,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   void ensureDocumentConnected() const;
   void bumpDocumentRevision();
   void markDirtyBlocks(int firstBlock, int lastBlock);
+  const QFontMetricsF& fontMetricsFor(const QFont& font) const;
   ListIndent listIndentWithMetrics(const QString& line, const QFontMetricsF& fm) const;
   // The grid of the table `header` is the first line of; no widths when it
   // is none. Kept by the table's text, the caret's cell and the room.
@@ -344,6 +345,7 @@ class MdHighlighter : public QSyntaxHighlighter {
   bool m_lookSliceScheduled = false;
   QList<qreal> m_lookSliceLaidOut;
   mutable QHash<QString, TableGrid> m_tableGrids;
+  mutable QHash<QString, QFontMetricsF> m_fontMetricsCache;
   // The grids as last laid out (room, widths, heights), to say when they
   // change; the document whose width is watched, and that width.
   QList<qreal> m_gridsLaidOut;
