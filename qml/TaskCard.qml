@@ -125,7 +125,9 @@ Rectangle {
     property int _timerTick: 0
     Timer {
         interval: 1000; repeat: true
-        running: !!(card.task && card.task.isTiming === true)
+        running: card.visible && !!(card.task && card.task.isTiming === true)
+                 && AppController.appActive
+                 && (!card.Window.window || (card.Window.window.visible && card.Window.window.visibility !== Window.Minimized))
         onTriggered: card._timerTick++
     }
     function _fmtElapsed(s) {

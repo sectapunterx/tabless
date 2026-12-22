@@ -907,10 +907,10 @@ FocusScope {
     function toggleFull() { root.full = !root.full; }
     // The UI settings, read where a binding needs them and written whole.
     function _settings() {
-        try { return JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { return {}; }
+        return AppController.appSettings;
     }
     function _writeSetting(key, value) {
-        const s = root._settings();
+        const s = Object.assign({}, root._settings());
         if (value === undefined || value === null) delete s[key];
         else s[key] = value;
         AppController.appSettingsJson = JSON.stringify(s);
@@ -3191,15 +3191,22 @@ FocusScope {
         }
     }
 
-    // A dashed hairline ("Конец описания").
-    component DashedRule: Row {
+    // A dashed hairline ("Конец описания") painted once on Canvas.
+    component DashedRule: Canvas {
         id: dr
-        height: 1
-        spacing: Theme.spXs
-        clip: true
-        Repeater {
-            model: Math.ceil(dr.width / (Theme.spXs * 2)) + 1
-            Rectangle { width: Theme.spXs; height: 1; color: Theme.borderStrong }
+        implicitHeight: 1
+        readonly property color ruleColor: Theme.borderStrong
+        onWidthChanged: requestPaint()
+        onRuleColorChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d");
+            ctx.reset();
+            const seg = Theme.spXs;
+            const gap = Theme.spXs;
+            ctx.fillStyle = dr.ruleColor;
+            for (let x = 0; x < width; x += seg + gap) {
+                ctx.fillRect(x, 0, Math.min(seg, width - x), 1);
+            }
         }
     }
 

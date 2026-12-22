@@ -412,8 +412,7 @@ FocusScope {
     }
     // The tab and the horizon are kept with the other calendar settings.
     function _setCalendar(key, value) {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const s = Object.assign({}, AppController.appSettings);
         const c = Object.assign({}, s.calendar || {});
         c[key] = value;
         s.calendar = c;
@@ -2013,7 +2012,12 @@ FocusScope {
         property string taskId: ""
         property int _tick: 0
         spacing: Theme.spXs
-        Timer { interval: 1000; repeat: true; running: tm.visible && root.visible; onTriggered: tm._tick++ }
+        Timer {
+            interval: 1000
+            repeat: true
+            running: tm.visible && root.visible && root.activeView && AppController.appActive
+            onTriggered: tm._tick++
+        }
         Rectangle {
             visible: Style.urgency
             anchors.verticalCenter: parent.verticalCenter

@@ -402,7 +402,7 @@ Rectangle {
             Timer {
                 interval: 1000
                 repeat: true
-                running: AppController.immersion
+                running: AppController.immersion && AppController.appActive
                 onTriggered: immersionPill._tick++
             }
             function _elapsed() {

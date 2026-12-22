@@ -7,6 +7,7 @@
 #include "capture/SelfReminder.h"
 #include "git/WaitsCleanup.h"
 #include "history/TaskHistory.h"
+#include "i18n/I18nCatalog.h"
 #include "integrations/CiNotify.h"
 #include "integrations/FetchBackoff.h"
 #include "integrations/IntegrationTypes.h"
@@ -16,6 +17,7 @@
 #include "notify/NotifyPayload.h"
 #include "profile/ProfileMove.h"
 #include "safety/EndOfDay.h"
+#include "search/FullTextIndex.h"
 #include "undo/UndoStack.h"
 #include "update/FeatureBuild.h"
 
@@ -172,6 +174,8 @@ class AppController : public QObject {
   Q_PROPERTY(NoteModel* notes READ notes CONSTANT)
   Q_PROPERTY(QString activeNoteId READ activeNoteId WRITE setActiveNoteId NOTIFY activeNoteChanged)
   Q_PROPERTY(QString appSettingsJson READ appSettingsJson WRITE setAppSettingsJson NOTIFY appSettingsJsonChanged)
+  Q_PROPERTY(QVariantMap appSettings READ appSettings NOTIFY appSettingsJsonChanged)
+  Q_PROPERTY(bool appActive READ appActive NOTIFY appActiveChanged)
   // Trackers whose "change the status in …" switch is on (APP-243). Every
   // other tracker only ever gets read.
   Q_PROPERTY(QStringList trackerWriteProviders READ trackerWriteProviders NOTIFY appSettingsJsonChanged)
@@ -751,6 +755,14 @@ class AppController : public QObject {
 
   QString appSettingsJson() const {
     return m_appSettingsJson;
+  }
+
+  QVariantMap appSettings() const {
+    return settingsMap();
+  }
+
+  bool appActive() const {
+    return m_appActive;
   }
 
   void setAppSettingsJson(const QString& v);
@@ -2202,6 +2214,9 @@ class AppController : public QObject {
   Q_INVOKABLE void perfMarkShown(const QString& name, QObject* item) const;
 
   Q_INVOKABLE void copyToClipboard(const QString& text);
+  Q_INVOKABLE QString clipboardText() const;
+  Q_INVOKABLE QString i18nLookup(const QString& lang, const QString& key) const;
+  Q_INVOKABLE QVariantMap i18nDict(const QString& lang) const;
   // A task's key ("APP-123") onto the clipboard, and a toast that says so.
   Q_INVOKABLE void copyTaskKey(const QString& key);
 
@@ -2799,6 +2814,7 @@ class AppController : public QObject {
   void flushEditorsRequested();
   void activeDocPageChanged();
   void appSettingsJsonChanged();
+  void appActiveChanged();
   void calendarSubscriptionsChanged();
   void statusesChanged();
   void pendingUndoChanged();
@@ -3239,6 +3255,11 @@ class AppController : public QObject {
   void syncDismissedContacts(const QString& beforeJson, const QString& afterJson);
   // The palette rows for one profile's notes and doc pages (see searchFullText).
   QVariantList fullTextEntries(const Profile& p) const;
+  heap::i18n::Catalog m_i18n;
+  heap::search::FullTextIndex m_fullTextIndex;
+  mutable QString m_retroCacheKey;
+  mutable QVariantMap m_retroCacheValue;
+  bool m_appActive = true;
   QString m_appSettingsJson;
   // The profile's language while HEAP_LANG=pseudo shows English (APP-189).
   QString m_languageUnderPseudo;

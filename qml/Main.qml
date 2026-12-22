@@ -142,19 +142,15 @@ ApplicationWindow {
     // ("quick" NLP popup or "full" modernized task form) and lets them
     // switch seamlessly between both while carrying over typed text.
     function _newTaskMode() {
-        try {
-            const s = JSON.parse(AppController.appSettingsJson || "{}");
-            return (s && s.tasks && s.tasks.newTaskMode === "full") ? "full" : "quick";
-        } catch (e) { return "quick"; }
+        const s = AppController.appSettings;
+        return (s && s.tasks && s.tasks.newTaskMode === "full") ? "full" : "quick";
     }
     function _setNewTaskMode(mode) {
         const next = mode === "full" ? "full" : "quick";
-        try {
-            const s = JSON.parse(AppController.appSettingsJson || "{}");
-            const tasks = Object.assign({}, s.tasks || {}, { newTaskMode: next });
-            s.tasks = tasks;
-            AppController.appSettingsJson = JSON.stringify(s);
-        } catch (e) {}
+        const s = Object.assign({}, AppController.appSettings);
+        const tasks = Object.assign({}, s.tasks || {}, { newTaskMode: next });
+        s.tasks = tasks;
+        AppController.appSettingsJson = JSON.stringify(s);
     }
     function newTask(statusId) {
         if (win._newTaskMode() === "full") {
@@ -164,8 +160,28 @@ ApplicationWindow {
         if (statusId && statusId.length > 0) quickCapture.openIn(statusId);
         else quickCapture.open();
     }
+    readonly property TaskEditor _taskEditor: taskEditorLoader.item as TaskEditor
+    readonly property RetroDialog _retroDialog: retroDialogLoader.item as RetroDialog
+    readonly property ContextBreadcrumbPopup _contextBreadcrumb: contextBreadcrumbLoader.item as ContextBreadcrumbPopup
+    readonly property StandupDraftDialog _standupDraft: standupDraftLoader.item as StandupDraftDialog
+    readonly property TimeMachineDialog _timeMachine: timeMachineLoader.item as TimeMachineDialog
+    readonly property EventLogDialog _eventLog: eventLogLoader.item as EventLogDialog
+    readonly property EndOfDayDialog _endOfDay: endOfDayLoader.item as EndOfDayDialog
+    function _ensureDialog(ldr) {
+        if (!ldr.active) ldr.active = true;
+        return ldr.item;
+    }
+    function ensureTaskEditor() { return win._ensureDialog(taskEditorLoader); }
+    function ensureEventLog() { return win._ensureDialog(eventLogLoader); }
+    function _openTimeMachine() { win._ensureDialog(timeMachineLoader).showNow(); }
+    function _openReportIssue() { win._ensureDialog(reportIssueLoader).showNow(); }
+    function _settleTaskEditor(fn) {
+        const te = win._taskEditor;
+        if (te && te.opened) te.settleThen(fn);
+        else fn();
+    }
     function newTaskFull(statusId) {
-        taskEditor.showFor(AppController.newTaskDraft(statusId || ""));
+        win._ensureDialog(taskEditorLoader).showFor(AppController.newTaskDraft(statusId || ""));
     }
     function switchNewTaskMode(targetMode, carryText, statusId, pickedProfileId) {
         win._setNewTaskMode(targetMode);
@@ -181,7 +197,7 @@ ApplicationWindow {
                     draft.title = raw;
                 }
             }
-            taskEditor.showFor(draft, pickedProfileId || "");
+            win._ensureDialog(taskEditorLoader).showFor(draft, pickedProfileId || "");
         } else {
             quickCapture.openWithCarry(carryText || "", statusId || "", pickedProfileId || "");
         }
@@ -571,7 +587,8 @@ ApplicationWindow {
         if (AppController.shellNotice.length > 0)
             Qt.callLater(win._showShellNotice);
         // A damaged data file at launch: the card with the snapshots (R2-037).
-        Qt.callLater(damagedFile.showIfNeeded);
+        if (AppController.storageState === "damaged" || AppController.storageState === "recovered")
+            Qt.callLater(function () { win._ensureDialog(damagedFileLoader).showIfNeeded(); });
         // Once after an update to a new release line (R2-054).
         Qt.callLater(whatsNew.showIfUpdated);
         // A patch release: one quiet line, with the changelog a key away (A5-19).
@@ -620,9 +637,9 @@ ApplicationWindow {
         // Hiding to the tray keeps the editor as it is; a quit asks about what
         // is typed in it first, then closes again (SHELL-29).
         const quits = !win._minimizeToTray || win._closeToTrayPref() === false;
-        if (quits && taskEditor.isDirty()) {
+        if (quits && win._taskEditor && win._taskEditor.isDirty()) {
             close.accepted = false;
-            taskEditor.settleThen(() => win.close());
+            win._settleTaskEditor(() => win.close());
             return;
         }
         if (!win._minimizeToTray) return;
@@ -682,7 +699,7 @@ ApplicationWindow {
                 onClicked: {
                     win._setCloseToTray(false);
                     closeAsk.close();
-                    taskEditor.settleThen(() => {
+                    win._settleTaskEditor(() => {
                         AppController.flushSave();
                         Qt.quit();
                     });
@@ -721,12 +738,12 @@ ApplicationWindow {
     // stand down then: Qt only protects a focused text field, so a picker's
     // type-ahead or a read-only Text would otherwise swallow the keystroke or
     // let the shortcut fire over the dialog (HEAP-117).
-    readonly property bool _overlayOpen: taskEditor.opened || AppController.immersion
+    readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened
         || hotkeys.opened || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
-        || weeklyRecap.opened || retroDialog.opened || contextBreadcrumbPopup.opened
-        || standupDraft.opened || timeMachine.opened || eventLog.opened || endOfDay.opened
+        || weeklyRecap.opened || Boolean(win._retroDialog && win._retroDialog.opened) || Boolean(win._contextBreadcrumb && win._contextBreadcrumb.opened)
+        || Boolean(win._standupDraft && win._standupDraft.opened) || Boolean(win._timeMachine && win._timeMachine.opened) || Boolean(win._eventLog && win._eventLog.opened) || Boolean(win._endOfDay && win._endOfDay.opened)
 
     // ── Keyboard scope ────────────────────────────────────────────────
     // Board and calendar keys (Return, Esc, the arrows, bare letters) are
@@ -938,10 +955,10 @@ ApplicationWindow {
     // behind a modal: Ctrl+3 used to switch the view under an open task
     // editor, Ctrl+K opened the palette over a dialog. The side-rail
     // popovers are not modal and keep them.
-    readonly property bool _modalOpen: taskEditor.opened || AppController.immersion
+    readonly property bool _modalOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened || cheatSheet.opened
-        || closeAsk.opened || goToDatePopup.opened || eventLog.opened || profileMoveDialog.opened
+        || closeAsk.opened || goToDatePopup.opened || Boolean(win._eventLog && win._eventLog.opened) || profileMoveDialog.opened
         || (_focusInPopup && !_focusInPopover) || _dimmerShown
         // The crash card waits for an answer over the whole window (A7-2).
         || splash.waiting
@@ -1042,7 +1059,7 @@ ApplicationWindow {
         if (hit.kind === "task") {
             // Edits to the task already open are not swapped out unasked, and
             // its profile is left only after that (PRES-1).
-            taskEditor.settleThen(() => {
+            win._settleTaskEditor(() => {
                 if (hit.profileId && hit.profileId !== AppController.activeProfileId)
                     AppController.activeProfileId = hit.profileId;
                 const t = AppController.taskById(hit.id);
@@ -1072,7 +1089,7 @@ ApplicationWindow {
     }
     function _immersionTaskId() {
         if (taskDoc.opened && taskDoc.taskId) return taskDoc.taskId;
-        if (taskEditor.opened && taskEditor._originalId) return taskEditor._originalId;
+        if (win._taskEditor && win._taskEditor.opened && win._taskEditor._originalId) return win._taskEditor._originalId;
         if (AppController.selectionCount === 1) return AppController.selectedTaskIds[0];
         const cur = win._cursorTaskId();
         if (cur) return cur;
@@ -1156,10 +1173,10 @@ ApplicationWindow {
             if (AppController.devTools.devUtils !== false) win._summonDevTools();
         }
         function onRetroRequested() {
-            if (AppController.devTools.retrospective !== false) retroDialog.showNow("year");
+            if (AppController.devTools.retrospective !== false) win._ensureDialog(retroDialogLoader).showNow("year");
         }
         function onContextBreadcrumbPromptRequested(taskId) {
-            if (AppController.devTools.contextBreadcrumb === true) contextBreadcrumbPopup.promptFor(taskId);
+            if (AppController.devTools.contextBreadcrumb === true) win._ensureDialog(contextBreadcrumbLoader).promptFor(taskId);
         }
         function onDeepLinkCaptureRequested(text) {
             win._summon();
@@ -1187,7 +1204,7 @@ ApplicationWindow {
             const msg = title.length > 0 ? title + " · " + body : body;
             // The end-of-day check opens the day's summary (APP-190).
             if (kind === "endOfDay")
-                toast.showWithAction(msg, I18n.t("eod.open"), 15, function () { endOfDay.showNow() });
+                toast.showWithAction(msg, I18n.t("eod.open"), 15, function () { win._ensureDialog(endOfDayLoader).showNow() });
             else if (taskIds && taskIds.length > 0)
                 toast.showWithAction(msg, I18n.t("safety.show"), 10, function () { win.showSafetyTasks(taskIds) });
             else
@@ -1222,10 +1239,10 @@ ApplicationWindow {
             ], 10, "warning");
         }
         function onTrackerWriteAsk(taskId, key, title, tracker, providerId, from, to) {
-            trackerWriteAsk.ask(taskId, key, title, tracker, providerId, from, to);
+            win._ensureDialog(trackerWriteAskLoader).ask(taskId, key, title, tracker, providerId, from, to);
         }
         function onTrackerPushNeedsConfirm(taskId, key, title, tracker, remoteStatus, target) {
-            trackerPushConfirm.ask(taskId, key, title, tracker, remoteStatus, target);
+            win._ensureDialog(trackerPushConfirmLoader).ask(taskId, key, title, tracker, remoteStatus, target);
         }
         // Once, after the update that made tracker writes opt-in (APP-243).
         function onTrackerWriteNotice(msg) {
@@ -1316,7 +1333,7 @@ ApplicationWindow {
                 { label: I18n.t("reminder.window"), fn: function () { AppController.reminderAction(notificationId, "nextWindow") } }
             ], 15);
         }
-        function onPingOpenRequested(id) { peopleDialog.showFor(id); }
+        function onPingOpenRequested(id) { win._ensureDialog(peopleDialogLoader).showFor(id); }
         function onUndoableToast(msg, secs) {
             // Undo takes back the action this toast names — not whatever was
             // done last, which after a silent reorder is something else.
@@ -1339,7 +1356,7 @@ ApplicationWindow {
         // "Done" with no column of that stage: a card with the two ways out
         // (APP-268, R3-137).
         function onDoneColumnMissing() {
-            doneColumnCard.open();
+            win._ensureDialog(doneColumnCardLoader).open();
         }
         // A newer release was found. When heap can update this copy itself
         // the action downloads it (APP-125); otherwise it opens the release page.
@@ -1404,7 +1421,7 @@ ApplicationWindow {
             // Every source and how it is doing (R2-048).
             onSyncStatusRequested: syncPopover.openAt(rail.profileSwitcher)
             onTimerTaskRequested: (id) => win.showTask(AppController.taskById(id))
-            onPersonRequested: (id) => peopleDialog.showFor(id)
+            onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
             onPersonEditRequested: (id) => personEditor.showFor(AppController.personById(id))
             onPersonAddRequested: personPicker.open_()
             onUpdateNotesRequested: AppController.openLatestRelease()
@@ -1605,7 +1622,7 @@ ApplicationWindow {
                     Layout.bottomMargin: visible ? Theme.spSm : 0
                     visible: win.activeCustomPageId.length === 0 && win._taskSection && (rows.length > 0 || firstLoads.length > 0)
                     onSignInRequested: win.runCommand("settings:integrations")
-                    onLogRequested: eventLog.open()
+                    onLogRequested: win._ensureDialog(eventLogLoader).open()
                 }
 
                 FilterBar {
@@ -1712,6 +1729,21 @@ ApplicationWindow {
                         }
                         // Settings is built on its first visit and kept, like the
                         // board: opening it again is instant (dogfood 2026-10-20).
+                        QtObject {
+                            id: settingsBusObj
+                            function openHotkeys() { rail.openHotkeys(rail.hotkeysAnchor) }
+                            function exportJson()  { exportJsonDialog.open() }
+                            function importJson()  { importJsonDialog.open() }
+                            function openTimeMachine() { win._openTimeMachine() }
+                            function openReportIssue() { win._openReportIssue() }
+                            function openWhatsNew() { return whatsNew.showNow() }
+                            function openCheatSheet() { win.openCheatSheet() }
+                            function exportMarkdown() { exportVaultDialog.open() }
+                            // A key being rebound in place (Settings → Keys):
+                            // the global shortcuts stand down as they do for
+                            // the hotkeys panel.
+                            function setKeyCapture(on) { hotkeys.capturingId = on ? "settings" : "" }
+                        }
                         Loader {
                             id: settingsLoader
                             anchors.fill: parent
@@ -1720,6 +1752,12 @@ ApplicationWindow {
                             active: false
                             sourceComponent: settingsComp
                             onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
+                        }
+                        Binding {
+                            when: settingsLoader.item !== null
+                            target: settingsLoader.item
+                            property: "settingsBus"
+                            value: settingsBusObj
                         }
                         // Esc on the section list leaves Settings (dogfood 2026-10-22 #4).
                         Connections {
@@ -1852,7 +1890,7 @@ ApplicationWindow {
                         function onConnectRequested() { win.runCommand("settings:integrations"); }
                         function onImportRequested() { importVaultDialog.open(); }
                         function onExampleRequested() { win.openExample(); }
-                        function onPeopleRequested(id) { peopleDialog.showFor(id); }
+                        function onPeopleRequested(id) { win._ensureDialog(peopleDialogLoader).showFor(id); }
                         function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
                         function onPersonAddRequested() { personPicker.open_(); }
                         function onOpenCustomizerRequested() { Workspace.enterEdit(); }
@@ -2057,44 +2095,44 @@ ApplicationWindow {
                 Component {
                     id: settingsComp
                     SettingsView {
-                        // Expose a "bus" the inner buttons can hit to open
-                        // popups owned by Main (HotkeysPanel + FileDialog).
-                        property var settingsBus: QtObject {
-                            function openHotkeys() { rail.openHotkeys(rail.hotkeysAnchor) }
-                            function exportJson()  { exportJsonDialog.open() }
-                            function importJson()  { importJsonDialog.open() }
-                            function openTimeMachine() { timeMachine.showNow() }
-                            function openReportIssue() { reportIssue.showNow() }
-                            function openWhatsNew() { return whatsNew.showNow() }
-                            function openCheatSheet() { win.openCheatSheet() }
-                            function exportMarkdown() { exportVaultDialog.open() }
-                            // A key being rebound in place (Settings → Keys):
-                            // the global shortcuts stand down as they do for
-                            // the hotkeys panel.
-                            function setKeyCapture(on) { hotkeys.capturingId = on ? "settings" : "" }
-                        }
+                        // Populated by Binding outside the component so win
+                        // and sibling popups stay in scope for qmllint.
+                        property var settingsBus: null
                     }
                 }
             }
         }
     }
 
-    TaskEditor    {
-        id: taskEditor
-        objectName: "task-editor"
-        canSwitchToQuick: true
-        onSwitchToQuickRequested: (text, statusId, pickedProfileId) =>
-            win.switchNewTaskMode("quick", text, statusId, pickedProfileId)
-        onSeenBeforeActivated: (hit) => win.openSeenBefore(hit)
-        // Ctrl+click on a note, a task, a tag in the description.
-        onDescLinkActivated: (kind, target) => win.followMdLink(kind, target)
+    Loader {
+        id: taskEditorLoader
+        active: false
+        sourceComponent: TaskEditor {
+            objectName: "task-editor"
+            canSwitchToQuick: true
+        }
     }
-    PeopleDialog {
-        id: peopleDialog
-        onEditRequested: (id) => personEditor.showFor(AppController.personById(id))
-        onAddRequested: personPicker.open_()
-        onTaskRequested: (id) => win.openTask(id)
-        onMeetingRequested: (id) => eventEditor.showForId(id)
+    Connections {
+        target: taskEditorLoader.item
+        ignoreUnknownSignals: true
+        function onSwitchToQuickRequested(text, statusId, pickedProfileId) {
+            win.switchNewTaskMode("quick", text, statusId, pickedProfileId);
+        }
+        function onSeenBeforeActivated(hit) { win.openSeenBefore(hit); }
+        function onDescLinkActivated(kind, target) { win.followMdLink(kind, target); }
+    }
+    Loader {
+        id: peopleDialogLoader
+        active: false
+        sourceComponent: PeopleDialog {}
+    }
+    Connections {
+        target: peopleDialogLoader.item
+        ignoreUnknownSignals: true
+        function onEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
+        function onAddRequested() { personPicker.open_(); }
+        function onTaskRequested(id) { win.openTask(id); }
+        function onMeetingRequested(id) { eventEditor.showForId(id); }
     }
     PersonPicker  {
         id: personPicker
@@ -2299,7 +2337,7 @@ ApplicationWindow {
             // (TASKS-18), and the task's profile becomes the active one only
             // after that: switched first, the open editor saved into the
             // other profile (PRES-1).
-            taskEditor.settleThen(() => {
+            win._settleTaskEditor(() => {
                 if (profileId && profileId !== AppController.activeProfileId)
                     AppController.activeProfileId = profileId;
                 win.showTask(AppController.taskById(taskId));
@@ -2339,7 +2377,7 @@ ApplicationWindow {
         if (t._isNew) {
             const d = Object.assign({}, t);
             if (String(d.title || "").trim().length === 0 || !AppController.saveTask(d)) {
-                taskEditor.showFor(d);
+                win._ensureDialog(taskEditorLoader).showFor(d);
                 return;
             }
             t = d;
@@ -2444,7 +2482,7 @@ ApplicationWindow {
     // Another profile's task on Today (A1-17): opened in its own profile,
     // and the toast says the app went there.
     function openInProfile(id, profileId) {
-        taskEditor.settleThen(() => {
+        win._settleTaskEditor(() => {
             if (profileId && profileId !== AppController.activeProfileId) {
                 AppController.activeProfileId = profileId;
                 win.notice(I18n.t("today.openedIn").arg(AppController.profileById(profileId).name || "").arg(id));
@@ -2629,8 +2667,8 @@ ApplicationWindow {
         case "quick-capture-notes":  quickCaptureNotes.open(); break;
         case "companion.open":       win._summonCompanion(); break;
         case "devtools.open":        win._summonDevTools(); break;
-        case "retro.open":           retroDialog.showNow("year"); break;
-        case "people.open":          peopleDialog.showFor(""); break;
+        case "retro.open":           win._ensureDialog(retroDialogLoader).showNow("year"); break;
+        case "people.open":          win._ensureDialog(peopleDialogLoader).showFor(""); break;
         case "rail.toggle":          win.toggleSideRail(); break;
         case "theme.toggle":         AppController.theme = (Theme.slot === "dark" ? "light" : "dark"); break;
         case "person.new":           personPicker.open_(); break;
@@ -2654,10 +2692,10 @@ ApplicationWindow {
         case "recap.open":           weeklyRecap.showNow(); break;
         case "example.open":         win.openExample(); break;
         case "focus.immersion":      win.toggleImmersion(); break;
-        case "standup.draft":        standupDraft.showNow(); break;
-        case "timeMachine.open":     timeMachine.showNow(); break;
-        case "log.open":             eventLog.showNow(); break;
-        case "endOfDay.open":        endOfDay.showNow(); break;
+        case "standup.draft":        win._ensureDialog(standupDraftLoader).showNow(); break;
+        case "timeMachine.open":     win._ensureDialog(timeMachineLoader).showNow(); break;
+        case "log.open":             win._ensureDialog(eventLogLoader).showNow(); break;
+        case "endOfDay.open":        win._ensureDialog(endOfDayLoader).showNow(); break;
         case "zoom.in":              win.zoomInterface(1); break;
         case "zoom.out":             win.zoomInterface(-1); break;
         case "zoom.reset":           win.zoomInterface(0); break;
@@ -3473,7 +3511,7 @@ ApplicationWindow {
         sequence: win._kbd("retro.open")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && AppController.devTools.retrospective !== false
-        onActivated: retroDialog.showNow("year")
+        onActivated: win._ensureDialog(retroDialogLoader).showNow("year")
     }
     Shortcut {
         sequence: win._kbd("section.today")
@@ -3719,7 +3757,7 @@ ApplicationWindow {
         sequence: win._kbd("log.open")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: eventLog.showNow()
+        onActivated: win._ensureDialog(eventLogLoader).showNow()
     }
     Shortcut {
         sequence: _kbd("hotkeys.open")
@@ -4016,31 +4054,53 @@ ApplicationWindow {
     // on the first launch of a week, and when the app is left running into
     // Monday; the palette opens it any time.
     // The time machine (APP-162): Settings → Data and the palette open it.
-    TimeMachineDialog {
-        id: timeMachine
+    Loader {
+        id: timeMachineLoader
+        active: false
+        sourceComponent: TimeMachineDialog {
+            onOpened: AppController.noteFeatureUsed("timeMachine")
+        }
     }
 
-    EventLogDialog {
-        id: eventLog
-        onEntryActivated: (entry) => win.openLogEntry(entry)
+    Loader {
+        id: eventLogLoader
+        active: false
+        sourceComponent: EventLogDialog {
+            onOpened: AppController.noteFeatureUsed("eventLog")
+        }
+    }
+    Connections {
+        target: eventLogLoader.item
+        ignoreUnknownSignals: true
+        function onEntryActivated(entry) { win.openLogEntry(entry); }
     }
 
     WeeklyRecapDialog {
         id: weeklyRecap
         onTaskActivated: (id) => win.showTask(AppController.taskById(id))
-        onStandupDraftRequested: standupDraft.showNow()
-        onRetroRequested: retroDialog.showNow("year")
+        onStandupDraftRequested: win._ensureDialog(standupDraftLoader).showNow()
+        onRetroRequested: win._ensureDialog(retroDialogLoader).showNow("year")
     }
-    RetroDialog {
-        id: retroDialog
-        onTaskActivated: (id) => win.showTask(AppController.taskById(id))
-        onNoteCreated: (noteId) => {
-            AppController.activeNoteId = noteId;
-            AppController.currentView = "notes";
+    Loader {
+        id: retroDialogLoader
+        active: false
+        sourceComponent: RetroDialog {
+            onNoteCreated: (noteId) => {
+                AppController.activeNoteId = noteId;
+                AppController.currentView = "notes";
+            }
+            onOpened: AppController.noteFeatureUsed("yearRetro")
         }
     }
-    ContextBreadcrumbPopup {
-        id: contextBreadcrumbPopup
+    Connections {
+        target: retroDialogLoader.item
+        ignoreUnknownSignals: true
+        function onTaskActivated(id) { win.showTask(AppController.taskById(id)); }
+    }
+    Loader {
+        id: contextBreadcrumbLoader
+        active: false
+        sourceComponent: ContextBreadcrumbPopup {}
     }
     // The recap opens by itself only where it can be seen (APP-211): the
     // window on screen and in front, nothing open over it. A week that
@@ -4056,22 +4116,51 @@ ApplicationWindow {
     onActiveChanged: if (win.active) Qt.callLater(win._maybeShowRecap)
     on_OverlayOpenChanged: if (!win._overlayOpen) Qt.callLater(win._maybeShowRecap)
     // The standup draft (APP-170): text to edit and copy, sent nowhere.
-    StandupDraftDialog { id: standupDraft }
+    Loader {
+        id: standupDraftLoader
+        active: false
+        sourceComponent: StandupDraftDialog {
+            onOpened: AppController.noteFeatureUsed("standupDraft")
+        }
+    }
     // "Send the status anyway?" for an issue the check found outside the
     // filter (APP-204). Cancel is the default.
-    TrackerPushConfirmDialog { id: trackerPushConfirm }
-    TrackerWriteAskDialog { id: trackerWriteAsk }
+    Loader { id: trackerPushConfirmLoader; active: false; sourceComponent: TrackerPushConfirmDialog {} }
+    Loader { id: trackerWriteAskLoader; active: false; sourceComponent: TrackerWriteAskDialog {} }
     // Errors & sync (0.8.1): the damaged-file card at launch, the keychain
     // card, the report form, the sync sources, what's new (R2-037…054).
-    DamagedFileDialog { id: damagedFile }
-    KeychainDialog { id: keychainCard }
-    DoneColumnDialog {
-        id: doneColumnCard
-        onPickStageRequested: win.runCommand("settings:tasks")
+    Loader { id: damagedFileLoader; active: false; sourceComponent: DamagedFileDialog {} }
+    Loader { id: keychainCardLoader; active: false; sourceComponent: KeychainDialog {} }
+    Connections {
+        target: AppController
+        function onKeychainProblemChanged() {
+            const p = AppController.keychainProblem;
+            if (p && p.provider) {
+                const dlg = win._ensureDialog(keychainCardLoader);
+                dlg._name = p.name || p.provider;
+                dlg.open();
+            }
+        }
     }
-    ReportIssueDialog {
-        id: reportIssue
-        onNoticeRequested: (text) => toast.show(text, "success")
+    Loader {
+        id: doneColumnCardLoader
+        active: false
+        sourceComponent: DoneColumnDialog {}
+    }
+    Connections {
+        target: doneColumnCardLoader.item
+        ignoreUnknownSignals: true
+        function onPickStageRequested() { win.runCommand("settings:tasks"); }
+    }
+    Loader {
+        id: reportIssueLoader
+        active: false
+        sourceComponent: ReportIssueDialog {}
+    }
+    Connections {
+        target: reportIssueLoader.item
+        ignoreUnknownSignals: true
+        function onNoticeRequested(text) { toast.show(text, "success"); }
     }
     SyncPopover {
         id: syncPopover
@@ -4079,14 +4168,20 @@ ApplicationWindow {
     }
     WhatsNewDialog {
         id: whatsNew
-        // Esc left the keyboard on the window root, and / j k did nothing
-        // until a click (A3-5): the view takes it back, as after any dialog.
         onClosed: Qt.callLater(win.focusActiveView)
     }
     // The day's summary (APP-190): closed, carrying over, timers. Read-only.
-    EndOfDayDialog {
-        id: endOfDay
-        onTaskActivated: (id) => win.showTask(AppController.taskById(id))
+    Loader {
+        id: endOfDayLoader
+        active: false
+        sourceComponent: EndOfDayDialog {
+            onOpened: AppController.noteFeatureUsed("endOfDay")
+        }
+    }
+    Connections {
+        target: endOfDayLoader.item
+        ignoreUnknownSignals: true
+        function onTaskActivated(id) { win.showTask(AppController.taskById(id)); }
     }
     Connections {
         target: AppController
@@ -4455,9 +4550,9 @@ ApplicationWindow {
         nameFilters: [I18n.t("profileImport.filter"), "All files (*)"]
         title: I18n.t("dialog.importProfile.title")
         // A preview first, nothing is written before its button (R3-080).
-        onAccepted: profileImportDialog.openFor(selectedFile)
+        onAccepted: win._ensureDialog(profileImportLoader).openFor(selectedFile)
     }
-    ProfileImportDialog { id: profileImportDialog }
+    Loader { id: profileImportLoader; active: false; sourceComponent: ProfileImportDialog {} }
 
     // ── Calendar import / export via .ics ──────────────────────────────
     FileDialog {
@@ -4507,12 +4602,18 @@ ApplicationWindow {
         title: I18n.t("dialog.importVault.title")
         // Nothing is imported from here: the folder is previewed first, so
         // what is about to change is visible before it does.
-        onAccepted: vaultImportConfirm.openFor(currentFolder)
+        onAccepted: win._ensureDialog(vaultImportLoader).openFor(currentFolder)
     }
-    VaultImportDialog {
-        id: vaultImportConfirm
-        onOtherFolderRequested: importVaultDialog.open()
-        onImported: (r) => {
+    Loader {
+        id: vaultImportLoader
+        active: false
+        sourceComponent: VaultImportDialog {}
+    }
+    Connections {
+        target: vaultImportLoader.item
+        ignoreUnknownSignals: true
+        function onOtherFolderRequested() { importVaultDialog.open(); }
+        function onImported(r) {
             if (r.error) { win.notice(r.error, "error"); return; }
             const trouble = r.skipped > 0 || r.conflicts > 0;
             win.notice(I18n.t("toast.notes.importedFull")
@@ -4579,8 +4680,6 @@ ApplicationWindow {
     }
     KeyCheatSheet {
         id: cheatSheet
-        // "Change a key — Settings > Keys" lands there, as it says
-        // (IDIOT-SHELL-15); it opened the sidebar popover.
         onEditRequested: Qt.callLater(function () { win.runCommand("settings:shortcuts"); })
     }
 
@@ -4601,7 +4700,7 @@ ApplicationWindow {
         id: toast
         objectName: "toast"
         // "Журнал" on a burst of notices (a-27).
-        onLogRequested: eventLog.showNow()
+        onLogRequested: win._ensureDialog(eventLogLoader).showNow()
         x: mainColumn.x
         width: mainColumn.width
         areaWidth: mainColumn.width
@@ -4612,7 +4711,7 @@ ApplicationWindow {
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
         // Dim passive info toasts while a modal popup is open so they don't
         // obscure dialog footers or buttons.
-        opacity: (taskEditor.opened || quickCapture.opened || cmdPalette.opened)
+        opacity: (Boolean(win._taskEditor && win._taskEditor.opened) || quickCapture.opened || cmdPalette.opened)
                  && toast.kind === "info" && toast.actionLabel.length === 0 ? 0.15 : 1.0
         Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         z: 100
@@ -4624,13 +4723,8 @@ ApplicationWindow {
     FeatureHintHost { win: win }
     // What was used makes its hint moot (src/hints/CoachMarks.h). Counted
     // only in state.json; nothing leaves the machine.
-    Connections { target: timeMachine; function onOpened() { AppController.noteFeatureUsed("timeMachine"); } }
-    Connections { target: standupDraft; function onOpened() { AppController.noteFeatureUsed("standupDraft"); } }
     Connections { target: weeklyRecap; function onOpened() { AppController.noteFeatureUsed("weekRecap"); } }
-    Connections { target: retroDialog; function onOpened() { AppController.noteFeatureUsed("yearRetro"); } }
-    Connections { target: endOfDay; function onOpened() { AppController.noteFeatureUsed("endOfDay"); } }
     Connections { target: cmdPalette; function onOpened() { AppController.noteFeatureUsed("commandLine"); } }
-    Connections { target: eventLog; function onOpened() { AppController.noteFeatureUsed("eventLog"); } }
     Connections { target: cheatSheet; function onOpened() { AppController.noteFeatureUsed("cheatSheet"); } }
     Connections {
         target: savedViewsHost
@@ -4663,7 +4757,7 @@ ApplicationWindow {
     Connections {
         target: timeMachineMark._card
         ignoreUnknownSignals: true
-        function onOpenTimeMachine() { timeMachine.showNow(); }
+        function onOpenTimeMachine() { win._ensureDialog(timeMachineLoader).showNow(); }
     }
 
     // Launch splash (R3-017, Review 2): leaves as soon as the window has
@@ -4682,7 +4776,7 @@ ApplicationWindow {
             // (IDIOT-SHELL-9). A key or a dialog that got there first keeps it.
             if (!win._focusInPopup && !win._typing) win.focusActiveView();
         }
-        onReportRequested: reportIssue.showNow()
+        onReportRequested: win._ensureDialog(reportIssueLoader).showNow()
         // The first frame is on screen: the scene is ready.
         Connections {
             target: win

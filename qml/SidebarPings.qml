@@ -117,21 +117,17 @@ ColumnLayout {
     // Ages, and a time to write comes due.
     Timer {
         interval: 60 * 1000
-        running: root.visible
+        running: root.visible && AppController.appActive
         repeat: true
         onTriggered: root._rev++
     }
 
     // Folded or not, kept with the other settings of the window.
     property bool open: {
-        try {
-            const s = JSON.parse(AppController.appSettingsJson || "{}");
-            // Folded until opened (dogfood 2026-10-23 #11): one line with
-            // its count; opening it is remembered.
-            return s.sidebarPingsOpen === true;
-        } catch (e) {
-            return false;
-        }
+        const s = AppController.appSettings;
+        // Folded until opened (dogfood 2026-10-23 #11): one line with
+        // its count; opening it is remembered.
+        return !!(s && s.sidebarPingsOpen === true);
     }
     // "AS" for "Anton S.", "K" for "kirill": the avatar's letters.
     function initials(name) {
@@ -145,8 +141,7 @@ ColumnLayout {
         return /^https:\/\/[^\s\/]+/i.test(String(u || ""));
     }
     function setOpen(on) {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}"); } catch (e) { s = {}; }
+        const s = Object.assign({}, AppController.appSettings);
         s.sidebarPingsOpen = on;
         AppController.appSettingsJson = JSON.stringify(s);
     }

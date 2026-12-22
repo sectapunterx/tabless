@@ -472,7 +472,7 @@ Item {
     // The "Needs a slot" rail, when the window has room for it. The header
     // button hides it for good on a window that has room but no need.
     property bool railWanted: true
-    Timer { interval: 60000; repeat: true; running: root.activeView; onTriggered: root.now = new Date() }
+    Timer { interval: 60000; repeat: true; running: root.activeView && root.visible && AppController.appActive; onTriggered: root.now = new Date() }
     readonly property int hourH: Theme.px(50)
     // A block's gap to its column edge: the day stands its blocks 8px
     // in from both sides (N-Oth-DayMonth, R4-048), the week 2px.

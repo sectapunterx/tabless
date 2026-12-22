@@ -35,7 +35,7 @@ TestCase {
     }
 
     function init() {
-        const log = popup("EventLogDialog");
+        const log = tc.win._eventLog;
         if (log && log.opened) log.close();
         tryVerify(function () { return !tc.win._layerOpen; }, 2000);
         AppController.currentView = "board";
@@ -52,6 +52,7 @@ TestCase {
         return i > 0 ? s.slice(0, i) : s;
     }
     function popup(prefix) {
+        if (prefix === "EventLogDialog") return tc.win.ensureEventLog();
         const cd = tc.win.contentData;
         for (let i = 0; i < cd.length; i++) {
             const o = cd[i];

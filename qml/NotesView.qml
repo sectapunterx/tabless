@@ -602,7 +602,7 @@ Item {
         return I18n.t("know.ago.date").arg(I18n.fmtDate(new Date(t)));
     }
     property date _now: new Date()
-    Timer { interval: 30000; running: root.visible; repeat: true; onTriggered: root._now = new Date() }
+    Timer { interval: 30000; running: root.visible && AppController.appActive; repeat: true; onTriggered: root._now = new Date() }
     readonly property string _metaLine: {
         const page = root.pageId.length > 0;
         if (root.docs && !page) return "";

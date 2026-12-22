@@ -1,0 +1,215 @@
+#include "markdown/MdOutline.h"
+#include "search/FullTextIndex.h"
+
+#include <QSet>
+#include <QStringList>
+#include <QVariantMap>
+
+namespace heap::search {
+
+FullTextIndex::CachedDoc FullTextIndex::buildDoc(
+    const QString& kind, const QString& idKey, const QString& title, const QString& folder, const QString& where, const QString& body) {
+  CachedDoc doc;
+  doc.title = title;
+  doc.folder = folder;
+  doc.rawBody = body;
+  doc.whereSub = where;
+  doc.kind = kind;
+  doc.idKey = idKey;
+
+  const QString titlePrefix = title + QStringLiteral(" · ");
+  bool any = false;
+  for(const heap::md::MdSection& section : heap::md::searchSections(body)) {
+    if(section.body.trimmed().isEmpty() && section.title.trimmed().isEmpty()) {
+      continue;
+    }
+    QString sec = section.title;
+    if(sec.startsWith(titlePrefix, Qt::CaseInsensitive)) {
+      sec = sec.mid(titlePrefix.size());
+    }
+    const bool isTitle = sec.isEmpty() || sec.compare(title, Qt::CaseInsensitive) == 0;
+    const QString label = isTitle ? title : QStringLiteral("%1 › %2").arg(title, sec);
+    doc.sections.append(Section{
+        .label = label,
+        .body = section.body,
+        .lowerHaystack = (label + QLatin1Char(' ') + section.body).toLower(),
+        .line = section.line,
+    });
+    any = true;
+  }
+  if(!any) {
+    doc.sections.append(Section{
+        .label = title,
+        .body = QString(),
+        .lowerHaystack = title.toLower(),
+        .line = 0,
+    });
+  }
+  return doc;
+}
+
+void FullTextIndex::syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const {
+  QHash<QString, CachedDoc>& noteMap = m_notesByProfile[p.id];
+  QVector<QString>& noteOrder = m_noteOrder[p.id];
+  noteOrder.clear();
+  noteOrder.reserve(p.notes.size());
+
+  QSet<QString> seenNotes;
+  seenNotes.reserve(p.notes.size());
+  for(const Note& n : p.notes) {
+    seenNotes.insert(n.id);
+    noteOrder.append(n.id);
+    const QString where = n.folder.isEmpty() ? QStringLiteral("%1 · %2").arg(p.name, notesLabel)
+                                             : QStringLiteral("%1 · %2 / %3").arg(p.name, notesLabel, n.folder);
+    auto it = noteMap.find(n.id);
+    if(it != noteMap.end() && it->rawBody == n.body && it->title == n.title && it->folder == n.folder && it->whereSub == where) {
+      continue;
+    }
+    noteMap.insert(n.id, buildDoc(QStringLiteral("note"), QStringLiteral("noteId"), n.title, n.folder, where, n.body));
+  }
+  if(noteMap.size() != seenNotes.size()) {
+    for(auto it = noteMap.begin(); it != noteMap.end();) {
+      if(!seenNotes.contains(it.key())) {
+        it = noteMap.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  QHash<QString, CachedDoc>& docMap = m_docsByProfile[p.id];
+  QVector<QString>& docOrder = m_docOrder[p.id];
+  docOrder.clear();
+  docOrder.reserve(p.docPages.size());
+
+  QSet<QString> seenDocs;
+  seenDocs.reserve(p.docPages.size());
+  const QString docWhere = QStringLiteral("%1 · %2").arg(p.name, docsLabel);
+  for(const DocPage& d : p.docPages) {
+    seenDocs.insert(d.id);
+    docOrder.append(d.id);
+    auto it = docMap.find(d.id);
+    if(it != docMap.end() && it->rawBody == d.body && it->title == d.title && it->whereSub == docWhere) {
+      continue;
+    }
+    docMap.insert(d.id, buildDoc(QStringLiteral("docPage"), QStringLiteral("pageId"), d.title, QString(), docWhere, d.body));
+  }
+  if(docMap.size() != seenDocs.size()) {
+    for(auto it = docMap.begin(); it != docMap.end();) {
+      if(!seenDocs.contains(it.key())) {
+        it = docMap.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
+
+QVariantList FullTextIndex::entriesForProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const {
+  syncProfile(p, notesLabel, docsLabel);
+  QVariantList out;
+  const auto appendDocMap = [&](const QHash<QString, CachedDoc>& map, const QVector<QString>& order) {
+    for(const QString& id : order) {
+      const auto it = map.constFind(id);
+      if(it == map.constEnd()) {
+        continue;
+      }
+      const CachedDoc& doc = it.value();
+      for(const Section& s : doc.sections) {
+        QVariantMap m;
+        m.insert(QStringLiteral("kind"), doc.kind);
+        m.insert(QStringLiteral("label"), s.label);
+        m.insert(QStringLiteral("sub"), doc.whereSub);
+        m.insert(QStringLiteral("body"), s.body);
+        m.insert(QStringLiteral("profileId"), p.id);
+        m.insert(doc.idKey, id);
+        m.insert(QStringLiteral("line"), s.line);
+        out.append(std::move(m));
+      }
+    }
+  };
+  appendDocMap(m_notesByProfile.value(p.id), m_noteOrder.value(p.id));
+  appendDocMap(m_docsByProfile.value(p.id), m_docOrder.value(p.id));
+  return out;
+}
+
+QVariantList FullTextIndex::search(
+    const QVector<Profile>& profiles, const QString& query, int limit, const QString& notesLabel, const QString& docsLabel) const {
+  const QStringList terms = query.simplified().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+  QVariantList out;
+  if(terms.isEmpty()) {
+    return out;
+  }
+
+  for(const Profile& p : profiles) {
+    syncProfile(p, notesLabel, docsLabel);
+    const auto scanMap = [&](const QHash<QString, CachedDoc>& map, const QVector<QString>& order) -> bool {
+      for(const QString& id : order) {
+        const auto it = map.constFind(id);
+        if(it == map.constEnd()) {
+          continue;
+        }
+        const CachedDoc& doc = it.value();
+        for(const Section& s : doc.sections) {
+          bool all = true;
+          for(const QString& t : terms) {
+            if(!s.lowerHaystack.contains(t)) {
+              all = false;
+              break;
+            }
+          }
+          if(!all) {
+            continue;
+          }
+          QVariantMap m;
+          m.insert(QStringLiteral("kind"), doc.kind);
+          m.insert(QStringLiteral("label"), s.label);
+          m.insert(QStringLiteral("sub"), doc.whereSub);
+          m.insert(QStringLiteral("body"), s.body);
+          m.insert(QStringLiteral("profileId"), p.id);
+          m.insert(doc.idKey, id);
+          m.insert(QStringLiteral("line"), s.line);
+          m.insert(QStringLiteral("color"), p.color);
+          out.append(std::move(m));
+          if(limit > 0 && out.size() >= limit) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    if(scanMap(m_notesByProfile.value(p.id), m_noteOrder.value(p.id))) {
+      return out;
+    }
+    if(scanMap(m_docsByProfile.value(p.id), m_docOrder.value(p.id))) {
+      return out;
+    }
+  }
+  return out;
+}
+
+QString FullTextIndex::cachedLowerText(const QString& scopeKey, const QString& id, const QString& title, const QString& body) const {
+  const QString key = scopeKey + QLatin1Char('\x1f') + id;
+  auto it = m_lowerCache.find(key);
+  if(it != m_lowerCache.end() && it->rawTitle == title && it->rawBody == body) {
+    return it->lowerCombined;
+  }
+  QString combined;
+  combined.reserve(title.size() + 1 + body.size());
+  combined.append(title);
+  combined.append(QLatin1Char('\n'));
+  combined.append(body);
+  QString lower = combined.toLower();
+  m_lowerCache.insert(key, CachedLower{.rawTitle = title, .rawBody = body, .lowerCombined = lower});
+  return lower;
+}
+
+void FullTextIndex::clear() const {
+  m_notesByProfile.clear();
+  m_docsByProfile.clear();
+  m_noteOrder.clear();
+  m_docOrder.clear();
+  m_lowerCache.clear();
+}
+
+}  // namespace heap::search

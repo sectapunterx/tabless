@@ -32,8 +32,8 @@ Item {
         icon: s.icon,
         title: I18n.t("settings.section." + s.id + ".title"),
         sub: I18n.t("settings.section." + s.id + ".sub"),
-        titleEn: I18n.dict.en["settings.section." + s.id + ".title"] || "",
-        subEn: I18n.dict.en["settings.section." + s.id + ".sub"] || ""
+        titleEn: I18n.tLang("en", "settings.section." + s.id + ".title"),
+        subEn: I18n.tLang("en", "settings.section." + s.id + ".sub")
     }))
     readonly property var sections: allSections
     // Help and About sit as two quiet links under the list (mockup 5A); the
@@ -1149,7 +1149,7 @@ Item {
         // from the nav ("Слежение за Git"), or adds to it (the profile).
         readonly property string heading: {
             const key = "settings.section." + block.sectionId + ".heading";
-            if (I18n.dict.en[key] === undefined) return block.meta.title;
+            if (I18n.tLang("en", key) === key) return block.meta.title;
             const ps = AppController.profiles || [];
             let name = "";
             for (let i = 0; i < ps.length; i++) if (ps[i].id === AppController.activeProfileId) name = ps[i].name || "";
@@ -1642,7 +1642,7 @@ Item {
         // "settings.more.sum.<section>".
         property string summary: {
             const key = "settings.more.sum." + more.foldId;
-            return more.foldId.length > 0 && I18n.dict.en[key] !== undefined ? I18n.t(key) : "";
+            return more.foldId.length > 0 && I18n.tLang("en", key) !== key ? I18n.t(key) : "";
         }
         // A group inside draws no second card.
         readonly property bool _settingsCard: true
@@ -4003,7 +4003,7 @@ Item {
             // The health of the connected ones (APP-164), by id; re-read each
             // minute so "2 мин назад" moves.
             property int _tick: 0
-            Timer { interval: 60000; running: true; repeat: true; onTriggered: intSection._tick++ }
+            Timer { interval: 60000; running: intSection.visible && AppController.appActive; repeat: true; onTriggered: intSection._tick++ }
             readonly property var health: {
                 const out = {};
                 const rows = (intSection._tick, intSection.secretsRev, AppController.integrationHealth());

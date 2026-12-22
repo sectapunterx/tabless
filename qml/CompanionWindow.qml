@@ -51,10 +51,15 @@ Window {
         return out;
     }
 
+    readonly property bool _timerRunning: {
+        void(root._rev);
+        const rt = AppController.runningTimer();
+        return !!(rt && rt.id);
+    }
     Timer {
-        interval: 1000
+        interval: root._timerRunning ? 1000 : 30000
         repeat: true
-        running: root.visible
+        running: root.visible && root.visibility !== Window.Minimized
         onTriggered: root._rev++
     }
     Connections {
