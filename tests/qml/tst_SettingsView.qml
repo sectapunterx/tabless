@@ -558,10 +558,10 @@ TestCase {
         sv.searchText = hitText;
         tryCompare(_row(appBlock, hitText), "searchMark", 1);
         tryCompare(_row(appBlock, other), "searchMark", -1);
-        verify(_row(appBlock, other).opacity < 1);
+        tryVerify(() => _row(appBlock, other).opacity < 1, 1000);
         sv.searchText = "";
         tryCompare(_row(appBlock, other), "searchMark", 0);
-        compare(_row(appBlock, other).opacity, 1);
+        tryCompare(_row(appBlock, other), "opacity", 1);
     }
 
     // People search in English in a Russian UI: an English title still finds

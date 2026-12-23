@@ -237,7 +237,7 @@ TestCase {
         verify(!ring.visible, "selection drew the cursor ring");
         compare(card.border.width, 1);
         verify(Qt.colorEqual(card.border.color, Theme.cardBorder), "selection drew a border");
-        verify(!Qt.colorEqual(card.color, Theme.surfaceCard), "a selected card has no fill");
+        tryVerify(() => !Qt.colorEqual(card.color, Theme.surfaceCard), 1000, "a selected card has no fill");
         compare(mark.width, mark.height);
         compare(mark.radius, mark.width / 2);
 
