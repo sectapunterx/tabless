@@ -39,13 +39,17 @@ TestCase {
     function task(id) { return AppController.taskById(id); }
 
     property var _savedDate: null
+    property string _savedSettings: ""
     property var _made: []
     function init() {
         tc._savedDate = AppController.selectedDate;
+        tc._savedSettings = AppController.appSettingsJson;
         tc._made = [];
         AppController.selectedDate = tc.wed;
     }
     function cleanup() {
+        if (AppController.appSettingsJson !== tc._savedSettings)
+            AppController.appSettingsJson = tc._savedSettings;
         for (let i = 0; i < tc._made.length; i++) AppController.deleteTask(tc._made[i]);
         AppController.clearPendingUndo();
         AppController.selectedDate = tc._savedDate;
@@ -55,6 +59,24 @@ TestCase {
         verify(o !== null);
         tryVerify(() => o.calendarView !== null, 2000);
         return o;
+    }
+
+    // The grid scrolls to the working day on the first laid-out frame.
+    // Put the requested hour in view regardless of the runner's local time.
+    function clickHour(grid, hour, button) {
+        const scroll = findChild(grid, "week-hour-scroll");
+        const area = findChild(grid, "week-create-0");
+        verify(scroll && area);
+        const flick = scroll.contentItem;
+        tryVerify(() => area.width > 0 && flick.height > 0 && flick.contentHeight > 0
+                  && (grid._workdayScrolledOnce || flick.contentHeight <= flick.height));
+        const y = (hour - grid.hoursStart) * grid.hourH + 2;
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, y - flick.height / 2));
+        tryVerify(() => {
+            const p = area.mapToItem(scroll, area.width / 2, y);
+            return p.x > 0 && p.x < scroll.width && p.y > 0 && p.y < scroll.height;
+        }, 2000, "the requested slot is visible");
+        mouseClick(area, area.width / 2, y, button);
     }
 
     function test_the_zoom_is_one_grid_at_one_or_seven_days() {
@@ -126,18 +148,28 @@ TestCase {
         seed("CAL-TRAY", { scheduledAt: null, dueAt: null });
         const lens = makeLens("day");
         const tray = findChild(lens, "undated-tray");
-        tryVerify(() => tray.items.some(t => t.id === "CAL-TRAY"), 2000, "the undated task is in the tray");
-        tray.armedId = "CAL-TRAY";
+        lens.setTrayOpen(true);
+        tryVerify(() => tray.visible && tray.items.some(t => t.id === "CAL-TRAY"), 2000, "the undated task is in the tray");
+        const list = findChild(tray, "undated-tray-list");
+        tryVerify(() => list.width > 0 && list.height > 0);
+        const idx = tray.shown.findIndex(t => t.id === "CAL-TRAY");
+        verify(idx >= 0);
+        list.positionViewAtIndex(idx, ListView.Contain);
+        tryVerify(() => {
+            const row = list.itemAtIndex(idx);
+            return !!row && row.width > 0 && row.y >= list.contentY
+                && row.y + row.height <= list.contentY + list.height;
+        });
+        mouseClick(list.itemAtIndex(idx));
         const grid = lens.calendarView;
         compare(grid.armedTaskId, "CAL-TRAY");
-        const area = findChild(grid, "week-create-0");
-        verify(area !== null);
-        mouseClick(area, area.width / 2, 15 * grid.hourH + 2);
+        clickHour(grid, 15, Qt.LeftButton);
         const t = task("CAL-TRAY");
         verify(t.scheduledHasTime, "it has a time now");
         compare(t.scheduledAt.getHours(), 15);
         verify(sameDay(t.scheduledAt, tc.wed));
-        compare(tray.armedId, "", "the pick is used up");        tryVerify(() => !tray.items.some(x => x.id === "CAL-TRAY"), 2000, "and it leaves the tray");
+        compare(tray.armedId, "", "the pick is used up");
+        tryVerify(() => !tray.items.some(x => x.id === "CAL-TRAY"), 2000, "and it leaves the tray");
     }
 
     function test_a_tray_task_lands_on_a_month_day() {
@@ -189,9 +221,7 @@ TestCase {
     function test_slot_and_meeting_have_their_menus() {
         const lens = makeLens("day");
         const grid = lens.calendarView;
-        const area = findChild(grid, "week-create-0");
-        verify(area !== null);
-        mouseClick(area, area.width / 2, 14 * grid.hourH + 2, Qt.RightButton);
+        clickHour(grid, 14, Qt.RightButton);
         verify(grid.menuSlot !== null, "the slot menu took the click");
         compare(grid.menuSlot.hour, 14);
         verify(sameDay(grid.menuSlot.date, tc.wed));
