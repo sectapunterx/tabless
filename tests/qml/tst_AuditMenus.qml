@@ -84,7 +84,13 @@ TestCase {
         const initial = AppController.taskById(id);
         const priority = m.menu.itemAt(indexOfItem(m.menu, "tc-menu-priority"));
         const status = m.menu.itemAt(indexOfItem(m.menu, "tc-menu-status"));
+        // Zero-duration popups can report opened before the list has
+        // positioned its delegates on the first frame.
+        waitForPolish(m.menu.contentItem);
+        tryVerify(() => priority.visible && priority.width > 20 && priority.y > 0);
+        mouseMove(tc, tc.width - 1, tc.height - 1);
         mouseMove(priority, 20, priority.height / 2);
+        tryCompare(priority, "hovered", true);
         tryVerify(() => !!m.menu._branch && m.menu._branch.opened);
         compare(m.menu._branch.objectName, "tc-priority-menu");
         mouseMove(status, 20, status.height / 2);
@@ -92,6 +98,7 @@ TestCase {
         compare(AppController.taskById(id).priority, initial.priority);
         compare(AppController.taskById(id).status, initial.status);
         const pick = m.menu._branch.itemAt(2);
+        waitForPolish(m.menu._branch.contentItem);
         const target = pick.modelData.id;
         mouseMove(pick, 20, pick.height / 2);
         mouseClick(pick, 20, pick.height / 2);

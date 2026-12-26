@@ -122,12 +122,27 @@ TestCase {
     function board() { return tc.win.activeViewItem(); }
 
     function test_closing_document_marks_the_original_card_then_clears() {
+        const settings = AppController.appSettingsJson;
+        const prefs = JSON.parse(settings || "{}");
+        prefs.appearance = Object.assign({}, prefs.appearance, { reducedMotion: false });
+        AppController.appSettingsJson = JSON.stringify(prefs);
+        try {
+            tc.checkReturnCue();
+        } finally {
+            AppController.appSettingsJson = settings;
+        }
+    }
+
+    function checkReturnCue() {
         const id = tc.seeded[0];
         const card = board()._cardItem(id);
+        tryVerify(() => !!card && card.visible && tc.win.active);
         const doc = byName(tc.win.contentItem, "task-doc");
         const cue = byName(tc.win.contentItem, "return-to-source");
         tc.win.openTask(id);
         tryCompare(doc, "opened", true);
+        doc.focusDocument();
+        waitForPolish(doc);
         doc.close();
         tryCompare(doc, "opened", false);
         tryCompare(cue, "visible", true, 1200);

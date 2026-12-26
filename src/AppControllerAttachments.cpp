@@ -11,6 +11,7 @@
 #include "markdown/TablePaste.h"
 #include "markdown/TableText.h"
 #include "markdown/Xlsx.h"
+#include "notify/NotificationCenter.h"
 #include "storage/Attachments.h"
 
 #include <QBuffer>
@@ -24,12 +25,20 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QStandardPaths>
 #include <QStringDecoder>
 #include <QUrl>
+#include <QUuid>
 
 #include <algorithm>
 
 namespace att = heap::attachments;
+
+#ifdef Q_OS_LINUX
+namespace heap::notify {
+std::unique_ptr<NotificationCenter> createLinuxDBus(QObject* parent);
+}
+#endif
 
 namespace {
 
@@ -182,6 +191,56 @@ QVariantList AppController::describeAttachments(const QVariantList& attachments)
     out.append(m);
   }
   return out;
+}
+
+QString AppController::saveTerminalLog(const QString& profileId, const QString& title, const QString& body, const QDateTime& now) {
+  const int index = profileIndexOf(profileId);
+  if(index < 0 || body.isEmpty() || storageState() != QLatin1String("ok")) {
+    return {};
+  }
+  Note note;
+  note.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  note.created = note.updated = now;
+  note.title = title;
+  note.body = body;
+  // Don't select the new note, switch profiles or redirect quick capture.
+  if(profileId == m_activeProfileId) {
+    m_notes.upsert(note);
+  } else {
+    m_profiles[index].notes.append(note);
+    emit profilesChanged();
+  }
+  scheduleSave();
+  flushSave();
+  if(storageState() != QLatin1String("ok")) {
+    return {};
+  }
+  if(immersion() || inQuietHours(now)) {
+    return note.id;
+  }
+  const QString saved = m_language == QLatin1String("ru") ? QStringLiteral("Лог сохранён") : QStringLiteral("Log saved");
+  const bool desktop = settingsMap().value("notifications").toMap().value("desktopNotif", true).toBool();
+  heap::notify::Notification n;
+  n.id = heap::notify::routingId(QStringLiteral("terminalLog"), heap::notify::taskRef(profileId, note.id));
+  n.title = saved;
+  n.body = title;
+  n.category = QStringLiteral("terminalLog");
+  if(!s_headless) {
+    if(desktop && m_notifier && QGuiApplication::applicationState() != Qt::ApplicationActive) {
+      m_notifier->post(n);
+    } else {
+      emit terminalLogSaved(saved + QStringLiteral(" · ") + title, profileId, note.id);
+    }
+  }
+#ifdef Q_OS_LINUX
+  else if(desktop && !QStandardPaths::isTestModeEnabled()) {
+    // No QApplication in CLI mode. Use only the session bus, never a tray.
+    if(auto notifier = heap::notify::createLinuxDBus(nullptr)) {
+      notifier->post(n);
+    }
+  }
+#endif
+  return note.id;
 }
 
 QVariantList AppController::importAttachments(const QVariantList& urls, bool intoText) {

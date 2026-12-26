@@ -106,6 +106,8 @@ QString helpText() {
              "  focus [start [<ID>]|stop|status] [--json]\n"
              "                                          control or inspect immersion focus mode\n"
              "  note \"<text>\" [--json]                  append a quick note to Inbox\n"
+             "  note --stdin [--title <name>] [--profile <p>] [--json]\n"
+             "                                          save stdin as a highlighted log note at EOF\n"
              "  log \"<message>\" [--profile <p>] [--json]\n"
              "                                          append a timestamped debug log line to the active task\n"
              "  seen \"<error>\" [--json]                 search past notes, docs and tasks for a similar error\n"
@@ -141,12 +143,14 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption status(QStringLiteral("status"), QString(), QStringLiteral("status"));
   const QCommandLineOption format(QStringLiteral("format"), QString(), QStringLiteral("format"));
   const QCommandLineOption json(QStringLiteral("json"), QString());
+  const QCommandLineOption fromPipe(QStringLiteral("stdin"), QString());
+  const QCommandLineOption title(QStringLiteral("title"), QString(), QStringLiteral("name"));
   // Window-launch switches that may ride along with --help/--version; known
   // here so they are not refused, and otherwise ignored.
   const QCommandLineOption perfLog(QStringLiteral("perf-log"), QString());
   const QCommandLineOption capture(QStringLiteral("capture"), QString());
   const QCommandLineOption minimized(QStringLiteral("minimized"), QString());
-  parser.addOptions({help, version, dataDir, profile, status, format, json, perfLog, capture, minimized});
+  parser.addOptions({help, version, dataDir, profile, status, format, json, fromPipe, title, perfLog, capture, minimized});
 
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
@@ -204,6 +208,12 @@ ParsedArgs parseArgs(const QStringList& args) {
   };
   if(refuse(version)) {
     return notFor(QStringLiteral("version"));
+  }
+  if(parser.isSet(fromPipe) && r.verb != Verb::Note) {
+    return notFor(QStringLiteral("stdin"));
+  }
+  if(parser.isSet(title) && !parser.isSet(fromPipe)) {
+    return fail(QStringLiteral("--title requires note --stdin"));
   }
 
   switch(r.verb) {
@@ -381,6 +391,18 @@ ParsedArgs parseArgs(const QStringList& args) {
       if(refuse(format)) {
         return notFor(QStringLiteral("format"));
       }
+      if(parser.isSet(fromPipe)) {
+        if(!positional.isEmpty()) {
+          return fail(QStringLiteral("note --stdin reads its text from the pipe; use --title for a name"));
+        }
+        r.stdinLog = true;
+        r.text = parser.value(title).simplified();
+        if(parser.isSet(title) &&
+           (r.text.isEmpty() || r.text.size() > 160 || r.text.contains(QRegularExpression(QStringLiteral("[\\x00-\\x1f\\x7f]"))))) {
+          return fail(QStringLiteral("--title needs a name of 1 to 160 printable characters"));
+        }
+        break;
+      }
       r.text = positional.join(QChar(' ')).trimmed();
       if(r.text.isEmpty()) {
         return fail(QStringLiteral("note needs text, e.g. tabless note \"check staging logs\""));
@@ -437,7 +459,8 @@ ParsedArgs parseArgs(const QStringList& args) {
 QByteArray encodeRequest(const Request& r) {
   QJsonObject o;
   o.insert(QStringLiteral("heap"), 1);
-  o.insert(QStringLiteral("verb"), verbName(r.verb));
+  // Older windows must reject a capture instead of appending the title alone.
+  o.insert(QStringLiteral("verb"), r.stdinLog ? QStringLiteral("note-stdin") : verbName(r.verb));
   const auto put = [&o](const char* key, const QString& value) {
     if(!value.isEmpty()) {
       o.insert(QLatin1String(key), value);
@@ -466,12 +489,15 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   if(o.value(QStringLiteral("heap")).toInt() != 1) {
     return std::nullopt;
   }
-  const std::optional<Verb> verb = verbFromName(o.value(QStringLiteral("verb")).toString());
+  const QString wireVerb = o.value(QStringLiteral("verb")).toString();
+  const bool stdinLog = wireVerb == QLatin1String("note-stdin");
+  const std::optional<Verb> verb = stdinLog ? Verb::Note : verbFromName(wireVerb);
   if(!verb) {
     return std::nullopt;
   }
   Request r;
   r.verb = *verb;
+  r.stdinLog = stdinLog;
   r.text = o.value(QStringLiteral("text")).toString();
   r.taskId = o.value(QStringLiteral("id")).toString();
   r.value = o.value(QStringLiteral("value")).toString();

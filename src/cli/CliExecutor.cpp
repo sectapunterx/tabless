@@ -2,12 +2,18 @@
 
 #include "cli/CliExecutor.h"
 #include "cli/CliQuery.h"
+#include "platform/Paths.h"
+#include "text/LocaleFormat.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QObject>
+#include <QRegularExpression>
 #include <QStringList>
+#include <QUrl>
 
 namespace heap::cli {
 
@@ -470,11 +476,48 @@ Response timerCmd(AppController& c, const Request& req) {
   return r;
 }
 
-Response noteCmd(AppController& c, const Request& req) {
+Response terminalLog(AppController& c, const Request& req, const QString& profileId, const QDateTime& now) {
+  // Only accept the private spool created by CliMain, never an arbitrary path
+  // supplied over the socket.
+  static const QRegularExpression token(QStringLiteral("\\A\\.stdin-[A-Za-z0-9]{6}\\z"));
+  const QDir folder(QDir(heap::paths::dataDir()).filePath(req.value));
+  const QFileInfo log(folder.filePath(QStringLiteral("terminal.log")));
+  if(!token.match(req.value).hasMatch() || QFileInfo(folder.path()).isSymLink() || log.isSymLink() || !log.isFile() || log.size() <= 0) {
+    return failure(kExitData, QStringLiteral("missing or invalid terminal log"));
+  }
+  const QVariantList files = c.importAttachments({QUrl::fromLocalFile(log.filePath())}, true);
+  if(files.isEmpty()) {
+    return failure(kExitData, QStringLiteral("could not store terminal log"));
+  }
+  const QString stamp = heap::text::formatDateTime(now, QStringLiteral("dayMonth"), c.language(), false);
+  const QString title = (req.text.isEmpty() ? QStringLiteral("Terminal") : req.text) + QStringLiteral(" · ") + stamp;
+  const QVariantMap file = files.first().toMap();
+  const QString id = c.saveTerminalLog(profileId, title, file.value(QStringLiteral("ref")).toString(), now);
+  if(id.isEmpty()) {
+    return failure(kExitData, QStringLiteral("could not save terminal log note"));
+  }
+  Response r;
+  if(req.json) {
+    const QJsonObject result{{QStringLiteral("noteId"), id},
+                             {QStringLiteral("title"), title},
+                             {QStringLiteral("profileId"), profileId},
+                             {QStringLiteral("bytes"), log.size()},
+                             {QStringLiteral("attachmentId"), file.value(QStringLiteral("id")).toString()}};
+    r.out = QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact)) + QLatin1Char('\n');
+  } else {
+    r.out = QStringLiteral("Saved %1  tabless://note/%2\n").arg(title, id);
+  }
+  return r;
+}
+
+Response noteCmd(AppController& c, const Request& req, const QDateTime& now) {
   const Snapshot before = snapshotOf(c);
   const int pi = findProfile(before, req.profile);
   if(pi < 0) {
     return failure(kExitNotFound, QStringLiteral("no profile '%1'").arg(req.profile));
+  }
+  if(req.stdinLog) {
+    return terminalLog(c, req, before.profiles.at(pi).id, now);
   }
   const ProfileScope scope(c, before.profiles.at(pi).id, /*restore=*/true);
   const QString noteId = c.appendNoteEntry(req.text);
@@ -628,7 +671,7 @@ Response execute(AppController& controller, const Request& request, const QDateT
     case Verb::Focus:
       return focusCmd(controller, request);
     case Verb::Note:
-      return noteCmd(controller, request);
+      return noteCmd(controller, request, now);
     case Verb::Log:
       return logCmd(controller, request);
     case Verb::Seen:

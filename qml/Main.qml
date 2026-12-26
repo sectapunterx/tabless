@@ -1156,6 +1156,17 @@ ApplicationWindow {
         }
     }
 
+    function openTerminalLog(profileId, noteId) {
+        win._summon();
+        win._settleTaskEditor(() => {
+            if (profileId && AppController.activeProfileId !== profileId) AppController.activeProfileId = profileId;
+            if (AppController.notes.indexOfId(noteId) < 0) return;
+            win.activeCustomPageId = "";
+            AppController.activeNoteId = noteId;
+            AppController.currentView = "notes";
+        });
+    }
+
     // Focus mode (APP-160) on the task in front of the user: the one open in
     // the editor, else whatever AppController picks (selection, branch).
     // The task in front of the user is the one open (document or editor),
@@ -1267,6 +1278,10 @@ ApplicationWindow {
             AppController.activeNoteId = noteId;
             AppController.currentView = "notes";
         }
+        function onTerminalLogSaved(message, profileId, noteId) {
+            toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openTerminalLog(profileId, noteId));
+        }
+        function onOpenTerminalLogRequested(profileId, noteId) { win.openTerminalLog(profileId, noteId); }
         // Tray click / "Show heap." menu entry — just restore the window.
         function onShowWindowRequested() { win._summon(); }
         function onToast(msg, kind) { toast.show(msg, kind || "info") }
