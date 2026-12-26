@@ -212,7 +212,8 @@ Item {
             objectName: host._isTicket ? "tc-menu-priority" : "tc-menu-priority-ticket"
             visible: host._isTicket
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.myPriority"); opensList: true
+            text: I18n.t("taskmenu.myPriority")
+            listProvider: () => host.priorityMenu()
             onTriggered: taskMenu._openNext = "priority"
         }
         AppMenuItem {
@@ -261,7 +262,8 @@ Item {
             objectName: host._isTicket ? "tc-menu-priority-own" : "tc-menu-priority"
             visible: !host._isTicket
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.priority"); opensList: true
+            text: I18n.t("taskmenu.priority")
+            listProvider: () => host.priorityMenu()
             onTriggered: taskMenu._openNext = "priority"
         }
         // A tracker's column follows the tracker; its sheet has no move or
@@ -270,7 +272,8 @@ Item {
             objectName: "tc-menu-status"
             visible: !host._isTicket
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.move"); opensList: true
+            text: I18n.t("taskmenu.move")
+            listProvider: () => host.statusMenu()
             onTriggered: taskMenu._openNext = "status"
         }
         AppMenuItem {

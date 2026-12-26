@@ -247,6 +247,7 @@ TestCase {
         const row = "- [ ] **Действие** `значение` [ссылка](https://example.org)\n";
         const text = row.repeat(500);
         ed.forceActiveFocus();
+        ed.clear();
         ed.insert(0, text);
         tryVerify(() => live._windowed && live.decorations.length > 0 && scroll.height > 0);
         const has = (kind, at) => live.decorations.some(d => d.kind === kind && d.start === at);

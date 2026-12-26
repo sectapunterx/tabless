@@ -420,19 +420,19 @@ TEST(Standup, PreviousWorkDaySkipsTheWeekend) {
 
 TEST(Standup, TheThreeSections) {
   EXPECT_EQ(buildStandup(standupFacts(), false),
-            QStringLiteral("Yesterday: APP-12 Login rate limit (In progress \u2192 Review), APP-14 CSV export (2 commits), "
-                           "meeting \u201cSync with the team\u201d.\n"
-                           "Today: APP-14 CSV export, 1:1 with Oleg at 15:00.\n"
-                           "Blockers: APP-20 Deploy pipeline."));
+            QStringLiteral("Yesterday:\n• APP-12 Login rate limit (In progress \u2192 Review)\n• APP-14 CSV export (2 commits)\n"
+                           "• meeting \u201cSync with the team\u201d\n\n"
+                           "Today:\n• APP-14 CSV export\n• 1:1 with Oleg at 15:00\n\n"
+                           "Blockers:\n• APP-20 Deploy pipeline"));
 }
 
 TEST(Standup, RussianHeadingsAndPlurals) {
   const QString ru = buildStandup(standupFacts(), true);
-  EXPECT_TRUE(ru.startsWith(QStringLiteral("Вчера: ")));
+  EXPECT_TRUE(ru.startsWith(QStringLiteral("Вчера:\n• ")));
   EXPECT_TRUE(ru.contains(QStringLiteral("APP-14 CSV export (2 коммита)")));
-  EXPECT_TRUE(ru.contains(QStringLiteral("\nСегодня: ")));
+  EXPECT_TRUE(ru.contains(QStringLiteral("\n\nСегодня:\n• ")));
   EXPECT_TRUE(ru.contains(QStringLiteral("в 15:00")));
-  EXPECT_TRUE(ru.contains(QStringLiteral("\nБлокеры: APP-20 Deploy pipeline.")));
+  EXPECT_TRUE(ru.contains(QStringLiteral("\n\nБлокеры:\n• APP-20 Deploy pipeline")));
 }
 
 // An empty section keeps its place, so the shape is there to fill in.
@@ -440,7 +440,7 @@ TEST(Standup, EmptySectionsSaySo) {
   StandupFacts f;
   f.today = kDay;
   f.previousDay = kDay.addDays(-1);
-  EXPECT_EQ(buildStandup(f, false), QStringLiteral("Yesterday: \u2014\nToday: \u2014\nBlockers: \u2014"));
+  EXPECT_EQ(buildStandup(f, false), QStringLiteral("Yesterday: \u2014\n\nToday: \u2014\n\nBlockers: \u2014"));
 }
 
 // Moved there and back the same day: nothing to report.

@@ -121,6 +121,21 @@ TestCase {
     }
     function board() { return tc.win.activeViewItem(); }
 
+    function test_closing_document_marks_the_original_card_then_clears() {
+        const id = tc.seeded[0];
+        const card = board()._cardItem(id);
+        const doc = byName(tc.win.contentItem, "task-doc");
+        const cue = byName(tc.win.contentItem, "return-to-source");
+        tc.win.openTask(id);
+        tryCompare(doc, "opened", true);
+        doc.close();
+        tryCompare(doc, "opened", false);
+        tryCompare(cue, "visible", true, 1200);
+        compare(cue.sourceKey, "task:" + id);
+        compare(cue.parent, card);
+        tryCompare(cue, "visible", false, 1200);
+    }
+
     // UX-1 / TASKS-10: Ctrl+N and type — unified quick capture opens and gets every character.
     function test_new_task_editor_focuses_title() {
         const qc = popup("QuickCapturePopup");

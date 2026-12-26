@@ -131,6 +131,7 @@ Rectangle {
         root._beaconKey = key;
         root._beaconSeq++;
     }
+    readonly property Item moreAnchor: moreRow
 
     // A section is active only while no saved view or custom page is: one row lit at a time.
     readonly property string _section: root.activeCustomPageId.length > 0 ? ""
@@ -1017,7 +1018,7 @@ Rectangle {
                         objectName: "sidebar-tools"
                         iconName: "bolt"
                         text: I18n.t("sidebar.tools")
-                        opensList: true
+                        listProvider: () => toolsPopover
                         onTriggered: {
                             moreMenu.close();
                             Qt.callLater(() => toolsPopover.openAt(moreRow));

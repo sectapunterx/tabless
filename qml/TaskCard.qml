@@ -16,6 +16,7 @@ Rectangle {
     property var task         // QVariantMap-like with id,title,desc,priority,status,deadline,branch,archived,blockedStuck
     property string scheduled
     property string taskId: task ? task.id : ""
+    readonly property string returnKey: "task:" + card.taskId
     readonly property bool _isStuck: !!(card.task && card.task.blockedStuck === true)
     readonly property bool _isArchived: !!(card.task && card.task.archived === true)
     // Selection state — re-evaluates via AppController.selectedTaskIdsChanged

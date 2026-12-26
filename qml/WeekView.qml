@@ -91,7 +91,7 @@ Item {
             objectName: "week-block-menu-length"
             text: I18n.t("calmenu.length")
             keyText: "Ctrl Shift J / K"
-            opensList: true
+            listProvider: () => blockLengthMenu
             onTriggered: Qt.callLater(() => blockLengthMenu.popup())
         }
         AppMenuSeparator {}
@@ -234,7 +234,7 @@ Item {
             text: I18n.t("calmenu.length")
             enabled: !root._menuReadOnly
             keyText: "Ctrl Shift J / K"
-            opensList: true
+            listProvider: () => lengthMenu
             onTriggered: Qt.callLater(() => lengthMenu.popup())
         }
         AppMenuItem {
@@ -327,7 +327,7 @@ Item {
             objectName: "week-slot-menu-undated"
             text: I18n.t("calmenu.fromUndated")
             enabled: root._undated.length > 0
-            opensList: true
+            listProvider: () => undatedMenu
             onTriggered: Qt.callLater(() => undatedMenu.popup())
         }
         AppMenuSeparator {}
@@ -1634,6 +1634,7 @@ Item {
                                     model: headCol.modelData.tasks.slice(0, root.dayZoom ? 3 : gridHost.dueMaxLines)
                                     delegate: Rectangle {
                                         id: dueChip
+                                        readonly property string returnKey: "task:" + dueChip.modelData.id
                                         required property var modelData
                                         // A repeat ahead (A2-25): faint, read-only.
                                         readonly property bool ghost: !!modelData.ghost
@@ -2232,6 +2233,7 @@ Item {
                         model: root.flatEvents
                         delegate: Rectangle {
                             id: weEv
+                            readonly property string returnKey: "event:" + weEv.modelData.id
                             required property var modelData
 
                             property real dragDx: 0
@@ -2610,6 +2612,7 @@ Item {
                         model: root.flatBlocks
                         delegate: Rectangle {
                             id: wkBlock
+                            readonly property string returnKey: "task:" + wkBlock.modelData.id
                             required property var modelData
                             objectName: "week-taskblock-" + wkBlock.modelData.id
                             // Moved and stretched like an event (APP-249): the

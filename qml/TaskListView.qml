@@ -349,6 +349,7 @@ Item {
                 required property int index
                 readonly property bool isGroup: row.modelData.kind === "group"
                 readonly property string taskId: row.isGroup ? "" : row.modelData.id
+                readonly property string returnKey: "task:" + row.taskId
                 // A tracker task's sync facts, for its mark (R3-144); only a
                 // own row (this profile) can be one.
                 readonly property var _task: !row.isGroup && row.modelData.own !== false

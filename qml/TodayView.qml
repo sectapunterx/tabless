@@ -2263,6 +2263,7 @@ FocusScope {
         readonly property var b: dr.modelData.block || ({})
         readonly property bool item: dr.modelData.kind === "meeting" || dr.modelData.kind === "task" || dr.modelData.kind === "allday"
         readonly property bool meeting: dr.modelData.kind !== "task"
+        readonly property string returnKey: dr.item ? (dr.meeting ? "event:" : "task:") + dr.b.id : ""
         // A meeting going on (dogfood 2026-10-30): the same card, quietly
         // "now" — the bar in the now colour, the time column the time now
         // with "с 12:15" under it, "идёт · ещё 43 мин" and a thin bar of
@@ -2428,18 +2429,22 @@ FocusScope {
                     opacity: shown ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     PillButton {
+                        // Reveal secondary actions to the left of the stable
+                        // right edge. Never replace Join under the pointer.
+                        objectName: "today-row-note"
+                        visible: dr.meeting && (drHover.hovered || drActions.soon && drActions.joinUrl.length > 0)
+                        enabled: drHover.hovered
+                        opacity: drHover.hovered ? 1 : 0
+                        text: I18n.t("today.note")
+                        onClicked: AppController.openOrCreateMeetingNote(dr.b.id, root.day)
+                    }
+                    PillButton {
                         objectName: "today-row-join"
                         visible: dr.meeting && drActions.joinUrl.length > 0
                         primary: true
                         solid: Style.fills
                         text: I18n.t("today.join")
                         onClicked: AppController.openExternalLink(drActions.joinUrl)
-                    }
-                    PillButton {
-                        objectName: "today-row-note"
-                        visible: dr.meeting && drHover.hovered
-                        text: I18n.t("today.note")
-                        onClicked: AppController.openOrCreateMeetingNote(dr.b.id, root.day)
                     }
                     PillButton {
                         objectName: "today-row-timer"

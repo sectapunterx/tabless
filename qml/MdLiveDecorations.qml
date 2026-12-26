@@ -810,7 +810,9 @@ Item {
 
             Item {
                 id: port
-                width: Math.min(grid.full, grid.room)
+                // During a resize the cached grid can still describe the
+                // previous column for one layout pass.
+                width: Math.min(grid.full, grid.room, root.wideWidth)
                 height: grid.height
                 clip: grid.maxScroll > 0
                 Item {

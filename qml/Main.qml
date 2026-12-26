@@ -10,6 +10,7 @@ import "DocsStarter.js" as DocsStarter
 import "ThemePresets.js" as Presets
 import "KeyRules.js" as KeyRules
 import "SidebarWidth.js" as SidebarWidth
+import "Motion.js" as Motion
 
 ApplicationWindow {
     id: win
@@ -103,8 +104,9 @@ ApplicationWindow {
         }
     }
     // Lightweight GPU-composited view entrance without offscreen FBO layers:
-    // slides up Theme.spSm and fades opacity in Theme.durPop (snaps under reducedMotion).
+    // Enter from the direction of the new section in the user's sidebar.
     property Item _viewFadeTarget: null
+    property string _lastView: ""
     ParallelAnimation {
         id: viewFade
         NumberAnimation { id: viewFadeOpacity; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
@@ -112,6 +114,9 @@ ApplicationWindow {
     }
     function fadeInView(loader) {
         if (!loader) return;
+        const view = loader === customPageLoader ? "" : AppController.currentView;
+        const direction = Motion.viewDirection(win._lastView, view, Workspace.sidebarSections);
+        win._lastView = view;
         if (viewFade.running && win._viewFadeTarget && win._viewFadeTarget !== loader) {
             viewFade.stop();
             win._viewFadeTarget.opacity = 1;
@@ -125,10 +130,51 @@ ApplicationWindow {
         }
         win._viewFadeTarget = loader;
         loader.opacity = 0;
-        if (loader.slideY !== undefined) loader.slideY = Theme.spSm * Theme.motion;
+        if (loader.slideY !== undefined) loader.slideY = direction * Theme.spMd * Theme.motion;
         viewFadeOpacity.target = loader;
         viewFadeSlide.target = loader;
         viewFade.restart();
+    }
+
+    // One non-interactive return cue per window. It follows the original
+    // item through layout changes and never scrolls or steals focus.
+    function dialogOrigin() { return win._fromToolsPopover ? rail.moreAnchor : null; }
+    function markReturn(item, key) {
+        if (!item || !item.visible || win._panelOpen || win._modalOpen || Theme.reducedMotion || !win.active) return;
+        returnMark.source = item;
+        returnMark.sourceKey = key || "";
+        returnFade.restart();
+    }
+    Rectangle {
+        id: returnMark
+        objectName: "return-to-source"
+        property Item source: null
+        property string sourceKey: ""
+        parent: source || win.contentItem
+        anchors.fill: parent
+        z: 80
+        enabled: false
+        visible: !!source && (!sourceKey || source.returnKey === sourceKey) && !Theme.reducedMotion && returnFade.running
+        radius: Theme.radiusMd
+        color: Theme.withAlpha(Theme.accent, 0.12)
+        border.color: Theme.accent
+        border.width: 1
+        NumberAnimation {
+            id: returnFade
+            target: returnMark; property: "opacity"; from: 1; to: 0
+            duration: Theme.durMove + Theme.durPop
+            easing.type: Theme.easeExit
+            onFinished: returnMark.source = null
+        }
+    }
+    function panelClosed(key) {
+        const view = win.activeViewItem();
+        Qt.callLater(function() {
+            win.focusActiveView();
+            if (Theme.reducedMotion || !win.active || win._modalOpen || win._panelOpen || !view || view !== win.activeViewItem()
+                    || win._activeCanvasPageId || !["board", "list", "today", "day", "week", "month"].includes(AppController.currentView)) return;
+            win.markReturn(Motion.findOrigin(view, key), key);
+        });
     }
 
     // Whichever view is on screen. All main views have dedicated kept-alive
@@ -2097,7 +2143,7 @@ ApplicationWindow {
                              : Math.min(parent.width, win.width / Theme.scale >= 1800 ? Theme.taskSheetWidthWide : Theme.taskSheetWidth)
                         windowWidth: win.width
                         z: 60
-                        onClosed: Qt.callLater(win.focusActiveView)
+                        onClosed: taskId => win.panelClosed("task:" + taskId)
                         onInternalLinkActivated: (kind, target) => win.followMdLink(kind, target)
                         onOpenedChanged: if (taskDoc.opened) eventEditor.close()
                     }
@@ -2112,7 +2158,7 @@ ApplicationWindow {
                         width: Math.min(parent.width, Theme.px(480))
                         z: 61
                         onOpenedChanged: if (eventEditor.opened) taskDoc.close()
-                        onClosed: Qt.callLater(win.focusActiveView)
+                        onClosed: eventId => win.panelClosed("event:" + eventId)
                         onTaskRequested: (id) => win.openTask(id)
                     }
                     SelectionBar {
