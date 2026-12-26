@@ -84,6 +84,15 @@ bool looksLikeComment(const Highlighted& h, int line, int column) {
 
 }  // namespace
 
+TEST(MdHighlighter, LogLevelsStandOutFromTimeAndMessage) {
+  const Highlighted h(QStringLiteral("```log\n12:00:00 ERROR failed\n12:00:01 WARN retry\n12:00:02 INFO ready\n```\n"));
+  EXPECT_NE(h.colorAt(1, 9), h.colorAt(2, 9));
+  EXPECT_NE(h.colorAt(1, 9), h.colorAt(1, 15));
+  EXPECT_NE(h.colorAt(2, 9), h.colorAt(3, 9));
+  EXPECT_EQ(h.colorAt(1, 0), h.colorAt(3, 9));
+  EXPECT_FALSE(h.isItalicAt(1, 0));
+}
+
 TEST(MdHighlighter, HashIsNotACommentInACppFence) {
   const Highlighted h(QStringLiteral("```cpp\n#include <vector>\nint x = 1;\n```\n"));
   EXPECT_FALSE(looksLikeComment(h, 1, 0)) << "#include is a directive, not a comment";

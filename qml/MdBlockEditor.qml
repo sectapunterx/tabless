@@ -89,6 +89,16 @@ Item {
     signal blockKey(var event)
     // Ctrl+V with a file or an image on the clipboard stores and links it.
     property bool attachOnPaste: false
+    function pasteBlock() {
+        if (!root.attachOnPaste || root.readOnly) return false;
+        if (AppController.clipboardHasAttachment()) {
+            const added = AppController.importClipboardAttachments();
+            root.insertRefs((added || []).map(a => a.ref).join("\n\n"));
+            return true;
+        }
+        mdEditor.setSelection(field.selectionStart, field.selectionEnd);
+        return mdEditor.pasteLog(AppController.clipboardPlainText());
+    }
     // Drawn under the last block, inside the scroll (the task document's
     // plan and hint, DG-062): the item gets `width` set to the text column.
     property Component tail: null
@@ -761,6 +771,8 @@ Item {
             QQC.ContextMenu.menu: TextEditMenu {
                 id: fieldMenu
                 editor: field
+                interceptPaste: root.attachOnPaste
+                onPasteRequested: if (!root.pasteBlock()) field.paste()
                 context: root.menuTitle
                 taskLink: true
                 onAboutToShow: fieldMenu.inTable = field.length > 0 && mdEditor.tableAnchor(field.cursorPosition) === field.cursorPosition
@@ -845,9 +857,7 @@ Item {
                 }
                 // A file or a bare image on the clipboard is stored and linked
                 // (the Knowledge editors); anything else pastes as text.
-                if (root.attachOnPaste && event.matches(StandardKey.Paste) && AppController.clipboardHasAttachment()) {
-                    const added = AppController.importClipboardAttachments();
-                    root.insertRefs((added || []).map(a => a.ref).join("\n\n"));
+                if (event.matches(StandardKey.Paste) && root.pasteBlock()) {
                     event.accepted = true;
                     return;
                 }

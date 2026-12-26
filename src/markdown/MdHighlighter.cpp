@@ -2307,6 +2307,8 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
   // A log (APP-315): its level, time, paths and quotes, as the drawn note
   // has them (LogSyntax).
   if(isLogLanguage(language)) {
+    QTextCharFormat muted = m_codeComment;
+    muted.setFontItalic(false);
     for(const LogSpan& s : logSpans(text)) {
       const QTextCharFormat* f = &m_codeString;
       switch(s.kind) {
@@ -2317,13 +2319,11 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
           f = &m_logWarn;
           break;
         case LogKind::Quiet:
-          f = &m_codeComment;
-          break;
         case LogKind::Time:
-          f = &m_codeNumber;
+          f = &muted;
           break;
         case LogKind::Path:
-          f = &m_codeKeyword;
+          f = &m_codeType;
           break;
         case LogKind::Quoted:
           break;

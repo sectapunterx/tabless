@@ -1,3 +1,4 @@
+#include "markdown/LogSyntax.h"
 #include "markdown/MarkdownEditorController.h"
 #include "markdown/TableOps.h"
 
@@ -249,6 +250,24 @@ void MarkdownEditorController::outdent() {
 
 void MarkdownEditorController::paste(const QString& text) {
   apply(pasteText(document(), m_selection, text));
+}
+
+bool MarkdownEditorController::pasteLog(const QString& text) {
+  QTextDocument* doc = document();
+  if(doc == nullptr || !looksLikeLog(text) || isInsideFence(doc, m_selection.start) ||
+     (!m_selection.isEmpty() && isInsideFence(doc, m_selection.end))) {
+    return false;
+  }
+  const QString block = logMarkdown(text);
+  if(block.isEmpty()) {
+    return false;
+  }
+  // Keep the entire insertion a single undo step, including the breaks
+  // separating the record from surrounding prose.
+  const QString lead = doc->findBlock(m_selection.start).position() == m_selection.start ? QString() : QStringLiteral("\n\n");
+  const QString tail = m_selection.end == doc->characterCount() - 1 ? QStringLiteral("\n") : QStringLiteral("\n\n");
+  paste(lead + block + tail);
+  return true;
 }
 
 void MarkdownEditorController::replaceRange(int start, int end, const QString& text) {
