@@ -73,7 +73,7 @@ identifier `sectapunterx.Tabless`, moniker `tabless`).
 Files in `packaging/flatpak/`: manifest `io.github.sectapunterx.tabless.yaml`,
 `io.github.sectapunterx.tabless.metainfo.xml`, `io.github.sectapunterx.tabless.desktop`
 (app id `io.github.sectapunterx.tabless`). The manifest builds a release tag against the
-KDE 6.9 runtime, with QtKeychain built as its own module.
+KDE 6.11 runtime, with QtKeychain built as its own module.
 
 Inside a Flatpak Tabless makes no update check and offers no download or feature build:
 Flathub forbids it, and the software centre updates the app. Settings → About says so.
