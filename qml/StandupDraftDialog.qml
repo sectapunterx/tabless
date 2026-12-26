@@ -19,11 +19,13 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     padding: 0
-    width: 428
+    width: Math.min(Theme.px(620), parent ? parent.width - 2 * Theme.spLg : Theme.px(620))
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     function showNow() {
         draftField.text = AppController.standupDraft();
+        draftField.cursorPosition = 0;
+        draftScroll.contentItem.contentY = 0;
         root.open();
     }
     function copy() {
@@ -59,14 +61,18 @@ Popup {
             wrapMode: Text.Wrap
         }
         ScrollView {
+            id: draftScroll
             Layout.topMargin: Theme.spLg
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(Theme.px(280), draftField.implicitHeight + 2)
+            Layout.preferredHeight: Math.min(Theme.px(520), draftField.implicitHeight + 2,
+                                             root.parent ? root.parent.height * 0.55 : Theme.px(520))
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             clip: true
             TextArea {
                 id: draftField
                 objectName: "standup-draft-text"
+                textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd

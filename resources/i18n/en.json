@@ -3749,6 +3749,7 @@
   "notes.import.fromFileHint": ".xlsx .csv .tsv .txt .log",
   "notes.import.fromClipboard": "From the clipboard",
   "notes.import.asText": "Markdown / TXT as text",
+  "notes.import.log": "Log with highlighting (.log)",
   "notes.import.folder": "Markdown folder…",
   "notes.import.tables": "Table → into a note",
   "notes.import.text": "Text",

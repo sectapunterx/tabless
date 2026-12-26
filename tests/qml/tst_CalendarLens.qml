@@ -79,6 +79,22 @@ TestCase {
         mouseClick(area, area.width / 2, y, button);
     }
 
+    function test_prewarmed_week_sleeps_until_shown() {
+        const lens = createTemporaryQmlObject('import TodoCpp; CalendarView { anchors.fill: parent; zoom: "week"; activeView: false }', host);
+        tryVerify(() => lens.calendarView !== null);
+        const grid = lens.calendarView;
+        const timer = findChild(grid, "week-workday-scroll");
+        verify(timer !== null);
+        compare(timer.running, false);
+        compare(grid._workdayScrolledOnce, false);
+        lens.activeView = true;
+        tryCompare(grid, "_workdayScrolledOnce", true);
+        compare(timer.running, false);
+        lens.activeView = false;
+        lens.activeView = true;
+        compare(timer.running, false);
+    }
+
     function test_the_zoom_is_one_grid_at_one_or_seven_days() {
         const lens = makeLens("day");
         compare(lens.calendarView.days.length, 1, "the day zoom is the selected day alone");

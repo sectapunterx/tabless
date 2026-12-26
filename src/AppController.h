@@ -532,6 +532,8 @@ class AppController : public QObject {
   // Creating one returns its id so a caller can open it straight away.
   // Without a title or folder it is empty, named later by its first line.
   Q_INVOKABLE QString newNote(const QString& title = QString(), const QString& folder = QString());
+  // A terminal capture is independent of the current editor and quick-note chain.
+  QString saveTerminalLog(const QString& profileId, const QString& title, const QString& body, const QDateTime& now);
   // Whether `id` is the empty new note nobody has written in yet — the one
   // going to Notes opens, dropped again when left (dogfood 2026-10-20).
   Q_INVOKABLE bool isFreshNote(const QString& id) const;
@@ -2992,6 +2994,8 @@ class AppController : public QObject {
   void contextBreadcrumbPromptRequested(const QString& taskId);
   void contextBreadcrumbChanged(const QString& taskId);
   void openNoteRequested(const QString& noteId);
+  void terminalLogSaved(const QString& message, const QString& profileId, const QString& noteId);
+  void openTerminalLogRequested(const QString& profileId, const QString& noteId);
   void deepLinkCaptureRequested(const QString& text);
   void deepLinkShowWindowRequested();
   void gitSyncChanged();

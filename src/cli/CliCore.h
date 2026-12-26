@@ -69,6 +69,7 @@ struct Request {
   // working directory. Read by the caller, because the window's own working
   // directory is somewhere else.
   QString branch;
+  bool stdinLog = false;  // note --stdin: text is the title, value is the temporary capture directory name
 };
 
 struct Response {

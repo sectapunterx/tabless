@@ -6,10 +6,12 @@
 #include "AppController.h"
 
 #include "integrations/TrackerImages.h"
+#include "markdown/LogSyntax.h"
 #include "markdown/TableImport.h"
 #include "markdown/TablePaste.h"
 #include "markdown/TableText.h"
 #include "markdown/Xlsx.h"
+#include "notify/NotificationCenter.h"
 #include "storage/Attachments.h"
 
 #include <QBuffer>
@@ -23,12 +25,20 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QStandardPaths>
 #include <QStringDecoder>
 #include <QUrl>
+#include <QUuid>
 
 #include <algorithm>
 
 namespace att = heap::attachments;
+
+#ifdef Q_OS_LINUX
+namespace heap::notify {
+std::unique_ptr<NotificationCenter> createLinuxDBus(QObject* parent);
+}
+#endif
 
 namespace {
 
@@ -60,6 +70,8 @@ const QHash<QString, AttText>& attTable() {
        {"%1: the first %2 of %3 rows went into the text; the whole file is linked under the table",
         "%1: в текст вставлены первые %2 из %3 строк; весь файл — по ссылке под таблицей"}},
       {"table.unreadable", {"%1 could not be read as a table: %2", "%1 не удалось прочитать как таблицу: %2"}},
+      {"log.preview", {"%1: preview only. The full log is attached.", "%1: показано начало лога. Полный файл во вложении."}},
+      {"log.link", {"%1: preview unavailable. The original is attached.", "%1: предпросмотр недоступен. Исходный файл во вложении."}},
   };
   return table;
 }
@@ -181,6 +193,56 @@ QVariantList AppController::describeAttachments(const QVariantList& attachments)
   return out;
 }
 
+QString AppController::saveTerminalLog(const QString& profileId, const QString& title, const QString& body, const QDateTime& now) {
+  const int index = profileIndexOf(profileId);
+  if(index < 0 || body.isEmpty() || storageState() != QLatin1String("ok")) {
+    return {};
+  }
+  Note note;
+  note.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  note.created = note.updated = now;
+  note.title = title;
+  note.body = body;
+  // Don't select the new note, switch profiles or redirect quick capture.
+  if(profileId == m_activeProfileId) {
+    m_notes.upsert(note);
+  } else {
+    m_profiles[index].notes.append(note);
+    emit profilesChanged();
+  }
+  scheduleSave();
+  flushSave();
+  if(storageState() != QLatin1String("ok")) {
+    return {};
+  }
+  if(immersion() || inQuietHours(now)) {
+    return note.id;
+  }
+  const QString saved = m_language == QLatin1String("ru") ? QStringLiteral("Лог сохранён") : QStringLiteral("Log saved");
+  const bool desktop = settingsMap().value("notifications").toMap().value("desktopNotif", true).toBool();
+  heap::notify::Notification n;
+  n.id = heap::notify::routingId(QStringLiteral("terminalLog"), heap::notify::taskRef(profileId, note.id));
+  n.title = saved;
+  n.body = title;
+  n.category = QStringLiteral("terminalLog");
+  if(!s_headless) {
+    if(desktop && m_notifier && QGuiApplication::applicationState() != Qt::ApplicationActive) {
+      m_notifier->post(n);
+    } else {
+      emit terminalLogSaved(saved + QStringLiteral(" · ") + title, profileId, note.id);
+    }
+  }
+#ifdef Q_OS_LINUX
+  else if(desktop && !QStandardPaths::isTestModeEnabled()) {
+    // No QApplication in CLI mode. Use only the session bus, never a tray.
+    if(auto notifier = heap::notify::createLinuxDBus(nullptr)) {
+      notifier->post(n);
+    }
+  }
+#endif
+  return note.id;
+}
+
 QVariantList AppController::importAttachments(const QVariantList& urls, bool intoText) {
   const att::Store store(attachmentsDir());
   QVector<::Attachment> stored;
@@ -207,6 +269,37 @@ QVariantList AppController::importAttachments(const QVariantList& urls, bool int
       QVariantMap m = v.toMap();
       const QString name = m.value(QStringLiteral("name")).toString();
       const FileKind kind = kindOf(name);
+      if(kind == FileKind::Log) {
+        // Keep a byte-for-byte copy, even when only a preview fits comfortably
+        // in the note. Don't load a multi-megabyte log into the editor.
+        constexpr qint64 kBytes = 256 * 1024;
+        constexpr int kLines = 2000;
+        QFile log(store.pathFor(m.value(QStringLiteral("id")).toString()));
+        QByteArray bytes;
+        if(log.open(QIODevice::ReadOnly)) {
+          bytes = log.read(kBytes);
+        }
+        bool clipped = log.isOpen() && !log.atEnd();
+        if(clipped) {
+          bytes.truncate(bytes.lastIndexOf('\n') + 1);
+        }
+        QString text = decodeText(bytes);
+        text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        const QString preview = text.section(QLatin1Char('\n'), 0, kLines - 1);
+        clipped = clipped || text.size() > preview.size() + 1;
+        const QString block = heap::md::logMarkdown(preview);
+        if(block.isEmpty()) {
+          emit toast(attText("log.link").arg(name), QStringLiteral("warning"));
+          continue;
+        }
+        m[QStringLiteral("ref")] = block + QStringLiteral("\n\n") + m.value(QStringLiteral("ref")).toString();
+        v = m;
+        if(clipped) {
+          emit toast(attText("log.preview").arg(name), QStringLiteral("warning"));
+        }
+        continue;
+      }
       if(kind != FileKind::Delimited && kind != FileKind::Workbook) {
         continue;
       }

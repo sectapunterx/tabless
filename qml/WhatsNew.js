@@ -9,6 +9,9 @@
 var notes = {
     "0.13": {
         sections: [
+            { title: { en: "Terminal logs in Notes (0.13.7)", ru: "Логи из терминала в заметках (0.13.7)" },
+              body: { en: "Run my_app 2>&1 | tabless note --stdin --title my_app to save a highlighted log and the original file. You can also import .log files or paste logs directly into Notes.",
+                      ru: "Команда my_app 2>&1 | tabless note --stdin --title my_app сохранит лог с подсветкой и исходный файл. В «Заметках» можно импортировать .log или вставить текст лога из буфера обмена." } },
             { title: { en: "Retrospective & Brag Doc", ru: "Ретроспектива и Brag Doc" },
               body: { en: "quarter, half-year, year and all-time stats with a 365-day activity heatmap, focus vs meetings, estimate calibration, cycle time and 1-click Markdown Brag Document export (G, Y / Alt+Y)",
                       ru: "статистика за квартал, полгода, год и всё время с картой активности за 365 дней, кодом против встреч, точностью оценок, cycle time и экспортом Markdown Brag Document в один клик (G, Y / Alt+Y)" } },

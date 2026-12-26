@@ -502,7 +502,11 @@ QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block)
   // A table is drawn as one grid and a fence as one box: the caret on any of
   // their lines shows all of their source.
   const auto isTable = [](const QTextBlock& b) {
-    return b.isValid() && tableRowRx().match(b.text()).hasMatch();
+    if(!b.isValid()) {
+      return false;
+    }
+    const QString text = b.text();
+    return text.contains(QLatin1Char('|')) && tableRowRx().match(text).hasMatch();
   };
   if(isTable(block)) {
     // Every row of a table asks this, so the walk over the table is kept:
@@ -544,7 +548,9 @@ QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block)
   const auto inFence = [](const QTextBlock& b) {
     return b.isValid() && b.userState() == InFence;
   };
-  const bool opens = fenceRx().match(block.text()).hasMatch() && !inFence(block.previous());
+  const QString text = block.text();
+  const bool opens = (text.contains(QLatin1Char('`')) || text.contains(QLatin1Char('~'))) && fenceRx().match(text).hasMatch() &&
+                     !inFence(block.previous());
   if(inFence(block) || inFence(block.previous()) || opens) {
     QTextBlock first = block;
     while(inFence(first.previous())) {
@@ -574,10 +580,6 @@ bool MdHighlighter::revealed(const QTextBlock& block) const {
   const int start = first.position();
   const int end = last.position() + last.length() - 1;  // the line break belongs to it
   return from <= end && to >= start;
-}
-
-bool MdHighlighter::hides() const {
-  return m_livePreview && !revealed(currentBlock());
 }
 
 void MdHighlighter::ghost(int start, int length) {
@@ -629,15 +631,8 @@ void MdHighlighter::revealMoved(int oldStart, int oldEnd) {
         need = true;
       } else if(meta->hasTableRowLook) {
         need = meta->tableRowHidden == revealed(block);
-      } else {
-        const bool wantRevealed = m_livePreview && revealed(block);
-        if(meta->wasRevealed != wantRevealed) {
-          if(meta->hasCollapsibleMarkup) {
-            need = true;
-          } else {
-            const_cast<BlockMeta*>(meta)->wasRevealed = wantRevealed;
-          }
-        }
+      } else if(meta->hasCollapsibleMarkup) {
+        need = meta->wasRevealed != revealed(block);
       }
       if(need) {
         const qreal beforeH = blockLayoutHeight(block);
@@ -2312,6 +2307,8 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
   // A log (APP-315): its level, time, paths and quotes, as the drawn note
   // has them (LogSyntax).
   if(isLogLanguage(language)) {
+    QTextCharFormat muted = m_codeComment;
+    muted.setFontItalic(false);
     for(const LogSpan& s : logSpans(text)) {
       const QTextCharFormat* f = &m_codeString;
       switch(s.kind) {
@@ -2322,13 +2319,11 @@ void MdHighlighter::highlightCodeLine(const QString& text, const QString& langua
           f = &m_logWarn;
           break;
         case LogKind::Quiet:
-          f = &m_codeComment;
-          break;
         case LogKind::Time:
-          f = &m_codeNumber;
+          f = &muted;
           break;
         case LogKind::Path:
-          f = &m_codeKeyword;
+          f = &m_codeType;
           break;
         case LogKind::Quoted:
           break;
@@ -2970,6 +2965,16 @@ void MdHighlighter::tablesResized() {
 void MdHighlighter::highlightBlock(const QString& text) {
   ensureDocumentConnected();
   const QTextBlock curBlock = currentBlock();
+  // Setting only the margins and leading in applyBlockLook still triggers
+  // QSyntaxHighlighter over the range. Qt rebuilds the format list from
+  // setFormat calls, so replay the current ranges instead of parsing again.
+  // During IME composition the layout offsets include preedit characters.
+  if(m_applyingLook && blockMetaOf(curBlock) != nullptr && curBlock.layout()->preeditAreaPosition() < 0) {
+    for(const auto& range : curBlock.layout()->formats()) {
+      setFormat(range.start, range.length, range.format);
+    }
+    return;
+  }
   const int previous = previousBlockState();
   const int length = static_cast<int>(text.size());
   if(!m_inRevealMoved) {
@@ -2988,9 +2993,15 @@ void MdHighlighter::highlightBlock(const QString& text) {
   meta->calloutKind.clear();
   meta->hasTableRowLook = false;
   meta->tableRowHidden = false;
-  meta->wasRevealed = m_livePreview && revealed(curBlock);
+  meta->wasRevealed = false;
   meta->hasCollapsibleMarkup = false;
   meta->listContext = isBlank && prevMeta != nullptr ? prevMeta->listContext : false;
+  // Only lines that actually hide markup need the bounds of their unit.
+  // Walking to both ends of a fence on every code line was quadratic.
+  const auto hides = [&]() {
+    meta->wasRevealed = m_livePreview && revealed(curBlock);
+    return m_livePreview && !meta->wasRevealed;
+  };
 
   // A header is a header by the line under it: this line turning into or
   // out of a |---| line changes what the line above is, and a highlighter
@@ -3055,7 +3066,7 @@ void MdHighlighter::highlightBlock(const QString& text) {
     const bool isDelimitedFence = !separatorForLanguage(language, QStringLiteral("a,b")).isNull();
     meta->hasCollapsibleMarkup = isDelimitedFence;
     setCurrentBlockState(InFence);
-    if(hides() && isDelimitedFence) {
+    if(isDelimitedFence && hides()) {
       ghostTableRow(length, false);
       return;
     }
@@ -3143,7 +3154,7 @@ void MdHighlighter::highlightBlock(const QString& text) {
     format.setProperty(QTextFormat::FontPixelSize, headingPx(level));
     setFormat(0, length, format);
     highlightInline(text);
-    if(m_livePreview && !revealed(curBlock)) {
+    if(hides()) {
       hideMarkup(text);
       hideDrawn(text);
     }

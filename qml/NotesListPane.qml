@@ -765,6 +765,11 @@ Rectangle {
                     AppMenuSeparator {}
                     AppMenuHeader { text: I18n.t("notes.import.text") }
                     AppMenuItem {
+                        objectName: "notes-import-log"
+                        text: I18n.t("notes.import.log")
+                        onTriggered: root.tableImportRequested("log")
+                    }
+                    AppMenuItem {
                         objectName: "notes-import-text"
                         text: I18n.t("notes.import.asText")
                         onTriggered: root.tableImportRequested("text")

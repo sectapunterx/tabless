@@ -10,16 +10,22 @@
 #include "platform/LegacyData.h"
 #include "platform/Paths.h"
 #include "platform/SingleInstance.h"
+#include "storage/Attachments.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QTemporaryDir>
 #include <QThread>
 
+#include <array>
+#include <cstdio>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -29,6 +35,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace heap::cli {
@@ -38,6 +46,59 @@ namespace {
 // How long a change waits for the data dir: covers a window that holds it but
 // is still starting up (its socket not listening yet).
 constexpr int kWindowWaitMs = 4000;
+
+// Spool before contacting the window or taking the state lock. A long-running
+// producer must not block opening Tabless or keep a growing string in RAM.
+QString readLog(const QTemporaryDir& staging) {
+  QFile file(staging.filePath(QStringLiteral("terminal.log")));
+  if(!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    return file.errorString();
+  }
+#ifdef Q_OS_WIN
+  HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD mode = 0;
+  if(input == nullptr || input == INVALID_HANDLE_VALUE || GetConsoleMode(input, &mode) != 0) {
+    return QStringLiteral("pipe a log into tabless note --stdin");
+  }
+#else
+  QFile input;
+  if(isatty(STDIN_FILENO) != 0 || !input.open(stdin, QIODevice::ReadOnly)) {
+    return QStringLiteral("pipe a log into tabless note --stdin");
+  }
+#endif
+  std::array<char, 64 * 1024> buffer{};
+  qint64 size = 0;
+  for(;;) {
+#ifdef Q_OS_WIN
+    DWORD count = 0;
+    if(ReadFile(input, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) == 0) {
+      if(GetLastError() == ERROR_BROKEN_PIPE) {
+        break;
+      }
+      return QStringLiteral("cannot read stdin");
+    }
+#else
+    const qint64 count = input.read(buffer.data(), static_cast<qint64>(buffer.size()));
+    if(count < 0) {
+      return input.errorString();
+    }
+#endif
+    if(count == 0) {
+      break;
+    }
+    size += count;
+    if(size > heap::attachments::kMaxFileBytes) {
+      return QStringLiteral("log exceeds the %1 MiB attachment limit; nothing saved").arg(heap::attachments::kMaxFileBytes / 1024 / 1024);
+    }
+    if(file.write(buffer.data(), count) != count) {
+      return file.errorString();
+    }
+  }
+  if(size == 0) {
+    return QStringLiteral("stdin was empty; nothing saved");
+  }
+  return file.flush() ? QString() : file.errorString();
+}
 
 Response headless(const Request& request) {
   // The same models and save path as the window, minus everything that
@@ -139,6 +200,23 @@ int run(int argc, char** argv) {
 
   if(const std::optional<int> answered = runQuery(request)) {
     return *answered;
+  }
+
+  std::unique_ptr<QTemporaryDir> staging;
+  if(request.stdinLog) {
+    const QDir data(heap::paths::dataDir());
+    if(!data.mkpath(QStringLiteral("."))) {
+      return report({kExitData, {}, QStringLiteral("tabless: cannot create data directory\n")});
+    }
+    staging = std::make_unique<QTemporaryDir>(data.filePath(QStringLiteral(".stdin-XXXXXX")));
+    const QString error = staging->isValid() ? readLog(*staging) : staging->errorString();
+    if(!error.isEmpty()) {
+      return report({kExitData, {}, QStringLiteral("tabless: %1\n").arg(error)});
+    }
+    request.value = QDir(staging->path()).dirName();
+    if(request.text.isEmpty()) {
+      request.text = QDir::current().dirName().simplified().left(160);
+    }
   }
 
   // "." is the task of the branch checked out here (APP-254): read where the

@@ -27,12 +27,23 @@ ParallelAnimation {
     // namespaces type-check as different classes.
     required property var popup
     property bool dialog: true
+    property Item origin: null
 
     readonly property Connections _watch: Connections {
         target: arrival.popup
         function onAboutToShow() {
             arrival.stop();
+            arrival.origin = null;
             if (Theme.motion === 0) { arrival._rest(); return; }
+            const anchor = arrival.popup.parent;
+            const win = anchor ? anchor.Window.window : null;
+            if (win && typeof win.markReturn === "function") {
+                // A picker parented to its actual control has a meaningful
+                // origin. Never highlight an entire overlay or page.
+                if (arrival.dialog) arrival.origin = win.dialogOrigin();
+                else if (anchor.width > 0 && anchor.height > 0 && anchor.width < win.width / 2 && anchor.height <= Theme.px(72))
+                    arrival.origin = anchor;
+            }
             arrival._install();
             arrival.popup.opacity = 0;
             arrival.grow = arrival.dialog ? Theme.dialogScaleFrom : 1;
@@ -43,6 +54,15 @@ ParallelAnimation {
             if (Theme.motion > 0) arrival._install();
         }
         function onAboutToHide() { arrival.stop(); arrival._rest(); }
+        function onClosed() {
+            const item = arrival.origin;
+            arrival.origin = null;
+            if (!item) return;
+            Qt.callLater(function() {
+                const win = item ? item.Window.window : null;
+                if (win && typeof win.markReturn === "function") win.markReturn(item, "");
+            });
+        }
     }
     function _rest() { arrival.popup.opacity = 1; arrival.grow = 1; arrival.lift = 1; }
 

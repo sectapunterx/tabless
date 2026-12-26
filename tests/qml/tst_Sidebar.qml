@@ -373,6 +373,27 @@ TestCase {
         tryVerify(() => opened === 1 && !menu.visible);
     }
 
+    function test_tools_hover_keeps_parent_and_never_activates_a_command() {
+        const sb = bar(false);
+        const menu = findChild(sb, "sidebar-more-menu");
+        const tools = findChild(sb, "tools-popover");
+        let activated = "";
+        sb.toolCommandRequested.connect(id => { activated = id; });
+        mouseClick(findChild(sb, "sidebar-more"));
+        tryCompare(menu, "opened", true);
+        const row = menu.itemAt(2);
+        mouseMove(row, row.width / 2, row.height / 2);
+        tryCompare(tools, "opened", true);
+        verify(menu.visible);
+        compare(activated, "");
+        const target = findChild(tools.contentItem, "tools-item-recap-open");
+        mouseMove(target, target.width / 2, target.height / 2);
+        verify(tools.visible);
+        mouseClick(target);
+        tryCompare(menu, "visible", false);
+        tryVerify(() => activated === "recap.open");
+    }
+
     // ── the profile ──
 
     function test_a_long_profile_name_elides_with_the_full_name_spoken() {

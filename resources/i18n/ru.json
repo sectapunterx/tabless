@@ -3749,6 +3749,7 @@
   "notes.import.fromFileHint": ".xlsx .csv .tsv .txt .log",
   "notes.import.fromClipboard": "Из буфера",
   "notes.import.asText": "Markdown / TXT как текст",
+  "notes.import.log": "Лог с подсветкой (.log)",
   "notes.import.folder": "Папка Markdown…",
   "notes.import.tables": "Таблица → в заметку",
   "notes.import.text": "Текст",

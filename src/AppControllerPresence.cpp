@@ -345,6 +345,11 @@ void AppController::fireDueSnoozes(const QDateTime& now) {
 
 void AppController::openReminder(const QString& notificationId) {
   const auto [kind, ref] = heap::notify::parseRoutingId(notificationId);
+  if(kind == QLatin1String("terminalLog")) {
+    const auto [profileId, noteId] = heap::notify::parseTaskRef(ref);
+    emit openTerminalLogRequested(profileId, noteId);
+    return;
+  }
   if(kind == QStringLiteral("ping")) {
     emit showWindowRequested();
     emit pingOpenRequested(heap::notify::parseTaskRef(ref).second);

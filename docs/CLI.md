@@ -26,6 +26,26 @@ tabless note "check staging"   # append a quick note to Inbox
 tabless help
 ```
 
+## Capture a terminal log
+
+```sh
+./my_app --debug 2>&1 | tabless note --stdin --title my_app
+tabless note --stdin --profile Work --json < build.log
+```
+
+`2>&1` includes stderr. When the input stream closes, Tabless saves one new note
+such as `my_app · Oct 6, 15:15`. Without `--title` it uses the current directory
+name. On Windows use `tabless-cli.exe`. A running window keeps the current
+editor open. Click the save notification to open the note. With the window
+closed, the terminal confirms the save and Linux can also show a desktop
+notification. Notification preferences and quiet hours apply.
+
+The complete stream is attached as `terminal.log`. Tabless previews up to
+2,000 complete lines within 256 KiB with log highlighting. Empty input and
+streams over 100 MiB fail without creating a note. Logs can include secrets,
+so filter sensitive output before capture. `--json` returns the note ID,
+profile ID, title, byte count and attachment ID without echoing log contents.
+
 Deep links (`tabless://task/APP-112`, `tabless://note/<id>`, `tabless://capture?text=...`, `tabless://companion`, `tabless://today`) open the matching object in the running window.
 
 Each change answers with one line of fact in the app's language (`--json` gives the task instead).

@@ -226,6 +226,15 @@ int TaskFilterProxy::compareTaskIds(const QString& a, const QString& b) {
 
 bool TaskFilterProxy::lessThan(const QModelIndex& left, const QModelIndex& right) const {
   const QAbstractItemModel* src = sourceModel();
+  // The default board compares ranks on every sort. Read the two fields
+  // directly, just as filterAcceptsRow does for a TaskModel source.
+  if(m_sortMode == QStringLiteral("manual")) {
+    if(const auto* tasks = qobject_cast<const TaskModel*>(src)) {
+      const Task& a = tasks->items().at(left.row());
+      const Task& b = tasks->items().at(right.row());
+      return a.rank != b.rank ? a.rank < b.rank : a.id < b.id;
+    }
+  }
   // "priority-desc" is the priority sort turned round (APP-117); every mode
   // but manual can be. The direction flips the mode's own comparison only:
   // the tie-break below stays the manual order, so equal cards keep still.
@@ -310,7 +319,9 @@ bool TaskFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
     }
     // The model's cached haystack (see SearchTextRole), not a concatenation
     // of a few fields here, which would quietly narrow what the board finds.
-    if(!heap::query::textMatches(tasks->searchTextAt(sourceRow), m_searchText)) {
+    // On reset an empty filter must not build the search cache for every
+    // task. Structured queries still receive the full haystack below.
+    if(!m_searchText.isEmpty() && !heap::query::textMatches(tasks->searchTextAt(sourceRow), m_searchText)) {
       return false;
     }
     return !m_query.isQuery() || m_query.matches(t, tasks->searchTextAt(sourceRow));
@@ -337,7 +348,7 @@ bool TaskFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
   // and covering the ticket key, labels, assignee, project and milestone as
   // well as title/id/description. Concatenating a few fields here instead
   // would quietly narrow what the board can find.
-  if(!heap::query::textMatches(src->data(idx, TaskModel::SearchTextRole).toString(), m_searchText)) {
+  if(!m_searchText.isEmpty() && !heap::query::textMatches(src->data(idx, TaskModel::SearchTextRole).toString(), m_searchText)) {
     return false;
   }
   // Structured clauses need the real Task, which only a TaskModel source has.

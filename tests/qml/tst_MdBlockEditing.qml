@@ -16,6 +16,7 @@ TestCase {
     height: 700
 
     Item { id: host; anchors.fill: parent }
+    TextEdit { id: clip; visible: false }
 
     readonly property string sample: "# Title\n\nFirst paragraph with **bold** words.\n\n"
                                      + "| Name | Count |\n|---|---|\n| alpha | 1 |\n| beta | 22 |\n\n"
@@ -36,6 +37,22 @@ TestCase {
             if (f) return f;
         }
         return null;
+    }
+
+    function test_log_replaces_only_the_selected_text_in_an_open_block() {
+        const ed = make();
+        ed.attachOnPaste = true;
+        ed.editLine(2, false);
+        tryVerify(() => ed.editing);
+        const original = ed.editor.text;
+        clip.text = "[INFO] opening\n[ERROR] refused";
+        clip.selectAll();
+        clip.copy();
+        ed.editor.selectAll();
+        keySequence(StandardKey.Paste);
+        compare(ed.editor.text, "```log\n" + clip.text + "\n```\n");
+        ed.editor.undo();
+        compare(ed.editor.text, original);
     }
 
     // Bug 1: the table's Flickable took the press; nothing opened.

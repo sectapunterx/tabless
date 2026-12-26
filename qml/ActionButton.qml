@@ -72,7 +72,7 @@ Rectangle {
         }
         // A slow pulse says "working" without a spinner asset.
         SequentialAnimation on opacity {
-            running: btn.busy && !Theme.reducedMotion
+            running: btn.busy && btn.visible && AppController.appActive && !Theme.reducedMotion
             loops: Animation.Infinite
             onRunningChanged: if (!running) label.opacity = 1
             NumberAnimation { to: 0.45; duration: Theme.durPulse; easing.type: Theme.easePulse }

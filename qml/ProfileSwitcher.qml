@@ -152,6 +152,7 @@ Item {
                              : root.syncState === "error" ? Theme.danger : Theme.success
                     }
                     Icon {
+                        id: syncIcon
                         objectName: "sidebar-sync-mark-icon"
                         visible: !syncDot.filledMark
                         anchors.centerIn: parent
@@ -162,7 +163,7 @@ Item {
                              : root.syncState === "error" ? Theme.danger
                              : Theme.warning
                         RotationAnimator on rotation {
-                            running: root.syncState === "syncing" && !Theme.reducedMotion
+                            running: root.syncState === "syncing" && syncIcon.visible && AppController.appActive && !Theme.reducedMotion
                             from: 0; to: 360; duration: Theme.durSpin
                             loops: Animation.Infinite
                         }

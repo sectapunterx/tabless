@@ -1733,7 +1733,7 @@ Item {
                                 AppMenuItem {
                                     objectName: "col-menu-stage"
                                     text: I18n.t("colmenu.stage")
-                                    opensList: true
+                                    listProvider: () => stageMenu
                                     note: I18n.t("status.stage." + col.category).toLowerCase()
                                     onTriggered: colHeaderMenu._openStage = true
                                 }

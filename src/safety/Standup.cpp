@@ -23,13 +23,13 @@ QString hhmm(double hour) {
   return QStringLiteral("%1:%2").arg(total / 60, 2, 10, QLatin1Char('0')).arg(total % 60, 2, 10, QLatin1Char('0'));
 }
 
-// One prose line per section (N-Dlg-Recap, R3-072): "Yesterday: a, b." An
-// empty section keeps its place with a dash.
+// Keep the draft readable in a plain-text chat as well as in the editor.
 QString section(const QString& heading, const QStringList& lines) {
-  if(lines.isEmpty()) {
-    return heading + QStringLiteral(" \u2014");
+  QString out = heading;
+  for(const QString& line : lines) {
+    out += QStringLiteral("\n• ") + line.simplified();
   }
-  return heading + QLatin1Char(' ') + lines.join(QStringLiteral(", ")) + QLatin1Char('.');
+  return lines.isEmpty() ? heading + QStringLiteral(" \u2014") : out;
 }
 
 }  // namespace
@@ -154,8 +154,8 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     }
   }
 
-  return section(text(QStringLiteral("safety.standup.yesterday"), ru), yesterday) + QLatin1Char('\n') +
-         section(text(QStringLiteral("safety.standup.today"), ru), today) + QLatin1Char('\n') +
+  return section(text(QStringLiteral("safety.standup.yesterday"), ru), yesterday) + QStringLiteral("\n\n") +
+         section(text(QStringLiteral("safety.standup.today"), ru), today) + QStringLiteral("\n\n") +
          section(text(QStringLiteral("safety.standup.blockers"), ru), blockers);
 }
 

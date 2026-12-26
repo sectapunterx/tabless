@@ -264,10 +264,12 @@ Item {
     // text goes in first and the table replaces it as a second undo step:
     // one Ctrl+Z after a table you did not want leaves the plain paste
     // (review 2026-10-19). Ctrl+Shift+V is "paste as plain text" outright.
-    function pasteTable() {
+    function pasteBlock() {
         if (!root._noteShown || root.viewMode === "live" || editor.readOnly) return false;
+        mdEditor.setSelection(editor.selectionStart, editor.selectionEnd);
+        if (mdEditor.pasteLog(AppController.clipboardPlainText())) return true;
         const md = AppController.clipboardTableMarkdown();
-        if (!md.length) return false;
+        if (!md.length || mdEditor.insideFence()) return false;
         const plain = AppController.clipboardPlainText();
         if (plain.length) {
             const s = editor.selectionStart, e = editor.selectionEnd;
@@ -423,6 +425,7 @@ Item {
                                             && AppController.activeNoteId.length > 0
     function importTable(what: string) {
         if (what === "clipboard") tableImport.openFor("clipboard", root._canInsertTable);
+        else if (what === "log") importLogDialog.open();
         else if (what === "text") importTextDialog.open();
         else importTableDialog.open();
     }
@@ -447,6 +450,18 @@ Item {
         nameFilters: ["Tables (*.xlsx *.csv *.tsv *.txt *.log)", "All files (*)"]
         onAccepted: tableImport.openFor(selectedFile, root._canInsertTable)
     }
+    function importLog(file: url) {
+        const files = AppController.importAttachments([file], true);
+        if (files.length > 0) root._putImported(files[0].ref, false, files[0].name);
+    }
+    FileDialog {
+        id: importLogDialog
+        objectName: "notes-import-log-file"
+        fileMode: FileDialog.OpenFile
+        title: I18n.t("notes.import.log")
+        nameFilters: ["Log (*.log *.LOG)"]
+        onAccepted: root.importLog(selectedFile)
+    }
     FileDialog {
         id: importTextDialog
         objectName: "notes-import-text-file"
@@ -454,6 +469,10 @@ Item {
         title: I18n.t("notes.import.asText")
         nameFilters: ["Markdown / text (*.md *.markdown *.txt *.log)", "All files (*)"]
         onAccepted: {
+            if (/\.log$/i.test(String(selectedFile))) {
+                root.importLog(selectedFile);
+                return;
+            }
             const md = AppController.tableImportMarkdown(selectedFile, ({ asText: true }));
             const name = String(selectedFile).replace(/^.*[\/]/, "").replace(/\.[^.]*$/, "");
             root._putImported(md, false, decodeURIComponent(name));
@@ -1682,7 +1701,7 @@ Item {
                             editor: editor
                             interceptPaste: true
                             onPasteRequested: {
-                                if (!root.pasteAttachment() && !root.pasteTable()) editor.paste();
+                                if (!root.pasteAttachment() && !root.pasteBlock()) editor.paste();
                             }
                             onAboutToShow: noteTextMenu.inTable = root.caretInTable()
                             onTableAction: (op) => root.tableOp(op)
@@ -1882,7 +1901,7 @@ Item {
                                 event.accepted = true;
                                 return;
                             }
-                            if (event.matches(StandardKey.Paste) && (root.pasteAttachment() || root.pasteTable())) {
+                            if (event.matches(StandardKey.Paste) && (root.pasteAttachment() || root.pasteBlock())) {
                                 event.accepted = true;
                                 return;
                             }

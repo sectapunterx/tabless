@@ -34,8 +34,9 @@ bool equalsAscii(std::basic_string_view<CharT> arg, std::string_view ascii) {
 // launch may carry. Their value is never the verb.
 template<typename CharT>
 bool takesValue(std::basic_string_view<CharT> arg) {
-  static constexpr std::array<std::string_view, 16> kValued = {
+  static constexpr std::array<std::string_view, 17> kValued = {
       "--data-dir",
+      "--title",
       "--view",
       "--profile",
       "--status",

@@ -321,6 +321,7 @@ TestCase {
         const today = AppController.today;
         const ev = AppController.newEventDraft(n.getHours(), today);
         ev.title = "ongoing probe";
+        ev.url = "https://talk.example.com/j/123";
         ev.start = n.getHours();
         ev.end = n.getHours() + 2;
         ev.date = today;
@@ -336,6 +337,24 @@ TestCase {
         verify(v._facts().indexOf(I18n.t("today.meetingOn")) === 0, v._facts());
         compare(v._onLeft(row.block), I18n.t("today.ongoingLeft").arg(I18n.fmtMinutes(Math.max(1, Math.round((ev.end - v.nowHour) * 60)))));
         verify(v._onDone(row.block) >= 0 && v._onDone(row.block) < 1);
+        if (!v.plain) {
+            const list = findChild(v, "today-day");
+            const index = v.rows.indexOf(row);
+            list.positionViewAtIndex(index, ListView.Center);
+            tryVerify(() => list.itemAtIndex(index) !== null);
+            const card = list.itemAtIndex(index);
+            const join = findChild(card, "today-row-join");
+            const note = findChild(card, "today-row-note");
+            mouseMove(v, 1, 1);
+            tryVerify(() => join.visible && join.width > 0 && !note.enabled);
+            waitForPolish(v);
+            const before = join.mapToItem(v, 0, 0);
+            mouseMove(join, join.width / 2, join.height / 2);
+            tryVerify(() => note.enabled && note.visible);
+            waitForPolish(v);
+            compare(join.mapToItem(v, 0, 0).x, before.x);
+            verify(note.mapToItem(v, note.width, 0).x <= before.x);
+        }
         verify(v._sub("meeting", row.block).indexOf(I18n.t("today.untilNext").arg(v._hm(ev.end))) >= 0);
         // Another day: the same hours are not going on.
         AppController.selectedDate = tc.probeDay();

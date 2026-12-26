@@ -12,7 +12,11 @@ QQC.Popup {
     PopupArrival { popup: root; dialog: false }
     id: root
     objectName: "tools-popover"
-    width: Theme.px(328)
+    margins: Theme.spSm
+    width: Math.min(Theme.px(328), parent && parent.Window.window ? parent.Window.window.width - 2 * margins : Theme.px(328))
+    height: Math.min(col.implicitHeight + 2 * padding,
+                     parent && parent.Window.window ? parent.Window.window.height - 2 * margins : Theme.px(540))
+    onAboutToShow: toolsScroll.contentY = 0
     padding: Theme.spSm
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
     background: PopupSurface {
@@ -146,122 +150,131 @@ QQC.Popup {
         }
     }
 
-    contentItem: ColumnLayout {
-        id: col
-        spacing: Theme.sp2xs
+    contentItem: Flickable {
+        id: toolsScroll
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: col.implicitHeight
+        QQC.ScrollBar.vertical: ThinScrollBar {}
+        ColumnLayout {
+            id: col
+            width: toolsScroll.width
+            spacing: Theme.sp2xs
 
-        GroupHead { textValue: I18n.t("tools.group.review") }
-        ToolRow {
-            visible: AppController.devTools.retrospective !== false
-            commandId: "retro.open"
-            iconName: "calendar"
-            title: I18n.t("tools.retro.title")
-            subtitle: I18n.t("tools.retro.sub")
-            shortcutId: "retro.open"
-        }
-        ToolRow {
-            commandId: "recap.open"
-            iconName: "columns"
-            title: I18n.t("tools.recap.title")
-            subtitle: I18n.t("tools.recap.sub")
-            shortcutId: "recap.open"
-        }
-        ToolRow {
-            commandId: "endOfDay.open"
-            iconName: "today"
-            title: I18n.t("tools.eod.title")
-            subtitle: I18n.t("tools.eod.sub")
-            shortcutId: "endOfDay.open"
-        }
-        ToolRow {
-            visible: !!(AppController.safety && AppController.safety.standupDraft)
-            commandId: "standup.draft"
-            iconName: "doc"
-            title: I18n.t("tools.standup.title")
-            subtitle: I18n.t("tools.standup.sub")
-            shortcutId: "standup.draft"
-        }
+            GroupHead { textValue: I18n.t("tools.group.review") }
+            ToolRow {
+                visible: AppController.devTools.retrospective !== false
+                commandId: "retro.open"
+                iconName: "calendar"
+                title: I18n.t("tools.retro.title")
+                subtitle: I18n.t("tools.retro.sub")
+                shortcutId: "retro.open"
+            }
+            ToolRow {
+                commandId: "recap.open"
+                iconName: "columns"
+                title: I18n.t("tools.recap.title")
+                subtitle: I18n.t("tools.recap.sub")
+                shortcutId: "recap.open"
+            }
+            ToolRow {
+                commandId: "endOfDay.open"
+                iconName: "today"
+                title: I18n.t("tools.eod.title")
+                subtitle: I18n.t("tools.eod.sub")
+                shortcutId: "endOfDay.open"
+            }
+            ToolRow {
+                visible: !!(AppController.safety && AppController.safety.standupDraft)
+                commandId: "standup.draft"
+                iconName: "doc"
+                title: I18n.t("tools.standup.title")
+                subtitle: I18n.t("tools.standup.sub")
+                shortcutId: "standup.draft"
+            }
 
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
-            Layout.topMargin: Theme.spXs
-            Layout.bottomMargin: Theme.spXs
-            implicitHeight: 1
-            color: Theme.border
-        }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spSm
+                Layout.rightMargin: Theme.spSm
+                Layout.topMargin: Theme.spXs
+                Layout.bottomMargin: Theme.spXs
+                implicitHeight: 1
+                color: Theme.border
+            }
 
-        GroupHead { textValue: I18n.t("tools.group.dev") }
-        ToolRow {
-            visible: AppController.devTools.devUtils !== false
-            commandId: "devtools.open"
-            iconName: "bolt"
-            title: I18n.t("tools.devtools.title")
-            subtitle: I18n.t("tools.devtools.sub")
-            shortcutId: "devtools.open"
-        }
-        ToolRow {
-            visible: !!(AppController.safety && AppController.safety.immersion)
-            commandId: "focus.immersion"
-            iconName: "clock"
-            title: I18n.t("tools.focus.title")
-            subtitle: I18n.t("tools.focus.sub")
-            shortcutId: "focus.immersion"
-        }
-        ToolRow {
-            commandId: "companion.open"
-            iconName: "layout"
-            title: I18n.t("tools.companion.title")
-            subtitle: I18n.t("tools.companion.sub")
-            shortcutId: "companion.open"
-        }
-        ToolRow {
-            commandId: "people.open"
-            iconName: "person"
-            title: I18n.t("tools.people.title")
-            subtitle: I18n.t("tools.people.sub")
-            shortcutId: "people.open"
-        }
+            GroupHead { textValue: I18n.t("tools.group.dev") }
+            ToolRow {
+                visible: AppController.devTools.devUtils !== false
+                commandId: "devtools.open"
+                iconName: "bolt"
+                title: I18n.t("tools.devtools.title")
+                subtitle: I18n.t("tools.devtools.sub")
+                shortcutId: "devtools.open"
+            }
+            ToolRow {
+                visible: !!(AppController.safety && AppController.safety.immersion)
+                commandId: "focus.immersion"
+                iconName: "clock"
+                title: I18n.t("tools.focus.title")
+                subtitle: I18n.t("tools.focus.sub")
+                shortcutId: "focus.immersion"
+            }
+            ToolRow {
+                commandId: "companion.open"
+                iconName: "layout"
+                title: I18n.t("tools.companion.title")
+                subtitle: I18n.t("tools.companion.sub")
+                shortcutId: "companion.open"
+            }
+            ToolRow {
+                commandId: "people.open"
+                iconName: "person"
+                title: I18n.t("tools.people.title")
+                subtitle: I18n.t("tools.people.sub")
+                shortcutId: "people.open"
+            }
 
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
-            Layout.topMargin: Theme.spXs
-            Layout.bottomMargin: Theme.spXs
-            implicitHeight: 1
-            color: Theme.border
-        }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spSm
+                Layout.rightMargin: Theme.spSm
+                Layout.topMargin: Theme.spXs
+                Layout.bottomMargin: Theme.spXs
+                implicitHeight: 1
+                color: Theme.border
+            }
 
-        GroupHead { textValue: I18n.t("tools.group.system") }
-        ToolRow {
-            commandId: "timeMachine.open"
-            iconName: "undo"
-            title: I18n.t("tools.timeMachine.title")
-            subtitle: I18n.t("tools.timeMachine.sub")
-            shortcutId: "timeMachine.open"
-        }
-        ToolRow {
-            commandId: "log.open"
-            iconName: "warning"
-            title: I18n.t("tools.log.title")
-            subtitle: I18n.t("tools.log.sub")
-            shortcutId: "log.open"
-        }
-        ToolRow {
-            commandId: "hotkeys.open"
-            iconName: "info"
-            title: I18n.t("tools.help.title")
-            subtitle: I18n.t("tools.help.sub")
-            shortcutId: "hotkeys.open.alt"
-        }
-        ToolRow {
-            commandId: "palette.commands"
-            iconName: "search"
-            title: I18n.t("tools.palette.title")
-            subtitle: I18n.t("tools.palette.sub")
-            shortcutId: "palette.open"
+            GroupHead { textValue: I18n.t("tools.group.system") }
+            ToolRow {
+                commandId: "timeMachine.open"
+                iconName: "undo"
+                title: I18n.t("tools.timeMachine.title")
+                subtitle: I18n.t("tools.timeMachine.sub")
+                shortcutId: "timeMachine.open"
+            }
+            ToolRow {
+                commandId: "log.open"
+                iconName: "warning"
+                title: I18n.t("tools.log.title")
+                subtitle: I18n.t("tools.log.sub")
+                shortcutId: "log.open"
+            }
+            ToolRow {
+                commandId: "hotkeys.open"
+                iconName: "info"
+                title: I18n.t("tools.help.title")
+                subtitle: I18n.t("tools.help.sub")
+                shortcutId: "hotkeys.open.alt"
+            }
+            ToolRow {
+                commandId: "palette.commands"
+                iconName: "search"
+                title: I18n.t("tools.palette.title")
+                subtitle: I18n.t("tools.palette.sub")
+                shortcutId: "palette.open"
+            }
         }
     }
 }

@@ -225,8 +225,11 @@ TestCase {
         }
         const nv = make("Intro\n\n" + head + "\n" + rule + "\n" + row + "\n\nAfter");
         const ed = findChild(nv, "notesEditor");
-        const grid = findChild(nv, "md-live-table");
-        tryVerify(function () { return grid.maxScroll > 0; }, 3000, "wider than its column");
+        let grid = null;
+        tryVerify(function () {
+            grid = findChild(nv, "md-live-table");
+            return grid !== null && grid.maxScroll > 0;
+        }, 3000, "wider than its column");
         verify(grid.width <= ed.width, "the grid's view stays in the column");
         verify(findChild(nv, "md-live-table-scroll").visible);
         compare(grid.scrollX, 0);

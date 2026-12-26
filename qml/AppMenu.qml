@@ -16,6 +16,82 @@ Menu {
     // Actions and dynamic insertItem() calls get the themed row too.
     delegate: AppMenuItem {}
 
+    // A single dwell timer per menu, including menus created on demand.
+    // Keep the parent in place while crossing the shared edge of two lists.
+    property MenuItem _candidate: null
+    property Item _owner: null
+    property var _branch: null
+    property Item _previousParent: null
+    readonly property Timer _dwell: Timer {
+        interval: 220
+        onTriggered: {
+            const row = menu._candidate as AppMenuItem;
+            if (!menu.visible || !row || !row.visible || !row.hovered || !row.enabled) return;
+            if (menu._owner === row) return;
+            menu.dismissBranch();
+            const provide = row.listProvider;
+            if (!row.opensList || typeof provide !== "function") return;
+            const child = provide();
+            const win = row.Window.window;
+            if (!child || !win || !child.parent) return;
+            menu._owner = row;
+            menu._branch = child;
+            if (child instanceof Menu) {
+                // Qt dismisses unrelated menus when a second one opens.
+                // Register the relationship for this hover only. Keep the
+                // original row with its shortcuts and touch/keyboard path.
+                menu._previousParent = child.parent;
+                menu.addMenu(child);
+                const proxy = menu.itemAt(menu.count - 1);
+                proxy.visible = false;
+                proxy.height = 0;
+                child.parent = row;
+                child.open();
+                return;
+            }
+            const p = row.mapToItem(win.contentItem, 0, 0);
+            const right = p.x + row.width;
+            const left = p.x - child.width;
+            const room = win.width - right - Theme.spXs;
+            const x = room >= child.width || room >= p.x ? right : left;
+            const y = Math.max(Theme.spXs, Math.min(p.y - child.topPadding, win.height - child.height - Theme.spXs));
+            const where = win.contentItem.mapToItem(child.parent, x, y);
+            child.x = where.x;
+            child.y = where.y;
+            child.open();
+        }
+    }
+    function hoverRow(row) {
+        menu._dwell.stop();
+        menu._candidate = row;
+        if (menu.visible && (menu._branch || row.opensList)) menu._dwell.start();
+    }
+    function dismissBranch() {
+        const child = menu._branch;
+        menu._branch = null;
+        menu._owner = null;
+        if (!child) return;
+        if (child.visible) child.close();
+        if (child instanceof Menu && menu.menuAt(menu.count - 1) === child) {
+            menu.takeMenu(menu.count - 1);
+            child.parent = menu._previousParent;
+            menu._previousParent = null;
+        }
+    }
+    readonly property Connections _childWatch: Connections {
+        target: menu._branch
+        function onClosed() {
+            const switching = menu._candidate && menu._candidate !== menu._owner && menu._candidate.hovered;
+            menu.dismissBranch();
+            if (!switching) menu.close();
+        }
+    }
+    onAboutToHide: {
+        menu._dwell.stop();
+        menu._candidate = null;
+        menu.dismissBranch();
+    }
+
     // A list opened from a row of another menu (the card's Status ›,
     // Priority ›) goes back to that menu on Left, as a cascading submenu
     // does (PERA-2). The owner reopens the parent on back(), once this list
@@ -107,7 +183,7 @@ Menu {
     // user, and the next Enter triggered whichever row it was on (PERA-1).
     // An open cascading submenu of this one does not count as leaving.
     onActiveFocusChanged: {
-        if (activeFocus || !visible) return;
+        if (activeFocus || !visible || menu._branch) return;
         const cur = menu.currentIndex >= 0 ? menu.itemAt(menu.currentIndex) as MenuItem : null;
         if (cur && cur.subMenu && cur.subMenu.visible) return;
         menu.close();

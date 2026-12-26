@@ -824,6 +824,7 @@ Item {
                             model: dayCell._tasksShown
                             delegate: Rectangle {
                                 id: taskChip
+                                readonly property string returnKey: "task:" + taskChip.task.id
                                 required property int index
                                 FocusRing {
                                     objectName: "month-cursor"
@@ -961,6 +962,7 @@ Item {
                             model: dayCell._eventsShown
                             delegate: Rectangle {
                                 id: eventChip
+                                readonly property string returnKey: "event:" + dayCell.cell.events[eventChip.index].id
                                 required property int index
                                 FocusRing {
                                     objectName: "month-cursor"
