@@ -2,7 +2,7 @@
 // "Календарь"): Ctrl+4 opens it and Ctrl+5 Docs; its header is the range,
 // ‹ Сегодня › and Day / Week / Month; p / t / n step the period in both
 // keymaps; the keys on those buttons show only with the keyboard (or the
-// pointer) on them; the Layers in the sidebar choose what the grid shows.
+// pointer) on them; Layers in the calendar choose what the grid shows.
 // Drives the real Main.qml.
 //
 // The test profile persists between runs: every task and event here has its
@@ -95,6 +95,46 @@ TestCase {
         keyClick(Qt.Key_4, Qt.ControlModifier);
         tryCompare(AppController, "currentSection", "calendar");
         tryVerify(() => !!tc.win.activeViewItem() && tc.win.activeViewItem().step !== undefined, 3000, "the grid is up");
+    }
+
+    function test_meeting_quick_create_stays_in_grid_or_opens_on_request() {
+        openCalendar();
+        AppController.selectedDate = tc.wed;
+        AppController.currentView = "week";
+        const cap = popups().find(p => p.objectName === "event-capture");
+        const panel = byName("event-panel");
+        const plus = byName("calendar-new-event");
+        verify(!!plus && !!cap && !!panel);
+        const record = (id) => tc.events.push(id);
+        cap.created.connect(record);
+        try {
+            for (const edit of [false, true]) {
+                mouseClick(plus);
+                tryVerify(() => cap.opened);
+                const field = findChild(cap.contentItem, "event-capture-input");
+                field.text = edit ? "Meeting details 14:00" : "Meeting quick 10:00";
+                field.forceActiveFocus();
+                keyClick(Qt.Key_Return, edit ? Qt.ControlModifier : Qt.NoModifier);
+                tryVerify(() => !cap.visible);
+                compare(tc.events.length, edit ? 2 : 1);
+                const id = tc.events[tc.events.length - 1];
+                compare(AppController.currentView, "week");
+                tryCompare(panel, "opened", edit);
+                if (edit) {
+                    compare(panel.eventId, id);
+                    verify(sameDay(panel.pickedDate, tc.wed));
+                    const note = findChild(panel, "event-meeting-note");
+                    compare(note.hasNote, false);
+                    panel.close();
+                } else {
+                    tryVerify(() => tc.win.activeViewItem().cursorKey === "event:" + id);
+                }
+            }
+        } finally {
+            cap.created.disconnect(record);
+            panel.close();
+            cap.close();
+        }
     }
 
     // Ctrl+4 is the Calendar in both keymaps, a sidebar row after Notes;
@@ -241,14 +281,19 @@ TestCase {
         verify(has(dues(), "CALP-DUE"), "the deadline is a flag");
         verify(byName("week-reminder-CALP-REM") !== null, "the reminder is drawn with its bell");
 
-        const layers = byName("sidebar-calendar-layers");
-        verify(layers !== null && layers.visible, "the Layers are in the sidebar while the Calendar is open");
+        const layers = byName("calendar-layers");
+        verify(layers !== null && layers.visible, "the Layers are in the Calendar");
+        compare(byName("sidebar-calendar-layers"), null);
+        const menu = findChild(layers, "calendar-layer");
+        waitForRendering(layers, 200);
+        mouseClick(layers);
+        tryCompare(menu, "opened", true);
         const rows = [["meetings", () => has(grid().flatEvents, ev.id)],
                       ["timed", () => has(grid().flatBlocks, "CALP-TIMED")],
                       ["reminders", () => has(grid().flatReminders, "CALP-REM")],
                       ["deadlines", () => has(dues(), "CALP-DUE")]];
         for (const r of rows) {
-            const row = byName("sidebar-layer-" + r[0]);
+            const row = findChild(menu.contentItem, "calendar-layer-" + r[0]);
             verify(row !== null, r[0]);
             verify(row.on, r[0] + " is on by default");
             mouseClick(row);
@@ -260,6 +305,8 @@ TestCase {
             mouseClick(row);
             tryVerify(() => r[1](), 2000, r[0] + " is back");
         }
+        mouseClick(findChild(menu.contentItem, "calendar-layer-done"));
+        tryCompare(menu, "visible", false);
         // The month follows the same layers.
         AppController.currentView = "month";
         tryVerify(() => grid().cells !== undefined, 2000);
@@ -269,6 +316,6 @@ TestCase {
         tryVerify(() => !monthHas("CALP-REM"), 2000, "and leaves it with its layer");
         AppController.currentView = "board";
         wait(50);
-        verify(!byName("sidebar-calendar-layers").visible, "the Layers go with the Calendar");
+        verify(!layers.visible, "the Layers go with the Calendar");
     }
 }

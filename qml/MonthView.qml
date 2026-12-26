@@ -444,6 +444,16 @@ Item {
         if (!root.cursorVisible || root._cursorIndex() >= 0) return;
         root._placeIdx(root._cursorIdx);
     }
+    function revealEvent(id) {
+        if (!root._placeEvent(id)) Qt.callLater(root._placeEvent, id);
+    }
+    function _placeEvent(id) {
+        if (!root.activeView) return false;
+        const idx = root._cellItems(root._selCell).findIndex(it => it.kind === "event" && it.id === id);
+        if (idx < 0) return false;
+        root._placeIdx(idx);
+        return true;
+    }
     onCellsChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     Connections {
         target: AppController

@@ -89,14 +89,121 @@ TestCase {
         AppController.deleteNote(noteId);
     }
 
-    // "+" in Docs offers a page, a snippet, a link and a contact.
-    function test_docs_plus_offers_page_snippet_link_contact() {
+    // Both primary actions stay above the two catalogues. Extras have a
+    // creation action only when the corresponding tab has been selected.
+    function test_docs_separate_tabs_and_actions() {
         const nv = docsOf();
-        for (const k of ["page", "snippet", "ref", "contact"])
-            verify(findChild(nv, "knowledge-new-" + k) !== null, k);
-        compare(findChild(nv, "knowledge-title").text, I18n.t("siderail.docs"));
+        const pane = findChild(nv, "notes-list-pane");
+        compare(findChild(nv, "docs-heading").text, I18n.t("siderail.docs"));
+        verify(findChild(nv, "knowledge-new-page").visible);
+        verify(findChild(nv, "knowledge-new-ref").visible);
+        verify(!findChild(nv, "knowledge-new-contact").visible);
+        verify(!findChild(nv, "knowledge-new-snippet").visible);
+        compare(nv.docTab, "page");
+        verify(pane.displayRows.every(r => r.kind === "page"));
+        findChild(nv, "docs-tab-ref").activated();
+        compare(nv.docTab, "ref");
+        compare(pane.displayRows[0].label, I18n.t("docs.pinGroup"));
+        compare(pane.displayRows[1].kind, "ref");
+        verify(!findChild(nv, "notes-document").visible);
+        for (const k of ["snippet", "contact"]) {
+            findChild(nv, "docs-tab-" + k).triggered();
+            verify(findChild(nv, "knowledge-new-" + k).visible);
+            verify(pane.displayRows.every(r => r.kind === k));
+        }
         nv.mode = "notes";
+        verify(!findChild(nv, "docs-header").visible);
         compare(findChild(nv, "knowledge-title").text, I18n.t("siderail.notes"));
+    }
+
+    function test_page_draft_and_nested_search() {
+        const nv = docsOf();
+        const pane = findChild(nv, "notes-list-pane");
+        const title = findChild(nv, "docs-page-name");
+        const content = findChild(nv, "docs-page-content");
+        const count = AppController.docPages.rowCount();
+        findChild(nv, "knowledge-new-page").activated();
+        tryCompare(title, "activeFocus", true);
+        title.text = "Cancelled";
+        keyClick(Qt.Key_Escape);
+        verify(!findChild(nv, "docs-page-draft").visible);
+        compare(AppController.docPages.rowCount(), count);
+
+        const parent = AppController.newDocPage("Parent probe");
+        let child = "";
+        try {
+            pane.createPageRequested(parent);
+            compare(findChild(nv, "docs-page-parent").currentValue, parent);
+            title.text = "Child probe";
+            content.text = "embedded_search_probe";
+            keyClick(Qt.Key_Return);
+            child = nv.pageId;
+            verify(child.length > 0);
+            compare(AppController.docPageBody(child), "# Child probe\n\nembedded_search_probe");
+            compare(pane.ancestors(child)[0].id, parent);
+            verify(findChild(nv, "docs-crumb").text.includes("Parent probe"));
+            pane.togglePage(parent);
+            verify(!pane.displayRows.some(r => r.id === child));
+            pane.setFilter("embedded_search_probe");
+            compare(pane.displayRows.length, 1);
+            compare(pane.displayRows[0].id, child);
+            nv.selectDocTab("ref");
+            nv.requestedPage = child;
+            compare(nv.docTab, "page");
+            compare(nv.pageId, child);
+            compare(pane.filter, "");
+            verify(pane.displayRows.some(r => r.id === child));
+            findChild(nv, "docs-page-edit").clicked();
+            compare(title.text, "Child probe");
+            compare(content.text, "embedded_search_probe");
+            title.text = "Renamed";
+            keyClick(Qt.Key_Return);
+            compare(AppController.docPageBody(child), "# Renamed\n\nembedded_search_probe");
+            compare(AppController.docPages.rowCount(), count + 2);
+        } finally {
+            if (child) AppController.deleteDocPage(child);
+            AppController.deleteDocPage(parent);
+        }
+    }
+
+    function test_link_form_focus_cancel_create_pin_and_search() {
+        const keep = AppController.docsState;
+        const nv = docsOf();
+        const pane = findChild(nv, "notes-list-pane");
+        const create = findChild(nv, "knowledge-new-ref");
+        const address = findChild(nv, "docs-link-address");
+        try {
+            create.activated();
+            compare(nv.docTab, "ref");
+            tryCompare(address, "activeFocus", true);
+            address.text = "https://example.org/cancel";
+            keyClick(Qt.Key_Escape);
+            verify(!findChild(nv, "docs-link-form").visible);
+            compare(AppController.docsState, keep);
+            create.activated();
+            compare(address.text, "");
+            address.text = "not an address";
+            keyClick(Qt.Key_Return);
+            compare(findChild(nv, "docs-link-error").text, I18n.t("docs.addressError"));
+            compare(AppController.docsState, keep);
+            address.text = "www.example.org/page";
+            keyClick(Qt.Key_Return);
+            compare(pane.linkCount, 2);
+            verify(!findChild(nv, "docs-link-form").visible);
+            nv.selectDocTab("page");
+            nv.requestedDocKind = "ref";
+            nv.requestedFilter = "example.org";
+            compare(nv.docTab, "ref");
+            compare(pane.displayRows.length, 2);
+            const r = pane.displayRows[1];
+            compare(r.name, "example.org");
+            compare(r.url, "https://www.example.org/page");
+            compare(r.pinned, false);
+            tryVerify(() => !!findChild(nv, "docs-link-pin"));
+            findChild(nv, "docs-link-pin").activated();
+            tryVerify(() => pane.displayRows[1].pinned);
+            compare(pane.displayRows[0].label, I18n.t("docs.pinGroup"));
+        } finally { AppController.docsState = keep; }
     }
 
     // Docs with no page open says so; Notes draws the note.
@@ -196,6 +303,7 @@ TestCase {
     // the double-click time), a double click copies it and opens nothing.
     function test_a_link_opens_and_a_double_click_copies() {
         const nv = docsOf();
+        nv.selectDocTab("ref");
         const list = findChild(nv, "notes-list-pane");
         list.rebuildNow();
         let row = null;

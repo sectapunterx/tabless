@@ -8,6 +8,7 @@ import TodoCpp
 TestCase {
     id: tc
     name: "QueryChips"
+    visible: true
     when: windowShown
     width: 1000
     height: 200
@@ -55,6 +56,45 @@ TestCase {
     function test_an_or_query_stays_as_typed() {
         tc.bar.searchText = "status:todo OR status:blocked";
         compare(tc.bar.conditions.length, 0);
+    }
+
+    function test_filter_menu_keyboard_preserves_text() {
+        tc.bar.focusSearch();
+        typeText("login");
+        const button = findChild(tc.bar, "view-header-presets");
+        const menu = findChild(button, "query-preset");
+        tryVerify(() => button.visible && button.width > 0);
+        waitForRendering(button, 200);
+        mouseClick(button);
+        tryCompare(menu, "opened", true);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Space);
+        tryCompare(tc.bar, "searchText", "login priority:p0,p1");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        compare(findChild(tc.bar, "topbar-search").text, "login");
+    }
+
+    function test_presets_compose_with_search_and_reset_only_the_quick_filters() {
+        tc.bar.searchText = "is:open #api login";
+        tc.bar.changePreset("overdue");
+        compare(tc.bar.searchText, "is:open #api login due:overdue");
+        tc.bar.changePreset("priority");
+        compare(tc.bar.selectedPresets.length, 2);
+        tc.bar.changePreset("overdue");
+        compare(tc.bar.searchText, "is:open #api login priority:p0,p1");
+        tc.bar.changePreset("");
+        compare(tc.bar.searchText, "is:open #api login");
+        compare(tc.bar.selectedPresets.length, 0);
+    }
+
+    function test_presets_apply_to_each_or_branch_and_preserve_quoted_words() {
+        const query = 'tag:ui "red OR blue" OR tag:api';
+        tc.bar.searchText = query;
+        tc.bar.changePreset("blocked");
+        compare(tc.bar.searchText, 'tag:ui "red OR blue" is:blocked OR tag:api is:blocked');
+        tc.bar.changePreset("blocked");
+        compare(tc.bar.searchText, query);
     }
 
     function test_an_unknown_clause_is_marked_not_dropped() {

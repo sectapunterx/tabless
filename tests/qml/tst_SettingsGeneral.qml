@@ -135,8 +135,7 @@ TestCase {
         verify(findChild(noHint, "settings-tip-button") === null);
     }
 
-    // A rarely used row is folded; a search for it opens the fold and Enter
-    // scrolls to it.
+    // A rarely used row stays folded until Enter opens its search result.
     function test_fold_expands_on_search_hit() {
         const sv = make();
         sv.loadAllSections();
@@ -147,13 +146,13 @@ TestCase {
         fold.userOpen = false;
         verify(!fold.open && !row.visible, "the folded row shows at rest");
         sv.searchText = text;
-        verify(fold.open, "the search left the fold closed");
-        // The page follows the search to the section that has it.
-        tryVerify(() => row.visible, 2000, "the page did not follow the search");
+        verify(!fold.open && !row.visible);
+        verify(findChild(sv, "settings-search-results").visible);
         const field = findChild(sv, "settings-search");
         field.forceActiveFocus();
         keyClick(Qt.Key_Return);
         compare(sv.activeSection, "notifications");
+        tryVerify(() => row.visible && fold.open, 2000, "the result left its row folded");
         tryVerify(() => {
             let fl = row.parent;
             while (fl && fl.contentY === undefined) fl = fl.parent;

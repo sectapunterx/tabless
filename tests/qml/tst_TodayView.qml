@@ -51,6 +51,53 @@ TestCase {
         }
     }
 
+    function test_header_keeps_navigation_and_groups_tools() {
+        AppController.selectedDate = AppController.today;
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1400; height: 800 }', host);
+        const note = findChild(v, "today-daily-note");
+        const more = findChild(v, "today-more");
+        const menu = findChild(v, "today-more-menu");
+        verify(more.visible);
+        if (!v.stacked) verify(note.visible);
+        verify(!menu.opened);
+        let week = 0, year = 0, daily = 0;
+        v.recapRequested.connect(() => week++);
+        v.retroRequested.connect(() => year++);
+        v.dailyNoteRequested.connect(() => daily++);
+        more.clicked();
+        tryCompare(menu, "opened", true);
+        verify(findChild(menu, "today-standup-btn").visible);
+        verify(findChild(menu, "today-eod-btn").visible);
+        compare(findChild(menu, "today-daily-note-item").visible, v.stacked);
+        findChild(menu, "today-weekly-recap-btn").triggered();
+        compare(week, 1);
+        if (AppController.devTools.retrospective !== false) {
+            findChild(menu, "today-retro-btn").triggered();
+            compare(year, 1);
+        }
+        menu.close();
+        tryCompare(menu, "visible", false);
+        v.width = 420;
+        tryCompare(note, "visible", false);
+        waitForRendering(more, 200);
+        verify(more.visible);
+        more.clicked();
+        tryCompare(menu, "opened", true);
+        const noteItem = findChild(menu, "today-daily-note-item");
+        verify(noteItem.visible);
+        noteItem.triggered();
+        compare(daily, 1);
+        menu.close();
+        tryCompare(menu, "opened", false);
+        for (const name of ["today-date", "today-prev", "today-next"])
+            verify(findChild(v, name).visible, name);
+        findChild(v, "today-next").activated();
+        verify(!v.isToday);
+        verify(findChild(v, "today-back").visible);
+        findChild(v, "today-prev").activated();
+        verify(v.isToday);
+    }
+
     function test_the_day_shows_blocks_free_time_and_facts() {
         const day = tc.probeDay();
         AppController.selectedDate = day;

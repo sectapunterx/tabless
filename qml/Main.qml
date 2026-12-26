@@ -2122,6 +2122,7 @@ ApplicationWindow {
                     // Slide-in universal Element Inspector docked opposite Sidebar
                     ElementInspector {
                         id: studioInspector
+                        lookPanel: wsEditBanner.lookPanel
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         anchors.left: Workspace.sidebarRight ? parent.left : undefined
@@ -2163,6 +2164,7 @@ ApplicationWindow {
                     id: calendarComp
                     CalendarView {
                         activeView: calendarLoader.visible
+                        onNewMeetingRequested: eventCapture.openAt(null)
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onEventClicked: (id, occurrence) => win.openEvent(id, occurrence)
                         // An empty slot or a dragged stretch opens the editor on
@@ -2194,7 +2196,11 @@ ApplicationWindow {
                         requestedPage: notesBridge.requestedPage
                         onPageConsumed: notesBridge.requestedPage = ""
                         requestedFilter: notesBridge.requestedFilter
-                        onFilterConsumed: notesBridge.requestedFilter = ""
+                        requestedDocKind: notesBridge.requestedDocKind
+                        onFilterConsumed: {
+                            notesBridge.requestedFilter = "";
+                            notesBridge.requestedDocKind = "";
+                        }
                         onTaskRequested: (id) => win.openTaskById(id)
                         onPersonRequested: (id) => personEditor.showFor(AppController.personById(id))
                         onImportRequested: importVaultDialog.open()
@@ -2248,10 +2254,22 @@ ApplicationWindow {
         id: personPicker
         onDraftRequested: (draft) => personEditor.showFor(draft)
     }
-    // A new meeting from one line (DG-120); it opens in the panel once made.
+    // Keep the grid visible after quick entry. The second action goes
+    // straight to the editor for attendees, conferencing and the agenda.
     EventCapture {
         id: eventCapture
-        onCreated: (id) => eventEditor.showForId(id)
+        onCreated: (id, openDetails) => {
+            if (openDetails) {
+                eventEditor.showForId(id);
+                return;
+            }
+            const event = AppController.eventById(id);
+            if (!event || !event.id) return;
+            const calendar = calendarLoader.item as CalendarView;
+            if (calendar && calendarLoader.visible) calendar.revealEvent(id, event.date);
+            toast.showWithAction(I18n.t("event.capture.created").arg(event.title),
+                                 I18n.t("capture.open"), 8, function () { eventEditor.showForId(id); });
+        }
     }
     PersonEditor  { id: personEditor }
     ProfileEditor { id: profileEditor }
@@ -2892,12 +2910,12 @@ ApplicationWindow {
         onOpenPerson: (personId) => personEditor.showFor(AppController.personById(personId))
         // The catalogue is listed in Knowledge (DG-070): an entry opens
         // the list searched for it.
-        onNavigateToDoc: (text) => notesBridge.requestedFilter = text
-        onNavigateToSnippets: (text) => notesBridge.requestedFilter = text
-        onNavigateToContacts: (text) => notesBridge.requestedFilter = text
+        onNavigateToDoc: (text) => notesBridge.filter("ref", text)
+        onNavigateToSnippets: (text) => notesBridge.filter("snippet", text)
+        onNavigateToContacts: (text) => notesBridge.filter("contact", text)
         onNavigateToNoteLine: (line) => notesBridge.requestedLine = line
         onNavigateToDocPage: (pageId) => notesBridge.requestedPage = pageId
-        onSearchNotes: (text) => notesBridge.requestedFilter = text
+        onSearchNotes: (text) => notesBridge.filter("", text)
     }
 
     // A search hit sets the line it wants, NotesView watches and puts the
@@ -2907,6 +2925,11 @@ ApplicationWindow {
         property int requestedLine: -1
         property string requestedPage: ""
         property string requestedFilter: ""
+        property string requestedDocKind: ""
+        function filter(kind, text) {
+            requestedDocKind = kind;
+            requestedFilter = text;
+        }
     }
 
     // ── Rebindable application shortcuts ──────────────────────────────

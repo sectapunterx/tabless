@@ -6,9 +6,8 @@ import QtQuick.Controls.impl
 import TodoCpp
 import "SidebarWidth.js" as SidebarWidth
 
-// The heap 2 sidebar (APP-258): the wordmark and the profile, a field that
-// starts a new task, the three places — Today, Tasks, Knowledge — then "My
-// views" (saved queries with their counts), and Settings at the bottom.
+// The sidebar keeps destinations and counts visible. Saved views expand in
+// place, while activity and secondary commands open alongside the window.
 // Exactly one row is active. Folded (Ctrl+Shift+B, or on its own below
 // ~1100px) it keeps an icon per row and moves the names to tooltips.
 // Main owns the expanded state and persists it — this only draws it.
@@ -19,10 +18,10 @@ Rectangle {
     Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
 
     property bool expanded: true
-    // The first run (H2-First, R4-006): no key hints, no "Ctrl K" footer and
-    // no profile dot — the page itself teaches the three keys.
     property bool firstRun: false
     readonly property bool _hints: Style.keyHints && !root.firstRun
+    readonly property int rowH: root.wide ? Theme.px(Theme.dens(32, 36, 40)) : Theme.chipH + Theme.sp2xs
+    readonly property var shellWindow: root.Window.window
     // The width set by hand (unscaled, SidebarWidth sheet); 0 = the default.
     property int widthSetting: 0
     readonly property int expandedWidth: Theme.px(root.widthSetting > 0 ? root.widthSetting : SidebarWidth.DEFAULT)
@@ -34,7 +33,7 @@ Rectangle {
     // Labelled or the rail, as drawn now: a drag shows where it will land.
     readonly property bool wide: root.dragging ? root._dragPreview > root.collapsedWidth : root.expanded
     // A narrow sidebar (SidebarWidth sheet, 160 px): no key hints on the
-    // rows, "Написать" for "Кому написать", the waits by number and reason.
+    // rows, "Написать" for "Кому написать". Flyouts keep their full width.
     readonly property bool narrow: root.wide && root.width < Theme.px(SidebarWidth.NARROW)
     // implicitWidth, not width: a Layout writes width itself.
     implicitWidth: root.dragging ? root._dragPreview : expanded ? expandedWidth : collapsedWidth
@@ -101,10 +100,25 @@ Rectangle {
     signal savedViewEditRequested(string id)
     signal saveViewRequested()
     readonly property var _savedViews: AppController.savedViews
-    // Any request to wait on at all: the "никто" line is said only then.
-    readonly property bool _waitsWatching: AppController.mrThreadsRevision >= 0 && AppController.appSettingsJson !== undefined
-                                           && AppController.mrWaitsWatching()
     readonly property var _savedCounts: AppController.savedViewCounts
+    readonly property bool viewsOpen: AppController.appSettings.sidebarViewsOpen === true
+    readonly property bool _showViews: Workspace.sidebarBlock("views") && root._savedViews.length > 0
+    readonly property bool _showWaits: Workspace.sidebarBlock("waits") && (!root.firstRun || sidebarWaits.hasAny)
+    readonly property bool _showPings: Workspace.sidebarBlock("pings") && (!root.firstRun || sidebarPings.hasAny)
+    readonly property int _pingCount: sidebarPings.todoCount + sidebarPings.owners.length
+    readonly property var _activeView: !root.activeCustomPageId && root.activeSavedViewId
+        && (AppController.currentSection === "tasks" || AppController.currentSection === "calendar")
+        ? root._savedViews.find(v => v.id === root.activeSavedViewId) || null : null
+    function toggleViews() {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.sidebarViewsOpen = !root.viewsOpen;
+        AppController.appSettingsJson = JSON.stringify(settings);
+    }
+    onWideChanged: if (activity && activity.visible) activity.close()
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { activity.close(); }
+    }
 
     // Popovers opened from the keyboard sit by the Settings row.
     property alias hotkeysAnchor: settingsRow
@@ -164,7 +178,8 @@ Rectangle {
         return null;
     }
     function takeFocus() {
-        const row = root._find(root, "sidebar-section-" + AppController.currentSection);
+        const row = root._activeView && viewsHead.visible ? viewsHead
+                    : root._find(root, "sidebar-section-" + (AppController.currentView === "docs" ? "docs" : AppController.currentSection));
         const stop = root._stopIn(row) || root._stopIn(root);
         if (stop) stop.forceActiveFocus(Qt.TabFocusReason);
     }
@@ -189,9 +204,10 @@ Rectangle {
     }
 
     function focusSavedView(index) {
-        if (index < 0 || index >= viewsList.count) return;
-        viewsList.positionViewAtIndex(index, ListView.Contain);
-        const it = viewsList.itemAtIndex(index);
+        const list = root.wide ? viewsList : railViews;
+        if (index < 0 || index >= list.count) return;
+        list.positionViewAtIndex(index, ListView.Contain);
+        const it = list.itemAtIndex(index);
         if (it) it.forceActiveFocus(Qt.TabFocusReason);
     }
     function _moveSavedView(id, index, delta) {
@@ -201,7 +217,8 @@ Rectangle {
     function _deleteSavedView(id, index) {
         if (!AppController.deleteSavedView(id)) return;
         Qt.callLater(function () {
-            if (viewsList.count > 0) root.focusSavedView(Math.min(index, viewsList.count - 1));
+            if (root._savedViews.length > 0) root.focusSavedView(Math.min(index, root._savedViews.length - 1));
+            else if (activity.mode === "views") activity.close();
         });
     }
     function _openSavedMenu(item, id, index) {
@@ -216,14 +233,30 @@ Rectangle {
     }
     HoverHandler { id: sidebarHover }
 
-    // H2-Today's sidebar (a-23): 16px over the wordmark, a 34px "New
-    // task…" field 14px over the rows, rows on a 32px pitch (30 + 2).
-    ColumnLayout {
-        anchors.fill: parent
+    // The footer stays put at high UI scales and with many custom screens.
+    Flickable {
+        id: navigation
+        objectName: "sidebar-navigation"
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: sidebarFooter.top
         anchors.topMargin: Theme.sp2xl + (Qt.platform.os === "osx" ? Theme.spXl : 0)
-        anchors.bottomMargin: Theme.spLg
+        anchors.bottomMargin: Theme.spSm
         anchors.leftMargin: Theme.spLg
         anchors.rightMargin: Theme.spLg
+        clip: true
+        contentWidth: width
+        contentHeight: rows.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        ScrollBar.vertical: ThinScrollBar {}
+    }
+
+    ColumnLayout {
+        id: rows
+        parent: navigation.contentItem
+        width: navigation.width
         spacing: Theme.sp2xs
 
         // Wordmark (the mark when folded) and the profile.
@@ -301,7 +334,7 @@ Rectangle {
             id: newTask
             visible: Workspace.sidebarBlock("newTask")
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.chipH + Theme.spSm
+            Layout.preferredHeight: root.rowH
             Layout.bottomMargin: Theme.px(14)
             radius: Theme.radiusMd
             // Quiet: a hairline field on the sidebar, no fill (H2-Today-Calm,
@@ -311,38 +344,45 @@ Rectangle {
             border.color: newTaskCA.hovered ? Theme.borderStrong : Theme.border
             Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.width: 1
+            Icon {
+                id: addIcon
+                name: "plus"
+                color: Theme.accentStrong
+                size: Theme.px(16)
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.left: root.wide ? parent.left : undefined
+                anchors.leftMargin: Theme.spMd
+                anchors.horizontalCenter: root.wide ? undefined : parent.horizontalCenter
+            }
             Text {
+                id: newTaskLabel
                 visible: root.wide
-                anchors.left: parent.left; anchors.leftMargin: Theme.spMd
-                anchors.right: newTaskKey.left; anchors.rightMargin: Theme.spSm
+                anchors.left: addIcon.right; anchors.leftMargin: Theme.spMd
+                anchors.right: newTaskKey.visible ? newTaskKey.left : parent.right
+                anchors.rightMargin: Theme.spSm
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: I18n.t("sidebar.newTask")
                 elide: Text.ElideRight
-                // A prompt, not a label (H2-Today: #8f99a6).
-                color: Theme.textDim
+                color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
             }
             KeyHint {
                 id: newTaskKey
-                visible: root.wide && !root.narrow && keys.length > 0 && Style.keyHints
+                visible: root.wide && !root.narrow && keys.length > 0 && root._hints
+                         && (newTaskCA.hovered || newTaskCA.keyboardFocused)
+                         && newTaskLabel.x + newTaskLabel.implicitWidth + Theme.spSm < x
                 anchors.right: parent.right; anchors.rightMargin: Theme.spMd
                 anchors.verticalCenter: parent.verticalCenter
                 keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("task.new")) : ""
-            }
-            Icon {
-                visible: !root.wide
-                anchors.centerIn: parent
-                name: "plus"
-                color: Theme.textMuted
             }
             ClickArea {
                 id: newTaskCA
                 objectName: "sidebar-new-task"
                 label: I18n.t("sidebar.newTask")
                 shortcutId: "task.new"
-                showTip: !root.wide
+                showTip: !root.wide || (root._hints && !newTaskKey.visible)
                 onActivated: root.newTaskRequested()
             }
         }
@@ -546,7 +586,7 @@ Rectangle {
                             onPositionChanged: (m) => {
                                 if (!pressed) return;
                                 const cy = secDragMA.mapToItem(root, 0, m.y).y;
-                                const pitch = Theme.chipH + Theme.sp2xs;
+                                const pitch = root.rowH + Theme.sp2xs;
                                 const diff = cy - lastY;
                                 if (diff >= pitch * 0.65) {
                                     lastY += pitch;
@@ -592,7 +632,7 @@ Rectangle {
                 readonly property bool editSelected: Workspace.editMode && Workspace.selectedTarget === ("sidebar:page:" + cpNav.pageId)
                 objectName: "sidebar-custom-page-" + cpNav.pageId
                 Layout.fillWidth: true
-                Layout.preferredHeight: Theme.chipH + Theme.sp2xs
+                Layout.preferredHeight: root.rowH
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusMd
@@ -697,7 +737,7 @@ Rectangle {
                             onPositionChanged: (m) => {
                                 if (!pressed) return;
                                 const cy = cpDragMA.mapToItem(root, 0, m.y).y;
-                                const pitch = Theme.chipH + Theme.sp2xs;
+                                const pitch = root.rowH + Theme.sp2xs;
                                 const diff = cy - lastY;
                                 if (diff >= pitch * 0.65) {
                                     lastY += pitch;
@@ -779,283 +819,102 @@ Rectangle {
                 }
             }
         }
-        // The Calendar's layers under the places, while it is open (sheet
-        // "Календарь"): what its grid shows. Kept in the calendar settings.
         Rectangle {
-            objectName: "sidebar-layers-divider"
-            visible: layersBlock.visible
+            objectName: "sidebar-blocks-divider"
+            visible: root._showViews || root._showWaits || root._showPings
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
-            Layout.topMargin: Theme.spMd
-            Layout.bottomMargin: Theme.spMd
+            Layout.leftMargin: Theme.spMd
+            Layout.rightMargin: Theme.spMd
+            Layout.topMargin: Theme.spXl
+            Layout.bottomMargin: Theme.spXl
             implicitHeight: 1
             color: Theme.border
         }
-        ColumnLayout {
-            id: layersBlock
-            objectName: "sidebar-calendar-layers"
-            visible: root.expanded && AppController.currentSection === "calendar"
-            Layout.fillWidth: true
-            spacing: Theme.sp2xs
-            Text {
-                Layout.leftMargin: Theme.spMd
-                Layout.bottomMargin: Theme.spXs
-                textFormat: Text.PlainText
-                text: I18n.t("calendar.layers")
-                color: Theme.text
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-                font.weight: Theme.fwHeading
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
-            }
-            LayerRow { layerKey: "meetings"; label: I18n.t("calendar.layer.meetings"); ink: Theme.meeting }
-            LayerRow { layerKey: "timed"; label: I18n.t("calendar.layer.timed"); ink: Theme.accent }
-            LayerRow { layerKey: "reminders"; label: I18n.t("calendar.layer.reminders"); ink: Theme.warning }
-            LayerRow { layerKey: "deadlines"; label: I18n.t("calendar.layer.deadlines"); ink: Theme.danger }
-        }
-
-        // ── Workspace Studio ──
-    property string activeCustomPageId: ""
-    signal customPageRequested(string pageId)
-    signal sectionActivated()
-    signal customizeRequested()
-    signal toolCommandRequested(string commandId)
-
-    // ── My views ──
-        // Empty, bold shows the head and "Появятся, когда сохраните фильтр";
-        // quiet shows no block at all (H2-First / Q-First, R2-058).
-        // Folded shows only the sections (N/X-Oth-Small, R3-015); the views
-        // stay on their Alt keys and in Ctrl K. On the first run the empty
-        // head goes with its empty line: a bare heading over nothing.
-        Item {
-            visible: Workspace.sidebarBlock("views") && root.wide && (root._savedViews.length > 0 || (!Style.plainRows && AppController.welcomeSeen))
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.sp2xl
-            Layout.preferredHeight: viewsHead.implicitHeight + Theme.spXs
-            Text {
-                id: viewsHead
-                objectName: "sidebar-views-head"
-                anchors.left: parent.left; anchors.leftMargin: Theme.spMd
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: I18n.t("sidebar.myViews")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
+        NavRow {
+            id: viewsHead
+            objectName: "sidebar-views-head"
+            visible: root._showViews
+            label: active ? root._activeView.name + (root.savedViewModified ? " •" : "") : I18n.t("sidebar.myViews")
+            iconName: "bookmark"
+            auxiliary: true
+            active: root._activeView !== null && (!root.wide || !root.viewsOpen)
+            expanded: root.wide ? root.viewsOpen : activity.visible && activity.mode === "views"
+            suffixIcon: root.viewsOpen ? "chevron-down" : "chevron-right"
+            onTriggered: {
+                if (root.wide) root.toggleViews();
+                else activity.toggle(viewsHead, "views");
             }
         }
-        Text {
-            objectName: "sidebar-views-empty"
-            // Not on the first run, next to the hero: no explainer for a
-            // feature not used yet (EYES-3).
-            visible: Workspace.sidebarBlock("views") && root._savedViews.length === 0 && root.wide && !Style.plainRows && AppController.welcomeSeen
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spMd
-            textFormat: Text.PlainText
-            text: I18n.t("sidebar.myViews.empty")
-            wrapMode: Text.WordWrap
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsSm
-        }
-        // Twenty views scroll inside the block; the sidebar does not grow.
         ListView {
             id: viewsList
             objectName: "sidebar-views-list"
-            visible: Workspace.sidebarBlock("views") && root.wide
+            visible: root._showViews && root.wide && root.viewsOpen
             Layout.fillWidth: true
-            Layout.fillHeight: true
+            Layout.preferredHeight: Math.min(contentHeight, Math.max(Theme.px(96), navigation.height - y
+                - (Number(waitsButton.visible) + Number(pingsButton.visible)) * (root.rowH + Theme.sp2xs) - Theme.spSm))
             clip: true
             spacing: Theme.sp2xs
             boundsBehavior: Flickable.StopAtBounds
             interactive: contentHeight > height
-            model: root._savedViews
+            model: visible ? root._savedViews : []
             ScrollBar.vertical: ThinScrollBar { objectName: "sidebar-views-scrollbar" }
             delegate: ViewRow {}
         }
-        // A thin line between the places and the blocks below them
-        // (dogfood 2026-10-22).
-        Rectangle {
-            objectName: "sidebar-blocks-divider"
-            visible: root.wide && (sidebarWaits.visible || sidebarPings.visible || waitsEmpty.visible)
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
-            Layout.topMargin: Theme.spLg
-            implicitHeight: 1
-            color: Theme.border
+        NavRow {
+            id: waitsButton
+            objectName: "sidebar-waits-button"
+            visible: root.wide && root._showWaits
+            label: I18n.t("waits.title")
+            iconName: "clock"
+            count: sidebarWaits.liveCount
+            auxiliary: true
+            expanded: activity.visible && activity.mode === "waits"
+            onTriggered: activity.toggle(waitsButton, "waits")
         }
-        // Where someone waits for me on a merge request (dogfood
-        // 2026-10-21): above "Кому написать", oldest wait first.
-        SidebarWaits {
-            id: sidebarWaits
-            visible: Workspace.sidebarBlock("waits") && root.wide && sidebarWaits.hasAny
-            narrow: root.narrow
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spLg
-            onTaskRequested: (id) => root.timerTaskRequested(id)
+        NavRow {
+            id: pingsButton
+            objectName: "sidebar-pings-button"
+            visible: root.wide && root._showPings
+            label: root.narrow ? I18n.t("today.people.short") : I18n.t("today.people")
+            iconName: "send"
+            count: root._pingCount
+            auxiliary: true
+            expanded: activity.visible && activity.mode === "pings"
+            onTriggered: activity.toggle(pingsButton, "pings")
         }
-        // Who to message (APP-321): the open asks beside every view, under
-        // my views; folded away with the sidebar.
-        // Three zones apart (dogfood 2026-10-23 #11, Dock.dc.html): a line
-        // between "Ждут меня" and "Кому написать", and above the footer.
-        Rectangle {
-            objectName: "sidebar-pings-divider"
-            visible: root.wide && sidebarWaits.visible && sidebarPings.visible
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
-            Layout.topMargin: Theme.spMd
-            implicitHeight: 1
-            color: Theme.border
-        }
-        SidebarPings {
-            id: sidebarPings
-            visible: Workspace.sidebarBlock("pings") && root.wide && sidebarPings.hasAny
-            narrow: root.narrow
-            Layout.fillWidth: true
-            Layout.topMargin: sidebarWaits.visible ? Theme.spSm : Theme.spLg
-            onPersonRequested: (id) => root.personRequested(id)
-            onPersonEditRequested: (id) => root.personEditRequested(id)
-            onPersonAddRequested: root.personAddRequested()
-        }
-        // Nobody waits and nobody to message (dogfood 2026-10-22): said in
-        // one quiet line, and only where there are requests to wait on.
-        Text {
-            id: waitsEmpty
-            objectName: "sidebar-waits-empty"
-            visible: (Workspace.sidebarBlock("waits") || Workspace.sidebarBlock("pings")) && root.wide && !sidebarWaits.hasAny && !sidebarPings.hasAny && root._waitsWatching
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spMd
-            Layout.rightMargin: Theme.spMd
-            Layout.topMargin: Theme.spLg
-            textFormat: Text.PlainText
-            text: I18n.t("waits.empty")
-            wrapMode: Text.WordWrap
-            color: Theme.textDim
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-        }
-        // Folded: "Ждут меня" and "Кому написать" are one icon with a grey
-        // count; a click opens the same lists beside the rail.
-        Item {
+        NavRow {
             id: waitsRail
             objectName: "sidebar-waits-rail"
-            visible: !root.wide && waitsRail.count > 0
-            readonly property int count: sidebarWaits.liveCount + sidebarPings.todoCount + sidebarPings.owners.length
-            Layout.fillWidth: true
-            Layout.preferredHeight: Theme.chipH + Theme.sp2xs
-            Layout.topMargin: Theme.spMd
-            Rectangle {
-                anchors.centerIn: parent
-                width: Math.min(parent.width, Theme.px(34))
-                height: width
-                radius: Theme.radiusMd
-                color: railCA.hovered || railCA.keyboardFocused || waitsPopover.opened ? Theme.panel2 : "transparent"
-            }
-            Icon {
-                id: railIcon
-                anchors.centerIn: parent
-                name: "clock"
-                size: Theme.px(16)
-                color: Theme.textMuted
-            }
-            Rectangle {
-                objectName: "sidebar-waits-rail-count"
-                x: railIcon.x + railIcon.width - Theme.spXs
-                y: railIcon.y - Theme.spXs
-                width: Math.max(height, railCount.implicitWidth + Theme.spXs)
-                height: railCount.implicitHeight
-                radius: height / 2
-                color: Theme.panel3
-                Text {
-                    id: railCount
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: waitsRail.count
-                    color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsXs
-                    font.weight: Theme.fwTitle
-                    font.features: Theme.tabularNums
-                }
-            }
-            ClickArea {
-                id: railCA
-                objectName: "sidebar-waits-rail-open"
-                label: I18n.t("waits.rail") + " · " + waitsRail.count
-                onActivated: waitsPopover.opened ? waitsPopover.close() : waitsPopover.open()
-            }
-            Popup {
-                id: waitsPopover
-                objectName: "sidebar-waits-popover"
-                x: waitsRail.width + Theme.spSm
-                y: 0
-                width: Theme.px(260)
-                padding: Theme.spSm
-                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-                background: PopupSurface {}
-                contentItem: ColumnLayout {
-                    spacing: Theme.spXs
-                    SidebarWaits {
-                        id: railWaits
-                        Layout.fillWidth: true
-                        limit: 100
-                        cardX: railWaits.width + Theme.spLg
-                        onTaskRequested: (id) => { waitsPopover.close(); root.timerTaskRequested(id); }
-                    }
-                    SidebarPings {
-                        id: railPings
-                        Layout.fillWidth: true
-                        Layout.topMargin: railWaits.visible ? Theme.sp2xl : 0
-                        onPersonRequested: (id) => { waitsPopover.close(); root.personRequested(id); }
-                        onPersonEditRequested: (id) => { waitsPopover.close(); root.personEditRequested(id); }
-                        onPersonAddRequested: { waitsPopover.close(); root.personAddRequested(); }
-                    }
-                    Text {
-                        visible: !railWaits.hasAny && !railPings.hasAny
-                        Layout.fillWidth: true
-                        Layout.margins: Theme.spSm
-                        textFormat: Text.PlainText
-                        text: I18n.t("waits.empty")
-                        wrapMode: Text.WordWrap
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                }
-            }
+            visible: !root.wide && (root._showWaits || root._showPings)
+            label: root._showWaits && root._showPings ? I18n.t("waits.rail")
+                : root._showWaits ? I18n.t("waits.title") : I18n.t("today.people")
+            iconName: "message"
+            count: (root._showWaits ? sidebarWaits.liveCount : 0) + (root._showPings ? root._pingCount : 0)
+            auxiliary: true
+            expanded: activity.visible && activity.mode !== "views"
+            onTriggered: activity.toggle(waitsRail, root._showWaits && root._showPings ? "both" : root._showWaits ? "waits" : "pings")
         }
-        Item { visible: !root.wide; Layout.fillHeight: true }
+    }
 
-        Rectangle {
-            objectName: "sidebar-footer-divider"
-            visible: root.wide && (sidebarWaits.visible || sidebarPings.visible || waitsEmpty.visible)
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spSm
-            Layout.rightMargin: Theme.spSm
-            Layout.topMargin: Theme.spMd
-            Layout.bottomMargin: Theme.spXs
-            implicitHeight: 1
-            color: Theme.border
-        }
-
-        // Un-hideable Workspace Studio entry paired beside Settings in expanded
-        // mode (0 extra height) and stacked above Settings in collapsed rail.
+    ColumnLayout {
+        id: sidebarFooter
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Theme.spLg
+        spacing: Theme.sp2xs
+        // Settings and a single permanent entry to the secondary actions.
+        // Neither one can be hidden in the workspace editor.
         GridLayout {
             Layout.fillWidth: true
-            columns: root.wide ? 3 : 1
+            columns: root.wide ? 2 : 1
             columnSpacing: Theme.sp2xs
             rowSpacing: Theme.sp2xs
 
             NavRow {
                 id: settingsRow
                 objectName: "sidebar-section-settings"
-                Layout.row: root.wide ? 0 : 2
+                Layout.row: 0
                 Layout.column: 0
                 Layout.fillWidth: true
                 section: "settings"
@@ -1074,10 +933,14 @@ Rectangle {
                     readonly property string _err: String(gitSyncDot._st.lastError || "")
                     readonly property bool _busy: !!gitSyncDot._st.syncing
                     visible: String(gitSyncDot._st.remote || "").length > 0
-                    anchors.right: parent.right
-                    anchors.rightMargin: root.wide ? Theme.spMd : Theme.spXs
+                    // Keep the trailing edge free for the Settings shortcut.
+                    anchors.left: parent.left
+                    anchors.leftMargin: root.wide ? Theme.spMd + Theme.px(11) : Math.round(parent.width / 2) + Theme.px(4)
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 6; height: 6; radius: 3
+                    anchors.verticalCenterOffset: -Theme.px(6)
+                    width: Theme.px(8); height: width; radius: width / 2
+                    border.width: 1
+                    border.color: Theme.surfaceNav
                     color: gitSyncDot._busy ? Theme.accent
                          : (gitSyncDot._err.length > 0 ? Theme.danger : Theme.success)
                     HoverHandler { id: syncDotHover }
@@ -1090,20 +953,18 @@ Rectangle {
             }
 
             Item {
-                id: toolsRow
-                objectName: "sidebar-tools"
+                id: moreRow
+                objectName: "sidebar-more"
                 Layout.row: root.wide ? 0 : 1
                 Layout.column: root.wide ? 1 : 0
                 Layout.fillWidth: !root.wide
-                Layout.preferredWidth: root.wide ? (Theme.chipH + Theme.sp2xs) : -1
-                Layout.preferredHeight: Theme.chipH + Theme.sp2xs
+                Layout.preferredWidth: root.wide ? (root.narrow ? Theme.chipH : root.rowH) : -1
+                Layout.preferredHeight: root.rowH
+                readonly property bool active: moreMenu.visible || toolsPopover.visible
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusMd
-                    color: toolsCA.hovered && !toolsPopover.opened ? Theme.panel2
-                         : toolsPopover.opened ? Theme.accentSoft : "transparent"
-                    border.width: toolsPopover.opened ? 1 : 0
-                    border.color: Theme.withAlpha(Theme.accent, 0.55)
+                    color: moreCA.hovered || moreRow.active ? Theme.panel2 : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
                 SpotlightPulse {
@@ -1114,53 +975,77 @@ Rectangle {
                 }
                 Icon {
                     anchors.centerIn: parent
-                    name: "bolt"
-                    size: Theme.px(15)
-                    color: toolsPopover.opened ? Theme.accentStrong : (toolsCA.hovered ? Theme.text : Theme.textMuted)
+                    name: "more"
+                    size: Theme.px(18)
+                    color: moreRow.active || moreCA.hovered ? Theme.text : Theme.textDim
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 }
                 ClickArea {
-                    id: toolsCA
+                    id: moreCA
+                    // The tools discovery hint and beacon point here.
                     objectName: "sidebar-tools-btn"
-                    label: I18n.t("sidebar.tools")
-                    showTip: true
-                    onActivated: toolsPopover.opened ? toolsPopover.close() : toolsPopover.openAt(toolsRow)
+                    label: I18n.t("sidebar.more")
+                    showTip: !moreRow.active
+                    onActivated: {
+                        if (moreMenu.visible) { moreMenu.close(); return; }
+                        if (toolsPopover.visible) { toolsPopover.close(); return; }
+                        const fromKeyboard = moreCA.keyboardFocused;
+                        const bottom = moreRow.mapToItem(root, 0, moreRow.height).y;
+                        const x = Workspace.sidebarRight ? -moreMenu.implicitWidth - Theme.spSm : root.width + Theme.spSm;
+                        moreMenu.popup(root, x, bottom - moreMenu.implicitHeight);
+                        if (fromKeyboard) moreMenu.currentIndex = 1;
+                    }
                 }
                 ToolsPopover {
                     id: toolsPopover
                     onCommandActivated: (commandId) => root.toolCommandRequested(commandId)
                 }
-            }
-
-            Item {
-                id: customizeRow
-                objectName: "sidebar-customize"
-                Layout.row: 0
-                Layout.column: root.wide ? 2 : 0
-                Layout.fillWidth: !root.wide
-                Layout.preferredWidth: root.wide ? (Theme.chipH + Theme.sp2xs) : -1
-                Layout.preferredHeight: Theme.chipH + Theme.sp2xs
-                Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.radiusMd
-                    color: custCA.hovered && !Workspace.editMode ? Theme.panel2
-                         : Workspace.editMode ? Theme.accentSoft : "transparent"
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                }
-                Icon {
-                    anchors.centerIn: parent
-                    name: "layout"
-                    size: Theme.px(16)
-                    color: Workspace.editMode ? Theme.accentStrong : (custCA.hovered ? Theme.text : Theme.textMuted)
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                }
-                ClickArea {
-                    id: custCA
-                    objectName: "sidebar-customize-btn"
-                    label: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
-                    shortcutId: "workspace.customize"
-                    showTip: true
-                    onActivated: root.customizeRequested()
+                AppMenu {
+                    id: moreMenu
+                    objectName: "sidebar-more-menu"
+                    margins: Theme.spMd
+                    minWidth: Theme.px(268)
+                    AppMenuHeader { text: I18n.t("sidebar.more") }
+                    FooterAction {
+                        objectName: "sidebar-palette"
+                        iconName: "search"
+                        text: I18n.t("cmd.group.commands")
+                        shortcutId: "palette.open"
+                        onTriggered: Qt.callLater(() => root.paletteRequested())
+                    }
+                    FooterAction {
+                        objectName: "sidebar-tools"
+                        iconName: "bolt"
+                        text: I18n.t("sidebar.tools")
+                        opensList: true
+                        onTriggered: {
+                            moreMenu.close();
+                            Qt.callLater(() => toolsPopover.openAt(moreRow));
+                        }
+                    }
+                    AppMenuSeparator {}
+                    FooterAction {
+                        objectName: "sidebar-customize"
+                        iconName: "layout"
+                        text: Workspace.editMode ? I18n.t("ws.editing") : I18n.t("ws.customizeBtn")
+                        shortcutId: "workspace.customize"
+                        onTriggered: Qt.callLater(() => root.customizeRequested())
+                    }
+                    FooterAction {
+                        objectName: "sidebar-theme-toggle"
+                        iconName: Theme.dark ? "sun" : "moon"
+                        text: Theme.dark ? I18n.t("sidebar.themeLight") : I18n.t("sidebar.themeDark")
+                        shortcutId: "theme.toggle"
+                        onTriggered: AppController.theme = Theme.dark ? "light" : "dark"
+                    }
+                    AppMenuSeparator {}
+                    FooterAction {
+                        objectName: "sidebar-hotkeys"
+                        iconName: "keyboard"
+                        text: I18n.t("sidebar.shortcutKeys")
+                        shortcutId: "hotkeys.open.alt"
+                        onTriggered: Qt.callLater(() => root.toolCommandRequested("hotkeys.open"))
+                    }
                 }
             }
         }
@@ -1251,92 +1136,6 @@ Rectangle {
                 }
             }
         }
-        // Footer utility row: quick command launcher (Ctrl+K) + 1-click theme switcher.
-        RowLayout {
-            objectName: "sidebar-footer-utils"
-            Layout.fillWidth: true
-            Layout.leftMargin: root.wide ? Theme.spSm : 0
-            Layout.rightMargin: root.wide ? Theme.spSm : 0
-            Layout.topMargin: Theme.spMd
-            spacing: Theme.spXs
-
-            Item {
-                objectName: "sidebar-palette-hint"
-                visible: root.wide && !root.firstRun
-                Layout.fillWidth: true
-                implicitHeight: Math.max(Theme.px(28), palHintRow.implicitHeight + Theme.spXs)
-                Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.radiusMd
-                    color: palHintCA.hovered ? Theme.panel2 : "transparent"
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                }
-                Row {
-                    id: palHintRow
-                    anchors.left: parent.left
-                    anchors.leftMargin: Theme.spXs
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Theme.spXs
-                    Icon {
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "search"
-                        size: Theme.px(12)
-                        color: palHintCA.hovered ? Theme.text : Theme.textDim
-                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    }
-                    KeyHint {
-                        id: paletteKey
-                        objectName: "sidebar-palette-key"
-                        visible: root._hints && keys.length > 0
-                        keys: AppController.shortcuts.length >= 0 ? root.prettyKeys(AppController.shortcutFor("palette.open")) : ""
-                        font.weight: Theme.fwTitle
-                        color: palHintCA.hovered ? Theme.text : Theme.textMuted
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: I18n.t("sidebar.everythingElse")
-                        color: palHintCA.hovered ? Theme.text : Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                }
-                ClickArea {
-                    id: palHintCA
-                    label: I18n.t("sidebar.everythingElse")
-                    shortcutId: "palette.open"
-                    showTip: false
-                    onActivated: root.paletteRequested()
-                }
-            }
-
-            Rectangle {
-                id: sidebarThemeBtn
-                objectName: "sidebar-theme-toggle"
-                Layout.alignment: root.wide ? Qt.AlignVCenter : Qt.AlignHCenter
-                Layout.preferredWidth: Theme.px(28)
-                Layout.preferredHeight: Theme.px(28)
-                radius: Theme.radiusMd
-                color: themeToggleCA.hovered ? Theme.panel2 : "transparent"
-                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                border.width: themeToggleCA.hovered ? 1 : 0
-                border.color: Theme.border
-                Icon {
-                    anchors.centerIn: parent
-                    name: "sun"
-                    size: Theme.px(14)
-                    color: themeToggleCA.hovered ? Theme.accentStrong : Theme.textMuted
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                }
-                ClickArea {
-                    id: themeToggleCA
-                    label: Theme.dark ? I18n.t("sidebar.themeToggle.toLight") : I18n.t("sidebar.themeToggle.toDark")
-                    shortcutId: "theme.toggle"
-                    showTip: true
-                    onActivated: AppController.theme = Theme.dark ? "light" : "dark"
-                }
-            }
-        }
         // A channel build, always in sight (dogfood 2026-10-20 #10): a framed
         // "feature" and the commit, so it is never taken for stable. Folded,
         // the frame alone with the first letter.
@@ -1388,11 +1187,196 @@ Rectangle {
         }
     }
 
-    // One menu for every view row; the row says which view it is for.
+    // Keep the standard menu's keyboard handling and shortcut text, with
+    // room in front of the label for the same icons as the sidebar.
+    component FooterAction: AppMenuItem {
+        id: entry
+        required property string iconName
+        leftPadding: Theme.spLg + Theme.px(16) + Theme.spMd
+        implicitHeight: Math.max(Theme.px(35), implicitContentHeight + topPadding + bottomPadding)
+        font.pixelSize: Theme.fsSm
+        Icon {
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.spLg
+            anchors.verticalCenter: parent.verticalCenter
+            name: entry.iconName
+            size: Theme.px(16)
+            color: entry.highlighted ? Theme.text : Theme.textDim
+        }
+    }
+
+    // One popup for the labelled rows and the rail. The indicators use these
+    // same models even while closed. Only create the full rows on demand.
+    Popup {
+        id: activity
+        objectName: "sidebar-waits-popover"
+        property string mode: ""
+        readonly property bool both: mode === "both"
+        readonly property string title: mode === "views" ? I18n.t("sidebar.myViews")
+            : mode === "waits" ? I18n.t("waits.title") : mode === "pings" ? I18n.t("today.people") : I18n.t("sidebar.activity")
+        readonly property real room: Math.max(Theme.px(100), (root.shellWindow ? root.shellWindow.height : root.height) - 2 * margins)
+        property bool keyboard: false
+        function toggle(button, kind) {
+            if (visible && mode === kind) { close(); return; }
+            keyboard = button.keyboardFocused;
+            parent = button;
+            mode = kind;
+            activityScroll.contentY = 0;
+            open();
+        }
+        // The trigger's ClickArea owns keyboard focus, not its parent row.
+        // Wait for the first visible Repeater delegate before transferring it.
+        onOpened: if (keyboard) Qt.callLater(function () {
+            if (!activity.opened) return;
+            if (activity.mode === "views") root.focusSavedView(0);
+            else (root._stopIn(activityLists) || closeActivity).forceActiveFocus(Qt.TabFocusReason);
+        })
+        focus: true
+        margins: Theme.spMd
+        padding: Theme.spMd
+        width: Math.min(Theme.px(340), (root.shellWindow ? root.shellWindow.width : Theme.px(360)) - 2 * margins)
+        height: Math.min(room, activityBody.implicitHeight + 2 * padding)
+        x: Workspace.sidebarRight ? -width - Theme.spLg - Theme.spSm : (parent ? parent.width : 0) + Theme.spLg + Theme.spSm
+        y: -Theme.spSm
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        background: PopupSurface {}
+        contentItem: ColumnLayout {
+            id: activityBody
+            spacing: Theme.spXs
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spMd
+                Text {
+                    Layout.fillWidth: true
+                    text: activity.title
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsLg
+                    font.weight: Theme.fwHeading
+                    elide: Text.ElideRight
+                    Accessible.role: Accessible.Heading
+                }
+                Rectangle {
+                    Layout.preferredHeight: Theme.chipH
+                    Layout.preferredWidth: Theme.chipH
+                    radius: Theme.radiusMd
+                    color: closeActivity.hovered ? Theme.panel2 : "transparent"
+                    Icon { anchors.centerIn: parent; name: "close"; color: Theme.textDim }
+                    ClickArea {
+                        id: closeActivity
+                        label: I18n.t("common.close")
+                        onActivated: activity.close()
+                    }
+                }
+            }
+            ListView {
+                id: railViews
+                objectName: "sidebar-rail-views"
+                visible: activity.mode === "views"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                implicitHeight: contentHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                spacing: Theme.sp2xs
+                model: visible && activity.visible ? root._savedViews : []
+                delegate: ViewRow {}
+                ScrollBar.vertical: ThinScrollBar {}
+            }
+            Flickable {
+                id: activityScroll
+                objectName: "sidebar-activity-scroll"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: activity.mode !== "views"
+                implicitHeight: contentHeight
+                clip: true
+                contentWidth: width
+                contentHeight: activityLists.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                interactive: contentHeight > height
+                ScrollBar.vertical: ThinScrollBar {}
+                ColumnLayout {
+                    id: activityLists
+                    width: activityScroll.width
+                    spacing: Theme.spXs
+                    Text {
+                        visible: activity.both && root._showWaits
+                        Layout.leftMargin: Theme.spMd
+                        color: Theme.textMuted
+                        text: I18n.t("waits.title")
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
+                    }
+                    Text {
+                        objectName: "sidebar-waits-empty"
+                        visible: sidebarWaits.visible && sidebarWaits.liveCount === 0
+                        Layout.fillWidth: true
+                        Layout.margins: Theme.spMd
+                        text: I18n.t("sidebar.waitsEmpty")
+                        wrapMode: Text.WordWrap
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                    }
+                    SidebarWaits {
+                        id: sidebarWaits
+                        Layout.fillWidth: true
+                        visible: activity.visible && root._showWaits && (activity.both || activity.mode === "waits")
+                        inPopover: true
+                        cardX: Workspace.sidebarRight ? -Theme.px(300) - Theme.sp2xl : width + Theme.sp2xl
+                        onTaskRequested: (id) => { activity.close(); root.timerTaskRequested(id); }
+                    }
+                    Text {
+                        visible: activity.both && root._showPings
+                        Layout.leftMargin: Theme.spMd
+                        Layout.topMargin: Theme.spLg
+                        color: Theme.textMuted
+                        text: I18n.t("today.people")
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwHeading
+                    }
+                    SidebarPings {
+                        id: sidebarPings
+                        Layout.fillWidth: true
+                        visible: activity.visible && root._showPings && (activity.both || activity.mode === "pings")
+                        inPopover: true
+                        onPersonRequested: (id) => { activity.close(); root.personRequested(id); }
+                        onPersonEditRequested: (id) => { activity.close(); root.personEditRequested(id); }
+                        onPersonAddRequested: { activity.close(); root.personAddRequested(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep keyboard focus in view even with long lists or a short window.
+    function reveal(scroll: Flickable, item: Item): void {
+        if (!scroll.visible || !scroll.interactive || !item) return;
+        let ancestor = item.parent;
+        while (ancestor && ancestor !== scroll.contentItem) ancestor = ancestor.parent;
+        if (!ancestor) return;
+        const top = item.mapToItem(scroll.contentItem, 0, 0).y;
+        if (top < scroll.contentY) scroll.contentY = top;
+        else if (top + item.height > scroll.contentY + scroll.height)
+            scroll.contentY = top + item.height - scroll.height;
+    }
+    Connections {
+        target: root.Window.window
+        function onActiveFocusItemChanged() {
+            const focus = root.Window.activeFocusItem;
+            root.reveal(navigation, focus);
+            root.reveal(activityScroll, focus);
+        }
+    }
+
     // The blocks seen for the first time with a row (coach mark
     // "waitsIntro", three steps, dogfood 2026-10-22): what waits, the states,
     // the list cleaning itself.
-    readonly property bool _waitsShown: root.wide && sidebarWaits.visible && sidebarWaits.rows.length > 0
+    readonly property bool _waitsShown: root.wide && waitsButton.visible && sidebarWaits.liveCount > 0
     function _offerWaitsIntro() {
         if (root._waitsShown && !AppController.coachMarkSeen("waitsIntro")) AppController.offerCoachMark("waitsIntro");
     }
@@ -1401,10 +1385,10 @@ Rectangle {
     CoachMarkHost {
         markId: "waitsIntro"
         when: root._waitsShown
-        anchorItem: sidebarWaits
+        anchorItem: waitsButton
         sourceComponent: WaitsCoachmark {
-            waitsAnchor: sidebarWaits
-            pingsAnchor: sidebarPings
+            waitsAnchor: waitsButton
+            pingsAnchor: pingsButton
         }
     }
     // The edge (SidebarWidth sheet): 5 px at the right for the keyboard and
@@ -1670,62 +1654,6 @@ Rectangle {
     }
 
     // A place: Today, Tasks, Knowledge, Settings.
-    // One of the Calendar's layers: a box in the layer's colour and its name.
-    component LayerRow: Item {
-        id: lr
-        property string layerKey: ""
-        property string label: ""
-        property color ink: Theme.accent
-        readonly property bool on: Theme.calendarLayers[lr.layerKey] !== false
-        objectName: "sidebar-layer-" + lr.layerKey
-        Layout.fillWidth: true
-        Layout.preferredHeight: Theme.chipH
-        Rectangle {
-            anchors.fill: parent
-            radius: Theme.radiusMd
-            color: lrCA.hovered ? Theme.panel2 : "transparent"
-            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        }
-        Rectangle {
-            id: lrBox
-            objectName: "sidebar-layer-box"
-            anchors.left: parent.left; anchors.leftMargin: Theme.spMd
-            anchors.verticalCenter: parent.verticalCenter
-            width: Theme.px(14); height: width
-            radius: Theme.radiusXs
-            color: lr.on ? lr.ink : "transparent"
-            border.width: 1
-            border.color: lr.on ? lr.ink : Theme.borderStrong
-            Icon {
-                visible: lr.on
-                anchors.centerIn: parent
-                name: "check"
-                size: Theme.px(10)
-                color: Theme.bg
-            }
-        }
-        Text {
-            anchors.left: lrBox.right; anchors.leftMargin: Theme.spSm
-            anchors.right: parent.right; anchors.rightMargin: Theme.spSm
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: lr.label
-            elide: Text.ElideRight
-            color: lr.on || lrCA.hovered ? Theme.text : Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-        }
-        ClickArea {
-            id: lrCA
-            label: lr.label
-            role: Accessible.CheckBox
-            checkable: true
-            checked: lr.on
-            showTip: false
-            onActivated: Theme.setCalendarLayer(lr.layerKey, !lr.on)
-        }
-    }
-
     component NavRow: Item {
         id: nav
         property string section: ""
@@ -1739,18 +1667,24 @@ Rectangle {
         property bool strikeOut: false
         property bool editSelected: false
         property string editTargetId: ""
-        readonly property bool active: root._section === nav.section
+        property bool auxiliary: false
+        readonly property bool keyboardFocused: navCA.keyboardFocused
+        property bool expanded: false
+        property string suffixIcon: ""
+        property int count: 0
+        signal triggered()
+        property bool active: !nav.auxiliary && root._section === nav.section
                                        && (nav.view.length === 0 || AppController.currentView === nav.view)
         readonly property string _keys: nav.shortcutId.length && AppController.shortcuts.length >= 0
             ? root.prettyKeys(AppController.shortcutFor(nav.shortcutId)) : ""
         Layout.fillWidth: true
-        Layout.preferredHeight: Theme.chipH + Theme.sp2xs
+        Layout.preferredHeight: root.rowH
         activeFocusOnTab: false
 
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusMd
-            color: nav.active ? Theme.accentSoft : (navCA.hovered ? Theme.panel2 : "transparent")
+            color: nav.active ? Theme.accentSoft : (navCA.hovered || (nav.expanded && !nav.suffixIcon) ? Theme.panel2 : "transparent")
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.width: nav.editSelected ? 1 : 0
             border.color: Theme.accent
@@ -1787,8 +1721,8 @@ Rectangle {
             anchors.centerIn: root.wide ? undefined : parent
             anchors.verticalCenter: root.wide ? parent.verticalCenter : undefined
             name: nav.iconName
-            size: root.wide ? Theme.px(15) : Theme.px(16)
-            color: nav.active ? Theme.accentStrong : (navCA.hovered ? Theme.text : Theme.textMuted)
+            size: Theme.px(16)
+            color: nav.active ? Theme.accentStrong : (navCA.hovered ? Theme.text : Theme.textDim)
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         }
         Text {
@@ -1796,8 +1730,9 @@ Rectangle {
             objectName: "sidebar-label"
             visible: root.wide
             anchors.left: navIcon.visible ? navIcon.right : parent.left
-            anchors.leftMargin: navIcon.visible ? Theme.spSm : Theme.spMd
-            anchors.right: navKey.visible ? navKey.left : parent.right
+            anchors.leftMargin: root.narrow ? Theme.spSm : Theme.spMd
+            anchors.right: navKey.visible ? navKey.left : suffix.visible ? suffix.left
+                           : badge.visible ? badge.left : parent.right
             anchors.rightMargin: (Workspace.editMode && root.wide && nav.editTargetId.length > 0) ? Theme.px(46) : Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -1806,7 +1741,7 @@ Rectangle {
             color: nav.active || navCA.hovered ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
+            font.pixelSize: root.narrow ? Theme.fsSm : Theme.fsMd
             font.strikeout: nav.strikeOut
             font.weight: nav.active && Style.fills ? Theme.fwHeading : Theme.fwBody
         }
@@ -1817,9 +1752,42 @@ Rectangle {
             anchors.top: navLabel.bottom
             anchors.topMargin: 1
         }
+        Icon {
+            id: suffix
+            visible: root.wide && nav.suffixIcon.length > 0
+            anchors.right: parent.right; anchors.rightMargin: Theme.spMd
+            anchors.verticalCenter: parent.verticalCenter
+            name: nav.suffixIcon
+            color: Theme.textDim
+            size: Theme.px(14)
+        }
+        Rectangle {
+            id: badge
+            visible: nav.count > 0 && Style.counters
+            anchors.right: parent.right; anchors.rightMargin: root.wide ? Theme.spMd : 0
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: root.wide ? 0 : -Theme.spMd
+            height: countLabel.implicitHeight
+            width: Math.max(height, countLabel.implicitWidth + Theme.spXs)
+            radius: height / 2
+            color: root.wide ? "transparent" : Theme.panel3
+            Text {
+                id: countLabel
+                objectName: "sidebar-activity-count"
+                anchors.centerIn: parent
+                text: root.countText(nav.count)
+                color: root.wide ? Theme.textDim : Theme.text
+                font.family: Theme.fontUi
+                font.features: Theme.tabularNums
+                font.pixelSize: Theme.fsXs
+            }
+        }
         KeyHint {
             id: navKey
+            objectName: "sidebar-key"
             visible: root.wide && !root.narrow && keys.length > 0 && root._hints && !(Workspace.editMode && nav.editTargetId.length > 0)
+                     && (navCA.hovered || navCA.keyboardFocused)
+                     && navLabel.x + navLabel.implicitWidth + Theme.spSm < x
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.verticalCenter: parent.verticalCenter
             keys: nav._keys
@@ -1828,13 +1796,14 @@ Rectangle {
         }
         ClickArea {
             id: navCA
-            label: nav.label
-            role: Accessible.PageTab
+            label: nav.label + (nav.count > 0 ? " · " + nav.count : "")
+            role: nav.auxiliary ? Accessible.Button : Accessible.PageTab
             checkable: true
-            checked: nav.active
+            checked: nav.auxiliary ? nav.expanded : nav.active
             shortcutId: nav.shortcutId
-            showTip: !root.wide
+            showTip: !root.wide || navLabel.truncated || (root._hints && nav._keys.length > 0 && !navKey.visible)
             onActivated: {
+                if (nav.auxiliary) { nav.triggered(); return; }
                 root.sectionActivated();
                 if (nav.shortcutId.length > 0) AppController.noteMouseAction(nav.shortcutId);
                 if (nav.view.length > 0) AppController.currentView = nav.view;
@@ -1849,12 +1818,13 @@ Rectangle {
         id: vr
         required property var modelData
         required property int index
-        width: viewsList.width
+        readonly property ListView list: ListView.view
+        width: list ? list.width : 0
         height: Theme.chipH + Theme.sp2xs
         objectName: "sidebar-view-" + vr.index
         activeFocusOnTab: true
 
-        readonly property bool active: vr.modelData.id === root.activeSavedViewId
+        readonly property bool active: root._activeView !== null && vr.modelData.id === root.activeSavedViewId
         readonly property bool modified: vr.active && root.savedViewModified
         readonly property var _problems: vr.modelData.problems || []
         readonly property string _count: root.countText(root._savedCounts[vr.modelData.id])
@@ -1868,18 +1838,23 @@ Rectangle {
         Accessible.name: vr.modelData.name
             + (vr._problems.length > 0 ? ", " + I18n.t("topbar.searchUnknown").arg(vr._problems.join("  "))
                : vr._count.length > 0 ? ", " + root.savedCountText(vr._count) : "")
-        Accessible.onPressAction: root.savedViewActivated(vr.modelData.id)
-
-        Keys.onReturnPressed: root.savedViewActivated(vr.modelData.id)
-        Keys.onEnterPressed: root.savedViewActivated(vr.modelData.id)
-        Keys.onSpacePressed: root.savedViewActivated(vr.modelData.id)
+        function activate() {
+            if (!root.wide) activity.close();
+            root.savedViewActivated(vr.modelData.id);
+        }
+        Accessible.onPressAction: vr.activate()
+        Keys.onReturnPressed: vr.activate()
+        Keys.onEnterPressed: vr.activate()
+        Keys.onSpacePressed: vr.activate()
         Keys.onUpPressed: (e) => {
             if (e.modifiers & Qt.ControlModifier) root._moveSavedView(vr.modelData.id, vr.index, -1);
-            else root.focusSavedView(vr.index - 1);
+            else if (vr.index > 0) root.focusSavedView(vr.index - 1);
+            else e.accepted = false;
         }
         Keys.onDownPressed: (e) => {
             if (e.modifiers & Qt.ControlModifier) root._moveSavedView(vr.modelData.id, vr.index, 1);
-            else root.focusSavedView(vr.index + 1);
+            else if (vr.index + 1 < root._savedViews.length) root.focusSavedView(vr.index + 1);
+            else e.accepted = false;
         }
         // Once per press: focus steps to the next row, and a held Del took
         // every view with it (IDIOT-TASKS-3).
@@ -1904,15 +1879,18 @@ Rectangle {
         Rectangle {
             anchors.fill: parent
             radius: Theme.radiusMd
-            color: vrMA.dragging ? Theme.panel3 : vrMA.containsMouse && !vr.active ? Theme.panel2 : "transparent"
+            color: vrMA.dragging ? Theme.panel3 : vr.active ? Theme.accentSoft : vrMA.containsMouse ? Theme.panel2 : "transparent"
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.color: Theme.focusRing
             border.width: vr.activeFocus ? 2 : 0
         }
-        // Folded: the bookmark with its Alt+N digit.
+        // The rail's popup shows a numbered bookmark before the full name.
         Item {
             visible: !root.wide
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.spMd
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.px(18); height: width
             IconImage {
                 anchors.centerIn: parent
                 source: "qrc:/brand/icons/heap-36-saved-view.svg"
@@ -1937,9 +1915,8 @@ Rectangle {
         Text {
             id: vrName
             objectName: "sidebar-view-name"
-            visible: root.wide
-            anchors.left: parent.left; anchors.leftMargin: Theme.spMd
-            anchors.right: vrCount.visible ? vrCount.left : parent.right
+            anchors.left: parent.left; anchors.leftMargin: root.narrow ? Theme.spLg : 2 * Theme.spMd + Theme.px(16)
+            anchors.right: viewKey.visible ? viewKey.left : vrCount.visible ? vrCount.left : parent.right
             anchors.rightMargin: Theme.spSm
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -1949,19 +1926,22 @@ Rectangle {
             color: vr.active || vrMA.containsMouse ? Theme.text : Theme.textMuted
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
+            font.pixelSize: Theme.fsSm
             font.weight: vr.active && Style.fills ? Theme.fwHeading : Theme.fwBody
         }
-        CursorBar {
-            visible: vr.active && root.wide
-            anchors.left: vrName.left
-            anchors.top: vrName.bottom
-            anchors.topMargin: 1
+        KeyHint {
+            id: viewKey
+            anchors.right: parent.right; anchors.rightMargin: Theme.spMd
+            anchors.verticalCenter: parent.verticalCenter
+            keys: vr.index < 9 && AppController.shortcuts.length >= 0
+                ? root.prettyKeys(AppController.shortcutFor("savedView." + (vr.index + 1))) : ""
+            visible: root._hints && !root.narrow && keys.length > 0 && vr._problems.length === 0
+                     && (vrMA.containsMouse || vr.activeFocus) && vrName.x + vrName.implicitWidth + Theme.spSm < x
         }
         Text {
             id: vrCount
             objectName: "sidebar-view-count"
-            visible: root.wide && (vr._problems.length > 0 || (Style.counters && vr._count.length > 0))
+            visible: !viewKey.visible && (vr._problems.length > 0 || (Style.counters && vr._count.length > 0))
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
@@ -1987,9 +1967,9 @@ Rectangle {
                 if (!pressed || !(m.buttons & Qt.LeftButton)) return;
                 if (!dragging && Math.abs(m.y - _pressY) < Theme.spMd) return;
                 dragging = true;
-                const p = vrMA.mapToItem(viewsList.contentItem, m.x, m.y);
-                const i = viewsList.indexAt(viewsList.width / 2, p.y);
-                _target = i >= 0 ? i : (p.y < 0 ? 0 : viewsList.count - 1);
+                const p = vrMA.mapToItem(vr.list.contentItem, m.x, m.y);
+                const i = vr.list.indexAt(vr.list.width / 2, p.y);
+                _target = i >= 0 ? i : (p.y < 0 ? 0 : vr.list.count - 1);
             }
             onReleased: {
                 if (!dragging) return;
@@ -2003,7 +1983,7 @@ Rectangle {
                     root._openSavedMenu(vr, vr.modelData.id, vr.index);
                     return;
                 }
-                root.savedViewActivated(vr.modelData.id);
+                vr.activate();
             }
             ToolTip.visible: (containsMouse || vr.activeFocus) && !dragging
                              && (!root.wide || vrName.truncated || vr._problems.length > 0)

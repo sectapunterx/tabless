@@ -15,6 +15,7 @@ Rectangle {
     objectName: "ws-element-inspector"
 
     property string pageId: ""
+    property Component lookPanel: null
     property bool dockRight: !Workspace.sidebarRight
     property int activeTab: 0 // 0=Content, 1=Style & Geometry
 
@@ -28,6 +29,7 @@ Rectangle {
         if (root.targetId.indexOf("sidebar:sec:") === 0) return "sidebarSec";
         if (root.targetId.indexOf("sidebar:page:") === 0) return "sidebarPage";
         if (root.targetId === "sidebar") return "sidebarRoot";
+        if (root.targetId === "look") return "look";
         return "";
     }
     readonly property string targetSubId: {
@@ -67,6 +69,7 @@ Rectangle {
         || (root.targetKind === "sidebarSec" && root.sectionObj !== null)
         || (root.targetKind === "sidebarPage" && root.customPageObj !== null)
         || root.targetKind === "sidebarRoot"
+        || root.targetKind === "look"
     )
 
     readonly property int drawerWidth: Theme.px(338)
@@ -198,6 +201,7 @@ Rectangle {
                 name: {
                     if (root.isWidget) return String(WP.catalogEntry(root.wType).icon || "columns");
                     if (root.targetKind === "today") return "today";
+                    if (root.targetKind === "look") return "sun";
                     if (root.targetKind === "tasks") return "type-task";
                     if (root.targetKind === "sidebarSec" && root.sectionObj) return String(root.sectionObj.icon || "sidebar");
                     if (root.targetKind === "sidebarPage" && root.customPageObj) return String(root.customPageObj.icon || "columns");
@@ -213,6 +217,7 @@ Rectangle {
                 text: {
                     if (root.isWidget) return I18n.t("ws.widget." + root.wType);
                     if (root.targetKind === "today") return I18n.t("ws.today.w." + root.targetSubId);
+                    if (root.targetKind === "look") return I18n.t("ws.bar.lookPresets");
                     if (root.targetKind === "tasks") return I18n.t("ws.insp.tasksSection");
                     if (root.targetKind === "sidebarSec") return I18n.t("ws.sec." + root.targetSubId);
                     if (root.targetKind === "sidebarPage" && root.customPageObj) return String(root.customPageObj.title || "");
@@ -225,6 +230,13 @@ Rectangle {
                 font.weight: Theme.fwHeading
             }
 
+            PillButton {
+                objectName: "ws-look-reset"
+                visible: root.targetKind === "look"
+                small: true
+                text: I18n.t("ws.look.reset")
+                onClicked: Workspace.resetLook()
+            }
             PillButton {
                 objectName: "ws-insp-dup"
                 visible: root.isWidget
@@ -276,15 +288,27 @@ Rectangle {
 
         // Body
         QQC.ScrollView {
+            id: inspectorScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+            Connections {
+                target: root
+                function onTargetKindChanged() { inspectorScroll.contentItem.contentY = 0; }
+            }
 
             ColumnLayout {
                 id: inspBodyCol
                 width: root.drawerWidth - 2 * Theme.spMd - Theme.spXs
                 spacing: Theme.spMd
+
+                Loader {
+                    active: root.targetKind === "look"
+                    visible: active
+                    Layout.fillWidth: true
+                    sourceComponent: root.lookPanel
+                }
 
                 // ═══════ BUILT-IN SECTION INSPECTOR: TODAY BLOCK ═══════
                 ColumnLayout {

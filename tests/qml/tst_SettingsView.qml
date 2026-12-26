@@ -496,6 +496,8 @@ TestCase {
         for (let i = 0; i < sv.searchIndex.length; i++) {
             const e = sv.searchIndex[i];
             if (e.kind !== "row" || seen[e.section] || !sv.openSection(e.section)) continue;
+            // Controls mirrored in General have a single result there.
+            if (sv.searchIndex.findIndex(r => r.key === e.key) < i) continue;
             seen[e.section] = true;
             sv.searchText = e.title;
             const sec = sv.sections.filter((s) => s.id === e.section)[0];
@@ -581,7 +583,7 @@ TestCase {
         verify(ruTitle !== "Animations", "the UI was not in Russian");
     }
 
-    // Nothing matches: the nav says so; Esc clears and every section is back.
+    // Nothing matches: the empty state says so; Esc restores every section.
     function test_nothing_found_then_escape_clears() {
         const sv = make();
         const field = findChild(sv, "settings-search");

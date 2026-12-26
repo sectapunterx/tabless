@@ -106,6 +106,7 @@ TestCase {
         tryVerify(() => !findChild(sv, "settings-net-proxy-user").visible, 2000, "no user for no proxy");
         sv.activeSection = "general";
         sv.searchText = I18n.t("settings.net.caFile");
+        verify(sv._openFirstMatch());
         tryVerify(() => block(sv, "network").visible, 2000, "search did not find the company CA row");
         sv.searchText = "";
     }
@@ -158,8 +159,7 @@ TestCase {
         verify(findChild(sv, "settings-nav-about-click").activeFocus, "Esc did not come back to About");
     }
 
-    // A search finds a setting in any section: the page follows the search,
-    // Enter lands on the row, and its fold opens for it and stays open.
+    // Search has its own page. Enter lands on the row and opens its fold.
     function test_search_jumps_to_the_page_and_opens_its_fold() {
         const sv = make();
         compare(sv.activeSection, "general");
@@ -167,12 +167,18 @@ TestCase {
         const search = findChild(sv, "settings-search");
         search.forceActiveFocus();
         sv.searchText = text;
+        compare(sv.activeSection, "general");
+        compare(visibleBlocks(sv).length, 0);
+        keyClick(Qt.Key_Return);
         tryCompare(sv, "activeSection", "notifications");
         compare(visibleBlocks(sv).join(","), "notifications");
-        keyClick(Qt.Key_Return);
         const row = findChild(sv, "settings-snooze-short");
         tryVerify(() => row.visible, 2000, "the row in the fold is not on screen");
         tryVerify(() => isInside(sv.Window.activeFocusItem, row), 4000, "focus is not on the setting");
+        keyClick(Qt.Key_Escape);
+        verify(sv.showResults);
+        compare(sv.searchText, text);
+        compare(visibleBlocks(sv).length, 0);
         sv.searchText = "";
         verify(row.visible, "the fold closed under the setting just found");
         compare(visibleBlocks(sv).join(","), "notifications");
@@ -251,8 +257,8 @@ TestCase {
         const sv = make();
         sv.searchText = I18n.t("settings.appearance.accent");
         verify(sv.searchMatches.some((m) => m.key === "settings.appearance.accent"));
-        // The page follows the search to the section that has it.
-        tryVerify(() => block(sv, "appearance").visible, 2000, "the page did not follow the search");
+        verify(sv.showResults && sv._openFirstMatch());
+        tryVerify(() => block(sv, "appearance").visible, 2000, "opening a result did not show its page");
         verify(!findChild(sv, "settings-nav-git").visible, "a section without a hit stays in the list");
         sv.searchText = "zzqxv-nothing";
         verify(sv.searchEmpty);
@@ -267,9 +273,56 @@ TestCase {
         const sv = make();
         sv.searchText = "бэкап";
         verify(sv.searchMatches.some((m) => m.key === "settings.data.backups"), "бэкап finds nothing");
-        tryVerify(() => block(sv, "data").visible, 2000, "the page did not follow the search");
+        verify(sv._openFirstMatch());
+        tryVerify(() => block(sv, "data").visible, 2000, "the backup result did not show its page");
         verify(!sv.searchEmpty);
         sv.searchText = "";
+    }
+
+    function test_grouped_search_has_no_limit_or_duplicate_settings() {
+        const sv = make();
+        sv.searchText = "e";  // English titles and hints in either UI language.
+        const list = findChild(sv, "settings-result-list");
+        verify(list.visible && sv.searchMatches.length > 25);
+        tryCompare(list, "count", sv.searchMatches.length);
+        const keys = {};
+        const groups = {};
+        let last = "";
+        for (const hit of sv.resultRows) {
+            const key = hit.key || hit.id;
+            verify(!keys[key], "duplicate control " + key);
+            keys[key] = true;
+            if (last !== hit.section) {
+                verify(!groups[hit.section], "split group " + hit.section);
+                last = hit.section;
+            }
+            groups[last] = (groups[last] || 0) + 1;
+        }
+        for (const section in groups) compare(sv.searchCounts[section], groups[section]);
+        verify(groups.appearance > 1);
+        waitForRendering(list);
+        mouseClick(findChild(sv, "settings-nav-appearance"));
+        compare(sv.resultScope, "appearance");
+        tryCompare(list, "count", groups.appearance);
+        verify(sv.resultRows.every(hit => hit.section === "appearance"));
+        list.currentIndex = 1;
+        tryVerify(() => list.currentItem && list.currentItem.index === 1);
+        waitForRendering(list);
+        const row = list.currentItem;
+        mouseClick(row, row.width / 2, row.height / 2);
+        tryVerify(() => sv.searchDetail && block(sv, "appearance").visible);
+        verify(!list.visible);
+        const back = findChild(sv, "settings-back-to-results");
+        verify(back.visible);
+        mouseClick(back);
+        verify(list.visible && !back.visible);
+        compare(sv.searchText, "e");
+        compare(sv.resultScope, "appearance");
+        compare(list.currentIndex, 1);
+        mouseClick(findChild(sv, "settings-nav-all"));
+        tryCompare(list, "count", sv.searchMatches.length);
+        sv.searchText = I18n.t("settings.cal.workHours");
+        compare(sv.resultRows.filter(hit => hit.key === "settings.cal.workHours").length, 1);
     }
 
     function test_old_tweaks_values_read_the_same() {

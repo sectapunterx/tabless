@@ -57,7 +57,6 @@ Popup {
         const parts = [];
         if (branchField.text.length) parts.push("⎇ " + branchField.text);
         if (recurBox.currentIndex > 0) parts.push("↻ " + recurBox.currentText);
-        if (scheduledField.text.length) parts.push("▸ " + scheduledField.text);
         if (estimateField.text.length) parts.push(estimateField.text + " min");
         const labels = root.labelsFromText(labelsField.text);
         if (labels.length) parts.push(labels.join(", "));
@@ -354,6 +353,9 @@ Popup {
         // deadline next to a timed schedule stays date-only.
         deadlineField.text = formatWhen(draft.dueAt, draft.dueHasTime);
         scheduledField.text = formatWhen(draft.scheduledAt, draft.scheduledHasTime);
+        // A saved deadline-only task must stay off the plan on an unrelated edit.
+        sameTime.checked = isNew && scheduledField.text.length === 0;
+        root._refreshDeadlinePreview();
         labelsField.text = labelsToText(draft.labels);
         estimateField.text = draft.estimateMinutes > 0 ? String(draft.estimateMinutes) : "";
         somedayBox.checked = !!draft.someday;
@@ -412,7 +414,7 @@ Popup {
     // Everything the user can change, as one comparable string.
     function _snapshot() {
         return JSON.stringify([idField.text, titleField.text, descField.text, statusBox.currentIndex,
-                               priBox.currentIndex, branchField.text, deadlineField.text, scheduledField.text,
+                               priBox.currentIndex, branchField.text, deadlineField.text, scheduledField.text, sameTime.checked,
                                labelsField.text, estimateField.text, somedayBox.checked, recurBox.currentIndex,
                                // An existing task's files are saved as they are attached.
                                root.isNew ? root._attachments.map(a => a.id) : []]);
@@ -542,11 +544,24 @@ Popup {
     }
 
     property var _deadlinePreview: ({ok: false})
+    readonly property var _titlePlan: _titleChips.find(c => c.kind === "when")
+    readonly property bool _linkDates: sameTime.checked && !_titlePlan && !scheduledField.text.trim()
+
+    function _setPlan(value) {
+        sameTime.checked = false;
+        scheduledField.text = value;
+    }
+
+    function _planIn(days) {
+        const base = AppController.today;
+        root._setPlan(root.formatDate(new Date(base.getFullYear(), base.getMonth(), base.getDate() + days)));
+    }
 
     function _refreshDeadlinePreview() {
         const s = deadlineField.text;
         if (!s) {
             _deadlinePreview = {ok: false};
+            root._refreshTitleChips();
             return;
         }
         _deadlinePreview = AppController.parseDateTime(s, new Date()) || {ok: false};
@@ -740,7 +755,6 @@ Popup {
         }
         if (scheduledField.text.trim().length > 0 && root.parseDate(scheduledField.text) === undefined) {
             root._error = I18n.t("editor.err.date").arg(scheduledField.text.trim());
-            root.detailsOpen = true;
             scheduledField.forceActiveFocus();
             return false;
         }
@@ -766,17 +780,16 @@ Popup {
         const cleanedTitle = parsed.title;
         if (parsed.id) finalId = parsed.id;
 
-        // Due and scheduled are typed independently; a task with only
-        // a due date is scheduled for that day, which is what the
-        // single deadline field always meant. A date read from a new
-        // task's title fills a field left empty.
+        // Typed dates take precedence over the title. Only the explicit
+        // link copies a deadline entered in the form into the plan.
         const dueTyped = root.parseDate(deadlineField.text);
         const schedTyped = root.parseDate(scheduledField.text);
         const dueAt = dueTyped || parsed.due;
-        const scheduledAt = schedTyped || parsed.when || dueTyped;
+        const linked = sameTime.checked && !schedTyped && !parsed.when;
+        const scheduledAt = schedTyped || parsed.when || (linked ? dueTyped : undefined);
         const dueHasTime = dueTyped ? root.parseHasTime(deadlineField.text) : (parsed.due ? parsed.dueHasTime : false);
         const scheduledHasTime = schedTyped ? root.parseHasTime(scheduledField.text)
-                                            : (parsed.when ? parsed.whenHasTime : (dueTyped ? dueHasTime : false));
+                                            : (parsed.when ? parsed.whenHasTime : !!(linked && dueTyped && dueHasTime));
 
         const d = {
             _isNew: root.isNew,
@@ -870,7 +883,7 @@ Popup {
         // The parsed clock time now lives on the task itself, so a
         // focus block is no longer needed to keep it. A "sync" still
         // means a meeting, and a meeting is a calendar event.
-        if (root.isNew
+        if (root.isNew && d.scheduledAt && d.scheduledHasTime
             && root._deadlinePreview && root._deadlinePreview.ok
             && root._deadlinePreview.hasTime
             && root._deadlinePreview.start) {
@@ -878,12 +891,12 @@ Popup {
                 (titleField.text || "") + " "
               + (descField.text || "") + " "
               + (deadlineField.text || ""));
-            const dt = root._deadlinePreview.start;
+            const dt = d.scheduledAt;
             if (kind === "sync") {
                 const startHour = dt.getHours() + dt.getMinutes() / 60.0;
                 // Honour parsed range "12:00-13:00", else 30m.
                 let endHour = startHour + 0.5;
-                const pe = root._deadlinePreview.end;
+                const pe = root._linkDates ? root._deadlinePreview.end : null;
                 if (pe && pe.getTime && pe.getTime() > 0) {
                     const eh = pe.getHours() + pe.getMinutes() / 60.0;
                     if (eh > startHour) endHour = eh;
@@ -1585,159 +1598,243 @@ Popup {
                             opacity: 0.65
                         }
 
-                        // Row 2: Due date + 1-click quick picks (Today / Tomorrow / Next week) + Calendar
-                        ColumnLayout {
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: Theme.spSm
-                            RowLayout {
+                            columns: width >= Theme.px(500) ? 2 : 1
+                            columnSpacing: Theme.spLg
+                            rowSpacing: Theme.spSm
+                            ColumnLayout {
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                Layout.alignment: Qt.AlignTop
                                 spacing: Theme.spSm
-                                FieldLabel { text: I18n.t("editor.label.deadline"); topPadding: 0 }
-                                Item { Layout.fillWidth: true }
-                                // Live parsed date preview right beside the label.
-                                Text {
-                                    id: chipLabel
-                                    objectName: "te-deadline-read"
-                                    visible: text.length > 0
-                                    font.family: Theme.fontUi
-                                    font.features: Theme.tabularNums
-                                    font.pixelSize: Theme.fsXs
-                                    color: Theme.accentStrong
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    text: {
-                                        if (!root._deadlinePreview || !root._deadlinePreview.ok ||
-                                            !root._deadlinePreview.start) return "";
-                                        const d = root._deadlinePreview.start;
-                                        const when = "↑ " + (root._deadlinePreview.hasTime ? I18n.fmtDateTime(d, "weekdayDayYear")
-                                                                                            : I18n.fmtDate(d, "weekdayDayYear"));
-                                        const planned = scheduledField.text.trim().length > 0
-                                                        || root._titleChips.some(c => c.kind === "when");
-                                        return planned ? when : when + " · " + I18n.t("editor.deadline.alsoPlanned");
-                                    }
-                                }
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spSm
-                                TextField {
-                                    id: deadlineField
-                                    objectName: "te-deadline"
-                                    ContextMenu.menu: TextEditMenu { editor: deadlineField }
+                                FieldLabel { text: I18n.t("editor.shortDeadline"); topPadding: 0 }
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    placeholderText: I18n.t("editor.ph.deadline")
-                                    font.family: Theme.fontUi
-                                    font.features: Theme.tabularNums
-                                    rightPadding: deadlineField.text.length > 0 ? Theme.px(28) : Theme.spMd
-                                    background: Rectangle {
-                                        radius: Theme.radiusMd
-                                        color: Theme.panel2
-                                        border.color: deadlineField.text.length === 0
-                                            ? (deadlineField.activeFocus ? Theme.focusRing : Theme.fieldBorder)
-                                            : (root._deadlinePreview && root._deadlinePreview.ok
-                                                ? Theme.accent
-                                                : Theme.danger)
-                                        border.width: deadlineField.activeFocus ? 2 : 1
-                                    }
-                                    color: Theme.text
-                                    placeholderTextColor: Theme.textDim
-                                    onTextChanged: deadlinePreviewTimer.restart()
-                                    onEditingFinished: {
-                                        if (root._deadlinePreview && root._deadlinePreview.ok &&
-                                            root._deadlinePreview.start) {
-                                            text = root.formatWhen(root._deadlinePreview.start,
-                                                                   root._deadlinePreview.hasTime);
+                                    spacing: Theme.spSm
+                                    TextField {
+                                        id: deadlineField
+                                        objectName: "te-deadline"
+                                        ContextMenu.menu: TextEditMenu { editor: deadlineField }
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        placeholderText: I18n.t("editor.ph.deadline")
+                                        font.family: Theme.fontUi
+                                        font.features: Theme.tabularNums
+                                        rightPadding: deadlineField.text.length > 0 ? Theme.px(28) : Theme.spMd
+                                        background: Rectangle {
+                                            radius: Theme.radiusMd
+                                            color: Theme.panel2
+                                            border.color: deadlineField.text.length === 0
+                                                ? (deadlineField.activeFocus ? Theme.focusRing : Theme.fieldBorder)
+                                                : (root._deadlinePreview && root._deadlinePreview.ok
+                                                    ? Theme.accent
+                                                    : Theme.danger)
+                                            border.width: deadlineField.activeFocus ? 2 : 1
+                                        }
+                                        color: Theme.text
+                                        placeholderTextColor: Theme.textDim
+                                        onTextChanged: deadlinePreviewTimer.restart()
+                                        onEditingFinished: {
+                                            root._refreshDeadlinePreview();
+                                            if (root._deadlinePreview && root._deadlinePreview.ok &&
+                                                root._deadlinePreview.start) {
+                                                text = root.formatWhen(root._deadlinePreview.start,
+                                                                       root._deadlinePreview.hasTime);
+                                            }
+                                        }
+                                        ToolTip.visible: (hovered || activeFocus) && text.length > 0 &&
+                                            root._deadlinePreview && !root._deadlinePreview.ok
+                                        ToolTip.text: I18n.t("editor.tip.unrecognized")
+                                        // Clear due date button inside the field.
+                                        Item {
+                                            visible: deadlineField.text.length > 0
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: Theme.spXs
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: Theme.px(20); height: Theme.px(20)
+                                            Icon {
+                                                anchors.centerIn: parent
+                                                name: "close"
+                                                size: Theme.iconSize - 4
+                                                color: clearDueCA.hovered ? Theme.text : Theme.textDim
+                                            }
+                                            ClickArea {
+                                                id: clearDueCA
+                                                label: I18n.t("editor.due.clear")
+                                                activeFocusOnTab: false
+                                                onActivated: {
+                                                    deadlineField.text = "";
+                                                    root._refreshDeadlinePreview();
+                                                }
+                                            }
                                         }
                                     }
-                                    ToolTip.visible: (hovered || activeFocus) && text.length > 0 &&
-                                        root._deadlinePreview && !root._deadlinePreview.ok
-                                    ToolTip.text: I18n.t("editor.tip.unrecognized")
-                                    // Clear due date button inside the field.
-                                    Item {
-                                        visible: deadlineField.text.length > 0
-                                        anchors.right: parent.right
-                                        anchors.rightMargin: Theme.spXs
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: Theme.px(20); height: Theme.px(20)
+                                    Timer {
+                                        id: deadlinePreviewTimer
+                                        interval: 80
+                                        repeat: false
+                                        onTriggered: root._refreshDeadlinePreview()
+                                    }
+                                    // Calendar picker — crisp vector Icon, preserves pickerNextTo(ca.parent).
+                                    Rectangle {
+                                        id: deadlineCalBtn
+                                        Layout.preferredWidth: Theme.px(32)
+                                        Layout.preferredHeight: Theme.px(32)
+                                        radius: Theme.radiusMd
+                                        color: deadlineCalMA.hovered ? Theme.panel3 : Theme.panel2
+                                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                                        border.color: deadlineCalMA.hovered ? Theme.borderStrong : Theme.border
+                                        border.width: 1
                                         Icon {
                                             anchors.centerIn: parent
-                                            name: "close"
-                                            size: Theme.iconSize - 4
-                                            color: clearDueCA.hovered ? Theme.text : Theme.textDim
+                                            name: "calendar"
+                                            size: Theme.iconSize - 1
+                                            color: deadlineCalMA.hovered ? Theme.text : Theme.textMuted
                                         }
                                         ClickArea {
-                                            id: clearDueCA
-                                            label: I18n.t("editor.due.clear")
-                                            activeFocusOnTab: false
+                                            id: deadlineCalMA
+                                            objectName: "te-deadline-pick"
+                                            label: I18n.t("editor.a11y.pickDeadline")
                                             onActivated: {
-                                                deadlineField.text = "";
+                                                const seed = (root._deadlinePreview && root._deadlinePreview.ok && root._deadlinePreview.start)
+                                                    ? root._deadlinePreview.start : null;
+                                                deadlinePicker.openAt(seed, deadlineCalBtn);
+                                            }
+                                        }
+                                        DatePickerPopup {
+                                            id: deadlinePicker
+                                            y: parent.height + 4
+                                            onPicked: (value) => {
+                                                deadlineField.text = root.formatDate(value);
                                                 root._refreshDeadlinePreview();
                                             }
                                         }
                                     }
                                 }
-                                Timer {
-                                    id: deadlinePreviewTimer
-                                    interval: 80
-                                    repeat: false
-                                    onTriggered: root._refreshDeadlinePreview()
-                                }
-                                // Calendar picker — crisp vector Icon, preserves pickerNextTo(ca.parent).
-                                Rectangle {
-                                    id: deadlineCalBtn
-                                    Layout.preferredWidth: Theme.px(32)
-                                    Layout.preferredHeight: Theme.px(32)
-                                    radius: Theme.radiusMd
-                                    color: deadlineCalMA.hovered ? Theme.panel3 : Theme.panel2
-                                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                                    border.color: deadlineCalMA.hovered ? Theme.borderStrong : Theme.border
-                                    border.width: 1
-                                    Icon {
-                                        anchors.centerIn: parent
-                                        name: "calendar"
-                                        size: Theme.iconSize - 1
-                                        color: deadlineCalMA.hovered ? Theme.text : Theme.textMuted
+                                // 1-click quick date pills
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spXs
+                                    SegChip {
+                                        objectName: "te-due-today"
+                                        text: I18n.t("editor.due.today")
+                                        onClicked: root._setDueDays(0)
                                     }
-                                    ClickArea {
-                                        id: deadlineCalMA
-                                        objectName: "te-deadline-pick"
-                                        label: I18n.t("editor.a11y.pickDeadline")
-                                        onActivated: {
-                                            const seed = (root._deadlinePreview && root._deadlinePreview.ok && root._deadlinePreview.start)
-                                                ? root._deadlinePreview.start : null;
-                                            deadlinePicker.openAt(seed, deadlineCalBtn);
-                                        }
+                                    SegChip {
+                                        objectName: "te-due-tomorrow"
+                                        text: I18n.t("editor.due.tomorrow")
+                                        onClicked: root._setDueDays(1)
                                     }
-                                    DatePickerPopup {
-                                        id: deadlinePicker
-                                        y: parent.height + 4
-                                        onPicked: (value) => {
-                                            deadlineField.text = root.formatDate(value);
-                                            root._refreshDeadlinePreview();
-                                        }
+                                    SegChip {
+                                        objectName: "te-due-nextweek"
+                                        text: I18n.t("editor.due.nextWeek")
+                                        onClicked: root._setDueNextWeek()
                                     }
                                 }
                             }
-                            // 1-click quick date pills
-                            RowLayout {
+                            ColumnLayout {
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                Layout.alignment: Qt.AlignTop
                                 spacing: Theme.spSm
-                                SegChip {
-                                    objectName: "te-due-today"
-                                    text: I18n.t("editor.due.today")
-                                    onClicked: root._setDueDays(0)
+                                FieldLabel { text: I18n.t("editor.planWhen"); topPadding: 0 }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spSm
+                                    TextField {
+                                        id: scheduledField
+                                        objectName: "te-scheduled"
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        Accessible.name: I18n.t("editor.planWhen")
+                                        ContextMenu.menu: TextEditMenu { editor: scheduledField }
+                                        placeholderText: root._titlePlan ? root._titlePlan.value
+                                            : root._linkDates && deadlineField.text.length ? deadlineField.text
+                                            : I18n.t("editor.noPlan")
+                                        placeholderTextColor: root._titlePlan || (root._linkDates && deadlineField.text.length)
+                                            ? Theme.text : Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.features: Theme.tabularNums
+                                        background: FieldBg {}
+                                        color: Theme.text
+                                        onTextChanged: {
+                                            if (text.length > 0) sameTime.checked = false;
+                                            titleReadTimer.restart();
+                                        }
+                                    }
+                                    Rectangle {
+                                        id: planCal
+                                        Layout.preferredWidth: Theme.px(32)
+                                        Layout.preferredHeight: Theme.px(32)
+                                        radius: Theme.radiusMd
+                                        color: planCA.hovered ? Theme.panel3 : Theme.panel2
+                                        border.color: planCA.hovered ? Theme.borderStrong : Theme.border
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            name: "calendar"
+                                            size: Theme.iconSize - 1
+                                            color: planCA.hovered ? Theme.text : Theme.textMuted
+                                        }
+                                        ClickArea {
+                                            id: planCA
+                                            objectName: "te-scheduled-pick"
+                                            label: I18n.t("editor.planWhen")
+                                            onActivated: planPicker.openAt(root.parseDate(scheduledField.text)
+                                                || (root._linkDates ? root.parseDate(deadlineField.text) : null), planCal)
+                                        }
+                                        DatePickerPopup {
+                                            id: planPicker
+                                            onPicked: (value) => root._setPlan(root.formatDate(value))
+                                        }
+                                    }
                                 }
-                                SegChip {
-                                    objectName: "te-due-tomorrow"
-                                    text: I18n.t("editor.due.tomorrow")
-                                    onClicked: root._setDueDays(1)
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spXs
+                                    SegChip {
+                                        objectName: "te-plan-today"
+                                        text: I18n.t("editor.due.today")
+                                        onClicked: root._planIn(0)
+                                    }
+                                    SegChip {
+                                        objectName: "te-plan-tomorrow"
+                                        text: I18n.t("editor.due.tomorrow")
+                                        onClicked: root._planIn(1)
+                                    }
+                                    SegChip {
+                                        objectName: "te-plan-clear"
+                                        visible: !root._titlePlan
+                                        text: I18n.t("editor.noPlan")
+                                        onClicked: root._setPlan("")
+                                    }
                                 }
-                                SegChip {
-                                    objectName: "te-due-nextweek"
-                                    text: I18n.t("editor.due.nextWeek")
-                                    onClicked: root._setDueNextWeek()
-                                }
-                                Item { Layout.fillWidth: true }
+                            }
+                        }
+                        AppSwitch {
+                            id: sameTime
+                            objectName: "te-link-dates"
+                            visible: !root._titlePlan
+                            text: I18n.t("editor.linkDates")
+                            onToggled: if (checked) scheduledField.text = ""
+                        }
+                        Text {
+                            objectName: "te-deadline-read"
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            font.family: Theme.fontUi
+                            font.features: Theme.tabularNums
+                            font.pixelSize: Theme.fsXs
+                            color: Theme.accentStrong
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            text: {
+                                const p = root._deadlinePreview;
+                                if (!p || !p.ok || !p.start) return "";
+                                const when = p.hasTime ? I18n.fmtDateTime(p.start, "weekdayDayYear")
+                                                       : I18n.fmtDate(p.start, "weekdayDayYear");
+                                if (root._linkDates) return when + " · " + I18n.t("editor.deadline.alsoPlanned");
+                                return when + (scheduledField.text.trim() || root._titlePlan ? "" : " · " + I18n.t("editor.noPlan"));
                             }
                         }
                     }
@@ -2208,22 +2305,13 @@ Popup {
                         }
                     }
 
-                    FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.scheduled") }
-                    FieldLabel { Layout.fillWidth: true; Layout.preferredWidth: 1; text: I18n.t("editor.label.recurrence") }
-                    TextField {
-                        id: scheduledField
-                        onTextChanged: titleReadTimer.restart()
-                        ContextMenu.menu: TextEditMenu { editor: scheduledField }
+                    FieldLabel {
+                        Layout.columnSpan: 2
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        placeholderText: I18n.t("editor.ph.deadline")
-                        font.family: Theme.fontUi
-                        font.features: Theme.tabularNums
-                        background: FieldBg {}
-                        color: Theme.text
-                        placeholderTextColor: Theme.textDim
+                        text: I18n.t("editor.label.recurrence")
                     }
                     AppComboBox {
+                        Layout.columnSpan: 2
                         id: recurBox
                         objectName: "te-recurrence"
                         Layout.fillWidth: true
