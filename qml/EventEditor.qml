@@ -1061,11 +1061,11 @@ FocusScope {
                 PillButton {
                     objectName: "event-meeting-note"
                     visible: String(root.eventId || "").length > 0
-                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.date).length > 0
+                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate).length > 0
                     text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
                     onClicked: {
                         const eid = root.eventId;
-                        const dt = root.date;
+                        const dt = root.pickedDate;
                         root.close();
                         AppController.openOrCreateMeetingNote(eid, dt);
                     }

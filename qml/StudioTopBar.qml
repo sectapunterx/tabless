@@ -7,9 +7,8 @@ import TodoCpp
 import "WorkspacePresets.js" as WP
 import "ThemePresets.js" as Presets
 
-// Built-in top Studio toolbar (Dota-profile style): replaces the v1 right-hand
-// drawer so the canvas stays 100% unobstructed while editing. All elements live
-// under "+ Elements" -> categorized StudioElementsPopover.
+// The toolbar owns the studio commands. Appearance stays docked in the
+// inspector so edits are visible on the working screen as they are made.
 Rectangle {
     id: root
     objectName: "ws-studio-bar"
@@ -26,11 +25,11 @@ Rectangle {
     signal navigateViewRequested(string viewName)
     signal openAppearanceSettingsRequested()
 
-    property string _importError: ""
-
     implicitHeight: Math.max(Theme.px(54), barRow.implicitHeight + 2 * Theme.spSm)
     color: Theme.panel
     z: 95
+    // Keep Save and Cancel reachable when the canvas shrinks.
+    readonly property bool compactBar: width < Theme.px(root.onCanvasScreen ? 1030 : 920)
 
     component TopBarBtn: Rectangle {
         id: tb
@@ -42,12 +41,11 @@ Rectangle {
         property string tip: ""
         signal clicked()
 
-        QQC.ToolTip.visible: tbCA.hovered && tb.tip.length > 0
-        QQC.ToolTip.delay: 500
-        QQC.ToolTip.text: tb.tip
+        readonly property bool iconOnly: root.compactBar && tb.iconName.length > 0
+            && (root.width < Theme.px(580) || (!tb.accent && tb !== lookBtn && tb.iconName !== "close"))
 
         implicitHeight: Theme.px(36)
-        implicitWidth: tbRow.implicitWidth + (tb.compact ? Theme.spMd : Theme.spLg)
+        implicitWidth: tb.iconOnly ? Theme.px(28) : tbRow.implicitWidth + (tb.compact ? Theme.spMd : Theme.spLg)
         radius: Theme.radiusMd
         color: tb.accent ? Theme.accent
              : (tb.active ? Theme.accentSoft
@@ -69,7 +67,7 @@ Rectangle {
                 color: tb.accent ? Theme.bg : (tb.active ? Theme.accentStrong : Theme.textMuted)
             }
             Text {
-                visible: tb.label.length > 0
+                visible: tb.label.length > 0 && !tb.iconOnly
                 textFormat: Text.PlainText
                 text: tb.label
                 color: tb.accent ? Theme.bg : (tb.active ? Theme.accentStrong : Theme.text)
@@ -81,6 +79,8 @@ Rectangle {
         ClickArea {
             id: tbCA
             label: tb.label
+            tip: tb.tip
+            showTip: tb.iconOnly || tb.tip.length > 0
             onActivated: tb.clicked()
         }
     }
@@ -121,7 +121,6 @@ Rectangle {
         if (pop !== elemPop) elemPop.close();
         if (pop !== screenPop) screenPop.close();
         if (pop !== sidebarPop) sidebarPop.close();
-        if (pop !== lookPop) lookPop.close();
         if (pop === elemPop) {
             elemPop.dropX = -1;
             elemPop.dropY = -1;
@@ -169,8 +168,8 @@ Rectangle {
             objectName: "ws-btn-look"
             iconName: "sun"
             label: I18n.t("ws.bar.lookPresets")
-            active: lookPop.opened
-            onClicked: root._togglePopup(lookPop, lookBtn)
+            active: Workspace.selectedTarget === "look"
+            onClicked: Workspace.selectTarget(lookBtn.active ? "" : "look")
         }
 
         // Direct in-place Classic <-> Free Canvas switch when on Today tab
@@ -202,8 +201,10 @@ Rectangle {
             Layout.fillWidth: true
             implicitHeight: Theme.px(32)
             radius: Theme.radiusMd
-            color: Workspace.selectedTarget.length > 0 ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.10) : "transparent"
-            border.width: Workspace.selectedTarget.length > 0 ? 1 : 0
+            readonly property bool inspecting: Workspace.selectedTarget.length > 0 && Workspace.selectedTarget !== "look"
+            id: selectionStatus
+            color: inspecting ? Theme.accentSoft : "transparent"
+            border.width: inspecting ? 1 : 0
             border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.35)
             RowLayout {
                 anchors.fill: parent
@@ -218,12 +219,12 @@ Rectangle {
                         if (root._selWidget) {
                             return I18n.t("ws.bar.selected") + ": " + I18n.t("ws.widget." + String(root._selWidget.type)) + " • Esc";
                         }
-                        if (Workspace.selectedTarget.length > 0) {
+                        if (selectionStatus.inspecting) {
                             return I18n.t("ws.bar.selectedBlock") + " • Esc";
                         }
-                        return I18n.t("ws.editBanner.hint");
+                        return Workspace.dirty ? I18n.t("ws.look.unsaved") : I18n.t("ws.look.preview");
                     }
-                    color: Workspace.selectedTarget.length > 0 ? Theme.accentStrong : Theme.textDim
+                    color: selectionStatus.inspecting ? Theme.accentStrong : Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsXs
                     font.weight: Workspace.selectedTarget.length > 0 ? Theme.fwTitle : Theme.fwBody
@@ -234,7 +235,7 @@ Rectangle {
         Rectangle {
             visible: Workspace.dirty
             Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
-            color: Theme.signalNow
+            color: Theme.accent
         }
 
         TopBarBtn {
@@ -574,25 +575,208 @@ Rectangle {
         }
     }
 
-    // ── 4. Look, Background Wallpaper & Presets Popover ──
-    QQC.Popup {
-        id: lookPop
-        objectName: "ws-pop-look"
-        parent: QQC.Overlay.overlay
-        width: Theme.px(380)
-        height: Math.min(Theme.px(580), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(580))
-        padding: Theme.spLg
-        closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
-        PopupArrival { popup: lookPop; dialog: false }
-        background: Rectangle { radius: Theme.radiusXl; color: Theme.panel; border.width: 1; border.color: Theme.borderStrong }
+    component LookTitle: Text {
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.spSm
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+        font.weight: Theme.fwHeading
+    }
 
-        contentItem: QQC.ScrollView {
-            clip: true
-            QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+    component LookFold: Rectangle {
+        id: fold
+        required property string title
+        property bool expanded: false
+        Layout.fillWidth: true
+        implicitHeight: Theme.px(34)
+        color: foldAction.hovered ? Theme.panel2 : "transparent"
+        radius: Theme.radiusMd
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.spXs
+            spacing: Theme.spSm
+            Icon {
+                name: fold.expanded ? "chevron-down" : "chevron-right"
+                color: Theme.textDim
+                size: Theme.px(14)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: fold.title
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
+            }
+        }
+        ClickArea {
+            id: foldAction
+            label: fold.title
+            showTip: false
+            checkable: true
+            checked: fold.expanded
+            onActivated: fold.expanded = !fold.expanded
+        }
+    }
+
+    component LookThemes: GridLayout {
+        id: grid
+        required property var themes
+        Layout.fillWidth: true
+        columns: 2
+        columnSpacing: Theme.spSm
+        rowSpacing: Theme.spSm
+        Repeater {
+            model: grid.themes
+            delegate: Rectangle {
+                id: tile
+                required property var modelData
+                objectName: "ws-theme-" + tile.modelData.id
+                readonly property bool chosen: Theme.activePresetId === tile.modelData.id
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: Theme.px(56)
+                color: tile.chosen ? Theme.accentSoft : (pick.hovered ? Theme.panel3 : Theme.panel2)
+                border.width: 1
+                border.color: tile.chosen ? Theme.accent : Theme.border
+                radius: Theme.radiusMd
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spSm
+                    spacing: Theme.spXs
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: Theme.radiusSm
+                        color: tile.modelData.colors.bg
+                        border.color: tile.modelData.colors.border
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: Theme.spSm
+                            spacing: Theme.spXs
+                            Rectangle {
+                                color: tile.modelData.colors.accent
+                                width: Theme.px(14); height: Theme.px(5); radius: 2
+                            }
+                            Rectangle {
+                                color: tile.modelData.colors.text
+                                width: Theme.px(29); height: Theme.px(5); radius: 2
+                            }
+                        }
+                        Icon {
+                            visible: tile.chosen
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spXs
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "check"
+                            color: tile.modelData.colors.text
+                            size: Theme.px(14)
+                        }
+                    }
+                    Text {
+                        id: presetName
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: tile.modelData.name
+                        color: tile.chosen ? Theme.text : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.weight: tile.chosen ? Theme.fwHeading : Theme.fwBody
+                    }
+                }
+                ClickArea {
+                    id: pick
+                    label: presetName.text
+                    showTip: presetName.truncated
+                    role: Accessible.RadioButton
+                    checkable: true
+                    checked: tile.chosen
+                    onActivated: Workspace.previewTheme(tile.modelData.id, tile.modelData.base)
+                }
+            }
+        }
+    }
+
+    component LookOptions: RowLayout {
+        id: options
+        required property string setting
+        required property string labelKey
+        required property var values
+        Layout.fillWidth: true
+        spacing: Theme.spXs
+        Repeater {
+            model: options.values
+            delegate: PillButton {
+                id: choice
+                required property string modelData
+                objectName: "ws-look-" + options.setting + "-" + choice.modelData
+                Layout.fillWidth: true
+                small: true
+                primary: Workspace.shell[options.setting] === choice.modelData
+                solid: primary && Style.fills
+                text: I18n.t(options.labelKey + "." + choice.modelData)
+                onClicked: Workspace.setShell(options.setting, choice.modelData)
+            }
+        }
+    }
+
+    // Created on demand by the same dock as the element inspector.
+    readonly property Component lookPanel: Component {
+        ColumnLayout {
+            id: look
+            objectName: "ws-look-panel"
+            spacing: Theme.spMd
+            readonly property var featured: [Presets.HEAP_INK, Presets.TOKYO_NIGHT, Presets.CARBON_EMERALD, Presets.PAPER_WARM]
+            readonly property var extraThemes: {
+                const shown = look.featured.map(t => t.id);
+                const rest = Presets.PRESETS.filter(t => shown.indexOf(t.id) === -1);
+                return rest.concat(Theme.customThemes.map(t => Presets.resolve(t.id, Theme.customThemes, t.base)));
+            }
+
+            LookTitle { text: I18n.t("settings.appearance.theme") }
+            LookThemes { themes: look.featured }
+
+            LookTitle { text: I18n.t("ws.look.corners") }
+            LookOptions {
+                setting: "cornerStyle"
+                labelKey: "ws.look.corners"
+                values: ["sharp", "normal", "soft"]
+            }
+
+            LookTitle { text: I18n.t("ws.look.surfaces") }
+            LookOptions {
+                setting: "surfaceStyle"
+                labelKey: "ws.look.surfaces"
+                values: ["filled", "outlined", "minimal"]
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: Theme.spSm; color: Theme.border }
+
+            LookFold {
+                id: other
+                objectName: "ws-look-other"
+                title: I18n.t("ws.look.other")
+            }
             ColumnLayout {
-                width: lookPop.width - 2 * Theme.spLg - Theme.spXs
+                visible: other.expanded
+                Layout.fillWidth: true
                 spacing: Theme.spMd
-
+                LookThemes { themes: look.extraThemes }
+                PillButton {
+                    Layout.fillWidth: true
+                    small: true
+                    text: I18n.t("ws.look.openColors")
+                    onClicked: {
+                        Workspace.clearSelection();
+                        root.openAppearanceSettingsRequested();
+                    }
+                }
                 Text { textFormat: Text.PlainText; text: I18n.t("ws.look.background"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                 RowLayout {
                     Layout.fillWidth: true
@@ -618,85 +802,17 @@ Rectangle {
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.look.dim") + ": " + Math.round(Workspace.bgDim * 100) + "%"; color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     QQC.Slider { Layout.fillWidth: true; from: 0.0; to: 0.85; stepSize: 0.05; value: Workspace.bgDim; onMoved: Workspace.setShell("bgDim", Math.round(value * 100) / 100) }
                 }
+            }
 
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
-
-                Text { textFormat: Text.PlainText; text: I18n.t("ws.look.corners"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: Theme.sp2xs
-                    Repeater {
-                        model: [{ id: "sharp", label: I18n.t("ws.look.corners.sharp") }, { id: "normal", label: I18n.t("ws.look.corners.normal") }, { id: "soft", label: I18n.t("ws.look.corners.soft") }]
-                        delegate: PillButton { id: cb; required property var modelData; Layout.fillWidth: true; small: true; primary: Workspace.cornerStyle === cb.modelData.id; solid: primary && Style.fills; text: cb.modelData.label; onClicked: Workspace.setShell("cornerStyle", cb.modelData.id) }
-                    }
-                }
-
-                Text { textFormat: Text.PlainText; text: I18n.t("ws.look.surfaces"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: Theme.sp2xs
-                    Repeater {
-                        model: [{ id: "filled", label: I18n.t("ws.look.surfaces.filled") }, { id: "outlined", label: I18n.t("ws.look.surfaces.outlined") }, { id: "minimal", label: I18n.t("ws.look.surfaces.minimal") }]
-                        delegate: PillButton { id: sb; required property var modelData; Layout.fillWidth: true; small: true; primary: Workspace.surfaceStyle === sb.modelData.id; solid: primary && Style.fills; text: sb.modelData.label; onClicked: Workspace.setShell("surfaceStyle", sb.modelData.id) }
-                    }
-                }
-
-                Text { textFormat: Text.PlainText; text: I18n.t("settings.appearance.group.themes"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: Theme.spXs
-                    Repeater {
-                        model: Presets.PRESETS
-                        delegate: Rectangle {
-                            id: swTile
-                            required property var modelData
-                            readonly property bool sel: Theme.activePresetId === swTile.modelData.id
-                            width: Theme.px(108); height: Theme.px(44); radius: Theme.radiusSm
-                            color: swTile.modelData.colors.bg
-                            border.width: swTile.sel ? 2 : 1
-                            border.color: swTile.sel ? Theme.accent : (swTileCA.hovered ? Theme.borderStrong : Theme.border)
-                            Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                            QQC.ToolTip.visible: swTileCA.hovered
-                            QQC.ToolTip.delay: 450
-                            QQC.ToolTip.text: swTile.modelData.name
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.margins: Theme.spXs
-                                spacing: Theme.spXs
-                                Rectangle {
-                                    Layout.preferredWidth: Theme.px(12); Layout.preferredHeight: Theme.px(12)
-                                    radius: Theme.px(6)
-                                    color: swTile.modelData.colors.accent
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText; elide: Text.ElideRight
-                                    text: swTile.modelData.name
-                                    color: swTile.modelData.colors.text
-                                    font.family: Theme.fontUi; font.pixelSize: Theme.fsXs; font.weight: swTile.sel ? Theme.fwTitle : Theme.fwBody
-                                }
-                            }
-                            ClickArea {
-                                id: swTileCA
-                                label: swTile.modelData.name
-                                onActivated: {
-                                    let s = {};
-                                    try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
-                                    const a = Object.assign({}, s.appearance || {});
-                                    const targetBase = swTile.modelData.base === "light" ? "light" : "dark";
-                                    a[targetBase === "light" ? "lightPreset" : "darkPreset"] = swTile.modelData.id;
-                                    s.appearance = a;
-                                    AppController.appSettingsJson = JSON.stringify(s);
-                                    AppController.theme = targetBase;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                PillButton { Layout.fillWidth: true; small: true; text: I18n.t("ws.look.openColors"); onClicked: { lookPop.close(); root.openAppearanceSettingsRequested(); } }
-
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
-
-                Text { textFormat: Text.PlainText; text: I18n.t("ws.tab.presets"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+            LookFold {
+                id: layouts
+                objectName: "ws-look-layouts"
+                title: I18n.t("ws.tab.presets")
+            }
+            ColumnLayout {
+                visible: layouts.expanded
+                Layout.fillWidth: true
+                spacing: Theme.spSm
                 Repeater {
                     model: WP.PRESETS
                     delegate: Rectangle {
@@ -722,22 +838,61 @@ Rectangle {
                         }
                     }
                 }
+            }
 
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
-
-                RowLayout {
-                    Layout.fillWidth: true; spacing: Theme.spXs
-                    PillButton { small: true; text: I18n.t("ws.exportJson"); onClicked: { AppController.copyToClipboard(Workspace.exportJsonString()); AppController.showToast(I18n.t("ws.exportCopied")); } }
-                    PillButton { small: true; text: I18n.t("ws.importJson"); onClicked: { if (Workspace.importJsonString(importBox.text)) { root._importError = ""; importBox.text = ""; } else { root._importError = I18n.t("ws.importErr"); } } }
+            LookFold {
+                id: transfer
+                objectName: "ws-look-transfer"
+                title: I18n.t("ws.look.transfer")
+            }
+            ColumnLayout {
+                visible: transfer.expanded
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    Layout.fillWidth: true
+                    small: true
+                    text: I18n.t("ws.exportJson")
+                    onClicked: {
+                        AppController.copyToClipboard(Workspace.exportJsonString());
+                        AppController.showToast(I18n.t("ws.exportCopied"));
+                    }
                 }
                 QQC.TextField {
                     id: importBox
-                    Layout.fillWidth: true; implicitHeight: Theme.px(28)
+                    objectName: "ws-look-import"
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.px(32)
                     placeholderText: I18n.t("ws.importPh")
-                    color: Theme.text; placeholderTextColor: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
+                    Accessible.name: placeholderText
+                    color: Theme.text
+                    placeholderTextColor: Theme.textDim
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fsXs
                     background: FieldFrame {}
+                    onTextChanged: importError.visible = false
                 }
-                Text { visible: root._importError.length > 0; textFormat: Text.PlainText; text: root._importError; color: Theme.danger; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
+                Text {
+                    id: importError
+                    Layout.fillWidth: true
+                    visible: false
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: I18n.t("ws.importErr")
+                    color: Theme.danger
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                }
+                PillButton {
+                    Layout.fillWidth: true
+                    small: true
+                    enabled: importBox.text.trim().length > 0
+                    text: I18n.t("ws.importJson")
+                    onClicked: {
+                        if (Workspace.importJsonString(importBox.text)) importBox.clear();
+                        else importError.visible = true;
+                    }
+                }
             }
         }
     }

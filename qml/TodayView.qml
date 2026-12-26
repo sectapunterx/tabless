@@ -670,51 +670,60 @@ FocusScope {
             : root.plain ? Theme.sp3xl + Theme.sp2xl : Theme.sp2xl + Theme.spXl
         spacing: 0
 
-        // ── the header: the date, the facts, the day's arrows on the right ──
-        RowLayout {
+        // The date and its navigation stay together, even beside a narrow IDE.
+        ColumnLayout {
+            id: dayHeader
             objectName: "today-header"
             Layout.fillWidth: true
-            // Quiet: 36px under the header, the day starts lower (a-24,
-            // H2-Today-Calm); bold keeps 16 over its "День" head.
             Layout.bottomMargin: root.plain && !root.stacked ? Theme.sp3xl + Theme.spXl : Theme.sp2xl
-            spacing: Theme.spMd
+            spacing: Theme.spXs
+            readonly property bool twoRows: todayMainCol.width < Theme.px(490)
+            readonly property bool noteInMenu: root.stacked || todayMainCol.width < Theme.px(640)
 
-            ColumnLayout {
-                Layout.fillWidth: true
+            // The eyebrow: "Сегодня" in bold; quiet draws none (R2-003,
+            // H2-Today-Calm): the date alone heads the day.
+            RowLayout {
+                visible: !Style.plainRows && (!root.stacked || !root.isToday || root.dayData.workday === false)
+                // One space's width before the dot, as after it: spMd
+                // plus the "· " read as a double gap (EYES-9).
                 spacing: Theme.spXs
-                // The eyebrow: "Сегодня" in bold; quiet draws none (R2-003,
-                // H2-Today-Calm): the date alone heads the day.
-                RowLayout {
-                    visible: !Style.plainRows && (!root.stacked || !root.isToday || root.dayData.workday === false)
-                    // One space's width before the dot, as after it: spMd
-                    // plus the "· " read as a double gap (EYES-9).
-                    spacing: Theme.spXs
-                    Text {
-                        objectName: "today-label"
-                        // Another day said its date twice, small over big (EYE-21):
-                        // the small line says how far it is, or nothing.
-                        readonly property int _offset: Math.round((new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate())
-                            - new Date(AppController.today.getFullYear(), AppController.today.getMonth(), AppController.today.getDate())) / 86400000)
-                        visible: text.length > 0
-                        textFormat: Text.PlainText
-                        text: root.isToday ? I18n.t("sidebar.today")
-                             : root.dayData.workday === false ? I18n.t("today.dayOff")
-                             : _offset === 1 ? I18n.t("common.tomorrow") : _offset === -1 ? I18n.t("common.yesterday") : ""
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                    }
-                    Text {
-                        objectName: "today-dayoff"
-                        visible: root.isToday && root.dayData.workday === false
-                        textFormat: Text.PlainText
-                        text: "· " + I18n.t("today.dayOff")
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                    }
+                Text {
+                    objectName: "today-label"
+                    // Another day said its date twice, small over big (EYE-21):
+                    // the small line says how far it is, or nothing.
+                    readonly property int _offset: Math.round((new Date(root.day.getFullYear(), root.day.getMonth(), root.day.getDate())
+                        - new Date(AppController.today.getFullYear(), AppController.today.getMonth(), AppController.today.getDate())) / 86400000)
+                    visible: text.length > 0
+                    textFormat: Text.PlainText
+                    text: root.isToday ? I18n.t("sidebar.today")
+                         : root.dayData.workday === false ? I18n.t("today.dayOff")
+                         : _offset === 1 ? I18n.t("common.tomorrow") : _offset === -1 ? I18n.t("common.yesterday") : ""
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
                 }
                 Text {
+                    objectName: "today-dayoff"
+                    visible: root.isToday && root.dayData.workday === false
+                    textFormat: Text.PlainText
+                    text: "· " + I18n.t("today.dayOff")
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                }
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 4
+                columnSpacing: Theme.spMd
+                rowSpacing: Theme.spSm
+                Text {
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.columnSpan: dayHeader.twoRows ? 4 : 1
+                    Layout.fillWidth: dayHeader.twoRows
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
                     objectName: "today-date"
                     textFormat: Text.PlainText
                     text: {
@@ -728,158 +737,167 @@ FocusScope {
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
-                // One line of facts (DG-010) + calm daily progress pill when tasks exist.
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: Theme.spXs
-                    spacing: Theme.spMd
+                Row {
+                    Layout.row: dayHeader.twoRows ? 1 : 0
+                    Layout.column: dayHeader.twoRows ? 0 : 1
+                    spacing: Theme.spXs
+                    NavBtn { objectName: "today-prev"; icon: "chevron-left"; label: I18n.t("today.prevDay"); shortcutId: "cal.prevDay"; onActivated: root._step(-1) }
                     Text {
-                        objectName: "today-facts"
-                        visible: !root.firstRun || root.plain
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        text: root.firstRun ? I18n.t("first.emptySub")
-                            : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
-                        color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
+                        objectName: "today-back"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !root.isToday
+                        readonly property string keys: AppController.shortcuts.length >= 0 ? AppController.shortcutText("cal.today") : ""
+                        textFormat: Text.StyledText
+                        text: I18n.t("common.today") + (keys.length > 0 ? "&nbsp;&nbsp;<font face=\"" + Theme.fontMono + "\">" + keys + "</font>" : "")
+                        color: Theme.textMuted
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.fsSm
+                        font.underline: backCA.hovered
+                        ClickArea { id: backCA; label: I18n.t("today.backToToday"); shortcutId: "cal.today"; onActivated: AppController.selectedDate = AppController.today }
                     }
-                    Rectangle {
-                        id: progressPill
-                        objectName: "today-progress-pill"
-                        readonly property int closedCount: root.isToday && root._rev >= 0 ? (AppController.endOfDaySummary().closed || []).length : 0
-                        readonly property int plannedCount: (root.dayData.facts && root.dayData.facts.planned) ? Number(root.dayData.facts.planned) : 0
-                        readonly property int totalCount: closedCount + plannedCount
-                        readonly property real frac: totalCount > 0 ? Math.min(1, closedCount / totalCount) : 0
-                        visible: root.isToday && !root.firstRun && totalCount > 0 && !root.stacked
-                        implicitWidth: progRow.implicitWidth + 2 * Theme.spMd
-                        implicitHeight: Theme.px(24)
-                        radius: Theme.radiusPill
-                        color: Theme.panel2
-                        border.width: 1
-                        border.color: Theme.border
-                        RowLayout {
-                            id: progRow
-                            anchors.centerIn: parent
-                            spacing: Theme.spXs
-                            Rectangle {
-                                Layout.preferredWidth: Theme.px(44)
-                                Layout.preferredHeight: Theme.px(5)
-                                radius: Theme.px(3)
-                                color: Theme.panel3
-                                clip: true
-                                Rectangle {
-                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                    width: Math.round(parent.width * progressPill.frac)
-                                    radius: parent.radius
-                                    color: progressPill.frac >= 1 ? Theme.success : Theme.accent
-                                    Behavior on width { NumberAnimation { duration: Theme.durMove; easing.type: Theme.easeEnter } }
-                                    Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
-                                }
+                    NavBtn { objectName: "today-next"; icon: "chevron-right"; label: I18n.t("today.nextDay"); shortcutId: "cal.nextDay"; onActivated: root._step(1) }
+                }
+                Item { Layout.row: dayHeader.twoRows ? 1 : 0; Layout.column: 2; Layout.fillWidth: true }
+                Row {
+                    Layout.row: dayHeader.twoRows ? 1 : 0
+                    Layout.column: 3
+                    visible: root.isToday && !root.firstRun
+                    spacing: Theme.spSm
+                    PillButton {
+                        objectName: "today-daily-note"
+                        visible: !dayHeader.noteInMenu
+                        small: true
+                        text: I18n.t("today.dailyNote")
+                        onClicked: root.dailyNoteRequested()
+                    }
+                    PillButton {
+                        id: moreButton
+                        objectName: "today-more"
+                        small: true
+                        text: I18n.t("sidebar.more")
+                        rightPadding: Theme.spLg + Theme.spXs + moreIcon.size
+                        Icon {
+                            id: moreIcon
+                            name: "chevron-down"
+                            size: Theme.fsSm
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.spLg
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        selected: dayMenu.opened
+                        onClicked: dayMenu.popup(moreButton, moreButton.width - dayMenu.width, moreButton.height + Theme.spXs)
+                        AppMenu {
+                            id: dayMenu
+                            objectName: "today-more-menu"
+                            AppMenuItem {
+                                objectName: "today-daily-note-item"
+                                visible: dayHeader.noteInMenu
+                                height: visible ? implicitHeight : 0
+                                text: I18n.t("today.dailyNote")
+                                onTriggered: root.dailyNoteRequested()
                             }
-                            Text {
-                                textFormat: Text.PlainText
-                                text: I18n.t("today.progress").arg(progressPill.closedCount).arg(progressPill.totalCount)
-                                color: Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.features: Theme.tabularNums
-                                font.pixelSize: Theme.fsXs
-                                font.weight: Theme.fwTitle
+                            AppMenuItem {
+                                objectName: "today-standup-btn"
+                                text: I18n.t("today.standupBtn")
+                                shortcutId: "standup.draft"
+                                onTriggered: root.standupRequested()
+                            }
+                            AppMenuItem {
+                                objectName: "today-eod-btn"
+                                text: I18n.t("today.eodBtn")
+                                shortcutId: "endOfDay.open"
+                                onTriggered: root.endOfDayRequested()
+                            }
+                            AppMenuSeparator {}
+                            AppMenuItem {
+                                objectName: "today-weekly-recap-btn"
+                                text: I18n.t("tools.recap.title")
+                                shortcutId: "recap.open"
+                                onTriggered: root.recapRequested()
+                            }
+                            AppMenuItem {
+                                objectName: "today-retro-btn"
+                                visible: AppController.devTools.retrospective !== false
+                                height: visible ? implicitHeight : 0
+                                text: I18n.t("today.yearRecap")
+                                shortcutId: "retro.open"
+                                onTriggered: root.retroRequested()
+                            }
+                            AppMenuSeparator { visible: AppController.devTools.devUtils !== false }
+                            AppMenuItem {
+                                objectName: "today-devtools-btn"
+                                visible: AppController.devTools.devUtils !== false
+                                height: visible ? implicitHeight : 0
+                                text: I18n.t("today.devtoolsBtn")
+                                shortcutId: "devtools.open"
+                                onTriggered: root.devToolsRequested()
                             }
                         }
                     }
                 }
             }
-            Text {
-                objectName: "today-back"
-                Layout.alignment: Qt.AlignBottom
-                visible: !root.isToday
-                // The key as bound now (A1-6): a literal "(T)" outlived the
-                // move of cal.today to 0, and T is the timer.
-                readonly property string keys: AppController.shortcuts.length >= 0 ? AppController.shortcutText("cal.today") : ""
-                // The key in the mono face, as every hint writes keys: "(0)"
-                // read as a count of nothing (EYE-21).
-                textFormat: Text.StyledText
-                text: I18n.t("today.backToToday") + (keys.length > 0 ? "&nbsp;&nbsp;<font face=\"" + Theme.fontMono + "\">" + keys + "</font>" : "")
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsSm
-                font.underline: backCA.hovered
-                ClickArea { id: backCA; label: I18n.t("today.backToToday"); shortcutId: "cal.today"; onActivated: AppController.selectedDate = AppController.today }
-            }
-            // Contextual daily rituals right on Today (Daily note / Standup / End of day) + ‹ ›
-            Row {
-                Layout.alignment: root.plain ? Qt.AlignTop : Qt.AlignBottom
-                visible: !root.firstRun && !root.stacked
-                spacing: root.plain ? Theme.spXs : Theme.spSm
-                PillButton {
-                    objectName: "today-daily-note"
-                    visible: root.isToday
-                    small: true
-                    text: I18n.t("today.dailyNote")
-                    onClicked: root.dailyNoteRequested()
-                    QQC.ToolTip.visible: hovered
-                    QQC.ToolTip.delay: 500
-                    QQC.ToolTip.text: I18n.t("today.dailyNote")
-                }
-                PillButton {
-                    objectName: "today-standup-btn"
-                    visible: root.isToday
-                    small: true
-                    text: I18n.t("today.standupBtn")
-                    onClicked: root.standupRequested()
-                    QQC.ToolTip.visible: hovered
-                    QQC.ToolTip.delay: 500
-                    QQC.ToolTip.text: I18n.t("today.standupBtn")
-                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("standup.draft").length > 0
-                           ? " · " + AppController.shortcutText("standup.draft") : "")
-                }
-                PillButton {
-                    objectName: "today-eod-btn"
-                    visible: root.isToday
-                    small: true
-                    text: I18n.t("today.eodBtn")
-                    onClicked: root.endOfDayRequested()
-                    QQC.ToolTip.visible: hovered
-                    QQC.ToolTip.delay: 500
-                    QQC.ToolTip.text: I18n.t("today.eodBtn")
-                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("endOfDay.open").length > 0
-                           ? " · " + AppController.shortcutText("endOfDay.open") : "")
-                }
-                PillButton {
-                    objectName: "today-retro-btn"
-                    visible: root.isToday && AppController.devTools.retrospective !== false
-                    small: true
-                    text: I18n.t("today.retroBtn")
-                    onClicked: root.retroRequested()
-                    QQC.ToolTip.visible: hovered
-                    QQC.ToolTip.delay: 500
-                    QQC.ToolTip.text: I18n.t("tools.retro.title")
-                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("retro.open").length > 0
-                           ? " · " + AppController.shortcutText("retro.open") : "")
-                }
-                PillButton {
-                    objectName: "today-devtools-btn"
-                    visible: root.isToday && AppController.devTools.devUtils !== false
-                    small: true
-                    text: I18n.t("today.devtoolsBtn")
-                    onClicked: root.devToolsRequested()
-                    QQC.ToolTip.visible: hovered
-                    QQC.ToolTip.delay: 500
-                    QQC.ToolTip.text: I18n.t("tools.devtools.title")
-                        + (AppController.shortcuts.length >= 0 && AppController.shortcutText("devtools.open").length > 0
-                           ? " · " + AppController.shortcutText("devtools.open") : "")
+
+            // One line of facts (DG-010) + calm daily progress pill when tasks exist.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spXs
+                spacing: Theme.spMd
+                Text {
+                    objectName: "today-facts"
+                    visible: !root.firstRun || root.plain
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: root.firstRun ? I18n.t("first.emptySub")
+                        : root._facts().length > 0 ? root._facts() : I18n.t("today.nothing")
+                    color: root.plain || !Style.factsLine ? Theme.textDim : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsMd
+                    wrapMode: Text.WordWrap
                 }
                 Rectangle {
-                    visible: root.isToday
-                    width: 1
-                    height: Theme.px(16)
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.border
+                    id: progressPill
+                    objectName: "today-progress-pill"
+                    readonly property int closedCount: root.isToday && root._rev >= 0 ? (AppController.endOfDaySummary().closed || []).length : 0
+                    readonly property int plannedCount: (root.dayData.facts && root.dayData.facts.planned) ? Number(root.dayData.facts.planned) : 0
+                    readonly property int totalCount: closedCount + plannedCount
+                    readonly property real frac: totalCount > 0 ? Math.min(1, closedCount / totalCount) : 0
+                    visible: root.isToday && !root.firstRun && totalCount > 0 && !root.stacked
+                    implicitWidth: progRow.implicitWidth + 2 * Theme.spMd
+                    implicitHeight: Theme.px(24)
+                    radius: Theme.radiusPill
+                    color: Theme.panel2
+                    border.width: 1
+                    border.color: Theme.border
+                    RowLayout {
+                        id: progRow
+                        anchors.centerIn: parent
+                        spacing: Theme.spXs
+                        Rectangle {
+                            Layout.preferredWidth: Theme.px(44)
+                            Layout.preferredHeight: Theme.px(5)
+                            radius: Theme.px(3)
+                            color: Theme.panel3
+                            clip: true
+                            Rectangle {
+                                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                width: Math.round(parent.width * progressPill.frac)
+                                radius: parent.radius
+                                color: progressPill.frac >= 1 ? Theme.success : Theme.accent
+                                Behavior on width { NumberAnimation { duration: Theme.durMove; easing.type: Theme.easeEnter } }
+                                Behavior on color { ColorAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
+                            }
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.t("today.progress").arg(progressPill.closedCount).arg(progressPill.totalCount)
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.features: Theme.tabularNums
+                            font.pixelSize: Theme.fsXs
+                            font.weight: Theme.fwTitle
+                        }
+                    }
                 }
-                NavBtn { objectName: "today-prev"; icon: "chevron-left"; label: I18n.t("today.prevDay"); shortcutId: "cal.prevDay"; onActivated: root._step(-1) }
-                NavBtn { objectName: "today-next"; icon: "chevron-right"; label: I18n.t("today.nextDay"); shortcutId: "cal.nextDay"; onActivated: root._step(1) }
             }
         }
 

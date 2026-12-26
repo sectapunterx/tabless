@@ -12,6 +12,9 @@ QtObject {
 
     property bool editMode: false
     property var _draft: null
+    // Theme choices belong to appearance, outside the exported workspace.
+    // Keep only the pending choice here so Cancel never writes either setting.
+    property var themePreview: null
     property int _rev: 0
     property string selectedTarget: ""
     readonly property string selectedWidgetId: ws.selectedTarget.indexOf("widget:") === 0
@@ -31,7 +34,7 @@ QtObject {
 
     readonly property var active: (ws.editMode && ws._draft !== null) ? ws._draft : ws._persisted
     readonly property bool dirty: ws.editMode && ws._draft !== null
-                                  && JSON.stringify(ws._draft) !== JSON.stringify(ws._persisted)
+                                  && (ws.themePreview !== null || JSON.stringify(ws._draft) !== JSON.stringify(ws._persisted))
 
     readonly property var shell: ws.active.shell
     readonly property bool sidebarRight: ws.shell.sidebarPosition === "right"
@@ -157,11 +160,19 @@ QtObject {
             s = {};
         }
         s.workspace = WP.normalize(cfg);
+        const preview = ws.themePreview;
+        if (preview) {
+            const appearance = Object.assign({}, s.appearance || {});
+            appearance[preview.base === "light" ? "lightPreset" : "darkPreset"] = preview.id;
+            s.appearance = appearance;
+        }
         AppController.appSettingsJson = JSON.stringify(s);
+        if (preview && AppController.theme !== preview.base) AppController.theme = preview.base;
         ws._rev++;
     }
 
     function enterEdit() : void {
+        ws.themePreview = null;
         ws._draft = WP.cloneObj(ws._persisted);
         ws.selectedTarget = "";
         ws.editMode = true;
@@ -176,6 +187,7 @@ QtObject {
         }
         const saved = WP.normalize(ws._draft);
         ws._writePersisted(saved);
+        ws.themePreview = null;
         if (!saved.shell.bgImage) {
             AppController.clearWorkspaceBackground();
         }
@@ -185,6 +197,7 @@ QtObject {
     }
 
     function cancelDraft() : void {
+        ws.themePreview = null;
         ws.selectedTarget = "";
         ws._draft = null;
         ws.editMode = false;
@@ -192,6 +205,7 @@ QtObject {
     }
 
     function resetToDefault(commitNow: bool) : void {
+        ws.themePreview = null;
         ws.selectedTarget = "";
         const def = WP.defaultConfig();
         if (commitNow) {
@@ -235,6 +249,22 @@ QtObject {
     }
 
     // ── Shell mutators ───────────────────────────────────────────────
+    function previewTheme(id: string, base: string) : void {
+        if (!ws.editMode || !id.length) return;
+        ws.themePreview = id === Theme.savedPresetId && base === Theme.savedSlot
+            ? null : { id: id, base: base === "light" ? "light" : "dark" };
+    }
+
+    // Reset only the style drawer. Keep navigation, pages and their widgets.
+    function resetLook() : void {
+        const d = ws._ensureDraft();
+        const defaults = WP.defaultConfig().shell;
+        for (const key of ["cornerStyle", "surfaceStyle", "bgImage", "bgBlurImage", "bgRev", "bgBlur", "bgOpacity", "bgDim"])
+            d.shell[key] = defaults[key];
+        ws._commitDraftObject(d);
+        ws.previewTheme("heap-ink", "dark");
+    }
+
     function setShell(key: string, value) : void {
         const d = ws._ensureDraft();
         d.shell[key] = value;

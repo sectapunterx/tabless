@@ -18,7 +18,8 @@ import TodoCpp
 // Undo in the toast either way), the code owners still to ask on my open
 // requests, and the reviewers of my open requests as the forge tells it
 // (asked and silent: a wait; reviewed or wrote since: answered). Nothing is
-// ever sent anywhere. No block at all with nobody on it.
+// ever sent anywhere. The inline block hides when empty. In the popover
+// the list stays open, with "Add person" available even on the first visit.
 ColumnLayout {
     id: root
     objectName: "sidebar-pings"
@@ -29,6 +30,9 @@ ColumnLayout {
     signal personAddRequested()
     // A narrow sidebar (SidebarWidth sheet): the head says "Написать".
     property bool narrow: false
+    // The popover owns its heading and visibility. Its list is independent
+    // of the saved fold state of the inline block.
+    property bool inPopover: false
 
     // Rebuilt when people change.
     property int _rev: 0
@@ -92,7 +96,8 @@ ColumnLayout {
         return todo.concat(pinged, replied);
     }
     readonly property bool hasAny: root.items.length > 0
-    visible: root.hasAny
+    visible: root.inPopover || root.hasAny
+    onVisibleChanged: if (root.inPopover && root.visible) root._rev++
 
     // A move made from the keyboard rebuilds the rows; the cursor stays on
     // the person, or on the row that took the place of one that left.
@@ -117,13 +122,15 @@ ColumnLayout {
     // Ages, and a time to write comes due.
     Timer {
         interval: 60 * 1000
-        running: root.visible && AppController.appActive
+        // A scheduled ask can become due while the popover is closed.
+        running: (root.visible || root.inPopover) && AppController.appActive
         repeat: true
         onTriggered: root._rev++
     }
 
     // Folded or not, kept with the other settings of the window.
     property bool open: {
+        if (root.inPopover) return true;
         const s = AppController.appSettings;
         // Folded until opened (dogfood 2026-10-23 #11): one line with
         // its count; opening it is remembered.
@@ -141,6 +148,7 @@ ColumnLayout {
         return /^https:\/\/[^\s\/]+/i.test(String(u || ""));
     }
     function setOpen(on) {
+        if (root.inPopover) return;
         let s = {};
         try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         s.sidebarPingsOpen = on;
@@ -157,6 +165,7 @@ ColumnLayout {
     // "▾ Кому написать   3"
     Item {
         objectName: "sidebar-pings-head"
+        visible: !root.inPopover
         Layout.fillWidth: true
         implicitHeight: headRow.implicitHeight + Theme.spMd
         Row {
@@ -202,9 +211,23 @@ ColumnLayout {
         }
     }
 
+    Text {
+        objectName: "sidebar-pings-empty"
+        visible: root.inPopover && !root.hasAny
+        Layout.fillWidth: true
+        Layout.margins: Theme.spMd
+        textFormat: Text.PlainText
+        text: I18n.t("sidebar.pingsEmpty")
+        wrapMode: Text.WordWrap
+        color: Theme.textDim
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+    }
+
     Repeater {
         id: rowsRep
-        model: root.open ? root.items : []
+        // Keep counts live without building person rows for a closed popover.
+        model: root.open && (!root.inPopover || root.visible) ? root.items : []
         delegate: Rectangle {
             id: row
             required property var modelData
@@ -221,7 +244,7 @@ ColumnLayout {
             readonly property bool waiting: row.st === "pinged"
             readonly property bool replied: row.st === "replied"
             readonly property bool hasFocus: rowCA.activeFocus
-            readonly property bool active: rowCA.hovered || rowCA.keyboardFocused
+            readonly property bool active: rowCA.hovered || rowCA.keyboardFocused || moveButton.hovered || moveButton.visualFocus
             // An answer is done with: the whole row steps back.
             opacity: row.replied && !row.active ? 0.45 : 1
             readonly property string sub: I18n.t("pings.st." + row.st)
@@ -351,7 +374,7 @@ ColumnLayout {
                         radius: width / 2
                         x: parent.width - width + gap
                         y: parent.height - height + gap
-                        color: Theme.surfaceNav
+                        color: root.inPopover ? Theme.popupFill : Theme.surfaceNav
                         readonly property color ink: row.waiting ? Theme.infoMuted : Theme.textDim
                         Rectangle {
                             id: badgeDot
@@ -380,6 +403,7 @@ ColumnLayout {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     spacing: Theme.spXs
                     // The name, and how long it has been so on its right.
                     RowLayout {
@@ -435,6 +459,19 @@ ColumnLayout {
                         font.pixelSize: Theme.fsXs
                     }
                 }
+                PillButton {
+                    id: moveButton
+                    objectName: "sidebar-ping-action"
+                    visible: root.inPopover && row.person
+                    small: true
+                    text: {
+                        if (row.st === "todo") return I18n.t("today.wrote");
+                        const back = I18n.t("waits.gone.back");
+                        return back.charAt(0).toUpperCase() + back.slice(1);
+                    }
+                    Accessible.name: moveButton.text + " · " + row.modelData.name
+                    onClicked: root.move(row.d.id, row.index, row.st === "todo" ? "pinged" : "todo", moveButton.activeFocus)
+                }
             }
         }
     }
@@ -443,11 +480,18 @@ ColumnLayout {
         objectName: "sidebar-pings-add"
         visible: root.open
         Layout.leftMargin: Theme.spMd
+        Layout.topMargin: root.inPopover ? Theme.spSm : 0
+        Layout.bottomMargin: root.inPopover ? Theme.spSm : 0
         textFormat: Text.PlainText
         text: I18n.t("people.add")
         color: addCA.hovered ? Theme.text : Theme.textDim
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsXs
-        ClickArea { id: addCA; label: I18n.t("people.add"); onActivated: root.personAddRequested() }
+        ClickArea {
+            id: addCA
+            label: I18n.t("people.add")
+            showTip: false
+            onActivated: root.personAddRequested()
+        }
     }
 }

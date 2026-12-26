@@ -82,6 +82,38 @@ Rectangle {
     property int resultCount: -1
     signal saveViewRequested()
     signal presetSelected(string query)
+    readonly property var presets: [
+        { id: "overdue", label: I18n.t("query.preset.overdue"), clause: "due:overdue" },
+        { id: "priority", label: I18n.t("query.preset.priority"), clause: "priority:p0,p1" },
+        { id: "branch", label: I18n.t("query.preset.branch"), clause: "has:branch" },
+        { id: "blocked", label: I18n.t("query.preset.blocked"), clause: "is:blocked" }
+    ]
+    // Apply each quick filter to every branch of an OR expression. Keep
+    // quoted strings, the user's other clauses and their text intact.
+    readonly property var branches: {
+        const parts = [[]];
+        const words = root.searchText.match(/(?:[^\s"]+|"[^"]*"?)+/g) || [];
+        for (const word of words) {
+            if (word === "OR") parts.push([]);
+            else parts[parts.length - 1].push(word);
+        }
+        return parts;
+    }
+    readonly property var selectedPresets: root.presets.filter(p =>
+        root.branches.every(b => b.some(t => t.toLowerCase() === p.clause))).map(p => p.id)
+
+    function changePreset(id) {
+        const match = root.presets.find(p => p.id === id);
+        const add = match && !root.selectedPresets.includes(id);
+        const remove = root.presets.filter(p => id ? id === p.id : root.selectedPresets.includes(p.id)).map(p => p.clause);
+        const query = root.branches.map(b => {
+            const kept = b.filter(t => !remove.includes(t.toLowerCase()));
+            if (add) kept.push(match.clause);
+            return kept.join(" ");
+        }).filter(Boolean).join(" OR ");
+        root.searchText = query;
+        root.presetSelected(query);
+    }
     // Parse-only, so this costs nothing per keystroke — it never touches the
     // task list, unlike the filtering itself.
     readonly property bool searchIsQuery: AppController.searchIsQuery(root.searchText)
@@ -477,7 +509,7 @@ Rectangle {
                 // holds a clause.
                 Icon {
                     objectName: "view-header-query-icon"
-                    name: "filter"
+                    name: "search"
                     color: Theme.textDim
                     size: Theme.px(14)
                     Layout.alignment: Qt.AlignVCenter
@@ -490,9 +522,11 @@ Rectangle {
                     // The chips as one group, so the field's width follows
                     // their width and not its own place in the flow (which
                     // fed back into itself and wrapped the field).
-                    Row {
+                    Flow {
                     id: chipsRow
                     spacing: Theme.spSm
+                    width: Math.min(queryFlow.width, Array.from(visibleChildren)
+                        .reduce((n, chip) => n + (n > 0 ? spacing : 0) + chip.implicitWidth, 0))
                     Repeater {
                         model: root.conditions
                         delegate: PropertyChip {
@@ -500,6 +534,7 @@ Rectangle {
                             required property var modelData
                             required property int index
                             objectName: "query-chip-" + qc.index
+                            width: Math.min(implicitWidth, chipsRow.width)
                             small: true
                             removable: true
                             key: qc.modelData.key
@@ -512,6 +547,7 @@ Rectangle {
                     // of the query; a click opens the profile switcher.
                     PropertyChip {
                         objectName: "query-chip-profile"
+                        width: Math.min(implicitWidth, chipsRow.width)
                         visible: root.profileChipShown
                         small: true
                         key: I18n.t("query.key.profile")
@@ -520,7 +556,8 @@ Rectangle {
                     }
                     }
                     Item {
-                        width: Math.max(Theme.px(200), queryFlow.width - (chipsRow.width > 0 ? chipsRow.width + queryFlow.spacing : 0))
+                        readonly property real remaining: queryFlow.width - (chipsRow.width > 0 ? chipsRow.width + queryFlow.spacing : 0)
+                        width: remaining < Theme.px(144) ? queryFlow.width : remaining
                         height: Theme.chipHSmall
                         // A plain holder: the row draws the box. As a
                         // transparent Rectangle it filled black on Windows.
@@ -599,7 +636,7 @@ Rectangle {
                     color: bad ? Theme.withAlpha(Theme.warning, 0.14) : Theme.accentSoft
                     border.color: bad ? Theme.warning : Theme.accent
                     border.width: 1
-                    width: qLbl.implicitWidth + 10; height: 16
+                    implicitWidth: qLbl.implicitWidth + 10; implicitHeight: 16
                     Text {
                         id: qLbl
                         anchors.centerIn: parent
@@ -638,8 +675,28 @@ Rectangle {
         }
                     }
                 }
+                PillButton {
+                    id: filters
+                    objectName: "view-header-presets"
+                    visible: root.lens !== "calendar" && Workspace.tasksShowPresets
+                    small: true
+                    selected: root.selectedPresets.length > 0 || choice.visible
+                    text: I18n.t("query.filters") + (root.selectedPresets.length ? " · " + root.selectedPresets.length : "")
+                    onClicked: choice.visible ? choice.close() : choice.open()
+                    ChoicePopup {
+                        id: choice
+                        objectName: "query-preset"
+                        choices: root.presets
+                        selectedIds: root.selectedPresets
+                        resetLabel: I18n.t("query.resetFilters")
+                        x: filters.width - width
+                        onPicked: (id) => root.changePreset(id)
+                        onResetRequested: root.changePreset("")
+                    }
+                }
                 Text {
                     objectName: "query-save-view"
+                    visible: queryRow.width >= Theme.px(610)
                     textFormat: Text.PlainText
                     text: I18n.t("query.saveView")
                     color: saveCA.hovered ? Theme.text : Theme.textMuted
@@ -649,54 +706,12 @@ Rectangle {
                     Layout.alignment: Qt.AlignVCenter
                     ClickArea { id: saveCA; label: parent.text; onActivated: root.saveViewRequested() }
                 }
-            }
-        }
-        // Quick 1-click presets in Bold style (Tasks lens only).
-        Flow {
-            objectName: "view-header-presets"
-            visible: root.queryShown && root._boxed && root.lens !== "calendar" && Workspace.tasksShowPresets
-            Layout.fillWidth: true
-            spacing: Theme.spSm
-            Repeater {
-                model: [
-                    { id: "all", label: I18n.t("query.preset.all"), query: "is:open" },
-                    { id: "overdue", label: I18n.t("query.preset.overdue"), query: "is:open due:overdue" },
-                    { id: "priority", label: I18n.t("query.preset.priority"), query: "is:open priority:p0,p1" },
-                    { id: "branch", label: I18n.t("query.preset.branch"), query: "is:open has:branch" },
-                    { id: "blocked", label: I18n.t("query.preset.blocked"), query: "is:open is:blocked" }
-                ]
-                delegate: Rectangle {
-                    id: preChip
-                    required property var modelData
-                    objectName: "query-preset-" + preChip.modelData.id
-                    readonly property bool active: root.searchText.trim().toLowerCase() === preChip.modelData.query
-                    implicitWidth: preTxt.implicitWidth + 2 * Theme.spMd
-                    implicitHeight: Theme.px(22)
-                    radius: Theme.radiusPill
-                    color: preChip.active ? Theme.accentSoft : (preCA.hovered ? Theme.surfaceCardHover : "transparent")
-                    border.width: 1
-                    border.color: preChip.active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    Behavior on border.color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    scale: preCA.pressed && !Theme.reducedMotion ? 0.97 : 1
-                    Behavior on scale { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    Text {
-                        id: preTxt
-                        anchors.centerIn: parent
-                        textFormat: Text.PlainText
-                        text: preChip.modelData.label
-                        color: preChip.active ? Theme.accentStrong : (preCA.hovered ? Theme.text : Theme.textMuted)
-                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                        font.weight: preChip.active ? Theme.fwTitle : Theme.fwBody
-                    }
-                    ClickArea {
-                        id: preCA
-                        label: preChip.modelData.label
-                        activeFocusOnTab: false
-                        onActivated: root.presetSelected(preChip.active ? "is:open" : preChip.modelData.query)
-                    }
+                Item {
+                    visible: queryRow.width < Theme.px(610)
+                    implicitWidth: Theme.chipHSmall
+                    implicitHeight: Theme.chipHSmall
+                    Icon { anchors.centerIn: parent; name: "bookmark"; color: saveCompact.hovered ? Theme.text : Theme.textMuted }
+                    ClickArea { id: saveCompact; label: I18n.t("query.saveView"); onActivated: root.saveViewRequested() }
                 }
             }
         }

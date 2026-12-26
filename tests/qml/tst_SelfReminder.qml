@@ -99,6 +99,34 @@ TestCase {
         compare(new Date(t.remindAt).getTime(), first.at.getTime(), "Enter did not take the default");
     }
 
+    // Outside Tabless the global shortcut reaches Main via this signal.
+    // Exercise its standalone window and the live preview, without forcing a parse.
+    function test_global_capture_bare_russian_reminder() {
+        compare(AppController.defaultShortcutFor("quick-capture"), "Ctrl+Shift+Space");
+        const comp = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/Main.qml");
+        tryCompare(comp, "status", Component.Ready, 5000);
+        const win = createTemporaryObject(comp, null, { visible: false });
+        AppController.quickCaptureRequested();
+        const cw = findChild(win, "capture-window");
+        verify(cw && cw.visible && !win.visible, "expected the standalone capture window only");
+        const spy = spyOn(cw);
+        const qc = findChild(cw.contentItem, "capture-task");
+        const input = findChild(qc, "qc-input");
+        tryVerify(() => qc.opened && input.activeFocus);
+        input.text = "напомни сделать что-то";
+        const rc = findChild(qc, "reminder-capture");
+        tryVerify(() => findChild(rc, "reminder-options").visible);
+        verify(findChild(rc, "reminder-opt-hour").visible);
+        verify(findChild(rc, "reminder-opt-nextDay").visible);
+        keyClick(Qt.Key_Return);
+        tryCompare(spy, "count", 1);
+        const task = madeTask(spy, 0);
+        compare(task.title, "сделать что-то");
+        verify(task.reminder && valid(task.remindAt));
+        tryVerify(() => !cw.visible);
+        tc.Window.window.requestActivate();
+    }
+
     // Digits in the title are the title's: the row takes them only after ↓.
     function test_digits_are_text_until_the_row_is_entered() {
         const qc = openCapture();

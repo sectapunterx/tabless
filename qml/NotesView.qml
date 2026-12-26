@@ -74,6 +74,7 @@ Item {
     onRequestedPageChanged: _consumePage()
     function _consumePage() {
         if (requestedPage.length === 0) return;
+        notesList.setFilter("");
         root.openPage(requestedPage);
         Qt.callLater(root.pageConsumed);
     }
@@ -81,11 +82,15 @@ Item {
     // way back (IDIOT-KNOW-7).
     onVisibleChanged: if (!visible && requestedFilter.length === 0) notesList.setFilter("")
     property string requestedFilter: ""
+    property string requestedDocKind: ""
     signal filterConsumed()
     onRequestedFilterChanged: _consumeFilter()
     function _consumeFilter() {
         if (requestedFilter.length === 0) return;
-        if (!root._listShown) root._listPref = "shown";
+        if (root.mode === "docs") {
+            if (root.requestedDocKind) root.selectDocTab(root.requestedDocKind);
+            root._showDocList = true;
+        } else if (!root._listShown) root._listPref = "shown";
         notesList.setFilter(requestedFilter);
         Qt.callLater(root.filterConsumed);
     }
@@ -524,16 +529,61 @@ Item {
     property string mode: "notes"
     readonly property bool docs: root.mode === "docs"
     property string _docsPage: ""
+    property string docTab: "page"
+    property bool _creatingPage: false
+    property bool _showDocList: false
+    readonly property bool _narrowDocs: root.docs && root.width < Theme.px(545)
     onModeChanged: {
         root._flushPending();
         root.shownDoc = null;
+        notesList.closeLinkForm();
+        if (!requestedFilter) notesList.setFilter("");
         // mode, not docs: the binding may not have caught up yet.
         if (root.mode === "docs") {
-            root.pageId = root._docsPage;
+            root.pageId = root.docTab === "page" ? root._docsPage : "";
         } else {
-            root._docsPage = root.pageId;
+            if (root.docTab === "page") root._docsPage = root.pageId;
+            root._creatingPage = false;
             root.pageId = "";
         }
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            root._creatingPage = false;
+            root._docsPage = "";
+            root.pageId = "";
+            root.shownDoc = null;
+            notesList.closeLinkForm();
+            notesList.collapsedPages = [];
+        }
+    }
+    function selectDocTab(kind) {
+        if (kind === root.docTab) {
+            root._showDocList = true;
+            return;
+        }
+        root._flushPending();
+        if (root.docTab === "page") root._docsPage = root.pageId;
+        root._creatingPage = false;
+        root.shownDoc = null;
+        root.docTab = kind;
+        root.pageId = kind === "page" ? root._docsPage : "";
+        root._showDocList = true;
+    }
+    function startPage(parentId, edit) {
+        root.selectDocTab("page");
+        root._flushPending();
+        notesList.rebuildNow();
+        const page = edit ? notesList.pages.find(p => p.id === root.pageId) : null;
+        if (edit && !page) return;
+        root._creatingPage = true;
+        root._showDocList = false;
+        pageDraft.start(page ? page.id : "", page ? page.name : "", parentId);
+    }
+    function startLink() {
+        root.selectDocTab("ref");
+        notesList.newLink();
     }
     // The note on screen: in Notes, while no page is open.
     readonly property bool _noteShown: !root.docs && root.pageId.length === 0
@@ -546,9 +596,16 @@ Item {
     // Return then typing wrote into that note (IDIOT-KNOW-2).
     function openPage(id) {
         root._flushPending();
+        if (root.mode === "docs") root.selectDocTab("page");
+        root._creatingPage = false;
+        root._showDocList = false;
         root.shownDoc = null;
         root.pageId = id;
-        Qt.callLater(pageEditor.focusEditor);
+        if (root.mode === "docs") {
+            if (root.pageId) AppController.activeDocPageId = root.pageId;
+            notesList.revealPage(root.pageId);
+            Qt.callLater(root.takeFocus);
+        } else Qt.callLater(pageEditor.focusEditor);
     }
     // ── A snippet, shown in the document (APP-290) ───────────────────
     // Where it sits in the Docs data; what is shown is read from that live,
@@ -567,6 +624,8 @@ Item {
     }
     function showDoc(r) {
         root._flushPending();
+        root.selectDocTab("snippet");
+        root._showDocList = false;
         root.pageId = "";
         root.shownDoc = { kind: "snippet", idx: r.idx };
     }
@@ -632,8 +691,13 @@ Item {
     // with the right panel open it used to be hidden with no way back, which
     // left no way to reach another note at all.
     property string _listPref: "auto"
-    readonly property bool _listShown: _listPref === "auto" ? root.width > 560 : _listPref === "shown"
-    function toggleList() { root._listPref = root._listShown ? "hidden" : "shown"; }
+    readonly property bool _listShown: root.docs
+        ? !root._narrowDocs || root._showDocList || (!root.pageId && !root._creatingPage && !root.shownDocData)
+        : _listPref === "auto" ? root.width > 560 : _listPref === "shown"
+    function toggleList() {
+        if (root.docs) root._showDocList = !root._listShown;
+        else root._listPref = root._listShown ? "hidden" : "shown";
+    }
 
     // Same lookup Main uses, so a rebinding in Settings → Hotkeys applies here.
     function _kbd(id) {
@@ -776,7 +840,7 @@ Item {
     // can be open on either screen.
     function renameShown() {
         if (root.pageId.length > 0) notesList.renamePage(root.pageId);
-        else if (AppController.activeNoteId.length > 0) notesList.renameActive();
+        else if (!root.docs && AppController.activeNoteId.length > 0) notesList.renameActive();
     }
 
     // Ctrl+N: a note in Notes, a page in Docs.
@@ -812,6 +876,10 @@ Item {
     // The document on screen: an open page, else the note (IDIOT-KNOW-2).
     function _focusEditorAtEnd() {
         Qt.callLater(function () {
+            if (root.docs && (!pageEditor.visible || !root.pageId)) {
+                root.takeFocus();
+                return;
+            }
             if (root.pageId.length > 0) {
                 pageEditor.focusEditor();
                 return;
@@ -869,6 +937,8 @@ Item {
         if (editor.activeFocus) editor.cursorPosition = editor.length;
     }
     function takeFocus() {
+        if (root.docs && !docColumn.visible) { notesList.focusList(); return; }
+        if (root._creatingPage) { pageDraft.focusTitle(); return; }
         if (notesList.reclaimFocus()) return;
         if (root.pageId.length > 0) pageEditor.focusDocument();
         else if (root.viewMode === "live" && root._noteShown) liveEditor.focusDocument();
@@ -878,6 +948,7 @@ Item {
     }
     // The drawn editor on screen (a page's or the note's), or null.
     function _shownLive() {
+        if (root.docs && !pageEditor.visible) return null;
         if (root.pageId.length > 0) return pageEditor.liveEditor;
         if (root.viewMode === "live" && root._noteShown) return liveEditor;
         return null;
@@ -939,7 +1010,7 @@ Item {
     function _regionParts() {
         const out = [];
         if (root._listShown) out.push(notesList);
-        out.push(docColumn);
+        if (docColumn.visible) out.push(docColumn);
         if (linksPane.visible && root._firstStop(linksPane)) out.push(linksPane);
         return out;
     }
@@ -968,13 +1039,17 @@ Item {
     function moveCursor(dx, dy) {
         if (dy === 0 || !root._listShown) return;
         notesList.step(dy);
-        notesList.focusList();
+        if (root.docs) notesList.takeFocus();
+        else notesList.focusList();
     }
-    function openCursor() { root._focusEditorAtEnd(); }
+    function openCursor() {
+        if (root.docs && root._listShown) notesList.openSelected();
+        else root._focusEditorAtEnd();
+    }
     // m / the Menu key (the keymap's card menu): the open note's menu in
     // the list — pin, rename, delete from the keyboard.
     function openCursorMenu() {
-        if (root.docs || !root._listShown) return;
+        if (!root._listShown) return;
         notesList.focusList();
         const r = notesList._activeRowItem();
         if (r) r.openMenu();
@@ -988,7 +1063,8 @@ Item {
             findBar.open();
             return;
         }
-        if (!root._listShown) root._listPref = "shown";
+        if (root.docs) root._showDocList = true;
+        else if (!root._listShown) root._listPref = "shown";
         notesList.focusFilter();
     }
 
@@ -1349,8 +1425,23 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
+    DocsHeader {
+        id: docsHeader
+        visible: root.docs
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        tab: root.docTab
+        pageCount: notesList.pages.length
+        linkCount: notesList.linkCount
+        onSelected: kind => root.selectDocTab(kind)
+        onNewPage: root.startPage("", false)
+        onNewLink: root.startLink()
+    }
+
     RowLayout {
         anchors.fill: parent
+        anchors.topMargin: docsHeader.visible ? docsHeader.implicitHeight : 0
         spacing: 0
 
         // ── The list (DG-070) ─────────────────────────────────────
@@ -1361,9 +1452,14 @@ Item {
             id: notesList
             objectName: "notes-list-pane"
             visible: root._listShown
-            Layout.preferredWidth: visible ? Math.min(Theme.px(260), root.width * 0.35) : 0
+            Layout.fillWidth: root.docs && !docColumn.visible
+            Layout.preferredWidth: !visible ? 0 : root.docs
+                ? Math.max(Theme.px(215), Math.min(Theme.px(262), root.width * 0.29))
+                : Math.min(Theme.px(260), root.width * 0.35)
             Layout.fillHeight: true
             mode: root.mode
+            docTab: root.docTab
+            onCreatePageRequested: parentId => root.startPage(parentId, false)
             openPageId: root.pageId
             shownKey: root.shownKey
             stepHints: root._altHeld && root._keysOn && !root.docs
@@ -1399,6 +1495,7 @@ Item {
         ColumnLayout {
             id: docColumn
             objectName: "notes-document"
+            visible: !root.docs || (!notesList.fullList && !(root._narrowDocs && root._listShown))
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -1406,14 +1503,43 @@ Item {
             // What this is and how fresh, above the title — plus quiet contextual
             // note actions (Scratchpad, Action items -> tasks, Copy deep link).
             RowLayout {
+                visible: !root.docs || root._narrowDocs || (root.pageId.length > 0 && !root._creatingPage)
                 Layout.fillWidth: true
                 Layout.leftMargin: root._docInset + root._mdSide
                 Layout.rightMargin: root._docInset
-                Layout.topMargin: Style.quiet ? Theme.px(40) : Theme.px(26)
-                Layout.bottomMargin: Theme.spXs + Theme.sp2xl
+                Layout.topMargin: root.docs ? Theme.spLg : Style.quiet ? Theme.px(40) : Theme.px(26)
+                Layout.bottomMargin: root.docs ? Theme.spXs : Theme.spXs + Theme.sp2xl
                 spacing: Theme.spLg
                 Text {
+                    objectName: "docs-crumb"
+                    visible: root.docs
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: {
+                        if (root._narrowDocs) return "‹ " + I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages");
+                        const names = notesList.ancestors(root.pageId).map(p => p.name);
+                        return [I18n.t("knowledge.pages")].concat(names).join("  ›  ");
+                    }
+                    color: backToList.hovered ? Theme.text : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    elide: Text.ElideMiddle
+                    ClickArea {
+                        id: backToList
+                        enabled: root._narrowDocs
+                        label: I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages")
+                        onActivated: { root._showDocList = true; notesList.focusList(); }
+                    }
+                }
+                PillButton {
+                    objectName: "docs-page-edit"
+                    visible: root.docs && !!root.pageId && !root._creatingPage
+                    text: I18n.t("knowledge.edit")
+                    onClicked: root.startPage("", true)
+                }
+                Text {
                     objectName: "notes-meta"
+                    visible: !root.docs
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: root._metaLine
@@ -1962,10 +2088,24 @@ Item {
                 // A page from the former Docs catalogue, drawn and edited in
                 // place like a note (DG-070): pages stay where the list shows
                 // them instead of in a second screen.
+                DocsPageDraft {
+                    id: pageDraft
+                    visible: root.docs && root._creatingPage
+                    pages: notesList.pages
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.margins: Theme.sp2xl
+                    onCancelled: { root._creatingPage = false; root.takeFocus(); }
+                    onCommitted: id => {
+                        notesList.setFilter("");
+                        if (id === root.pageId) pageEditor.load();
+                        root.openPage(id);
+                    }
+                }
                 // Docs with no page open: what to do, in one line.
                 EmptyState {
                     objectName: "docs-no-page"
-                    visible: root.docs && root.pageId.length === 0 && !root.shownDocData
+                    visible: root.docs && !root._creatingPage && root.pageId.length === 0 && !root.shownDocData
                     // A short block in the middle, not one line to the
                     // window's edge (EYES-8).
                     Layout.fillWidth: true
@@ -1974,8 +2114,8 @@ Item {
                     Layout.rightMargin: Theme.sp2xl
                     Layout.alignment: Qt.AlignTop | Qt.AlignHCenter
                     Layout.topMargin: Theme.px(80)
-                    title: I18n.t("knowledge.docs.noPage")
-                    line: I18n.t("knowledge.docs.noPage.line")
+                    title: I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "knowledge.docs.noPage")
+                    line: I18n.t(root.docTab === "snippet" ? "docs.pickSnippet" : "docs.pickPage")
                 }
                 // A snippet's code, to read and select; copy and edit beside
                 // the title.
@@ -2047,10 +2187,9 @@ Item {
                 MdEditorPane {
                     id: pageEditor
                     objectName: "knowledge-page"
-                    visible: root.pageId.length > 0
+                    visible: root.pageId.length > 0 && !root._creatingPage
                     bare: true
-                    // A doc page as a note: source and drawn page side by side.
-                    mode: root.viewMode === "edit" ? "edit" : root.viewMode === "live" ? "live" : "split"
+                    mode: root.docs ? "live" : root.viewMode === "edit" ? "edit" : root.viewMode === "live" ? "live" : "split"
                     pageId: root.pageId
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -2336,7 +2475,8 @@ Item {
     Shortcut {
         sequence: root._kbd("notes.rename")
         context: Qt.WindowShortcut
-        enabled: root._keysOn && sequence.length > 0 && (AppController.activeNoteId.length > 0 || root.pageId.length > 0)
+        enabled: root._keysOn && !root._creatingPage && sequence.length > 0
+                 && ((!root.docs && AppController.activeNoteId.length > 0) || root.pageId.length > 0)
         onActivated: root.renameShown()
     }
     Shortcut {

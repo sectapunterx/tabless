@@ -76,15 +76,18 @@ QtObject {
     // each. Every colour below is a token of that theme — ThemePresets.js
     // lists them and holds the built-ins.
     // "system" (APP-270) follows the OS light / dark setting as it changes.
-    readonly property string slot: AppController.theme === "light" ? "light"
+    readonly property string savedSlot: AppController.theme === "light" ? "light"
         : AppController.theme === "system" ? (Application.styleHints.colorScheme === Qt.ColorScheme.Light ? "light" : "dark")
         : "dark"
+    readonly property var _themePreview: Workspace.editMode ? Workspace.themePreview : null
+    readonly property string slot: _themePreview ? _themePreview.base : savedSlot
     readonly property var customThemes: Presets.list(_appearance.customThemes)
     readonly property string darkPresetId:  typeof _appearance.darkPreset === "string" && _appearance.darkPreset.length
                                             ? _appearance.darkPreset : Presets.DEFAULT_DARK
     readonly property string lightPresetId: typeof _appearance.lightPreset === "string" && _appearance.lightPreset.length
                                             ? _appearance.lightPreset : Presets.DEFAULT_LIGHT
-    readonly property string activePresetId: slot === "light" ? lightPresetId : darkPresetId
+    readonly property string savedPresetId: savedSlot === "light" ? lightPresetId : darkPresetId
+    readonly property string activePresetId: _themePreview ? _themePreview.id : savedPresetId
     readonly property var active: Presets.resolve(activePresetId, customThemes, slot)
     // Contrast: "soft" | "normal" | "high". A profile from before the
     // three-way setting only has highContrast, which still means "high".
@@ -104,7 +107,7 @@ QtObject {
     // A profile from before themes were editable may carry appearance.accent.
     // It keeps working until the user picks a theme for either slot, then the
     // theme's own accent takes over.
-    readonly property bool _legacyAccent: typeof _appearance.accent === "string"
+    readonly property bool _legacyAccent: !_themePreview && typeof _appearance.accent === "string"
                                           && /^#[0-9a-fA-F]{6}$/.test(_appearance.accent)
                                           && _appearance.darkPreset === undefined
                                           && _appearance.lightPreset === undefined

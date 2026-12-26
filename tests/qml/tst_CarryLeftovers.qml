@@ -49,6 +49,7 @@ TestCase {
         dlg.showNow();
         tryVerify(() => dlg.opened, 2000);
         verify(dlg.summary.carryOver.some(r => r.id === "CARRY-1"), "a leftover is listed");
+        findChild(dlg.contentItem, "end-of-day-select-CARRY-1").activated();
         const row = findChild(dlg.contentItem, "end-of-day-carry-CARRY-1");
         verify(row !== null && row.visible, "with its buttons");
         const btn = findChild(row, "end-of-day-carry-tomorrow");
@@ -65,6 +66,38 @@ TestCase {
         verify(!dlg.summary.carryOver.some(r => r.id === "CARRY-1"), "it leaves the list");
         AppController.undo();
         verify(sameDay(AppController.taskById("CARRY-1").scheduledAt, yesterday), "one undo puts it back");
+        dlg.close();
+    }
+
+    function test_undo_a_reviewed_task_after_moving_another() {
+        const due = plusDays(0);
+        for (const id of ["CARRY-5", "CARRY-6"])
+            seed(id, { scheduledAt: plusDays(-1), scheduledHasTime: false, dueAt: due, dueHasTime: false });
+        const dlg = createTemporaryQmlObject('import TodoCpp; EndOfDayDialog {}', host);
+        dlg.showNow();
+        tryCompare(dlg, "opened", true);
+        const control = name => findChild(dlg.contentItem, "end-of-day-" + name);
+        const initial = dlg.remaining;
+        for (const id of ["CARRY-5", "CARRY-6"]) {
+            control("select-" + id).activated();
+            const choices = control("carry-" + id);
+            verify(choices.visible);
+            findChild(choices, "end-of-day-carry-tomorrow").clicked();
+            verify(!choices.visible);
+            verify(control("status-" + id).text.includes(I18n.t("eod.result.tomorrow")));
+            verify(control("status-" + id).text.includes(I18n.t("eod.dueUnchanged")));
+            verify(control("undo-" + id).visible);
+        }
+        compare(dlg.remaining, initial - 2);
+        control("undo-CARRY-5").clicked();
+        compare(dlg.remaining, initial - 1);
+        verify(control("carry-CARRY-5").visible);
+        verify(!control("undo-CARRY-5").visible);
+        verify(control("undo-CARRY-6").visible);
+        verify(sameDay(AppController.taskById("CARRY-5").scheduledAt, plusDays(-1)));
+        verify(sameDay(AppController.taskById("CARRY-6").scheduledAt, plusDays(1)));
+        for (const id of ["CARRY-5", "CARRY-6"])
+            verify(sameDay(AppController.taskById(id).dueAt, due));
         dlg.close();
     }
 

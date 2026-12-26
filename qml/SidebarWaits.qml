@@ -39,6 +39,17 @@ ColumnLayout {
     // Three rows until "показать"; all of them in the folded sidebar's popover.
     property int limit: 3
     property bool showAll: false
+    // The flyout supplies its own heading and scrolls the complete list.
+    property bool inPopover: false
+    onVisibleChanged: {
+        if (!root.inPopover) return;
+        if (root.visible) root._rev++;
+        else {
+            openTimer.stop();
+            root.detailIndex = -1;
+            root.showGone = false;
+        }
+    }
     // A narrow sidebar (SidebarWidth sheet): each row is its number and
     // reason, "!2342 · ✕ CI · 5 дн"; the title is in the tooltip and the
     // row's spoken name.
@@ -71,7 +82,8 @@ ColumnLayout {
     // The header's count: the rows still waiting (not one fading out).
     readonly property int liveCount: root.rows.filter(r => !r.leaving).length
     readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
-    readonly property var shownRows: root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
+    readonly property var shownRows: root.inPopover && !root.visible ? []
+                                    : root.inPopover || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
     visible: root.hasAny
 
     // "CI · ответить в 3 тредах · просят твоё ревью" without the ✕ (drawn
@@ -249,6 +261,7 @@ ColumnLayout {
     // "Ждут меня   5"
     Item {
         objectName: "sidebar-waits-head"
+        visible: !root.inPopover
         Layout.fillWidth: true
         implicitHeight: waitsHead.implicitHeight + Theme.spMd
         Text {
@@ -470,7 +483,7 @@ ColumnLayout {
     Text {
         id: moreText
         objectName: "sidebar-waits-more"
-        visible: root.rows.length > root.limit
+        visible: !root.inPopover && root.rows.length > root.limit
         Layout.leftMargin: Theme.spMd
         Layout.topMargin: Theme.sp2xs
         textFormat: Text.PlainText

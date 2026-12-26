@@ -116,15 +116,16 @@ Item {
     property bool _indexWanted: false
     readonly property var searchIndex: _indexWanted || searching
         ? Idx.build(I18n, I18n.lang, AppController.integrationCatalog(), AppController.shortcuts) : []
-    readonly property var searchMatches: Idx.search(searchIndex, searchText)
+    readonly property var searchMatches: Idx.groupedSearch(searchIndex, searchText, sections)
     readonly property var searchCounts: Idx.counts(searchMatches)
     readonly property bool searching: Idx.norm(searchText).length > 0
-    readonly property bool searchEmpty: {
-        if (!searching) return false;
-        for (let i = 0; i < sections.length; i++)
-            if (_sectionMatches(sections[i])) return false;
-        return true;
-    }
+    property string resultScope: ""
+    property bool searchDetail: false
+    readonly property bool showResults: searching && !searchDetail
+    readonly property var resultRows: resultScope.length && searchCounts[resultScope]
+        ? searchMatches.filter(hit => hit.section === resultScope) : searchMatches
+    readonly property bool searchEmpty: searching && !resultRows.length
+    readonly property string navSelection: showResults ? resultScope : activeSection
 
     // ── Settings state — single source of truth, persisted via JSON blob ──
     property var settings: ({})
@@ -388,8 +389,13 @@ Item {
     }
     // Esc that nothing inside took: an open search goes first, then Settings.
     function escapeOut() {
+        if (root.searchDetail) {
+            root.backToResults();
+            return;
+        }
         if (root.searchText.length > 0) {
             root.searchText = "";
+            settingsSearch.forceActiveFocus();
             return;
         }
         root.leaveRequested();
@@ -501,7 +507,6 @@ Item {
                         anchors.fill: parent
                         leftPadding: searchGlyph.x + searchGlyph.width + Theme.spSm
                         rightPadding: Theme.spMd + (clearSearchBtn.visible ? clearSearchBtn.width + Theme.spSm : 0)
-                                      + (searchCountLabel.visible ? searchCountLabel.width + Theme.spXs : 0)
                                       + (slashCap.visible ? slashCap.width + Theme.spSm : 0)
                         verticalAlignment: TextInput.AlignVCenter
                         placeholderText: I18n.t(root.quiet ? "settings.searchShort" : "settings.search")
@@ -511,34 +516,19 @@ Item {
                         font.pixelSize: Theme.fsSm
                         text: root.searchText
                         onTextChanged: root.searchText = text
-                        // Enter opens the first section that matches; Down
-                        // moves into the list.
+                        // Enter goes straight to the first result.
                         onAccepted: root._openFirstMatch()
-                        Keys.onDownPressed: root._focusNav(0)
+                        Keys.onDownPressed: root._focusNav(root.searching ? -1 : 0)
                         // Esc clears the search; on an empty box it goes on
                         // to whatever Esc does around it.
                         Keys.onEscapePressed: (event) => {
                             if (text.length > 0) {
-                                root.searchText = "";
+                                root.escapeOut();
                                 event.accepted = true;
                             } else {
                                 event.accepted = false;
                             }
                         }
-                    }
-                    Text {
-                        id: searchCountLabel
-                        objectName: "settings-search-count"
-                        visible: root.searching
-                        anchors.right: clearSearchBtn.left
-                        anchors.rightMargin: Theme.spXs
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: String(root.searchMatches.length)
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                        font.features: Theme.tabularNums
                     }
                     Item {
                         id: clearSearchBtn
@@ -601,12 +591,57 @@ Item {
                         id: navCol
                         width: navScroll.width
                         spacing: Theme.sp2xs
+                        Rectangle {
+                            id: allResults
+                            objectName: "settings-nav-all"
+                            visible: root.searching
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Theme.px(32)
+                            radius: Theme.radiusMd
+                            color: allAction.checked ? Theme.panel3 : allAction.hovered ? Theme.panel2 : "transparent"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spMd
+                                anchors.rightMargin: Theme.spMd
+                                Text {
+                                    id: allTitle
+                                    Layout.fillWidth: true
+                                    text: I18n.t("settings.search.all")
+                                    font.pixelSize: Theme.fsMd
+                                    font.weight: allAction.checked ? Theme.fwTitle : Theme.fwBody
+                                    color: allAction.checked || allAction.hovered ? Theme.text : Theme.textMuted
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    objectName: "settings-search-count"
+                                    text: String(root.searchMatches.length)
+                                    color: Theme.textDim
+                                    font.features: Theme.tabularNums
+                                    font.pixelSize: Theme.fsXs
+                                }
+                            }
+                            ClickArea {
+                                id: allAction
+                                objectName: "settings-nav-all-click"
+                                label: allTitle.text
+                                showTip: false
+                                role: Accessible.PageTab
+                                checkable: true
+                                checked: root.navSelection === ""
+                                activeFocusOnTab: activeFocus || checked
+                                Keys.onDownPressed: root._focusNav(0)
+                                Keys.onUpPressed: settingsSearch.forceActiveFocus()
+                                Keys.onRightPressed: root._selectSection("", true)
+                                onActiveFocusChanged: if (activeFocus) root._selectSection("", false)
+                                onActivated: root._selectSection("", activeFocus)
+                            }
+                        }
                         Repeater {
                             id: navRep
                             model: root.navSections
                             // One tab stop for the list (SHELL-11).
                             onItemAdded: (idx, item) => {
-                                item.activeFocusOnTab = Qt.binding(() => item.activeFocus || idx === root._navTabIndex);
+                                item.activeFocusOnTab = Qt.binding(() => item.activeFocus || (!allAction.checked && idx === root._navTabIndex));
                                 item.searchCount = Qt.binding(() => root.searching ? (root.searchCounts[item.modelData.id] || 0) : 0);
                             }
                             delegate: Rectangle {
@@ -616,7 +651,7 @@ Item {
                                 objectName: "settings-nav-" + modelData.id
                                 visible: root._sectionMatches(modelData)
                                 property int searchCount: 0
-                                readonly property bool current: root.activeSection === navRow.modelData.id
+                                readonly property bool current: root.navSelection === navRow.modelData.id
                                 readonly property string groupHeading: {
                                     const sid = String(navRow.modelData.id || "");
                                     if (sid === "general") return I18n.t("settings.group.workspace");
@@ -647,11 +682,11 @@ Item {
                                 Keys.onUpPressed: root._focusNav(index - 1, -1)
                                 Keys.onDownPressed: root._focusNav(index + 1, 1)
                                 // Into the page on screen: Enter, Space or →.
-                                Keys.onSpacePressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                Keys.onReturnPressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                Keys.onEnterPressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                Keys.onRightPressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                onActiveFocusChanged: if (activeFocus) root.activeSection = modelData.id
+                                Keys.onSpacePressed: root._selectSection(modelData.id, true)
+                                Keys.onReturnPressed: root._selectSection(modelData.id, true)
+                                Keys.onEnterPressed: root._selectSection(modelData.id, true)
+                                Keys.onRightPressed: root._selectSection(modelData.id, true)
+                                onActiveFocusChanged: if (activeFocus) root._selectSection(modelData.id, false)
                                 FocusRing {}
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Theme.px(32)
@@ -706,19 +741,9 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.activeSection = navRow.modelData.id
+                                    onClicked: root._selectSection(navRow.modelData.id, false)
                                 }
                             }
-                        }
-                        // A search that leaves no section (APP-207).
-                        EmptyState {
-                            objectName: "settings-search-empty"
-                            visible: root.searchEmpty
-                            Layout.fillWidth: true
-                            Layout.topMargin: Theme.sp2xl
-                            compact: true
-                            title: I18n.t("settings.search.empty")
-                            line: I18n.t("settings.search.emptyLine")
                         }
                     }
                 }
@@ -741,10 +766,179 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
+            ColumnLayout {
+                objectName: "settings-search-results"
+                visible: root.showResults
+                anchors.fill: parent
+                anchors.leftMargin: bodyCol.x
+                anchors.topMargin: root.pageTop
+                spacing: Theme.spMd
+                RowLayout {
+                    Layout.preferredWidth: bodyCol.width
+                    spacing: Theme.spMd
+                    Text {
+                        Layout.maximumWidth: Math.max(0, bodyCol.width - countText.implicitWidth - Theme.spMd)
+                        text: I18n.t("settings.search.heading")
+                        color: Theme.text
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: Theme.fsScreenTitle
+                        font.weight: Theme.fwHeading
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        id: countText
+                        text: String(root.resultRows.length)
+                        color: Theme.textDim
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsMd
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                EmptyState {
+                    objectName: "settings-search-empty"
+                    visible: root.searchEmpty
+                    Layout.preferredWidth: bodyCol.width
+                    Layout.topMargin: Theme.sp2xl
+                    compact: true
+                    title: I18n.t("settings.search.empty")
+                    line: I18n.t("settings.search.emptyLine")
+                }
+                ListView {
+                    id: resultsList
+                    objectName: "settings-result-list"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: root.resultRows
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ThinScrollBar { cue: true }
+                    activeFocusOnTab: count > 0
+                    Accessible.name: I18n.t("settings.search.heading")
+                    Keys.onReturnPressed: root._openResult(currentIndex)
+                    Keys.onEnterPressed: root._openResult(currentIndex)
+                    Keys.onSpacePressed: root._openResult(currentIndex)
+                    Keys.onLeftPressed: root._focusNav(root.resultScope ? root._navTabIndex : -1)
+                    delegate: Column {
+                        id: hit
+                        required property var modelData
+                        required property int index
+                        width: bodyCol.width
+                        readonly property bool firstInGroup: index === 0 || !root.resultRows[index - 1]
+                            || root.resultRows[index - 1].section !== modelData.section
+                        readonly property bool current: ListView.isCurrentItem && resultsList.activeFocus
+                        Text {
+                            visible: hit.firstInGroup
+                            width: parent.width
+                            topPadding: hit.index ? Theme.spXl : Theme.spSm
+                            bottomPadding: Theme.spSm
+                            text: (root._sectionMeta(hit.modelData.section) || {}).title || ""
+                            textFormat: Text.PlainText
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            objectName: "settings-result-" + hit.modelData.id
+                            width: parent.width
+                            height: hitContent.implicitHeight + 2 * Theme.spMd
+                            radius: Theme.radiusMd
+                            color: hitAction.hovered || hit.current ? Theme.panel2 : Theme.panel
+                            border.color: hit.current ? Theme.accent : Theme.border
+                            RowLayout {
+                                id: hitContent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.margins: Theme.spMd
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Theme.spMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.sp2xs
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: hit.modelData.title
+                                        textFormat: Text.PlainText
+                                        color: Theme.text
+                                        font.pixelSize: Theme.fsMd
+                                        font.weight: Theme.fwTitle
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        visible: text.length > 0
+                                        text: hit.modelData.hint || ""
+                                        textFormat: Text.PlainText
+                                        color: Theme.textDim
+                                        font.pixelSize: Theme.fsSm
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                KeyHint {
+                                    visible: hit.modelData.kind === "key" && keys.length > 0
+                                    always: true
+                                    keys: hit.modelData.keys && hit.modelData.keys.length
+                                        ? AppController.keyText(String(hit.modelData.keys[0])) : ""
+                                }
+                                Text {
+                                    Layout.maximumWidth: hit.width * 0.3
+                                    visible: text.length > 0
+                                    text: root._resultValue(hit.modelData)
+                                    textFormat: Text.PlainText
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fsSm
+                                    elide: Text.ElideRight
+                                }
+                                Icon { name: "chevron-right"; size: Theme.iconSize - 2; color: Theme.textDim }
+                            }
+                            ClickArea {
+                                id: hitAction
+                                label: hit.modelData.title
+                                activeFocusOnTab: false
+                                showTip: false
+                                onActivated: root._openResult(hit.index)
+                            }
+                        }
+                        Item { width: 1; height: Theme.spXs }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: resultsBack
+                objectName: "settings-back-to-results"
+                visible: root.searching && root.searchDetail
+                x: bodyCol.x
+                y: Theme.spMd
+                width: backLabel.implicitWidth + 2 * Theme.spSm
+                height: Theme.px(32)
+                radius: Theme.radiusMd
+                color: backAction.hovered ? Theme.panel2 : "transparent"
+                RowLayout {
+                    id: backLabel
+                    anchors.centerIn: parent
+                    spacing: Theme.spSm
+                    Icon { name: "arrow-left"; size: Theme.iconSize - 2; color: Theme.textMuted }
+                    Text {
+                        text: I18n.t("settings.search.back")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsSm
+                    }
+                }
+                ClickArea {
+                    id: backAction
+                    label: I18n.t("settings.search.back")
+                    showTip: false
+                    onActivated: root.backToResults()
+                }
+            }
+
             Flickable {
                 id: bodyScroll
                 objectName: "settings-body-scroll"
+                visible: !root.showResults
                 anchors.fill: parent
+                anchors.topMargin: resultsBack.visible ? resultsBack.y + resultsBack.height : 0
                 clip: true
                 contentWidth: width
                 contentHeight: bodyCol.implicitHeight + root.pageTop + root.pageBottom
@@ -790,139 +984,7 @@ Item {
                     width: Math.max(0, Math.min(bodyScroll.width - x - Theme.sp3xl, root.pageWidth))
                     spacing: 0
 
-                    // Cross-section search results card: lets users jump directly
-                    // to any matching setting across all sections in one click.
-                    Rectangle {
-                        id: searchResultsCard
-                        objectName: "settings-search-results"
-                        visible: root.searching && root.searchMatches.length > 0
-                        Layout.fillWidth: true
-                        Layout.bottomMargin: Theme.spXl
-                        implicitHeight: searchResCol.implicitHeight + 2 * Theme.spMd
-                        radius: Theme.radiusLg
-                        color: Theme.panel
-                        border.color: Theme.borderStrong
-                        border.width: 1
-                        ColumnLayout {
-                            id: searchResCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: Theme.spMd
-                            spacing: Theme.sp2xs
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: Theme.spSm
-                                Layout.rightMargin: Theme.spSm
-                                Layout.bottomMargin: Theme.spXs
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("settings.search.results")
-                                    color: Theme.textMuted
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                    font.weight: Theme.fwTitle
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: String(root.searchMatches.length)
-                                    color: Theme.textDim
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                    font.features: Theme.tabularNums
-                                }
-                            }
-                            Repeater {
-                                model: root.searchMatches.slice(0, 25)
-                                delegate: Item {
-                                    id: resRow
-                                    required property var modelData
-                                    Layout.fillWidth: true
-                                    implicitHeight: resInner.implicitHeight + 2 * Theme.spXs
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: Theme.radiusMd
-                                        color: resCA.hovered || resCA.keyboardFocused ? Theme.panel2 : "transparent"
-                                        Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                                    }
-                                    RowLayout {
-                                        id: resInner
-                                        anchors.fill: parent
-                                        anchors.leftMargin: Theme.spSm
-                                        anchors.rightMargin: Theme.spSm
-                                        spacing: Theme.spMd
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 1
-                                            Text {
-                                                Layout.fillWidth: true
-                                                textFormat: Text.PlainText
-                                                text: String(resRow.modelData.title || "")
-                                                color: Theme.text
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: Theme.fsSm
-                                                font.weight: Theme.fwTitle
-                                                elide: Text.ElideRight
-                                            }
-                                            Text {
-                                                Layout.fillWidth: true
-                                                visible: String(resRow.modelData.hint || "").length > 0
-                                                textFormat: Text.PlainText
-                                                text: String(resRow.modelData.hint || "")
-                                                color: Theme.textDim
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: Theme.fsXs
-                                                elide: Text.ElideRight
-                                            }
-                                        }
-                                        KeyHint {
-                                            visible: resRow.modelData.kind === "key" && resRow.modelData.keys && resRow.modelData.keys.length > 0
-                                            always: true
-                                            keys: (resRow.modelData.keys && resRow.modelData.keys.length > 0)
-                                                ? AppController.keyText(String(resRow.modelData.keys[0])) : ""
-                                        }
-                                        Rectangle {
-                                            radius: Theme.radiusSm
-                                            color: Theme.panel2
-                                            border.color: Theme.border
-                                            border.width: 1
-                                            implicitWidth: secBadge.implicitWidth + 2 * Theme.spXs
-                                            implicitHeight: secBadge.implicitHeight + Theme.sp2xs
-                                            Text {
-                                                id: secBadge
-                                                anchors.centerIn: parent
-                                                textFormat: Text.PlainText
-                                                text: {
-                                                    const m = root._sectionMeta(String(resRow.modelData.section || ""));
-                                                    return m ? m.title : String(resRow.modelData.section || "");
-                                                }
-                                                color: Theme.textMuted
-                                                font.family: Theme.fontUi
-                                                font.pixelSize: Theme.fsXs
-                                            }
-                                        }
-                                    }
-                                    ClickArea {
-                                        id: resCA
-                                        label: String(resRow.modelData.title || "")
-                                        showTip: false
-                                        onActivated: root.revealItem(resRow.modelData)
-                                    }
-                                }
-                            }
-                            Text {
-                                visible: root.searchMatches.length > 25
-                                Layout.leftMargin: Theme.spSm
-                                Layout.topMargin: Theme.spXs
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.search.more").arg(root.searchMatches.length - 25)
-                                color: Theme.textDim
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsXs
-                            }
-                        }
-                    }
+                    // Results occupy a separate view above this page in the item tree.
 
                     // Every section, one on screen at a time (the picked
                     // one), in the order of SettingsIndex.SECTIONS
@@ -1022,16 +1084,29 @@ Item {
         settingsSearch.forceActiveFocus();
         return true;
     }
-    // A search keeps a page on screen that has something to show: when the
-    // one in view has no hit, the first section that does comes up.
-    function _followSearch() {
-        if (!searching || _sectionMatches(_sectionMeta(activeSection) || {})) return;
-        for (let i = 0; i < sections.length; i++) {
-            if (_sectionMatches(sections[i])) {
-                activeSection = sections[i].id;
-                return;
-            }
+    function _selectSection(id, enter) {
+        if (searching) {
+            _cancelReveal();
+            resultScope = id;
+            searchDetail = false;
+            if (enter && resultRows.length) resultsList.forceActiveFocus(Qt.TabFocusReason);
+        } else {
+            activeSection = id;
+            if (enter) enterPage();
         }
+    }
+
+    function backToResults() {
+        _cancelReveal();
+        searchDetail = false;
+        if (resultRows.length) resultsList.forceActiveFocus(Qt.TabFocusReason);
+        else settingsSearch.forceActiveFocus();
+    }
+
+    function _cancelReveal() {
+        _reveal = null;
+        revealSettle.stop();
+        scrollAnim.stop();
     }
 
     // The meeting chimes' moments (APP-178): up to three whole minutes from 1
@@ -1058,37 +1133,46 @@ Item {
 
     // ── Settings search + keyboard nav ─────────────────────────────────
     function _sectionMatches(sec) {
-        const q = Idx.norm(root.searchText);
-        if (q.length === 0) return true;
-        return Idx.textMatches(q, sec.title, sec.titleEn) || Idx.textMatches(q, sec.sub, sec.subEn)
-            || (root.searchCounts[sec.id] || 0) > 0;
+        return !searching || (searchCounts[sec.id] || 0) > 0;
     }
     function _openFirstMatch() {
-        const q = Idx.norm(root.searchText);
-        for (let i = 0; q.length > 0 && i < sections.length; i++) {
-            if (Idx.textMatches(q, sections[i].title, sections[i].titleEn)) {
-                activeSection = sections[i].id;
-                return true;
-            }
+        return searching ? _openResult(0) : enterPage();
+    }
+    function _openResult(index) {
+        if (!resultRows[index]) return false;
+        resultsList.currentIndex = index;
+        return revealItem(resultRows[index]);
+    }
+    // Only show values from switches, pickers and sliders. Text fields
+    // (including credentials and personal information) stay on their page.
+    function _resultValue(entry) {
+        if (entry.kind !== "row") return "";
+        if (entry.key === "settings.cal.workHours")
+            return AppController.eventHourLabel(AppController.workdayStart) + " – "
+                 + AppController.eventHourLabel(AppController.workdayEnd);
+        const row = _findSettingItem(entry);
+        if (!row || !_isRow(row)) return "";
+        if (row.options) {
+            const opt = row.options.find(o => String(o.value) === String(row.value));
+            return opt ? opt.label : "";
         }
-        for (let i = 0; i < sections.length; i++) {
-            if (!_sectionMatches(sections[i])) continue;
-            const id = sections[i].id;
-            for (let m = 0; m < searchMatches.length; m++) {
-                if (searchMatches[m].section === id && revealItem(searchMatches[m]))
-                    return true;
-            }
-            activeSection = id;
-            return true;
-        }
-        return false;
+        if (typeof row.checked === "boolean") return I18n.t(row.checked ? "settings.on" : "settings.off");
+        if (typeof row.unit === "string") return Math.round(row.value) + row.unit;
+        return "";
     }
 
     function revealItem(item) {
         if (!item) return false;
         _indexWanted = true;
         if (!openSection(item.section)) return false;
-        _reveal = { entry: _indexEntry(item), lastY: -1, steady: 0, ticks: 0 };
+        if (item.kind === "section") {
+            enterPage();
+            return true;
+        }
+        const entry = _indexEntry(item);
+        if (entry.objectName && entry.objectName.startsWith("int-card-"))
+            pickedTracker = entry.objectName.slice("int-card-".length);
+        _reveal = { entry: entry, lastY: -1, steady: 0, ticks: 0 };
         revealSettle.restart();
         return true;
     }
@@ -1227,8 +1311,10 @@ Item {
         }
     }
     onSearchTextChanged: {
+        _cancelReveal();
+        searchDetail = false;
+        resultScope = "";
         Qt.callLater(root._applySearchMarks);
-        Qt.callLater(root._followSearch);
     }
     // A search reads every section's rows: the ones not built yet are built
     // now, at once.
@@ -1239,7 +1325,7 @@ Item {
         // (the same order, so a row's index is its section's).
         for (let i = 0; i < sections.length; i++) {
             if (!_sectionMatches(sections[i])) continue;
-            if (sections[i].id === activeSection) return i;
+            if (sections[i].id === navSelection) return i;
             if (first < 0) first = i;
         }
         return first;
@@ -1247,7 +1333,7 @@ Item {
     function _revealNavActive() {
         for (let i = 0; i < navRep.count; i++) {
             const it = navRep.itemAt(i);
-            if (!it || it.objectName !== "settings-nav-" + root.activeSection) continue;
+            if (!it || it.objectName !== "settings-nav-" + root.navSelection) continue;
             const y = it.mapToItem(navCol, 0, 0).y;
             if (y < navScroll.contentY)
                 navScroll.contentY = Math.max(0, y - Theme.spMd);
@@ -1269,6 +1355,10 @@ Item {
                 it.forceActiveFocus(Qt.TabFocusReason);
                 return;
             }
+        }
+        if (root.searching && (step < 0 || from === -1)) {
+            navScroll.contentY = 0;
+            allAction.forceActiveFocus(Qt.TabFocusReason);
         }
     }
     function _navLinkClick(name) { return _findChildByName(navFooter, name); }
@@ -1310,6 +1400,7 @@ Item {
         if (id === "profile") id = "appearance";
         for (let i = 0; i < sections.length; i++) {
             if (sections[i].id === id) {
+                if (searching) searchDetail = true;
                 if (activeSection === id) _scrollToSection(id);
                 else activeSection = id;
                 return true;
@@ -1396,7 +1487,8 @@ Item {
             if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier) event.accepted = true;
         }
         Keys.onEscapePressed: (event) => {
-            root.focusNavActive();
+            if (root.searchDetail) root.backToResults();
+            else root.focusNavActive();
             event.accepted = true;
         }
 
@@ -1832,9 +1924,7 @@ Item {
     // What is changed rarely (DG-090): the last card of a section,
     // "Тонкая настройка", folded to one line that says what is inside and
     // how much ("Отложить, мелодии, сводки — 7 настроек", dogfood
-    // 2026-10-21). Open or folded is remembered per section; a search opens
-    // every fold, a reveal (Ctrl K → a setting) the one it needs, so a
-    // setting inside can still be found and shown.
+    // 2026-10-21). Revealing a result opens just its enclosing fold.
     //
     // The card is drawn behind the head and the rows by the head itself, so
     // the head and the rows stay the fold's own children (tests and the
@@ -1844,7 +1934,7 @@ Item {
         property bool userOpen: false
         // Opened for a reveal, until the user folds it again.
         property bool forced: false
-        readonly property bool open: more.userOpen || more.forced || root.searching
+        readonly property bool open: more.userOpen || more.forced
         // How many settings it holds that can be on screen now.
         property int foldCount: 0
         // The section it belongs to (the remembered state's key).
@@ -6405,7 +6495,7 @@ Item {
         id: navLink
         property string sectionId: ""
         readonly property var meta: root._sectionMeta(navLink.sectionId) || ({ title: "" })
-        readonly property bool current: root.activeSection === navLink.sectionId
+        readonly property bool current: root.navSelection === navLink.sectionId
         visible: root._sectionMatches(navLink.meta)
         spacing: Theme.spXs
         Text {
@@ -6424,17 +6514,14 @@ Item {
                 checkable: true
                 checked: navLink.current
                 // Part of the list's one Tab stop: ↑/↓ walk on from its end.
-                activeFocusOnTab: linkClick.activeFocus || (root._navTabIndex >= 0
+                activeFocusOnTab: linkClick.activeFocus || (!allAction.checked && root._navTabIndex >= 0
                                   && root.sections[root._navTabIndex].id === navLink.sectionId)
                 Keys.onUpPressed: root._focusNav(navLink.sectionId === "about" ? -2 : navRep.count - 1, -1)
                 Keys.onLeftPressed: root._focusNav(navLink.sectionId === "about" ? -2 : navRep.count - 1, -1)
                 Keys.onDownPressed: root._focusNav(navLink.sectionId === "help" ? navRep.count + 1 : navRep.count + 2, 1)
                 Keys.onRightPressed: root._focusNav(navLink.sectionId === "help" ? navRep.count + 1 : navRep.count + 2, 1)
                 // Enter opens the page and goes into it, as on the list.
-                onActivated: {
-                    root.openSection(navLink.sectionId);
-                    if (linkClick.activeFocus) root.enterPage();
-                }
+                onActivated: root._selectSection(navLink.sectionId, linkClick.activeFocus)
             }
         }
         Text {

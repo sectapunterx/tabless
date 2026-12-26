@@ -23,6 +23,7 @@ Item {
     signal eventClicked(string id, var occurrence)
     // A slot (or a stretch) on the grid: the shell opens the event editor.
     signal createRequested(real startHour, real endHour, date day)
+    signal newMeetingRequested()
     // "+N more" on a month day: that day, zoomed in.
     signal dayRequested(date day)
     // "New task at this time" on an empty slot (DG-045): the capture, with
@@ -68,22 +69,81 @@ Item {
         }
     }
 
-    // The tray takes what the grid leaves once every day holds two
-    // readable lanes side by side (F2-REG-2..4): narrower on a tight
-    // window, in its compact form under 180px, and gone only when not even
-    // 90px (about eight letters of a title) are left: from 1280px windows at
-    // 100-125% and 1366px at 150% up it stays, with its F6 stop and S. Only
-    // a 1280px window at 150% has no room for it beside two lanes a day.
+    // Keep every lane readable. If the tray cannot fit on the right, put
+    // it below the grid so it still works with click-to-place and F6.
     readonly property int gridMinW: {
         const v = root.calendarView;
         return v && v.minGridW !== undefined ? v.minGridW : 0;
     }
-    readonly property int trayW: Math.min(Theme.px(260), root.width - root.gridMinW)
-    readonly property bool trayCompact: root.trayW < Theme.px(180)
+    readonly property int trayW: Math.max(0, Math.min(Theme.px(260), root.width - root.gridMinW))
+    readonly property bool trayBelow: root.width <= Theme.px(720) || root.trayW < Theme.px(90)
+    readonly property bool trayCompact: root.trayBelow || root.trayW < Theme.px(180)
+    readonly property bool trayOpen: (AppController.appSettings.calendar || {}).showUndated === true
+    function setTrayOpen(show) {
+        const settings = JSON.parse(AppController.appSettingsJson || "{}");
+        settings.calendar = Object.assign({}, settings.calendar || {}, { showUndated: show });
+        AppController.appSettingsJson = JSON.stringify(settings);
+        if (!show) tray.armedId = "";
+    }
 
-    RowLayout {
+    // The event model invalidates the calendar on the next change tick.
+    // Use the same highlight and scroll path as keyboard navigation.
+    function revealEvent(id, day) {
+        AppController.selectedDate = day;
+        if (root.calendarView && Theme.calendarLayers.meetings)
+            root.calendarView.revealEvent(id);
+    }
+
+    GridLayout {
+        id: calendarLayout
         anchors.fill: parent
-        spacing: 0
+        columns: root.trayBelow || !tray.visible ? 1 : 2
+        rowSpacing: 0
+        columnSpacing: 0
+        Flow {
+            Layout.columnSpan: calendarLayout.columns
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.pagePadX
+            Layout.rightMargin: Theme.pagePadX
+            Layout.bottomMargin: Theme.spMd
+            spacing: Theme.spSm
+            PillButton {
+                id: layers
+                objectName: "calendar-layers"
+                small: true
+                selected: layerMenu.visible || layerMenu.selectedIds.length < 4
+                text: I18n.t("calendar.layers") + (layerMenu.selectedIds.length < 4
+                      ? " · " + layerMenu.selectedIds.length + "/4" : "") + " ▾"
+                onClicked: layerMenu.visible ? layerMenu.close() : layerMenu.open()
+                ChoicePopup {
+                    id: layerMenu
+                    objectName: "calendar-layer"
+                    choices: [
+                        { id: "meetings", label: I18n.t("calendar.layer.meetings"), ink: Theme.meeting },
+                        { id: "timed", label: I18n.t("calendar.layer.timed"), ink: Theme.accent },
+                        { id: "reminders", label: I18n.t("calendar.layer.reminders"), ink: Theme.warning },
+                        { id: "deadlines", label: I18n.t("calendar.layer.deadlines"), ink: Theme.danger }
+                    ]
+                    selectedIds: choices.filter(c => Theme.calendarLayers[c.id]).map(c => c.id)
+                    onPicked: (id) => Theme.setCalendarLayer(id, !Theme.calendarLayers[id])
+                }
+            }
+            PillButton {
+                objectName: "calendar-tray-toggle"
+                visible: tray.count > 0
+                small: true
+                text: I18n.t("tray.title") + " · " + tray.count
+                selected: root.trayOpen
+                onClicked: root.setTrayOpen(!root.trayOpen)
+            }
+            PillButton {
+                objectName: "calendar-new-event"
+                small: true
+                text: "+ " + I18n.t("calendar.meeting")
+                shortcutId: "event.new"
+                onClicked: root.newMeetingRequested()
+            }
+        }
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -142,10 +202,12 @@ Item {
         UndatedTray {
             id: tray
             hostVisible: root.activeView
-            Layout.fillHeight: true
-            Layout.preferredWidth: root.trayW
+            Layout.fillHeight: !root.trayBelow
+            Layout.fillWidth: root.trayBelow
+            Layout.preferredWidth: root.trayBelow ? root.width : root.trayW
+            Layout.preferredHeight: root.trayBelow ? Math.min(Theme.px(200), root.height * 0.4) : -1
             compact: root.trayCompact
-            visible: tray.count > 0 && root.width > Theme.px(720) && root.trayW >= Theme.px(90)
+            visible: root.trayOpen && tray.count > 0
             searchText: root.searchText
             onTaskOpened: (id) => root.taskClicked(id)
             onScheduleRequested: (id) => root.scheduleRequested(id)

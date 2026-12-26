@@ -1,0 +1,142 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
+import TodoCpp
+
+// An uncommitted page belongs to this editor only. Escape and Cancel never
+// insert, delete or rename a model row.
+ColumnLayout {
+    id: root
+    objectName: "docs-page-draft"
+    property var pages: []
+    property string pageId: ""
+    readonly property bool editing: pageId.length > 0
+    property string _originalBody: ""
+    property string _editorBody: ""
+    property string _originalTitle: ""
+    property string _heading: ""
+    signal committed(string id)
+    signal cancelled()
+    spacing: Theme.spLg
+
+    function start(id, title, parentId) {
+        root.pageId = id;
+        root._originalTitle = title;
+        root._originalBody = id ? AppController.docPageBody(id) : "";
+        const head = root._originalBody.match(/^# ([^\r\n]*)(\r?\n(?:\r?\n)?|$)/);
+        const hasHeading = head && head[1] === title;
+        root._heading = hasHeading ? head[0] : "";
+        nameField.text = title;
+        bodyField.text = root._originalBody.slice(root._heading.length);
+        root._editorBody = bodyField.text;
+        bodyField.cursorPosition = 0;
+        parentField.currentIndex = Math.max(0, parentField.model.findIndex(p => p.id === parentId));
+        root.focusTitle();
+        nameField.selectAll();
+    }
+    function focusTitle() { nameField.forceActiveFocus(); }
+    function commit() {
+        const title = nameField.text.trim();
+        if (!title) { nameField.forceActiveFocus(); return; }
+        const parentId = parentField.currentValue || "";
+        const pages = AppController.docPages;
+        if (root.editing && pages.indexOfId(root.pageId) < 0) return;
+        if (!root.editing && parentId && pages.indexOfId(parentId) < 0) return;
+        const id = root.editing ? root.pageId : AppController.newDocPage(title, parentId);
+        if (!id) return;
+        if (root.editing && title !== root._originalTitle) AppController.renameDocPage(id, title);
+        // A pre-existing page can be plain Markdown with no title heading.
+        // Only rewrite the heading that was generated for this page.
+        const content = root._editorBody === bodyField.text ? root._originalBody.slice(root._heading.length) : bodyField.text;
+        const end = root._heading.slice(2 + root._originalTitle.length) || (content || !root.editing ? "\n\n" : "");
+        const body = (!root.editing || root._heading ? "# " + title + end : "") + content;
+        if (body !== AppController.docPageBody(id)) AppController.setDocPageBody(id, body);
+        root.committed(id);
+    }
+    Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
+    Keys.onEscapePressed: root.cancelled()
+
+    Text {
+        Layout.fillWidth: true
+        text: I18n.t(root.editing ? "docs.editPage" : "docs.newPage")
+        textFormat: Text.PlainText
+        color: Theme.text
+        font.family: Theme.fontDisplay
+        font.weight: Theme.fwHeading
+        font.pixelSize: Theme.px(23)
+    }
+    QQC.TextField {
+        id: nameField
+        objectName: "docs-page-name"
+        Layout.fillWidth: true
+        QQC.ContextMenu.menu: TextEditMenu { editor: nameField }
+        Accessible.name: placeholderText
+        placeholderText: I18n.t("docs.pageName")
+        color: Theme.text
+        placeholderTextColor: Theme.textDim
+        background: FieldFrame {}
+        padding: Theme.spLg
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsXl
+        font.weight: Theme.fwHeading
+        onAccepted: root.commit()
+    }
+    Text {
+        visible: !root.editing
+        text: I18n.t("docs.pageLocation")
+        color: Theme.textMuted
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+    }
+    AppComboBox {
+        id: parentField
+        objectName: "docs-page-parent"
+        visible: !root.editing
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Accessible.name: I18n.t("docs.pageLocation")
+        textRole: "name"
+        valueRole: "id"
+        model: [{ id: "", name: I18n.t("docs.pageRoot") }].concat(root.pages)
+    }
+    QQC.ScrollView {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.preferredHeight: Theme.px(240)
+        clip: true
+        background: FieldFrame {}
+        QQC.TextArea {
+            id: bodyField
+            objectName: "docs-page-content"
+            QQC.ContextMenu.menu: TextEditMenu { editor: bodyField }
+            placeholderText: I18n.t("docs.pageText")
+            Accessible.name: placeholderText
+            textFormat: TextEdit.PlainText
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsMd
+            wrapMode: TextEdit.Wrap
+            color: Theme.text
+            placeholderTextColor: Theme.textDim
+            padding: Theme.spLg
+            Keys.onPressed: (e) => {
+                if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
+                    e.accepted = true;
+                    root.commit();
+                }
+            }
+        }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+        PillButton { objectName: "docs-page-cancel"; text: I18n.t("common.cancel"); onClicked: root.cancelled() }
+        PillButton {
+            objectName: "docs-page-save"
+            text: I18n.t(root.editing ? "common.save" : "docs.createPage")
+            enabled: nameField.text.trim().length > 0
+            primary: true
+            onClicked: root.commit()
+        }
+    }
+}

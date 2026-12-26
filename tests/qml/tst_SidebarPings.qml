@@ -51,6 +51,71 @@ TestCase {
 
     function row(b, id) { return findChild(b, "sidebar-ping-" + id); }
 
+    function test_popover_ignores_the_fold_and_only_builds_rows_while_visible() {
+        const s = JSON.parse(AppController.appSettingsJson || "{}");
+        s.sidebarPingsOpen = false;
+        AppController.appSettingsJson = JSON.stringify(s);
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarPings { width: 310; inPopover: true; visible: false }', host);
+        const before = b.todoCount;
+        const id = person("Pingprobe Hidden", "the deploy");
+        compare(b.todoCount, before + 1);
+        verify(row(b, id) === null);
+        b.visible = true;
+        tryVerify(() => row(b, id) !== null, 1000);
+        verify(b.open);
+        verify(!findChild(b, "sidebar-pings-head").visible);
+        b.visible = false;
+        tryVerify(() => row(b, id) === null, 1000);
+        AppController.setPersonState(id, "pinged");
+        compare(b.todoCount, before);
+        b.visible = true;
+        tryVerify(() => row(b, id) !== null && row(b, id).waiting, 1000);
+        compare(JSON.parse(AppController.appSettingsJson).sidebarPingsOpen, false);
+    }
+
+    function test_popover_empty_still_offers_add_person() {
+        const previous = AppController.activeProfileId;
+        const fresh = AppController.createProfile("Pingprobe empty " + Date.now());
+        verify(fresh.length > 0);
+        try {
+            const b = createTemporaryQmlObject('import TodoCpp; SidebarPings { width: 310; inPopover: true }', host);
+            verify(!b.hasAny);
+            verify(findChild(b, "sidebar-pings-empty").visible);
+            const added = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "personAddRequested" }', host);
+            added.target = b;
+            const add = findChild(b, "sidebar-pings-add");
+            tryVerify(() => add.visible && add.width > 0 && add.height > 0);
+            mouseClick(add);
+            compare(added.count, 1);
+        } finally {
+            AppController.activeProfileId = previous;
+            AppController.deleteProfile(fresh);
+        }
+    }
+
+    function test_popover_button_moves_person_without_opening_the_card() {
+        const id = person("Pingprobe Toggle", "the release");
+        const b = createTemporaryQmlObject('import TodoCpp; SidebarPings { width: 310; inPopover: true }', host);
+        const opened = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "personRequested" }', host);
+        opened.target = b;
+        const button = () => row(b, id) && findChild(row(b, id), "sidebar-ping-action");
+        tryVerify(() => !!button() && button().visible && button().width > 0);
+        compare(button().text, I18n.t("today.wrote"));
+        mouseClick(button());
+        tryVerify(() => !!button() && row(b, id).waiting && button().width > 0);
+        compare(button().text.toLowerCase(), I18n.t("waits.gone.back").toLowerCase());
+        mouseClick(button());
+        compare(AppController.personById(id).state, "todo");
+        compare(opened.count, 0);
+        // The Repeater has replaced the row. Wait for the new hit target to
+        // have its width as well as a height before clicking its avatar.
+        const avatar = () => row(b, id) && findChild(row(b, id), "sidebar-ping-open");
+        tryVerify(() => !!avatar() && avatar().width >= 40 && avatar().height >= 20);
+        mouseClick(avatar(), 20, 10);
+        compare(opened.count, 1);
+        compare(opened.signalArguments[0][0], id);
+    }
+
     function test_wrote_keeps_them_as_a_wait_and_replied_goes_last() {
         const id = person("Pingprobe Viktor", "about the release");
         const b = make();

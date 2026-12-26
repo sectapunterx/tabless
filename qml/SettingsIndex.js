@@ -394,6 +394,45 @@ function search(items, query) {
     return byTitle.concat(byHint);
 }
 
+// The General page repeats controls from other sections. Show a setting
+// once, but keep distinct provider fields and shortcut actions by ID.
+// Keep the ranking from search() inside each group. A section title is
+// still searchable, including sections without any indexed settings.
+function groupedSearch(items, query, sections) {
+    const q = norm(query);
+    if (!q) return [];
+    const groups = {};
+    const seen = {};
+    const order = [];
+    for (const hit of search(items, query)) {
+        const key = hit.key || hit.id;
+        if (seen[key]) continue;
+        seen[key] = true;
+        if (!groups[hit.section]) {
+            groups[hit.section] = [];
+            order.push(hit.section);
+        }
+        groups[hit.section].push(hit);
+    }
+    for (const sec of sections) {
+        const exact = norm(sec.title) === q || norm(sec.titleEn) === q;
+        if (!groups[sec.id] && (textMatches(q, sec.title, sec.titleEn) || textMatches(q, sec.sub, sec.subEn))) {
+            groups[sec.id] = [{ id: "section:" + sec.id, section: sec.id, kind: "section",
+                                title: sec.title, hint: sec.sub }];
+            order.push(sec.id);
+        }
+        if (exact) {
+            order.splice(order.indexOf(sec.id), 1);
+            order.unshift(sec.id);
+        }
+    }
+    const out = [];
+    for (const id of order) {
+        for (const hit of groups[id]) out.push(hit);
+    }
+    return out;
+}
+
 // section id → number of matched items.
 function counts(matches) {
     const out = {};

@@ -7,8 +7,8 @@ import "EventRule.js" as EventRule
 
 // A new meeting from one line (X-Dlg-Event, DG-120): "Ретро спринта пт 16:00
 // на 1 ч каждые 2 недели". The same reading as the quick input; what it
-// understood shows as chips under the line — when, repeat. Enter makes the
-// meeting and opens it in the panel, Esc leaves nothing behind.
+// understood shows as chips under the line. Enter saves, Ctrl+Enter also
+// opens the event for details, Esc leaves nothing behind.
 //
 // Ctrl Alt E opens it on the next free hour; a click or a drag on the
 // calendar opens it on that slot, which the line can still override.
@@ -20,12 +20,11 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
-    width: 460
+    width: Math.min(Theme.px(500), (Overlay.overlay ? Overlay.overlay.width : Theme.px(520)) - 2 * Theme.spLg)
     anchors.centerIn: Overlay.overlay
     Overlay.modal: ModalScrim {}
 
-    // The meeting was made: Main opens it.
-    signal created(string id)
+    signal created(string id, bool openDetails)
 
     // The slot it was opened on: { date, start, end } (hours).
     property var slot: ({ date: new Date(), start: 9, end: 10 })
@@ -163,7 +162,7 @@ Popup {
         return local + " · " + Theme.fmtHour(AppController.zoneHour(r.date, r.start, r.tz)) + " " + AppController.zoneName(r.tz);
     }
 
-    function submit() {
+    function submit(openDetails) {
         const r = root.parsed;
         if (r.title.length === 0) return;
         const d = AppController.newEventDraft(r.start, r.date);
@@ -178,7 +177,7 @@ Popup {
         if (r.remindLead >= 0) d.reminderMinutes = r.remindLead;
         AppController.saveEvent(d);
         root.close();
-        root.created(d.id);
+        root.created(d.id, !!openDetails);
     }
 
     background: ModalSurface {}
@@ -211,8 +210,8 @@ Popup {
                 color: Theme.borderStrong
             }
             ContextMenu.menu: TextEditMenu { editor: input }
-            Keys.onReturnPressed: (event) => { event.accepted = true; root.submit(); }
-            Keys.onEnterPressed: (event) => { event.accepted = true; root.submit(); }
+            Keys.onReturnPressed: (event) => { event.accepted = true; root.submit(event.modifiers & Qt.ControlModifier); }
+            Keys.onEnterPressed: (event) => { event.accepted = true; root.submit(event.modifiers & Qt.ControlModifier); }
             // A paste keeps to one line.
             onTextChanged: {
                 if (input.text.indexOf("\n") >= 0) { input.text = input.text.replace(/\n+/g, " "); return; }
@@ -271,7 +270,27 @@ Popup {
                 value: EventRule.describe(root.parsed.rule, root.parsed.date, I18n)
             }
         }
-        // How to commit or leave, as quick capture says it (F3-EYES-17).
+        Flow {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spLg
+            Layout.rightMargin: Theme.spLg
+            Layout.bottomMargin: Theme.spMd
+            layoutDirection: Qt.RightToLeft
+            spacing: Theme.spSm
+            PillButton {
+                objectName: "event-capture-save"
+                text: I18n.t("event.capture.create")
+                enabled: root.parsed.title.length > 0
+                primary: true
+                onClicked: root.submit(false)
+            }
+            PillButton {
+                objectName: "event-capture-edit"
+                text: I18n.t("event.capture.createOpen")
+                enabled: root.parsed.title.length > 0
+                onClicked: root.submit(true)
+            }
+        }
         Flow {
             objectName: "event-capture-keys-hint"
             Layout.fillWidth: true

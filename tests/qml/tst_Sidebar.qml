@@ -11,7 +11,7 @@ TestCase {
     name: "Sidebar"
     when: windowShown
     visible: true
-    width: 400
+    width: 700
     height: 720
 
     Item { id: host; anchors.fill: parent }
@@ -48,6 +48,7 @@ TestCase {
     }
     function row(sb, i) {
         const list = findChild(sb, "sidebar-views-list");
+        if (!list.visible) mouseClick(findChild(sb, "sidebar-views-head"));
         tryVerify(function () { return list.itemAtIndex(i) !== null; }, 1000, "no row " + i);
         return list.itemAtIndex(i);
     }
@@ -75,17 +76,17 @@ TestCase {
         }
     }
 
-    // a-23 (H2-Today): rows on a 32px pitch, the first one under a 16px top,
-    // a 34px "New task…" field and 14px of air (y = 104 at 100 %).
-    function test_rows_sit_on_the_sheet_pitch() {
+    function test_rows_share_the_new_task_height_and_leave_a_gap() {
         const sb = bar(true);
         tryCompare(sb, "width", sb.expandedWidth, 1000);
         const today = findChild(sb, "sidebar-section-today");
         const tasks = findChild(sb, "sidebar-section-tasks");
         waitForRendering(sb);
         if (Theme.compact || Theme.spacious || Qt.platform.os === "osx") skip("the sheet is the default density");
-        fuzzyCompare(tasks.y - today.y, Theme.px(32), 1, "row pitch");
-        fuzzyCompare(today.mapToItem(sb, 0, 0).y, Theme.px(104), 3, "first row");
+        fuzzyCompare(tasks.y - today.y, Theme.px(38), 1, "row pitch");
+        const add = findChild(sb, "sidebar-new-task");
+        compare(add.height, today.height);
+        fuzzyCompare(today.mapToItem(add, 0, 0).y - add.height, Theme.px(16), 1);
     }
 
     function test_exactly_one_row_is_active() {
@@ -192,8 +193,8 @@ TestCase {
         tryVerify(() => r.countText.length > 0, 1000, "bold: a count");
         Style.apply("quiet");
         compare(r.countText, "");
-        verify(!findChild(sb, "sidebar-palette-key").visible);
-        verify(findChild(sb, "sidebar-palette-hint").visible);
+        verify(!findChild(sb, "sidebar-key").visible);
+        verify(findChild(sb, "sidebar-more").visible);
     }
 
     function test_a_long_name_elides_and_says_it_in_full() {
@@ -220,6 +221,7 @@ TestCase {
         for (let i = 0; i < 22; i++) mkView("sb-many-" + i, "sbprobe");
         const sb = bar(true, 600);
         const list = findChild(sb, "sidebar-views-list");
+        if (!list.visible) mouseClick(findChild(sb, "sidebar-views-head"));
         tryVerify(() => list.contentHeight > list.height, 1000, "the list fits after all");
         verify(list.interactive);
         compare(sb.height, 600, "the sidebar did not grow");
@@ -251,6 +253,125 @@ TestCase {
     }
     readonly property int _bIndex: AppController.savedViews.findIndex(v => v.name === "sb-b")
     readonly property int _cIndex: AppController.savedViews.findIndex(v => v.name === "sb-c")
+
+    function test_saved_views_are_compact_until_opened_and_keep_the_selection() {
+        AppController.appSettingsJson = "{}";
+        const id = mkView("Urgent", "priority:P0");
+        const sb = bar(true);
+        const head = findChild(sb, "sidebar-views-head");
+        const list = findChild(sb, "sidebar-views-list");
+        verify(head.visible && !list.visible);
+        AppController.currentView = "board";
+        sb.activeSavedViewId = id;
+        tryCompare(head, "label", "Urgent");
+        verify(head.active);
+        sb.savedViewModified = true;
+        compare(head.label, "Urgent •");
+        mouseClick(head);
+        tryCompare(list, "visible", true);
+        verify(!head.active && row(sb, indexOfView(id)).active);
+        verify(bar(true).viewsOpen, "the open state survives a new sidebar");
+        sb.toggleViews();
+        tryCompare(list, "visible", false);
+        verify(!JSON.parse(AppController.appSettingsJson).sidebarViewsOpen);
+    }
+
+    function test_flyouts_show_one_list_without_moving_the_buttons() {
+        const sb = bar(true);
+        const waits = findChild(sb, "sidebar-waits-button");
+        const pings = findChild(sb, "sidebar-pings-button");
+        const popup = findChild(sb, "sidebar-waits-popover");
+        tryVerify(() => pings.y > waits.y && pings.height > 0);
+        const y = pings.y;
+        mouseClick(waits);
+        tryCompare(popup, "opened", true);
+        compare(popup.mode, "waits");
+        verify(findChild(popup.contentItem, "sidebar-waits").visible);
+        verify(!findChild(popup.contentItem, "sidebar-pings").visible);
+        verify(popup.contentItem.mapToItem(sb, 0, 0).x >= sb.width);
+        compare(pings.y, y);
+        mouseClick(pings);
+        tryCompare(popup, "mode", "pings");
+        tryCompare(popup, "opened", true);
+        verify(!findChild(popup.contentItem, "sidebar-waits").visible);
+        verify(findChild(popup.contentItem, "sidebar-pings-add").visible);
+        compare(pings.y, y);
+        keyClick(Qt.Key_Escape);
+        tryCompare(popup, "opened", false);
+    }
+
+    function test_keyboard_opens_the_first_wait_and_scrolls_a_long_list() {
+        AppController.clearMrThreadsForTest();
+        try {
+            for (let i = 0; i < 16; ++i) {
+                verify(AppController.setMrThreadsForTest("gitlab", "https://gitlab.example.org/demo/app/-/merge_requests/" + (80 + i),
+                    "Review " + i, "ira", ["fin"], "fin", "[]"));
+            }
+            const sb = bar(true);
+            const waits = findChild(sb, "sidebar-waits-button");
+            const pop = findChild(sb, "sidebar-waits-popover");
+            compare(waits.count, 16);
+            sb._stopIn(waits).forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(pop, "opened", true);
+            const list = findChild(pop.contentItem, "sidebar-activity-scroll");
+            const focused = i => {
+                const item = findChild(list, "sidebar-wait-" + i);
+                return !!item && findChild(item, "sidebar-wait-open").activeFocus;
+            };
+            tryVerify(() => focused(0), 1200, "Enter should take focus into the list");
+            tryVerify(() => list.interactive && list.height <= tc.height);
+            for (let i = 1; i < 16; ++i) keyClick(Qt.Key_Down);
+            tryVerify(() => focused(15) && list.contentY > 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(pop, "opened", false);
+        } finally {
+            AppController.clearMrThreadsForTest();
+        }
+    }
+
+    function test_rail_offers_views_and_both_activity_lists() {
+        const id = mkView("Today", "sbprobe");
+        const sb = bar(false);
+        const popup = findChild(sb, "sidebar-waits-popover");
+        const rail = findChild(sb, "sidebar-waits-rail");
+        tryVerify(() => rail.visible && rail.height > 0);
+        mouseClick(rail);
+        tryCompare(popup, "opened", true);
+        compare(popup.mode, "both");
+        verify(findChild(popup.contentItem, "sidebar-waits").visible);
+        verify(findChild(popup.contentItem, "sidebar-pings").visible);
+        mouseClick(rail);
+        tryCompare(popup, "opened", false);
+        mouseClick(findChild(sb, "sidebar-views-head"));
+        tryCompare(popup, "opened", true);
+        const list = findChild(popup.contentItem, "sidebar-rail-views");
+        tryVerify(() => list.height > 0 && list.itemAtIndex(indexOfView(id)) !== null);
+        let picked = "";
+        sb.savedViewActivated.connect(v => { picked = v; });
+        mouseClick(list.itemAtIndex(indexOfView(id)));
+        tryCompare(popup, "opened", false);
+        compare(picked, id);
+    }
+
+    function test_more_menu_opens_the_palette_and_keeps_settings_separate() {
+        const sb = bar(true);
+        const more = findChild(sb, "sidebar-more");
+        const menu = findChild(sb, "sidebar-more-menu");
+        let opened = 0;
+        sb.paletteRequested.connect(() => { opened++; });
+        verify(findChild(sb, "sidebar-section-settings").visible);
+        mouseClick(more);
+        tryCompare(menu, "opened", true);
+        const actions = [];
+        for (let i = 0; i < menu.count; i++) {
+            const name = menu.itemAt(i).objectName;
+            if (name.startsWith("sidebar-")) actions.push(name);
+        }
+        compare(actions, ["sidebar-palette", "sidebar-tools", "sidebar-customize", "sidebar-theme-toggle", "sidebar-hotkeys"]);
+        mouseClick(menu.itemAt(1));
+        tryVerify(() => opened === 1 && !menu.visible);
+    }
 
     // ── the profile ──
 

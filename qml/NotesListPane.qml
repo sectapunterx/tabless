@@ -22,6 +22,89 @@ Rectangle {
     // contacts (Knowledge is two screens, DG-070 revised).
     property string mode: "notes"
     readonly property bool docs: root.mode === "docs"
+    property string docTab: "page"
+    readonly property bool links: root.docs && root.docTab === "ref"
+    readonly property bool fullList: root.links || (root.docs && root.docTab === "contact")
+    signal createPageRequested(string parentId)
+    property var collapsedPages: []
+    property var pages: []
+    property int linkCount: 0
+    // Keep an unfiltered tree for the parent picker, search and breadcrumbs.
+    // Resolve each node once, preserving sibling rank and existing nesting.
+    function _pageTree() {
+        const dp = AppController.docPages;
+        const children = Object.create(null);
+        const seen = Object.create(null);
+        const all = [], out = [];
+        const idRole = dp.roleOf("id"), titleRole = dp.roleOf("title");
+        const rankRole = dp.roleOf("rank"), parentRole = dp.roleOf("parentId");
+        for (let i = 0; i < dp.rowCount(); ++i) {
+            const idx = dp.index(i, 0);
+            const p = { id: String(dp.data(idx, idRole)), name: String(dp.data(idx, titleRole)),
+                        parentId: String(dp.data(idx, parentRole) || ""), rank: Number(dp.data(idx, rankRole)) };
+            all.push(p);
+            if (!children[p.parentId]) children[p.parentId] = [];
+            children[p.parentId].push(p);
+        }
+        for (const id in children) children[id].sort((a, b) => a.rank - b.rank);
+        function visit(p, depth) {
+            if (seen[p.id]) return;
+            seen[p.id] = true;
+            p.depth = depth;
+            const subtree = children[p.id] || [];
+            p.hasChildren = subtree.length > 0;
+            out.push(p);
+            for (const c of subtree) visit(c, depth + 1);
+        }
+        for (const p of children[""] || []) visit(p, 0);
+        // An imported page with a missing parent must still be reachable.
+        for (const p of all) if (!seen[p.id]) visit(p, 0);
+        return out;
+    }
+    function ancestors(id) {
+        const path = [];
+        let current = root.pages.find(p => p.id === id);
+        while (current && current.parentId && current.depth > 0) {
+            const child = current;
+            current = root.pages.find(p => p.id === child.parentId && p.depth < child.depth);
+            if (current) path.unshift(current);
+        }
+        return path;
+    }
+    function revealPage(id) {
+        root.rebuildNow();
+        const ids = root.ancestors(id).map(p => p.id);
+        if (root.collapsedPages.some(k => ids.includes(k)))
+            root.collapsedPages = root.collapsedPages.filter(k => !ids.includes(k));
+        Qt.callLater(root._activeRowItem);
+    }
+    function togglePage(id) {
+        root.collapsedPages = root.collapsedPages.includes(id)
+            ? root.collapsedPages.filter(k => k !== id) : root.collapsedPages.concat([id]);
+    }
+    readonly property var displayRows: {
+        if (!root.docs) return root.rows;
+        const rows = root.rows.filter(r => r.kind === root.docTab);
+        if (root.links) {
+            const pinned = rows.filter(r => r.pinned), rest = rows.filter(r => !r.pinned);
+            if (pinned.length) pinned.unshift({kind: "header", label: I18n.t("docs.pinGroup"), first: true});
+            if (rest.length) rest.unshift({kind: "header", first: !pinned.length,
+                label: I18n.t(pinned.length ? "docs.otherLinks" : "knowledge.refs")});
+            return pinned.concat(rest);
+        }
+        if (root.docTab !== "page" || root.filter.trim().length) return rows;
+        let folded = -1;
+        return rows.filter(r => {
+            if (folded >= 0 && r.depth > folded) return false;
+            folded = root.collapsedPages.includes(r.id) ? r.depth : -1;
+            return true;
+        });
+    }
+    onDocTabChanged: {
+        root.closeLinkForm();
+        root.setFilter("");
+        list.positionViewAtBeginning();
+    }
     onModeChanged: rebuildNow()
     // The doc page open in the document, so its row reads as the open one.
     property string openPageId: ""
@@ -174,6 +257,7 @@ Rectangle {
         it.ref = ref;
         it.url = url;
         root._writeDocs(d, isNew ? "docs.toast.created" : "docs.toast.saved", title || url);
+        return true;
     }
     function deleteRef(sec, item) {
         const d = root._docsForWrite();
@@ -200,14 +284,42 @@ Rectangle {
         d.contacts.splice(idx, 1);
         root._writeDocs(d, "docs.toast.contact.deleted", name);
     }
-    // "+" in Docs, Ctrl+N there: a page, opened and named.
-    function newPage() {
-        const id = AppController.newDocPage();
-        root.pageActivated(id);
-        pageRenamePopup.openFor(id, "");
+    function newPage() { root.createPageRequested(""); }
+    function newLink() {
+        root.closeLinkForm();
+        linkForm.visible = true;
+        address.forceActiveFocus();
+    }
+    function closeLinkForm() {
+        linkForm.visible = false;
+        address.clear();
+        linkTitle.clear();
+        linkForm.invalid = false;
+    }
+    function hostName(url) {
+        if (url.startsWith("#/wiki/")) return I18n.t("docs.wikiDomain");
+        const match = /^https?:\/\/(?:[^\/?#\s]*@)?(\[[^\]]+\]|[^@\/:?#\s]+)(?::\d+)?(?:[\/?#]|$)/i.exec(url);
+        return match ? match[1].toLowerCase().replace(/^www\./, "") : "";
+    }
+    function addLink() {
+        const raw = address.text.trim();
+        const url = /^(?:[a-z][a-z0-9+.-]*:|#\/wiki\/)/i.test(raw) ? raw : "https://" + raw;
+        const domain = root.hostName(url);
+        if (!domain || /\s/.test(url) || /[\\<>]/.test(url)) {
+            linkForm.invalid = true;
+            address.forceActiveFocus();
+            return;
+        }
+        if (!root.saveRef(-1, -1, linkTitle.text.trim() || domain, "", url)) return;
+        root.closeLinkForm();
+        root.setFilter("");
+        root.rebuildNow();
+        const index = root.displayRows.findIndex(r => r.kind === "ref" && r.url === url);
+        if (index >= 0) list.positionViewAtIndex(index, ListView.Contain);
+        list.forceActiveFocus();
     }
 
-    color: Theme.bg
+    color: root.docs && !root.fullList ? Theme.surfaceNav : Theme.bg
     implicitWidth: 260
 
     function _data(idx, name) {
@@ -268,12 +380,14 @@ Rectangle {
         // Pinned references stand in Закреплено (DG-073), the others under
         // Ссылки.
         const refs = [], otherRefs = [];
+        let count = 0;
         const secs = docs.sections || [];
         for (let si = 0; si < secs.length; si++) {
             const items = (secs[si] && secs[si].items) || [];
             for (let ii = 0; ii < items.length; ii++) {
                 const it = items[ii];
                 if (!it || !(it.url || "").length) continue;
+                count++;
                 const pinnedRef = it.pinned === true;
                 if (!has(it.title) && !has(it.ref) && !has(it.desc) && !has(it.url)) continue;
                 const r = root._splitRef(it.ref);
@@ -287,6 +401,7 @@ Rectangle {
                 });
             }
         }
+        root.linkCount = count;
         const contacts = [];
         const cs = docs.contacts || [];
         for (let ci = 0; ci < cs.length; ci++) {
@@ -297,20 +412,14 @@ Rectangle {
                             handle: handle, name: String(c.name || ""), role: String(c.role || ""),
                             mm: String(c.mattermost || c.channel || "") });
         }
-        const noteTitles = ({});
-        for (const n of pinned.concat(loose)) noteTitles[n.title.toLowerCase()] = true;
-        for (const f in byFolder) for (const n of byFolder[f]) noteTitles[n.title.toLowerCase()] = true;
         const pages = [];
-        const dp = AppController.docPages;
-        if (dp) {
-            const rpId = dp.roleOf("id"), rpTitle = dp.roleOf("title");
-            for (let i = 0; i < dp.rowCount(); i++) {
-                const idx = dp.index(i, 0);
-                const t = String(dp.data(idx, rpTitle) || "");
-                if (!has(t)) continue;
-                // A page named like a note says where it is from.
-                const shown = noteTitles[t.toLowerCase()] ? t + " " + I18n.t("knowledge.fromDocs") : t;
-                pages.push({ kind: "page", id: String(dp.data(idx, rpId)), title: shown, name: t });
+        if (root.mode === "docs") {
+            const tree = root._pageTree();
+            if (JSON.stringify(root.pages) !== JSON.stringify(tree)) root.pages = tree;
+            const pageHits = needle.length ? new Set(AppController.docPagesMatching(needle)) : null;
+            for (const p of tree) {
+                if (pageHits && !pageHits.has(p.id)) continue;
+                pages.push(Object.assign({ kind: "page", title: p.name }, p));
             }
         }
         const snippets = [];
@@ -427,6 +536,7 @@ Rectangle {
     // What the keyboard's delete would take: the doc page open in the
     // document ("page"), else the open note ("note"), else nothing ("").
     function deleteTargetKind() {
+        if (root.docs && root.docTab !== "page") return "";
         if (root.openPageId.length > 0) return AppController.docPages.indexOfId(root.openPageId) >= 0 ? "page" : "";
         if (root.docs) return "";
         return AppController.activeNoteId.length > 0 && AppController.notes.indexOfId(AppController.activeNoteId) >= 0 ? "note" : "";
@@ -461,6 +571,20 @@ Rectangle {
         root._activeRowItem();
     }
 
+    function openDocRow(r) {
+        if (!r) return;
+        if (r.kind === "page") root.pageActivated(r.id);
+        else if (r.kind === "ref") root.refActivated(r.url);
+        else if (r.kind === "snippet") root.itemShown(r);
+        else if (r.kind === "contact") root.contactActivated(r.handle);
+    }
+    function openSelected() {
+        if (!root.docs) { root.editRequested(); return; }
+        const selected = root.displayRows[list.currentIndex];
+        if (selected && selected.kind !== "header") root.openDocRow(selected);
+        else root._openFirstHit();
+    }
+
     // The ids on screen, in order, so a caller can step through them.
     function visibleIds() {
         if (root._rebuildQueued) root.rebuildNow();
@@ -474,6 +598,18 @@ Rectangle {
     // way into that row's menu.
     function _activeRowItem() {
         if (root._rebuildQueued) root.rebuildNow();
+        if (root.docs) {
+            const at = root.displayRows.findIndex(r => r.kind === "page" ? r.id === root.openPageId
+                                                 : r.kind === "snippet" && root.shownKey === "snippet:" + r.idx);
+            if (at >= 0) list.currentIndex = at;
+            else if (list.currentIndex < 0 || !root.displayRows[list.currentIndex]
+                     || root.displayRows[list.currentIndex].kind === "header")
+                list.currentIndex = root.displayRows.findIndex(r => r.kind !== "header");
+            if (list.currentIndex < 0) return null;
+            list.positionViewAtIndex(list.currentIndex, ListView.Contain);
+            const loader = list.currentItem as Loader;
+            return loader ? loader.item : null;
+        }
         for (let i = 0; i < root.rows.length; i++) {
             const r = root.rows[i];
             if (r.kind !== "note" || r.note.id !== AppController.activeNoteId) continue;
@@ -485,6 +621,10 @@ Rectangle {
     }
 
     function _openFirstHit() {
+        if (root.docs) {
+            root.openDocRow(root.displayRows.find(r => r.kind !== "header"));
+            return;
+        }
         const ids = root.visibleIds();
         if (ids.length === 0) return;
         if (ids.indexOf(AppController.activeNoteId) < 0 || root.openPageId.length > 0) root.noteActivated(ids[0]);
@@ -505,6 +645,15 @@ Rectangle {
     // Open the note `delta` places from the open one. Headers are skipped
     // because they are not somewhere the selection can land.
     function step(delta) {
+        if (root.docs) {
+            if (delta === 0) return;
+            let i = list.currentIndex + delta;
+            while (root.displayRows[i] && root.displayRows[i].kind === "header") i += delta;
+            if (!root.displayRows[i]) return;
+            list.currentIndex = i;
+            list.positionViewAtIndex(i, ListView.Contain);
+            return;
+        }
         const ids = root.visibleIds();
         if (ids.length === 0) return;
         const at = ids.indexOf(AppController.activeNoteId);
@@ -547,18 +696,20 @@ Rectangle {
         function onModelReset()   { root.scheduleRebuild() }
     }
     Rectangle {
+        visible: !root.fullList
         anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
         width: 1; color: Theme.border
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.spLg
-        anchors.rightMargin: Theme.spLg
+        anchors.margins: root.fullList ? Theme.px(22) : Theme.spLg
+        anchors.topMargin: root.docs ? Theme.sp2xl : Theme.spLg
         spacing: Theme.spMd
 
         RowLayout {
             Layout.fillWidth: true
+            visible: !root.docs
             spacing: Theme.spSm
             Layout.topMargin: Style.quiet ? Theme.px(18) : Theme.spXs
             Text {
@@ -628,7 +779,7 @@ Rectangle {
             // Bold: a framed "+"; quiet: the mark alone (sheets H2/Q-Knowledge).
             Rectangle {
                 objectName: "note-new"
-                width: Theme.px(26); height: Theme.px(26); radius: Theme.radiusSm
+                implicitWidth: Theme.px(26); implicitHeight: Theme.px(26); radius: Theme.radiusSm
                 color: newMA.hovered ? Theme.panel3 : (Style.quiet ? "transparent" : Theme.panel2)
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 border.color: Style.quiet ? "transparent" : Theme.border
@@ -638,44 +789,119 @@ Rectangle {
                     size: Theme.px(9)
                     color: Style.quiet ? Theme.textMuted : Theme.text
                 }
-                // Notes: "+" is a new note. Docs: a page, a snippet, a link
-                // or a contact.
                 ClickArea {
                     id: newMA
                     objectName: "notes-new"
-                    label: I18n.t(root.docs ? "knowledge.new" : "notes.newNote")
+                    label: I18n.t("notes.newNote")
                     shortcutId: "notes.new"
                     onActivated: {
-                        if (root.docs) {
-                            newMenu.popup(newMA, 0, newMA.height);
-                            return;
-                        }
                         const id = AppController.newNote();
                         root.noteActivated(id);
                         root.noteCreated(id);
                     }
                 }
-                AppMenu {
-                    id: newMenu
-                    AppMenuItem {
-                        objectName: "knowledge-new-page"
-                        text: I18n.t("knowledge.new.page")
-                        onTriggered: root.newPage()
+            }
+        }
+
+        PillButton {
+            objectName: "knowledge-new-snippet"
+            visible: root.docs && root.docTab === "snippet"
+            text: I18n.t("knowledge.snippet.new")
+            onClicked: docDialog.openFor("snippet", ({ idx: -1 }))
+        }
+        PillButton {
+            objectName: "knowledge-new-contact"
+            visible: root.docs && root.docTab === "contact"
+            text: I18n.t("knowledge.contact.new")
+            onClicked: docDialog.openFor("contact", ({ idx: -1 }))
+        }
+
+        Rectangle {
+            id: linkForm
+            objectName: "docs-link-form"
+            visible: false
+            property bool invalid: false
+            Layout.fillWidth: true
+            implicitHeight: linkFields.implicitHeight + 2 * Theme.sp2xl
+            color: Theme.surfaceNav
+            radius: Theme.radiusMd
+            Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
+            Keys.onEscapePressed: root.closeLinkForm()
+            ColumnLayout {
+                id: linkFields
+                anchors.fill: parent
+                anchors.margins: Theme.sp2xl
+                spacing: Theme.spLg
+                Text {
+                    text: I18n.t("docs.addLink")
+                    color: Theme.text
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsLg
+                    font.weight: Theme.fwHeading
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: linkForm.width < Theme.px(540) ? 1 : 2
+                    columnSpacing: Theme.spXl
+                    rowSpacing: Theme.spMd
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 13
+                        FieldLabel { text: I18n.t("md.link.address") }
+                        QQC.TextField {
+                            id: address
+                            objectName: "docs-link-address"
+                            Layout.fillWidth: true
+                            QQC.ContextMenu.menu: TextEditMenu { editor: address }
+                            Accessible.name: I18n.t("md.link.address")
+                            placeholderText: "https://…"
+                            placeholderTextColor: Theme.textDim
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            padding: Theme.spMd
+                            background: FieldFrame {}
+                            onTextChanged: linkForm.invalid = false
+                            onAccepted: root.addLink()
+                        }
                     }
-                    AppMenuItem {
-                        objectName: "knowledge-new-snippet"
-                        text: I18n.t("knowledge.new.snippet")
-                        onTriggered: docDialog.openFor("snippet", ({ idx: -1 }))
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 10
+                        FieldLabel { text: I18n.t("docs.linkName") }
+                        QQC.TextField {
+                            id: linkTitle
+                            objectName: "docs-link-title"
+                            Layout.fillWidth: true
+                            QQC.ContextMenu.menu: TextEditMenu { editor: linkTitle }
+                            Accessible.name: I18n.t("docs.linkName")
+                            placeholderText: I18n.t("docs.linkNamePlaceholder")
+                            placeholderTextColor: Theme.textDim
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            padding: Theme.spMd
+                            background: FieldFrame {}
+                            onAccepted: root.addLink()
+                        }
                     }
-                    AppMenuItem {
-                        objectName: "knowledge-new-ref"
-                        text: I18n.t("knowledge.new.ref")
-                        onTriggered: docDialog.openFor("ref", ({ sec: -1, item: -1 }))
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        objectName: "docs-link-error"
+                        Layout.fillWidth: true
+                        text: linkForm.invalid ? I18n.t("docs.addressError") : ""
+                        wrapMode: Text.Wrap
+                        color: Theme.danger
+                        font.pixelSize: Theme.fsSm
                     }
-                    AppMenuItem {
-                        objectName: "knowledge-new-contact"
-                        text: I18n.t("knowledge.new.contact")
-                        onTriggered: docDialog.openFor("contact", ({ idx: -1 }))
+                    PillButton { objectName: "docs-link-cancel"; text: I18n.t("common.cancel"); onClicked: root.closeLinkForm() }
+                    PillButton {
+                        objectName: "docs-link-save"
+                        text: I18n.t("common.add")
+                        primary: true
+                        onClicked: root.addLink()
                     }
                 }
             }
@@ -686,17 +912,31 @@ Rectangle {
             QQC.ContextMenu.menu: TextEditMenu { editor: filterField }
             objectName: "note-filter"
             Layout.fillWidth: true
-            placeholderText: Style.quiet ? I18n.t("notes.filter.short") : I18n.t(root.docs ? "knowledge.docs.filter" : "notes.filter")
+            Layout.maximumWidth: root.fullList ? Theme.px(360) : Infinity
+            Layout.bottomMargin: root.docs ? Theme.spSm : 0
+            Accessible.name: placeholderText
+            placeholderText: root.links ? I18n.t("docs.linkSearch")
+                           : root.docs ? I18n.t(root.docTab === "page" ? "docs.pageSearch" : "knowledge.docs.filter")
+                           : I18n.t(Style.quiet ? "notes.filter.short" : "notes.filter")
             placeholderTextColor: Theme.textDim
             color: Theme.text
             font.pixelSize: Theme.fsSm
-            leftPadding: Style.quiet ? 0 : Theme.spMd
+            leftPadding: root.docs ? Theme.px(34) : Style.quiet ? 0 : Theme.spMd
+            Icon {
+                visible: root.docs
+                anchors.left: parent.left
+                anchors.leftMargin: Theme.spLg
+                anchors.verticalCenter: parent.verticalCenter
+                name: "search"
+                color: Theme.textDim
+                size: Theme.px(15)
+            }
             // Quiet: a line under the words, no box.
             background: Item {
-                implicitHeight: Theme.px(30)
-                FieldFrame { anchors.fill: parent; visible: !Style.quiet }
+                implicitHeight: Theme.px(root.docs ? 34 : 30)
+                FieldFrame { anchors.fill: parent; visible: !Style.quiet || root.docs; control: filterField }
                 Rectangle {
-                    visible: Style.quiet
+                    visible: Style.quiet && !root.docs
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                     height: 1
                     color: filterField.activeFocus ? Theme.accent : Theme.border
@@ -759,13 +999,13 @@ Rectangle {
         EmptyState {
             objectName: "notes-empty"
             // No notes, even with pinned links and snippets listed (R3-134).
-            visible: root.rows.length === 0
+            visible: root.displayRows.length === 0 && !(root.docs && root.docTab === "page" && !root.filter)
             Layout.fillWidth: true
             Layout.topMargin: Theme.sp2xl
-            title: root.filter.length > 0 ? I18n.t("notes.noMatches")
-                 : I18n.t(root.docs ? "knowledge.docs.empty" : "notes.empty")
-            line: root.filter.length > 0 ? I18n.t("notes.noMatches.hint")
-                : root.docs ? I18n.t("knowledge.docs.empty.line")
+            title: root.docs ? I18n.t(root.filter.length ? "docs.noPageMatches" : root.links ? "docs.noLinks"
+                                     : root.docTab === "contact" ? "docs.noContacts" : "docs.noSnippets")
+                 : I18n.t(root.filter.length ? "notes.noMatches" : "notes.empty")
+            line: root.docs ? "" : root.filter.length > 0 ? I18n.t("notes.noMatches.hint")
                 : I18n.t("notes.empty.line").arg(AppController.shortcutText("notes.new"))
             // An action, not words in a sentence (A4-25).
             Text {
@@ -792,12 +1032,12 @@ Rectangle {
         ListView {
             id: list
             objectName: "note-list"
-            Accessible.name: I18n.t("siderail.notes")
+            Accessible.name: I18n.t(root.docs ? "siderail.docs" : "siderail.notes")
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: Theme.sp2xs
-            model: root.rows
+            model: root.displayRows
             QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
             // Keyboard (design audit DES-3): Tab lands on the list, ↑/↓ open
             // the next note, the menu key (or Shift+F10) opens the open
@@ -818,8 +1058,8 @@ Rectangle {
                 root.deleteCurrent();
                 return true;
             }
-            Keys.onUpPressed: { root.step(-1); Qt.callLater(root._activeRowItem); }
-            Keys.onDownPressed: { root.step(1); Qt.callLater(root._activeRowItem); }
+            Keys.onUpPressed: { root.step(-1); if (!root.docs) Qt.callLater(root._activeRowItem); }
+            Keys.onDownPressed: { root.step(1); if (!root.docs) Qt.callLater(root._activeRowItem); }
             // Esc on the list is as far out as Esc goes in Knowledge: it
             // stays here. It went on into the note's text, so Esc, Esc, Esc
             // ended up typing again (A4-6).
@@ -832,8 +1072,9 @@ Rectangle {
                     return;
                 }
                 if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
-                    const r = root._activeRowItem();
-                    if (r) r.openMenu();
+                    const selected = list.currentItem as Loader;
+                    const r = root.docs && selected ? selected.item : root._activeRowItem();
+                    if (r && r.openMenu) r.openMenu();
                     event.accepted = true;
                     return;
                 }
@@ -841,7 +1082,7 @@ Rectangle {
                 // list with a cursor (IDIOT-KNOW-8).
                 const mods = event.modifiers & ~Qt.KeypadModifier;
                 if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && mods === Qt.NoModifier) {
-                    root.editRequested();
+                    root.openSelected();
                     event.accepted = true;
                 } else if (AppController.keyMatches("board.cursorDown", event.key, event.modifiers, event.text, event.nativeScanCode)
                            || AppController.keyMatches("board.cursorUp", event.key, event.modifiers, event.text, event.nativeScanCode)) {
@@ -849,7 +1090,7 @@ Rectangle {
                     // does in every list; arrows always (above).
                     root.step(AppController.keyMatches("board.cursorDown", event.key, event.modifiers, event.text,
                                                        event.nativeScanCode) ? 1 : -1);
-                    Qt.callLater(root._activeRowItem);
+                    if (!root.docs) Qt.callLater(root._activeRowItem);
                     event.accepted = true;
                 }
             }
@@ -904,65 +1145,131 @@ Rectangle {
                 }
             }
 
-            // A reference link, a doc page or a snippet: a small tag and a title.
             Component {
                 id: docRow
                 Rectangle {
                     id: drow
                     property var rowData: ({})
-                    objectName: "knowledge-" + (drow.rowData.kind || "") + "-row"
-                    height: Theme.px(30)
+                    readonly property bool page: rowData.kind === "page"
+                    readonly property bool link: rowData.kind === "ref"
+                    readonly property bool narrow: width < Theme.px(620)
+                    readonly property bool current: page ? rowData.id === root.openPageId
+                        : rowData.kind === "snippet" && root.shownKey === "snippet:" + rowData.idx
+                    readonly property bool hasChildren: page && rowData.hasChildren && root.filter.trim().length === 0
+                    readonly property bool folded: hasChildren && root.collapsedPages.includes(rowData.id)
+                    objectName: "knowledge-" + (rowData.kind || "") + "-row"
+                    height: Theme.px(link ? 60 : 36)
                     radius: Theme.radiusMd
-                    color: drowCA.hovered ? Theme.panel2 : "transparent"
-                    Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                    readonly property bool current: {
-                        const r = drow.rowData;
-                        if (r.kind === "page") return r.id === root.openPageId;
-                        if (r.kind === "snippet") return root.shownKey === "snippet:" + r.idx;
-                        return false;
+                    color: current ? Theme.accentSoft : drowCA.hovered ? Theme.panel2 : "transparent"
+                    function openMenu() { docMenu.popup(drow, Theme.spXl, drow.height / 2); }
+                    FocusRing {
+                        visible: list.activeFocus && list.currentItem === drow.parent
+                        anchors.margins: Theme.spXs
                     }
-                    // Quiet draws no tag chip: a reference reads "RFC 9110 · title".
-                    readonly property string shownTitle: {
-                        const r = drow.rowData;
-                        if (Style.quiet && r.kind === "ref")
-                            return (r.rest || "").length > 0 ? r.tag + " " + r.rest + " · " + r.name : r.name;
-                        return r.title || "";
+                    Rectangle {
+                        visible: drow.link
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: Theme.border
                     }
                     RowLayout {
+                        z: 1
                         anchors.fill: parent
-                        anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
-                        spacing: Theme.spMd
-                        Rectangle {
-                            visible: !Style.quiet && (drow.rowData.tag || "").length > 0
-                            implicitWidth: tagTxt.implicitWidth + 2 * Theme.spXs
-                            implicitHeight: tagTxt.implicitHeight + Theme.sp2xs
-                            radius: Theme.radiusSm
-                            color: "transparent"
-                            border.color: Theme.border
-                            border.width: 1
-                            Text {
-                                id: tagTxt
+                        anchors.leftMargin: drow.page && !root.filter.trim().length
+                            ? Math.min(drow.width / 3, (drow.rowData.depth || 0) * Theme.px(17)) : Theme.spXs
+                        anchors.rightMargin: Theme.spMd
+                        spacing: Theme.spSm
+                        // Only the chevron folds the subtree. Clicking the title opens the page.
+                        Item {
+                            visible: drow.page
+                            Layout.preferredWidth: Theme.px(24)
+                            Layout.fillHeight: true
+                            Icon {
+                                visible: drow.hasChildren
                                 anchors.centerIn: parent
-                                textFormat: Text.PlainText
-                                text: String(drow.rowData.tag || "")
-                                color: Theme.textDim
-                                font.family: Theme.fontMono
-                                font.pixelSize: Theme.fsXs
+                                name: drow.folded ? "chevron-right" : "chevron-down"
+                                color: drow.current ? Theme.accentStrong : Theme.textDim
+                                size: Theme.px(15)
+                            }
+                            ClickArea {
+                                objectName: "docs-page-toggle"
+                                visible: drow.hasChildren
+                                label: I18n.t("docs.toggleChildren").arg(drow.rowData.name || "")
+                                onActivated: root.togglePage(drow.rowData.id)
                             }
                         }
+                        Icon {
+                            visible: !(drow.link && drow.width < Theme.px(410))
+                            name: drow.link ? "link" : drow.rowData.kind === "contact" ? "person" : "doc"
+                            size: Theme.px(16)
+                            color: drow.current ? Theme.accentStrong : Theme.textDim
+                        }
                         Text {
-                            id: drowTitle
-                            Layout.fillWidth: true
+                            visible: drow.rowData.kind === "snippet" && !!drow.rowData.tag
+                            text: drow.rowData.tag || ""
                             textFormat: Text.PlainText
-                            text: drow.shownTitle
-                            color: Theme.text
-                            font.pixelSize: Theme.fsSm
-                            font.weight: drow.current ? Theme.fwHeading : Theme.fwBody
-                            elide: Text.ElideRight
-                            CursorBar {
-                                shown: drow.current
-                                anchors.left: parent.left
-                                anchors.top: parent.bottom
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fsXs
+                            color: Theme.textDim
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            columns: drow.narrow ? 1 : 2
+                            columnSpacing: Theme.spLg
+                            rowSpacing: Theme.sp2xs
+                            Text {
+                                id: drowTitle
+                                objectName: "docs-row-title"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 3
+                                text: drow.link ? drow.rowData.name || "" : drow.rowData.title || ""
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: drow.current ? Theme.accentStrong : Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: drow.link ? Theme.fsMd : Theme.fsSm
+                                font.weight: drow.current || drow.link ? Theme.fwTitle : Theme.fwBody
+                            }
+                            Text {
+                                objectName: "docs-link-host"
+                                visible: drow.link
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 2
+                                text: drow.link ? root.hostName(drow.rowData.url) || drow.rowData.url : ""
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                color: Theme.textDim
+                            }
+                        }
+                        Row {
+                            visible: drow.link
+                            spacing: Theme.spXs
+                            LinkAction {
+                                objectName: "docs-link-pin"
+                                glyph: "star"
+                                label: I18n.t(drow.rowData.pinned ? "notes.unpin" : "notes.pin")
+                                highlighted: !!drow.rowData.pinned
+                                onActivated: root.setRefPinned(drow.rowData.sec, drow.rowData.item, !drow.rowData.pinned)
+                            }
+                            LinkAction {
+                                objectName: "docs-link-copy"
+                                glyph: "copy"
+                                label: I18n.t("docs.copyAddress")
+                                onActivated: root.copyItem(drow.rowData)
+                            }
+                            LinkAction {
+                                objectName: "docs-link-open"
+                                glyph: "arrow-out"
+                                label: I18n.t("md.link.web.open")
+                                withLabel: drow.width >= Theme.px(480)
+                                highlighted: true
+                                onActivated: root.refActivated(drow.rowData.url)
                             }
                         }
                     }
@@ -975,14 +1282,13 @@ Rectangle {
                         label: drow.rowData.title || ""
                         // The name is written on the row: a tip only when it is
                         // cut. It hung over "Pinned" on arrival (EYE-19).
-                        showTip: drowTitle.truncated
-                        role: Accessible.Link
+                        showTip: drowTitle.truncated || drow.link
+                        tip: drow.link ? drow.rowData.url : ""
+                        role: drow.link ? Accessible.Link : Accessible.ListItem
                         onActivated: {
                             const r = drow.rowData;
-                            if (r.kind === "snippet") root.itemShown(r);
-                            else if (r.kind === "page") root.pageActivated(r.id);
-                            else if (r.kind === "contact") root.contactActivated(r.handle);
-                            else if (r.kind === "ref") refOpen.restart();
+                            if (r.kind === "ref") refOpen.restart();
+                            else root.openDocRow(r);
                         }
                         onDoubleActivated: {
                             refOpen.stop();
@@ -1027,6 +1333,13 @@ Rectangle {
                             onTriggered: root.setRefPinned(drow.rowData.sec, drow.rowData.item, !drow.rowData.pinned)
                         }
                         AppMenuItem {
+                            objectName: "docs-new-child"
+                            visible: drow.page
+                            height: visible ? implicitHeight : 0
+                            text: I18n.t("docs.newSubpage")
+                            onTriggered: root.createPageRequested(drow.rowData.id)
+                        }
+                        AppMenuItem {
                             visible: drow.rowData.kind === "page"
                             height: visible ? implicitHeight : 0
                             text: I18n.t("notes.rename")
@@ -1035,7 +1348,7 @@ Rectangle {
                         AppMenuItem {
                             visible: drow.rowData.kind === "page"
                             height: visible ? implicitHeight : 0
-                            text: I18n.t("common.delete")
+                            text: I18n.t(drow.rowData.hasChildren ? "docs.deletePageTree" : "common.delete")
                             danger: true
                             onTriggered: AppController.deleteDocPage(drow.rowData.id)
                         }
@@ -1342,7 +1655,46 @@ Rectangle {
         }
     }
 
-    // A page keeps its name and body; renaming is all the list offers.
+    component LinkAction: Rectangle {
+        id: action
+        required property string glyph
+        required property string label
+        property bool highlighted: false
+        property bool withLabel: false
+        signal activated()
+        implicitHeight: Theme.px(32)
+        implicitWidth: action.withLabel ? actionRow.implicitWidth + 2 * Theme.spMd : Theme.px(32)
+        radius: Theme.radiusSm
+        color: linkCA.hovered ? Theme.panel2 : "transparent"
+        Row {
+            id: actionRow
+            anchors.centerIn: parent
+            spacing: Theme.spXs
+            Text {
+                visible: action.withLabel
+                text: action.label
+                textFormat: Text.PlainText
+                color: Theme.accentStrong
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
+            }
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: action.glyph
+                size: Theme.px(17)
+                color: action.highlighted ? Theme.accentStrong : Theme.textDim
+            }
+        }
+        ClickArea {
+            id: linkCA
+            label: action.label
+            showTip: !action.withLabel
+            onActivated: action.activated()
+        }
+    }
+
+    // F2 and the page menu rename the selected page.
     QQC.Dialog {
         PopupArrival { popup: pageRenamePopup }
         id: pageRenamePopup
@@ -1452,7 +1804,7 @@ Rectangle {
                 QQC.ContextMenu.menu: TextEditMenu { editor: f2 }
                 Layout.fillWidth: true
                 placeholderText: I18n.t(docDialog.kind === "snippet" ? "docs.field.language"
-                                      : docDialog.kind === "ref" ? "docs.field.ref" : "docs.field.role")
+                                      : docDialog.kind === "ref" ? "docs.linkCode" : "docs.field.role")
                 placeholderTextColor: Theme.textDim
                 color: Theme.text
                 font.family: docDialog.kind === "contact" ? Theme.fontUi : Theme.fontMono

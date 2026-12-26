@@ -1120,6 +1120,19 @@ Item {
         }
         root._place(root.cursorDay, root._cursorIdx);
     }
+    // A burst of changes can defer the updated event list by one tick.
+    // Never leave a pending jump to a filtered or hidden day.
+    function revealEvent(id) {
+        if (!root._placeEvent(id)) Qt.callLater(root._placeEvent, id);
+    }
+    function _placeEvent(id) {
+        if (!root.activeView) return false;
+        const d = root._startDay();
+        const idx = root._dayItems(d).findIndex(it => it.kind === "event" && it.id === id);
+        if (idx < 0) return false;
+        root._place(d, idx);
+        return true;
+    }
     onDaysChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     function _actionCardId() {
         const it = root._cursorItem();

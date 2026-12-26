@@ -16,7 +16,8 @@ TestCase {
         tc.savedSettings = AppController.appSettingsJson || "";
         Workspace.resetToDefault(true);
         const comp = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/Main.qml");
-        tryCompare(comp, "status", Component.Ready, 5000);
+        tryVerify(() => comp.status !== Component.Loading, 5000);
+        compare(comp.status, Component.Ready, comp.errorString());
         tc.win = comp.createObject(null);
         verify(tc.win !== null);
         wait(900);
@@ -116,10 +117,11 @@ TestCase {
         compare(WP.WIDGET_CATALOG.length, 23);
         Workspace.enterEdit();
         const elemBtn = byName("ws-btn-elements");
+        tryVerify(() => elemBtn.visible && elemBtn.width > 0 && elemBtn.height > 0);
+        waitForRendering(elemBtn);
         mouseClick(elemBtn);
-        wait(100);
+        tryVerify(() => !!byName("ws-elements-popover-content") && byName("ws-elements-popover-content").visible, 2000);
         const popContent = byName("ws-elements-popover-content");
-        verify(popContent !== null && popContent.visible);
         for (let i = 0; i < WP.WIDGET_CATALOG.length; i++) {
             const t = WP.WIDGET_CATALOG[i].type;
             const pv = find(popContent, function (it) {
@@ -224,7 +226,10 @@ TestCase {
         }, 2000);
         verify(byName("ws-recovery-add").visible);
         verify(byName("ws-recovery-default").visible);
-        verify(byName("sidebar-customize").visible);
+        verify(byName("sidebar-more").visible);
+        mouseClick(byName("sidebar-more"));
+        tryVerify(() => !!byName("sidebar-customize") && byName("sidebar-customize").visible);
+        keyClick(Qt.Key_Escape);
     }
 
     function test_05_card_fields_and_json_roundtrip() {
@@ -245,5 +250,88 @@ TestCase {
         compare(Workspace.cardField("key"), false);
         compare(Workspace.listCol("date"), false);
         Workspace.resetToDefault(true);
+    }
+
+    function test_06_style_dock_previews_and_cancels_without_writes() {
+        const before = AppController.appSettingsJson;
+        const mode = AppController.theme;
+        const initial = Theme.activePresetId;
+        Workspace.enterEdit();
+        const btn = byName("ws-btn-look");
+        tryVerify(() => btn.visible && btn.width > 0);
+        waitForRendering(btn);
+        mouseClick(btn);
+        const inspector = byName("ws-element-inspector");
+        tryVerify(() => inspector.width === inspector.drawerWidth && byName("ws-look-panel") !== null);
+        verify(!byName("ws-look-other").expanded);
+        verify(!byName("ws-look-transfer").expanded);
+        const next = initial === "paper-warm" ? "tokyo-night" : "paper-warm";
+        const tile = byName("ws-theme-" + next);
+        tryVerify(() => tile.visible && tile.width > 0);
+        mouseClick(tile);
+        compare(Theme.activePresetId, next);
+        verify(Workspace.dirty, "a theme-only change must be saveable");
+        compare(AppController.theme, mode);
+        compare(AppController.appSettingsJson, before);
+        Workspace.setShell("cornerStyle", "soft");
+        Workspace.setShell("surfaceStyle", "outlined");
+        Workspace.clearSelection();
+        compare(Theme.activePresetId, next, "closing the panel lost the preview");
+        Workspace.cancelDraft();
+        compare(Theme.activePresetId, initial);
+        compare(AppController.theme, mode);
+        compare(AppController.appSettingsJson, before);
+        compare(Workspace.cornerStyle, "normal");
+        compare(Workspace.surfaceStyle, "filled");
+    }
+
+    function test_compact_bar_keeps_style_and_save_in_the_window() {
+        const w = tc.win.width;
+        Workspace.enterEdit();
+        try {
+            tc.win.width = 480;
+            const bar = byName("ws-studio-bar");
+            const save = byName("ws-banner-save");
+            const look = byName("ws-btn-look");
+            tryVerify(() => look.iconOnly && save.iconOnly);
+            tryVerify(() => save.mapToItem(tc.win.contentItem, save.width, 0).x <= tc.win.width);
+            verify(look.visible && byName("ws-banner-cancel").visible && bar.visible);
+        } finally {
+            tc.win.width = w;
+            Workspace.cancelDraft();
+        }
+    }
+
+    function test_07_style_saves_only_the_last_choice_and_keeps_other_settings() {
+        const before = AppController.appSettingsJson;
+        const mode = AppController.theme;
+        try {
+            AppController.theme = "system";
+            Workspace.enterEdit();
+            Workspace.setShell("sidebarPosition", "right");
+            Workspace.setShell("cornerStyle", "soft");
+            Workspace.resetLook();
+            compare(Workspace.cornerStyle, "normal");
+            verify(Workspace.sidebarRight);
+            Workspace.previewTheme("tokyo-night", "dark");
+            Workspace.previewTheme("paper-warm", "light");
+            const existing = JSON.parse(before);
+            const originalDark = (existing.appearance || {}).darkPreset;
+            const extra = Object.assign({}, existing, { unrelated: 42 });
+            AppController.appSettingsJson = JSON.stringify(extra);
+            Workspace.saveDraft();
+            const saved = JSON.parse(AppController.appSettingsJson);
+            compare(saved.appearance.lightPreset, "paper-warm");
+            compare(saved.appearance.darkPreset, originalDark);
+            compare(saved.unrelated, 42);
+            compare(AppController.theme, "light");
+            compare(Theme.activePresetId, "paper-warm");
+            compare(Workspace.themePreview, null);
+            verify(!Workspace.dirty);
+        } finally {
+            Workspace.cancelDraft();
+            AppController.appSettingsJson = before;
+            AppController.theme = mode;
+        }
     }
 }

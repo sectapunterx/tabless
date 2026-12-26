@@ -98,6 +98,30 @@ TestCase {
         }, 2000, "the load refreshes");
     }
 
+    function test_undated_toggle_restores_and_cancels_the_armed_task_on_close() {
+        const saved = AppController.appSettingsJson;
+        seed("CAL-TOGGLE", { scheduledAt: null, dueAt: null });
+        const lens = makeLens("week");
+        const tray = findChild(lens, "undated-tray");
+        const toggle = findChild(lens, "calendar-tray-toggle");
+        try {
+            lens.setTrayOpen(false);
+            tryVerify(() => toggle.visible && toggle.width > 0 && !tray.visible);
+            tryCompare(lens.calendarView, "width", lens.width);
+            mouseClick(toggle);
+            tryVerify(() => tray.visible);
+            tryVerify(() => lens.calendarView.width + tray.width === lens.width);
+            tray.armedId = "CAL-TOGGLE";
+            mouseClick(toggle);
+            tryVerify(() => !tray.visible);
+            tryCompare(lens.calendarView, "width", lens.width);
+            compare(tray.armedId, "");
+            verify(!JSON.parse(AppController.appSettingsJson).calendar.showUndated);
+        } finally {
+            AppController.appSettingsJson = saved;
+        }
+    }
+
     function test_a_tray_task_is_planned_at_the_clicked_hour() {
         seed("CAL-TRAY", { scheduledAt: null, dueAt: null });
         const lens = makeLens("day");
