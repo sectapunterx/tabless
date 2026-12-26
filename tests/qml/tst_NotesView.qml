@@ -236,6 +236,35 @@ TestCase {
         wait(0);
     }
 
+    function test_dense_markdown_scroll_keeps_the_viewport_decorated() {
+        const n = AppController.newNote("dense note");
+        tc.madeNotes.push(n);
+        AppController.activeNoteId = n;
+        const nv = make();
+        const ed = editorOf(nv);
+        const live = findChild(nv, "md-live-preview");
+        const scroll = live.flickable;
+        const row = "- [ ] **Действие** `значение` [ссылка](https://example.org)\n";
+        const text = row.repeat(500);
+        ed.forceActiveFocus();
+        ed.insert(0, text);
+        tryVerify(() => live._windowed && live.decorations.length > 0 && scroll.height > 0);
+        const has = (kind, at) => live.decorations.some(d => d.kind === kind && d.start === at);
+        for (const i of [0, 130, 320, 499, 12]) {
+            const at = i * row.length;
+            const y = ed.positionToRectangle(at).y + ed.y;
+            scroll.contentY = Math.max(0, Math.min(y - scroll.height / 2, scroll.contentHeight - scroll.height));
+            tryVerify(() => has("task", at) && has("link", at) && has("inlineCode", at),
+                      3000, "missing markup at row " + i);
+            verify(live.decorations.length < 240, "offscreen rows must not create delegates");
+            verify(findChild(nv, "md-live-inline-code") !== null);
+            verify(findChild(nv, "md-live-link-underline") !== null);
+        }
+        compare(ed.text, text);
+        nv.destroy();
+        wait(0);
+    }
+
     function test_large_note_paste_and_navigation_stay_windowed_and_responsive() {
         const n = AppController.newNote("large perf note");
         tc.madeNotes.push(n);

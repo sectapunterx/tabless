@@ -431,6 +431,26 @@ class Rich {
 
 }  // namespace
 
+TEST(MdHighlighterRich, MovingThroughLongCodePreservesSyntaxAndRevealsBothFences) {
+  const QString body = QStringLiteral("int number = 42; // comment\n").repeated(500);
+  Rich r(QStringLiteral("```cpp\n") + body + QStringLiteral("```\n\nAfter"));
+  const auto hidden = [&](int line) {
+    return r.formatAt(line, 0).foreground().color().alpha() == 0;
+  };
+  const QTextCharFormat comment = r.formatAt(250, 19);
+  ASSERT_NE(comment, r.formatAt(250, 0));
+  EXPECT_TRUE(hidden(0));
+  EXPECT_TRUE(hidden(501));
+  for(const int line : {1, 250, 500, 35, 503}) {
+    const int pos = r.m_doc.findBlockByNumber(line).position();
+    r.m_hl.setRevealRange(pos, pos);
+    r.settle();
+    EXPECT_EQ(hidden(0), line == 503);
+    EXPECT_EQ(hidden(501), line == 503);
+    EXPECT_EQ(r.formatAt(250, 19), comment);
+  }
+}
+
 // a-07: 600 at every level, H1 twice the text and H2 1.2 times it, as
 // pixel sizes (the sheet's 30 and 18 over 15).
 TEST(MdHighlighterRich, HeadingsAreSemiBoldAtTheSheetsRatio) {

@@ -117,6 +117,17 @@ Item {
         }
         return out;
     }
+    // Keep a single set of rectangles per kind. Nested Repeaters formerly
+    // created an Item and a model per span, even for one-line links.
+    function _spanRects(items: var): var {
+        const out = [];
+        if (!root.visible) return out;
+        for (const d of items) {
+            for (const r of root._spans(d.at, d.to))
+                out.push({ source: d, rect: r });
+        }
+        return out;
+    }
     // A picture's address as something Image can load: a stored file, or a
     // file on disk; a web address is not fetched (as the drawn note).
     function imageUrl(src: string): string {
@@ -215,28 +226,23 @@ Item {
             border.color: Theme.border
         }
     }
+    readonly property var _inlineCodeRects: root._spanRects(root._buckets.inlineCode)
     Repeater {
-        model: root._buckets.inlineCode.length
-        delegate: Item {
-            id: inlineCodeDeco
+        model: root._inlineCodeRects.length
+        delegate: Rectangle {
             required property int index
-            readonly property var modelData: root._buckets.inlineCode[inlineCodeDeco.index] || ({ kind: "inlineCode", start: 0, end: 0, at: 0, to: 0 })
-            visible: root._shown(inlineCodeDeco.modelData)
-            Repeater {
-                model: inlineCodeDeco.visible ? root._spans(inlineCodeDeco.modelData.at, inlineCodeDeco.modelData.to) : []
-                delegate: Rectangle {
-                    required property rect modelData
-                    objectName: "md-live-inline-code"
-                    x: modelData.x
-                    y: modelData.y
-                    width: modelData.width
-                    height: modelData.height
-                    radius: Theme.radiusSm
-                    color: Style.chipFill ? Theme.mdCodeBg : "transparent"
-                    border.width: Style.chipFill ? 0 : 1
-                    border.color: Theme.borderStrong
-                }
-            }
+            readonly property var span: root._inlineCodeRects[index]
+            readonly property rect r: span ? span.rect : Qt.rect(0, 0, 0, 0)
+            visible: !!span && root._shown(span.source)
+            objectName: "md-live-inline-code"
+            x: r.x
+            y: r.y
+            width: r.width
+            height: r.height
+            radius: Theme.radiusSm
+            color: Style.chipFill ? Theme.mdCodeBg : "transparent"
+            border.width: Style.chipFill ? 0 : 1
+            border.color: Theme.borderStrong
         }
     }
 
@@ -421,25 +427,20 @@ Item {
     }
     // A link's text keeps the text's colour over a dim line a little
     // under its letters (b-25, the sheets' a: #4a525d, 3px down).
+    readonly property var _linkRects: root._spanRects(root._buckets.link)
     Repeater {
-        model: root._buckets.link.length
-        delegate: Item {
-            id: linkDeco
+        model: root._linkRects.length
+        delegate: Rectangle {
             required property int index
-            readonly property var modelData: root._buckets.link[linkDeco.index] || ({ kind: "link", start: 0, end: 0, at: 0, to: 0 })
-            visible: root._shown(linkDeco.modelData)
-            Repeater {
-                model: linkDeco.visible ? root._spans(linkDeco.modelData.at, linkDeco.modelData.to) : []
-                delegate: Rectangle {
-                    required property rect modelData
-                    objectName: "md-live-link-underline"
-                    x: modelData.x
-                    y: Math.round(modelData.y + fm.ascent + Math.max(2, root._body / 5))
-                    width: modelData.width
-                    height: 1
-                    color: root.linkUnderline
-                }
-            }
+            readonly property var span: root._linkRects[index]
+            readonly property rect r: span ? span.rect : Qt.rect(0, 0, 0, 0)
+            visible: !!span && root._shown(span.source)
+            objectName: "md-live-link-underline"
+            x: r.x
+            y: Math.round(r.y + fm.ascent + Math.max(2, root._body / 5))
+            width: r.width
+            height: 1
+            color: root.linkUnderline
         }
     }
     // A picture in the room above its line, the alt text under it

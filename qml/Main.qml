@@ -76,18 +76,25 @@ ApplicationWindow {
     }
     Timer {
         id: idlePrewarmTimer
+        // Loading a large active note also lays out and highlights it.
+        // Leave that work for the first visit if it could stall another view.
+        property bool deferredNote: false
         interval: 1800
         repeat: true
-        running: win.visible && (
+        running: win.visible && win.visibility !== Window.Minimized && AppController.appActive
+                 && !win._typing && !win._modalOpen && (
             !todayLoader.active || !boardLoader.active || !listLoader.active
-            || !calendarLoader.active || !notesLoader.active)
+            || !calendarLoader.active || (!notesLoader.active && !deferredNote))
         onTriggered: {
             interval = 450;
-            if (win._typing || win._modalOpen) return;
             const queue = [todayLoader, boardLoader, notesLoader, calendarLoader, listLoader];
             for (let i = 0; i < queue.length; i++) {
                 const ldr = queue[i];
                 if (!ldr.active) {
+                    if (ldr === notesLoader && (deferredNote || AppController.notesState.length > 16384)) {
+                        deferredNote = true;
+                        continue;
+                    }
                     ldr.active = true;
                     return;
                 }

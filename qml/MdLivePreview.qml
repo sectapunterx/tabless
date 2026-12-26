@@ -58,20 +58,28 @@ Item {
     // A task reference reads as its key in a pill (a-05), so the key is
     // what is drawn over "#APP-1" and what its hidden source is as wide as.
     readonly property var _ticketLabels: AppController.taskKeys
-    // Quantized viewport window (overscan 1400 px, quantized in 600 px steps so
-    // smooth scrolling does zero C++ calls inside each 600 px band; small notes
-    // under 250 lines bypass windowing altogether).
+    // Keep the height constant across bands. Moving both edges separately
+    // would rebuild the overlays twice for a single scroll step.
+    readonly property int _band: 384
+    readonly property int _overscan: 128
     readonly property bool _windowed: root.flickable !== null && root.flickable.height > 0 && root.editor.lineCount > 250
     readonly property real _rawTop: root._windowed ? Math.max(0, root.flickable.contentY - root.editor.y) : 0
-    readonly property real _rawBottom: root._windowed
-        ? Math.max(root._rawTop + 1, root.flickable.contentY + root.flickable.height - root.editor.y)
-        : 0
-    readonly property real _winTop: root._windowed ? Math.max(0, Math.floor((root._rawTop - 1400) / 600) * 600) : 0
-    readonly property real _winHeight: root._windowed ? Math.ceil((root._rawBottom + 1400) / 600) * 600 - root._winTop : 0
-    readonly property var decorations: {
-        const rev = hl.documentRevision;
-        return rev >= 0 && root.rich ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
+    readonly property real _winTop: Math.max(0, Math.floor((root._rawTop - root._overscan) / root._band) * root._band)
+    // The highlighter already checks blockCount. Pass a real viewport even
+    // during paste, before TextArea has updated its lineCount.
+    readonly property real _winHeight: root.flickable && root.flickable.height > 0
+        ? root.flickable.height + root._band + 2 * root._overscan : 0
+    // contentsChange fires before Qt has laid out a paste. Hit-testing from
+    // that signal forces a layout of the unfinished document. Coalesce the
+    // text, layout and scrollbar changes before querying the final viewport.
+    property var decorations: []
+    function _refreshDecorations() {
+        root.decorations = root.rich ? hl.viewportDecorations(root._winTop, root._winHeight, root.findMatches) : [];
     }
+    on_WinTopChanged: Qt.callLater(root._refreshDecorations)
+    on_WinHeightChanged: Qt.callLater(root._refreshDecorations)
+    onFindMatchesChanged: Qt.callLater(root._refreshDecorations)
+    onRichChanged: Qt.callLater(root._refreshDecorations)
     // The sizes both the highlighter (what it hides) and the overlay (what
     // it draws there) go by, from the sheet's 15px text (H2/Q-Knowledge).
     readonly property int _body: root.editor.font.pixelSize
@@ -304,6 +312,7 @@ Item {
     // the editor does not hold the keyboard, nor ever in read-only text.
     MdHighlighter {
         id: hl
+        onDocumentRevisionChanged: Qt.callLater(root._refreshDecorations)
         headingScale: root.headingScale
         livePreview: root.rich
         monoFamily: Theme.fontMono

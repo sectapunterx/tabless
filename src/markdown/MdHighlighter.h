@@ -296,7 +296,6 @@ class MdHighlighter : public QSyntaxHighlighter {
   // The first and last line of the table or fence a line belongs to; the
   // line itself when it is in neither.
   QPair<QTextBlock, QTextBlock> revealUnit(const QTextBlock& block) const;
-  bool hides() const;
   // The editor's font, at metrics' body size when one is given.
   QFont bodyFont() const;
   qreal bodyPx() const;

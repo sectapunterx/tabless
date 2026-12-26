@@ -449,23 +449,22 @@ Item {
     property bool _workdayScrolledOnce: false
     Timer {
         id: workdayScroll
+        objectName: "week-workday-scroll"
         interval: 16
         repeat: true
+        running: root.activeView && root.visible && !root._workdayScrolledOnce && tries <= 60
         property int tries: 0
         onTriggered: {
-            if (!root.activeView) return;
             if (root.scrollToWorkday()) {
                 root._workdayScrolledOnce = true;
-                stop();
-            } else if (++tries > 60) {
-                stop();
+            } else {
+                ++tries;
             }
         }
     }
     onActiveViewChanged: {
-        if (root.activeView && !root._workdayScrolledOnce && !workdayScroll.running) {
+        if (root.activeView && !root._workdayScrolledOnce) {
             workdayScroll.tries = 0;
-            workdayScroll.start();
         }
     }
 
@@ -1924,7 +1923,6 @@ Item {
                 objectName: "week-hour-scroll"
                 // Open on the working day (or the current hour, if that is
                 // earlier), not on midnight.
-                Component.onCompleted: workdayScroll.start()
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.rightMargin: gridHost.railW
                 anchors.top: weekStrip.bottom; anchors.bottom: parent.bottom

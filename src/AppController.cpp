@@ -3149,7 +3149,7 @@ QString stageGlyph(const QString& category) {
 QVariantList AppController::noteTaskRefs(const QString& markdown) const {
   QVariantList out;
   static const QRegularExpression key(QStringLiteral("(?<![\\w-])([A-Z][A-Z0-9]*-\\d+)(?![\\w-])"));
-  QStringList seen;
+  QSet<QString> seen;
   auto it = key.globalMatch(markdown);
   while(it.hasNext()) {
     const QString id = it.next().captured(1);
