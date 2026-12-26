@@ -1354,16 +1354,15 @@ Rectangle {
     }
 
     // Keep keyboard focus in view even with long lists or a short window.
-    function reveal(scroll, item) {
+    function reveal(scroll: Flickable, item: Item): void {
         if (!scroll.visible || !scroll.interactive || !item) return;
-        for (let it = item; it; it = it.parent) {
-            if (it !== scroll.contentItem) continue;
-            const top = item.mapToItem(it, 0, 0).y;
-            if (top < scroll.contentY) scroll.contentY = top;
-            else if (top + item.height > scroll.contentY + scroll.height)
-                scroll.contentY = top + item.height - scroll.height;
-            return;
-        }
+        let ancestor = item.parent;
+        while (ancestor && ancestor !== scroll.contentItem) ancestor = ancestor.parent;
+        if (!ancestor) return;
+        const top = item.mapToItem(scroll.contentItem, 0, 0).y;
+        if (top < scroll.contentY) scroll.contentY = top;
+        else if (top + item.height > scroll.contentY + scroll.height)
+            scroll.contentY = top + item.height - scroll.height;
     }
     Connections {
         target: root.Window.window

@@ -3976,9 +3976,9 @@
   "event.capture.createOpen": "Create and open",
   "event.capture.created": "Meeting created · %1",
   "calendar.meeting": "Meeting",
-  "editor.shortDeadline": "Deadline",
+  "editor.shortDeadline": "Due date",
   "editor.planWhen": "When to work",
-  "editor.linkDates": "Plan for the deadline",
+  "editor.linkDates": "Plan for the due date",
   "editor.noPlan": "Unscheduled",
   "docs.addLink": "Add link",
   "docs.editPage": "Edit page",
@@ -4015,12 +4015,12 @@
   "settings.search.heading": "Search results",
   "today.yearRecap": "Year in review",
   "eod.remaining": "%1 left to review",
-  "eod.planOnly": "Only the plan changes. Deadlines stay the same.",
+  "eod.planOnly": "Only the plan changes. Due dates stay the same.",
   "eod.window": "Next free slot",
   "eod.clear": "Unplan",
   "eod.result.tomorrow": "Planned for tomorrow",
   "eod.result.window": "Planned for the next free slot",
   "eod.result.someday": "Moved to Someday",
   "eod.result.clear": "Removed from the plan",
-  "eod.dueUnchanged": "Deadline unchanged"
+  "eod.dueUnchanged": "Due date unchanged"
 }
