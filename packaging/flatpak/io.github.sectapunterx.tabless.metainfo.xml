@@ -106,6 +106,9 @@
     <keyword>developer</keyword>
   </keywords>
   <releases>
+    <release version="0.13.8" date="2026-12-27">
+      <description><p>Build custom screens from widgets, or replace any of the five default screens and restore it later.</p></description>
+    </release>
     <release version="0.13.7" date="2026-12-26">
       <description>
         <p>Capture terminal output and import highlighted logs in Notes. Scroll long notes more smoothly, open nested menus on hover and copy clearer standup drafts.</p>

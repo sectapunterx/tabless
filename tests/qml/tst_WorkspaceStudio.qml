@@ -220,16 +220,166 @@ TestCase {
         wait(100);
         Workspace.clearPageWidgets("__today__");
         Workspace.saveDraft();
-        tryVerify(function () {
-            const rec = byName("custom-page-empty-recovery");
-            return rec !== null && rec.visible;
-        }, 2000);
-        verify(byName("ws-recovery-add").visible);
-        verify(byName("ws-recovery-default").visible);
+        tryVerify(() => byName("custom-page-customize").visible);
+        verify(!byName("custom-page-empty-recovery").visible);
+        mouseClick(byName("custom-page-customize"));
+        tryVerify(() => byName("ws-recovery-add").visible);
+        verify(byName("ws-screen-mode").visible);
+        Workspace.cancelDraft();
         verify(byName("sidebar-more").visible);
         mouseClick(byName("sidebar-more"));
         tryVerify(() => !!byName("sidebar-customize") && byName("sidebar-customize").visible);
         keyClick(Qt.Key_Escape);
+    }
+
+    function test_04b_replace_each_section_and_restore_without_losing_widgets() {
+        Workspace.resetToDefault(true);
+        const views = ["today", "board", "notes", "week", "docs"];
+        for (const view of views) {
+            AppController.currentView = view;
+            compare(tc.win._activeCanvasPageId, "");
+            Workspace.enterEdit();
+            const key = Workspace.builtinKey(view);
+            verify(key.length > 0);
+            const mode = byName("ws-screen-mode");
+            tryVerify(() => mode.visible && mode.width > 0);
+            waitForRendering(mode);
+            mouseClick(mode);
+            tryCompare(tc.win, "_activeCanvasPageId", key);
+            compare(Workspace.customPageById(key).widgets.length, 0);
+            byName("ws-studio-bar").elementPicked("clock", -1, -1);
+            Workspace.saveDraft();
+            compare(Workspace.customPages.length, 0);
+            compare(Workspace.customPageById(key).widgets.length, 1);
+            tryVerify(() => byName("ws-widget-clock") !== null);
+        }
+        compare(Workspace.canvasForView("list"), Workspace.builtinKey("board"));
+        compare(Workspace.canvasForView("month"), Workspace.builtinKey("day"));
+        compare(Workspace.canvasForView("settings"), "");
+        tc.win.showOriginal("notes");
+        compare(tc.win._activeCanvasPageId, "");
+        tc.win.runCommand("view.notes");
+        compare(tc.win._activeCanvasPageId, Workspace.builtinKey("notes"));
+        Workspace.enterEdit();
+        for (const view of views) {
+            const key = Workspace.builtinKey(view);
+            Workspace.setBuiltinCanvas(key, false);
+            compare(Workspace.canvasForView(view), "");
+            Workspace.setBuiltinCanvas(key, true);
+            compare(Workspace.customPageById(key).widgets[0].type, "clock");
+            Workspace.clearPageWidgets(key);
+        }
+        Workspace.cancelDraft();
+        for (const view of views)
+            compare(Workspace.customPageById(Workspace.builtinKey(view)).widgets.length, 1);
+    }
+
+    function pickWidget(button, type) {
+        mouseClick(byName(button));
+        tryVerify(() => !!byName("ws-elements-search") && byName("ws-elements-search").activeFocus);
+        const search = byName("ws-elements-search");
+        search.text = type;
+        tryVerify(() => !!byName("ws-add-" + type) && byName("ws-add-" + type).visible);
+        const card = byName("ws-add-" + type);
+        waitForRendering(card);
+        mouseClick(card);
+        tryVerify(() => !!byName("ws-widget-" + type));
+        tryVerify(() => !byName("ws-elements-popover-content") || !byName("ws-elements-popover-content").visible);
+    }
+
+    function test_04c_empty_screen_and_independent_instances() {
+        Workspace.resetToDefault(true);
+        AppController.currentView = "today";
+        const add = byName("sidebar-add-screen");
+        tryVerify(() => add.visible);
+        waitForRendering(add);
+        mouseClick(add);
+        tryVerify(() => Workspace.editMode && tc.win.activeCustomPageId.length > 0);
+        const pid = tc.win.activeCustomPageId;
+        compare(Workspace.customPageById(pid).widgets.length, 0);
+        tryVerify(() => !!byName("ws-recovery-add") && byName("ws-recovery-add").visible);
+        const title = byName("ws-screen-title");
+        title.forceActiveFocus();
+        title.selectAll();
+        keyClick(Qt.Key_A);
+        keyClick(Qt.Key_B);
+        Workspace.saveDraft();
+        compare(Workspace.customPageById(pid).title.toLowerCase(), "ab");
+        compare(Workspace.customPageById(pid).widgets.length, 0);
+        verify(!byName("custom-page-empty-recovery").visible);
+        mouseClick(byName("sidebar-edit-screens"));
+        tryVerify(() => Workspace.editMode);
+        pickWidget("ws-recovery-add", "statusColumn");
+        pickWidget("ws-btn-elements", "dayPlan");
+        pickWidget("ws-btn-elements", "statusColumn");
+        const list = Workspace.customPageById(pid).widgets;
+        compare(list.length, 3);
+        verify(list[0].x + list[0].w <= list[1].x);
+        verify(list[0].id !== list[2].id);
+        Workspace.updateWidget(pid, list[2].id, { config: { statusId: "todo" } });
+        for (const id of WP.DEFAULT_SECTION_IDS) Workspace.toggleSection(id);
+        Workspace.saveDraft();
+        const saved = Workspace.customPageById(pid);
+        compare(saved.widgets[0].config.statusId, "prog");
+        compare(saved.widgets[2].config.statusId, "todo");
+        verify(byName("sidebar-edit-screens").visible);
+        Workspace.enterEdit();
+        Workspace.clearPageWidgets(pid);
+        Workspace.saveDraft();
+        compare(Workspace.customPageById(pid).widgets.length, 0);
+        verify(byName("custom-page-customize").visible);
+        Workspace.resetToDefault(true);
+    }
+
+    function test_04d_every_catalog_type_loads() {
+        const c = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/StudioWidgetBody.qml");
+        compare(c.status, Component.Ready, c.errorString());
+        for (const item of WP.WIDGET_CATALOG) {
+            const body = c.createObject(tc.win.contentItem, { width: 360, height: 330,
+                                        widget: WP.normalizeWidget({ type: item.type }, 1, 24) });
+            verify(!!body);
+            const loader = find(body, it => it.objectName === "ws-body-loader");
+            verify(!!loader && !!loader.item, item.type);
+            body.destroy();
+        }
+    }
+
+    function test_04e_drag_and_resize_keep_layout() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        const pid = Workspace.addCustomPage("Anywhere", "clock", "");
+        tc.win.activeCustomPageId = pid;
+        Workspace.addWidget(pid, "clock", {}, 0, 0);
+        Workspace.clearSelection();
+        tryVerify(() => !!byName("ws-card-select-clock"));
+        const surface = byName("ws-card-select-clock");
+        waitForRendering(surface);
+        mouseDrag(surface, 40, 40, 80, 90);
+        tryVerify(() => Workspace.customPageById(pid).widgets[0].y > 40);
+        compare(Workspace.selectedWidgetId, "");
+        const card = byName("ws-widget-clock");
+        mouseClick(card);
+        const inspector = byName("ws-element-inspector");
+        tryVerify(() => inspector.width === inspector.drawerWidth);
+        const handle = find(card, it => it.edge === "se");
+        verify(!!handle && handle.visible);
+        const before = WP.cloneObj(Workspace.customPageById(pid).widgets[0]);
+        mouseDrag(handle, handle.width / 2, handle.height / 2, 60, 60);
+        const after = Workspace.customPageById(pid).widgets[0];
+        verify(after.w > before.w && after.h > before.h);
+        Workspace.saveDraft();
+        compare(Workspace.customPageById(pid).widgets[0].h, after.h);
+        Workspace.resetToDefault(true);
+    }
+
+    function test_04f_growing_screen() {
+        const list = [];
+        for (let i = 0; i < 32; ++i) {
+            const slot = WP.freeSlot(list, 1, 420);
+            const w = WP.normalizeWidget({ type: "clock", x: slot.x, y: slot.y, w: 1, h: 420 }, i, 24);
+            if (i) verify(w.y >= list[i - 1].y + 420);
+            list.push(w);
+        }
     }
 
     function test_05_card_fields_and_json_roundtrip() {

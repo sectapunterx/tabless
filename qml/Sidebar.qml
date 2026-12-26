@@ -520,6 +520,45 @@ Rectangle {
             }
         }
 
+        // Screen tools live outside the list, even if every section is hidden.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spXs
+            spacing: Theme.sp2xs
+            Text {
+                visible: root.wide
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spMd
+                text: I18n.t("ws.screens")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+                elide: Text.ElideRight
+            }
+            ScreenButton {
+                objectName: "sidebar-edit-screens"
+                visible: root.wide || !Workspace.editMode
+                glyph: "pen"
+                label: I18n.t("ws.editScreens")
+                selected: Workspace.editMode
+                onClicked: {
+                    Workspace.enterEdit();
+                    Workspace.clearSelection();
+                }
+            }
+            ScreenButton {
+                objectName: "sidebar-add-screen"
+                visible: root.wide || Workspace.editMode
+                glyph: "plus"
+                label: I18n.t("ws.newScreenEmpty")
+                onClicked: {
+                    Workspace.enterEdit();
+                    root.customPageRequested(Workspace.addCustomPage("", "columns", ""));
+                }
+            }
+        }
+
         Repeater {
             model: Workspace.sidebarSections
             delegate: NavRow {
@@ -777,46 +816,6 @@ Rectangle {
                             onActivated: Workspace.deleteCustomPage(cpNav.pageId)
                         }
                     }
-                }
-            }
-        }
-        // Inline "+ New Screen" button shown strictly in Edit Mode (0 height otherwise)
-        Item {
-            objectName: "sidebar-add-screen"
-            visible: Workspace.editMode && root.wide
-            Layout.fillWidth: true
-            Layout.preferredHeight: visible ? (Theme.chipH + Theme.sp2xs) : 0
-            Rectangle {
-                anchors.fill: parent
-                radius: Theme.radiusMd
-                color: addScrCA.hovered ? Theme.accentSoft : "transparent"
-                border.width: 1
-                border.color: addScrCA.hovered ? Theme.accent : Theme.border
-            }
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.spMd
-                anchors.rightMargin: Theme.spMd
-                spacing: Theme.spXs
-                Icon { name: "plus"; size: Theme.fsSm; color: Theme.accentStrong }
-                Text {
-                    Layout.fillWidth: true
-                    textFormat: Text.PlainText
-                    text: I18n.t("ws.newScreenEmpty")
-                    color: Theme.accentStrong
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                    font.weight: Theme.fwTitle
-                    elide: Text.ElideRight
-                }
-            }
-            ClickArea {
-                id: addScrCA
-                label: I18n.t("ws.newScreenEmpty")
-                onActivated: {
-                    const pid = Workspace.addCustomPage("", "columns", "dashboard");
-                    root.customPageRequested(pid);
-                    Workspace.selectTarget("sidebar:page:" + pid);
                 }
             }
         }
@@ -1610,7 +1609,7 @@ Rectangle {
         AppMenuItem {
             text: "+ " + I18n.t("ws.newScreenEmpty")
             onTriggered: {
-                const pid = Workspace.addCustomPage("", "columns", "dashboard");
+                const pid = Workspace.addCustomPage("", "columns", "");
                 root.customPageRequested(pid);
             }
         }
@@ -1655,6 +1654,32 @@ Rectangle {
     }
 
     // A place: Today, Tasks, Knowledge, Settings.
+    component ScreenButton: Rectangle {
+        id: action
+        required property string glyph
+        required property string label
+        property bool selected: false
+        signal clicked()
+        implicitHeight: Theme.chipH
+        implicitWidth: Theme.chipH
+        Layout.fillWidth: !root.wide
+        radius: Theme.radiusMd
+        color: action.selected || hit.hovered ? Theme.accentSoft : "transparent"
+        Icon {
+            anchors.centerIn: parent
+            name: action.glyph
+            size: Theme.iconSize
+            color: action.selected || hit.hovered ? Theme.accentStrong : Theme.textMuted
+        }
+        ClickArea {
+            id: hit
+            label: action.label
+            tip: action.label
+            showTip: true
+            onActivated: action.clicked()
+        }
+    }
+
     component NavRow: Item {
         id: nav
         property string section: ""

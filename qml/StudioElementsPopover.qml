@@ -25,6 +25,7 @@ QQC.Popup {
     PopupArrival { popup: root; dialog: false }
 
     onOpened: {
+        catFlick.contentY = 0;
         root.searchQuery = "";
         searchInput.text = "";
         searchInput.forceActiveFocus();
@@ -36,6 +37,8 @@ QQC.Popup {
         border.width: 1
         border.color: Theme.borderStrong
     }
+
+    onFilteredCatalogChanged: if (catFlick) catFlick.contentY = 0
 
     readonly property var filteredCatalog: {
         const q = root.searchQuery.trim().toLowerCase();
@@ -63,7 +66,7 @@ QQC.Popup {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spSm
-            Icon { name: "bolt"; size: Theme.iconSize; color: Theme.accentStrong }
+            Icon { name: "layout"; size: Theme.iconSize; color: Theme.accentStrong }
             Text {
                 textFormat: Text.PlainText
                 text: I18n.t("ws.elements.title")
@@ -133,6 +136,8 @@ QQC.Popup {
                         id: card
                         required property var modelData
                         objectName: "ws-add-" + String(card.modelData.type)
+                        // Software-rendered vector icons can bleed outside a clipped Flickable.
+                        readonly property bool inViewport: y >= catFlick.contentY && y + height <= catFlick.contentY + catFlick.height
                         Layout.preferredWidth: Math.floor((catGrid.width - (catGrid.columns - 1) * catGrid.columnSpacing) / catGrid.columns)
                         Layout.maximumWidth: Layout.preferredWidth
                         implicitHeight: cardCol.implicitHeight + 2 * Theme.spSm
@@ -156,6 +161,7 @@ QQC.Popup {
                                 Layout.fillWidth: true
                                 spacing: Theme.spXs
                                 Icon {
+                                    opacity: card.inViewport ? 1 : 0
                                     name: String(card.modelData.icon || "columns")
                                     size: Theme.iconSize
                                     color: Theme.accentStrong

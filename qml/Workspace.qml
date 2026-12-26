@@ -98,15 +98,45 @@ QtObject {
         return 99;
     }
 
+    function builtinKey(view: string) : string {
+        return WP.canvasKey(WP.sectionForView(view));
+    }
+
+    function canvasForView(view: string) : string {
+        const section = WP.sectionForView(view);
+        const screen = ws.active.screens[section];
+        const enabled = section === "today" ? ws.todayCanvasMode : !!(screen && screen.enabled);
+        return enabled ? WP.canvasKey(section) : "";
+    }
+
+    function setBuiltinCanvas(key: string, enabled: bool) : void {
+        const id = WP.sectionForCanvas(key);
+        if (!id.length) return;
+        const d = ws._ensureDraft();
+        if (id === "today") d.today.canvasMode = enabled;
+        else {
+            if (!d.screens[id]) d.screens[id] = { widgets: [] };
+            d.screens[id].enabled = enabled;
+        }
+        ws.clearSelection();
+        ws._commitDraftObject(d);
+    }
+
     function customPageById(pageId: string) : var {
-        if (pageId === "__today__") {
+        const id = WP.sectionForCanvas(pageId);
+        if (id.length) {
+            const section = ws.sidebarSections.find(s => s.id === id);
+            const icons = { today: "today", tasks: "list", calendar: "calendar", notes: "pen", docs: "doc" };
+            const prefix = id === "notes" || id === "docs" ? "siderail." : "sidebar.";
+            const screen = ws.active.screens[id];
             return {
-                id: "__today__",
-                title: I18n.t("sidebar.today"),
-                icon: "today",
+                id: pageId,
+                title: (section && section.label) || I18n.t(prefix + id),
+                icon: (section && section.icon) || icons[id],
                 gridCols: 24,
-                isBuiltinToday: true,
-                widgets: ws.todayCanvasWidgets
+                builtin: true,
+                isBuiltinToday: id === "today",
+                widgets: id === "today" ? ws.todayCanvasWidgets : (screen ? screen.widgets : [])
             };
         }
         const pages = ws.customPages || [];
@@ -148,7 +178,6 @@ QtObject {
 
     function _commitDraftObject(next) {
         ws._draft = WP.normalize(next);
-        ws._rev++;
     }
 
     function _writePersisted(cfg) {
@@ -172,6 +201,7 @@ QtObject {
     }
 
     function enterEdit() : void {
+        if (ws.editMode) return;
         ws.themePreview = null;
         ws._draft = WP.cloneObj(ws._persisted);
         ws.selectedTarget = "";
@@ -186,6 +216,9 @@ QtObject {
             return;
         }
         const saved = WP.normalize(ws._draft);
+        for (const page of saved.customPages) {
+            if (!page.title.trim()) page.title = I18n.t("ws.tab.screen");
+        }
         ws._writePersisted(saved);
         ws.themePreview = null;
         if (!saved.shell.bgImage) {
@@ -432,6 +465,8 @@ QtObject {
             if (!Array.isArray(d.today.canvasWidgets)) d.today.canvasWidgets = [];
             return d.today.canvasWidgets;
         }
+        const id = WP.sectionForCanvas(pageId);
+        if (id) return d.screens[id] ? d.screens[id].widgets : null;
         for (let i = 0; i < d.customPages.length; i++) {
             if (d.customPages[i].id === pageId) {
                 if (!Array.isArray(d.customPages[i].widgets)) d.customPages[i].widgets = [];
@@ -444,6 +479,11 @@ QtObject {
     function _setPageWidgetList(d, pageId: string, arr) : void {
         if (pageId === "__today__") {
             d.today.canvasWidgets = arr;
+            return;
+        }
+        const id = WP.sectionForCanvas(pageId);
+        if (id) {
+            d.screens[id] = { enabled: true, widgets: arr };
             return;
         }
         for (let i = 0; i < d.customPages.length; i++) {
@@ -559,20 +599,20 @@ QtObject {
         const list = ws._pageWidgetList(d, pageId);
         if (!list) return "";
         const cat = WP.catalogEntry(type);
-        let maxY = 0;
+
         let maxZ = 0;
         for (let j = 0; j < list.length; j++) {
-            maxY = Math.max(maxY, Number(list[j].y || 0) + Number(list[j].h || 160));
             maxZ = Math.max(maxZ, Number(list[j].z || j + 1));
         }
         const defW = WP.defaultWidgetFrac(cat);
         const defH = WP.defaultWidgetPxH(cat);
+        const slot = WP.freeSlot(list, defW, defH);
         const startX = (dropX !== undefined && dropX !== null && Number(dropX) >= 0)
                        ? WP._round4(Math.max(0, Math.min(1.0 - defW, Number(dropX))))
-                       : 0;
+                       : slot.x;
         const startY = (dropY !== undefined && dropY !== null && Number(dropY) >= 0)
                        ? Math.round(Math.max(0, Number(dropY)))
-                       : (maxY > 0 ? Math.round(maxY + 14) : 0);
+                       : slot.y;
         const wid = "w_" + type + "_" + Date.now() + "_" + (list.length + 1);
         const cfg = Object.assign({}, cat.defaultConfig || {}, extraConfig || {});
         list.push({
@@ -631,8 +671,9 @@ QtObject {
         if (!src) return "";
         const clone = WP.cloneObj(src);
         clone.id = "w_" + clone.type + "_" + Date.now() + "_" + (list.length + 1);
-        clone.x = WP._round4(Math.min(Math.max(0, 1.0 - Number(clone.w || 0.33)), Number(src.x || 0) + 0.025));
-        clone.y = Math.round(Number(src.y || 0) + 28);
+        const slot = WP.freeSlot(list, clone.w, clone.h);
+        clone.x = slot.x;
+        clone.y = slot.y;
         clone.z = maxZ + 1;
         if (clone.style) clone.style.locked = false;
         list.push(clone);

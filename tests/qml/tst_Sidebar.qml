@@ -86,7 +86,10 @@ TestCase {
         fuzzyCompare(tasks.y - today.y, Theme.px(38), 1, "row pitch");
         const add = findChild(sb, "sidebar-new-task");
         compare(add.height, today.height);
-        fuzzyCompare(today.mapToItem(add, 0, 0).y - add.height, Theme.px(16), 1);
+        const screens = findChild(sb, "sidebar-edit-screens");
+        verify(screens.visible && findChild(sb, "sidebar-add-screen").visible);
+        verify(screens.mapToItem(add, 0, 0).y >= add.height);
+        verify(today.mapToItem(screens, 0, 0).y >= screens.height);
     }
 
     function test_exactly_one_row_is_active() {
