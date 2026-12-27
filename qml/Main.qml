@@ -771,6 +771,9 @@ ApplicationWindow {
         layoutAsk.open();
     }
 
+    // Keep the animation outside the dialog. Adding contentData while Qt
+    // 6.9 is constructing its deferred contentItem can crash at startup.
+    PopupArrival { popup: layoutAsk }
     QQC.Dialog {
         id: layoutAsk
         objectName: "layout-exit-dialog"
@@ -792,7 +795,6 @@ ApplicationWindow {
         width: Math.min(Theme.px(500), win.width - Theme.sp2xl)
         padding: Theme.inset
         background: ModalSurface {}
-        PopupArrival { popup: layoutAsk }
         onOpened: keepLayout.forceActiveFocus(Qt.TabFocusReason)
         onClosed: layoutAsk.pending = null
         contentItem: ColumnLayout {
@@ -832,8 +834,8 @@ ApplicationWindow {
         }
     }
 
+    PopupArrival { popup: closeAsk }
     QQC.Dialog {
-        PopupArrival { popup: closeAsk }
         id: closeAsk
         objectName: "close-to-tray-ask"
         modal: true
