@@ -939,8 +939,9 @@ TestCase {
             compare(sub.text, I18n.t("build.stable").arg(AppController.appVersion));
         }
         verify(findChild(sv, "settings-about-channel") !== null);
-        compare(sv.updatesHint("", true), I18n.t(Brand.channelBuild ? "settings.about.updates.hint.channel"
-                                                                    : "settings.about.updates.hint").arg(Brand.channel));
+        compare(sv.updatesHint("", true), Brand.channelBuild
+                ? I18n.t("settings.about.updates.hint.channel").arg(Brand.channel)
+                : I18n.t("settings.about.updates.hint"));
     }
 
     // Dogfood 2026-10-20 #12: the guide opens on a part, Esc clears its

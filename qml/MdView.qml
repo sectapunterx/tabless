@@ -840,8 +840,9 @@ ListView {
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
                     horizontalAlignment: Image.AlignLeft
-                    // Never upscale past the natural size, never overflow the pane.
-                    sourceSize.width: Math.min(implicitWidth > 0 ? implicitWidth : width, width)
+                    // Bound decoding by the pane. implicitWidth is itself a
+                    // result of the decode and must not feed back into it.
+                    sourceSize.width: Math.max(1, Math.ceil(width))
                     // In a text only read (a ticket's), a stored picture
                     // opens whole in the viewer (dogfood 2026-10-20).
                     readonly property string attId: {

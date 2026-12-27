@@ -136,6 +136,7 @@ TestCase {
 
     // The caret on a picture's line of a read text: Enter opens it.
     function test_enter_on_a_picture_opens_it() {
+        failOnWarning(/Binding loop detected/);
         const small = stored(tc.smallFile);
         const ed = richReadOnly("First line\n\n![shot](attachments/" + small + ")\n\nlast\n");
         const field = findChild(ed, "md-block-field");
