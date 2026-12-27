@@ -40,20 +40,25 @@ Button {
     Keys.onEnterPressed: (event) => root._pressByKey(event)
     function _pressByKey(event) {
         event.accepted = true;
-        if (!root.enabled) return;
+        if (!root.enabled || event.isAutoRepeat) return;
         if (root.checkable) root.toggle();
         root.clicked();
     }
     Accessible.role: Accessible.Button
-    Accessible.name: root.text
+    property string actionHint: ""
+    readonly property string shortcutHint: root.keyHint || (root.shortcutId ? AppController.shortcutText(root.shortcutId) : "")
+    Accessible.name: root.actionHint || root.text
+    ToolTip.visible: root.visible && (root.hovered || root.visualFocus)
+                     && (root.actionHint.length > 0 || (root.shortcutId.length > 0 && root.shortcutHint.length > 0))
+    ToolTip.delay: 500
+    ToolTip.text: (root.actionHint || root.text) + (root.shortcutHint ? "  " + root.shortcutHint : "")
     rightPadding: root.small ? Theme.spLg : Theme.spXl
 
     // Every hand-rolled button in the app switches the cursor; this one is a
     // Controls Button, which doesn't, so pills were the only clickable things
     // that kept an arrow cursor. A HoverHandler adds it without touching clicks.
     HoverHandler {
-        enabled: root.enabled
-        cursorShape: Qt.PointingHandCursor
+        cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ForbiddenCursor
     }
     // A disabled pill (e.g. "Create" before quick-capture has a title) used to
     // look exactly like an enabled one.

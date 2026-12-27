@@ -16,7 +16,8 @@ QQC.Popup {
     // A row of AppController.mrWaitRows(); null hides the card.
     property var row: null
     padding: Theme.spLg
-    width: Theme.px(300)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(300), QQC.Overlay.overlay)
     focus: false
     modal: false
     closePolicy: QQC.Popup.NoAutoClose

@@ -59,7 +59,7 @@ Item {
     signal middleRequested()
 
     anchors.fill: parent
-    activeFocusOnTab: ca.enabled && ca.visible
+    activeFocusOnTab: ca.activeFocus || (ca.enabled && ca.visible)
 
     Accessible.role: ca.role
     Accessible.name: ca.label
@@ -78,7 +78,7 @@ Item {
         height: Math.max(ca.height, ca.minTarget)
         hoverEnabled: true
         acceptedButtons: ca.acceptedButtons
-        cursorShape: ca.cursorShape
+        cursorShape: ca.enabled ? ca.cursorShape : Qt.ForbiddenCursor
         onClicked: (mouse) => {
             if (mouse.button === Qt.RightButton) {
                 ca.contextRequested(mouse.x, mouse.y);

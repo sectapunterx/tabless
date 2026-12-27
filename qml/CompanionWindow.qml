@@ -579,7 +579,7 @@ Window {
                     radius: Theme.radiusMd
                     color: Theme.bg2
                     border.width: 1
-                    border.color: quickField.activeFocus ? Theme.focusRing : Theme.borderStrong
+                    border.color: quickField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
@@ -619,7 +619,7 @@ Window {
                     radius: Theme.radiusMd
                     color: Theme.bg2
                     border.width: 1
-                    border.color: scratchField.activeFocus ? Theme.focusRing : Theme.border
+                    border.color: scratchField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                     QQC.ScrollView {
                         anchors.fill: parent
                         anchors.margins: Theme.spSm

@@ -17,7 +17,8 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: Theme.spLg
-    width: Theme.px(400)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(400), Overlay.overlay)
 
     // The tasks it sets (the selection, or the one under the cursor).
     property var taskIds: []

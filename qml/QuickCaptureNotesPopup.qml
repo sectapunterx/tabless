@@ -30,7 +30,8 @@ Popup {
     // We own all key handling (the discard-confirm flow needs to intercept
     // Esc), so the popup must NOT auto-close on Escape.
     closePolicy: Popup.NoAutoClose
-    width: Theme.px(600)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(600), Overlay.overlay)
     // Standalone: hosted by CaptureWindow — see QuickCapturePopup.
     property bool standalone: false
     anchors.centerIn: root.standalone ? undefined : Overlay.overlay

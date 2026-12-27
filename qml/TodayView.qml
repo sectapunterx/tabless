@@ -1117,7 +1117,7 @@ FocusScope {
                                 radius: Theme.radiusMd
                                 color: inlineAddInput.activeFocus ? Theme.bg2 : (Style.fills ? Theme.panel : "transparent")
                                 border.width: 1
-                                border.color: inlineAddInput.activeFocus ? Theme.focusRing : Theme.border
+                                border.color: inlineAddInput.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
@@ -1772,6 +1772,7 @@ FocusScope {
                             border.width: 1
                             border.color: Theme.border
                             QQC.TextArea {
+                                selectByMouse: true
                                 id: scratchArea
                                 Keys.onPressed: (event) => { DesktopKeys.atEdge(scratchArea, event); }
                                 QQC.ContextMenu.menu: TextEditMenu { editor: scratchArea }

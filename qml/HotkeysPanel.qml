@@ -12,8 +12,9 @@ Popup {
     modal: false
     focus: true
     padding: 0
-    width: 460
-    height: Math.min(580, Math.max(360, headerArea.height + listArea.contentHeight + footerArea.height + 8))
+    margins: Theme.spSm
+    width: Theme.popupWidth(460, Overlay.overlay)
+    height: Theme.popupHeight(Math.min(580, Math.max(360, headerArea.height + listArea.contentHeight + footerArea.height + 8)), Overlay.overlay)
     // Re-parented to the rail button by Main._togglePopover — see TweaksPanel.
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
@@ -156,7 +157,7 @@ Popup {
                     radius: Theme.radiusSm; height: 22; implicitWidth: resetAllT.implicitWidth + 14
                     color: root.resetAllArmed ? Theme.withAlpha(Theme.danger, 0.12)
                          : resetAllMA.containsMouse ? Theme.panel3 : "transparent"
-                    border.color: resetAllBtn.activeFocus ? Theme.focusRing
+                    border.color: resetAllBtn.activeFocus && AppController.keyboardNavigation ? Theme.focusRing
                                 : root.resetAllArmed ? Theme.danger : Theme.border
                     border.width: resetAllBtn.activeFocus ? 2 : 1
                     activeFocusOnTab: true

@@ -17,7 +17,8 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: 0
     // X-Oth-Capture: 600 px, hints only, no buttons (DG-130).
-    width: Theme.px(600)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(600), Overlay.overlay)
     // Standalone: hosted by CaptureWindow, a small window of its own that the
     // global hotkey brings up without the main window. The popup sits at the
     // top of that window so the mention dropdown has room below it.

@@ -212,6 +212,8 @@ Flow {
         PopupArrival { popup: confirm }
         id: confirm
         objectName: "att-open-confirm"
+        focus: true
+        onOpened: safeCancel.forceActiveFocus(Qt.TabFocusReason)
         property string attId: ""
         property string attName: ""
         function ask(id, name) {
@@ -252,6 +254,7 @@ Flow {
             Item { Layout.fillWidth: true }
             PillButton {
                 text: I18n.t("common.cancel")
+                id: safeCancel
                 onClicked: confirm.close()
             }
             PillButton {

@@ -484,7 +484,7 @@ Rectangle {
                         Layout.fillWidth: true; spacing: Theme.spXs
                         PillButton { Layout.fillWidth: true; small: true; primary: true; solid: Style.fills; text: I18n.t("ws.insp.openScreen"); onClicked: root.openPageRequested(root.targetSubId) }
                         PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: { const dup = Workspace.duplicateCustomPage(root.targetSubId); if (dup.length) root.openPageRequested(dup); } }
-                        PillButton { small: true; text: "×"; onClicked: Workspace.deleteCustomPage(root.targetSubId) }
+                        PillButton { small: true; text: "×"; actionHint: I18n.t("common.delete"); onClicked: Workspace.deleteCustomPage(root.targetSubId) }
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: Theme.spXs
@@ -1025,6 +1025,7 @@ Rectangle {
                             border.width: 1
                             border.color: Theme.border
                             QQC.TextArea {
+                                selectByMouse: true
                                 id: inspectorArea
                                 Keys.onPressed: (event) => { DesktopKeys.atEdge(inspectorArea, event); }
                                 QQC.ContextMenu.menu: TextEditMenu { editor: inspectorArea }
@@ -1306,8 +1307,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
                         PillButton { Layout.fillWidth: true; small: true; text: I18n.t("ws.insp.layerBack"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "back") }
-                        PillButton { Layout.fillWidth: true; small: true; text: "↓"; onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "down") }
-                        PillButton { Layout.fillWidth: true; small: true; text: "↑"; onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "up") }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "down") }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "up") }
                         PillButton { Layout.fillWidth: true; small: true; text: I18n.t("ws.insp.layerFront"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "front") }
                     }
 

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import "DesktopKeys.js" as DesktopKeys
+import "PopupStack.js" as PopupStack
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Dialogs
@@ -102,7 +103,6 @@ Rectangle {
         });
     }
     onDocTabChanged: {
-        root.closeLinkForm();
         root.setFilter("");
         list.positionViewAtBeginning();
     }
@@ -286,13 +286,46 @@ Rectangle {
         root._writeDocs(d, "docs.toast.contact.deleted", name);
     }
     function newPage() { root.createPageRequested(""); }
-    function newLink() {
+    property bool addingLink: false
+    readonly property bool linkDirty: root.addingLink && (address.text.length > 0 || linkTitle.text.length > 0)
+    readonly property bool docsDirty: root.linkDirty || (docDialog.visible && docDialog.dirty)
+    function snapshotDrafts() {
+        return {
+            link: root.linkDirty ? [address.text, linkTitle.text] : null,
+            dialog: docDialog.dirty ? { kind: docDialog.kind, at: docDialog.at, fields: docDialog.fields() } : null
+        };
+    }
+    function restoreDrafts(state) {
+        if (state.link) {
+            root.addingLink = true;
+            address.text = state.link[0];
+            linkTitle.text = state.link[1];
+        }
+        if (state.dialog) {
+            docDialog.openFor(state.dialog.kind, state.dialog.at);
+            const fields = JSON.parse(state.dialog.fields);
+            f1.text = fields[0];
+            f2.text = fields[1];
+            f3.text = fields[2];
+            codeArea.text = fields[3];
+        }
+    }
+    function resetDrafts() {
+        discard.close();
+        docDialog.close();
         root.closeLinkForm();
-        linkForm.visible = true;
+    }
+    function cancelLink() {
+        if (root.linkDirty) discard.ask(() => root.closeLinkForm());
+        else root.closeLinkForm();
+    }
+    DiscardPrompt { id: discard }
+    function newLink() {
+        root.addingLink = true;
         address.forceActiveFocus();
     }
     function closeLinkForm() {
-        linkForm.visible = false;
+        root.addingLink = false;
         address.clear();
         linkTitle.clear();
         linkForm.invalid = false;
@@ -303,6 +336,7 @@ Rectangle {
         return match ? match[1].toLowerCase().replace(/^www\./, "") : "";
     }
     function addLink() {
+        if (!root.addingLink) return;
         const raw = address.text.trim();
         const url = /^(?:[a-z][a-z0-9+.-]*:|#\/wiki\/)/i.test(raw) ? raw : "https://" + raw;
         const domain = root.hostName(url);
@@ -825,14 +859,14 @@ Rectangle {
         Rectangle {
             id: linkForm
             objectName: "docs-link-form"
-            visible: false
+            visible: root.docs && root.docTab === "ref" && root.addingLink
             property bool invalid: false
             Layout.fillWidth: true
             implicitHeight: linkFields.implicitHeight + 2 * Theme.sp2xl
             color: Theme.surfaceNav
             radius: Theme.radiusMd
             Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
-            Keys.onEscapePressed: root.closeLinkForm()
+            Keys.onEscapePressed: root.cancelLink()
             ColumnLayout {
                 id: linkFields
                 anchors.fill: parent
@@ -902,7 +936,7 @@ Rectangle {
                         color: Theme.danger
                         font.pixelSize: Theme.fsSm
                     }
-                    PillButton { objectName: "docs-link-cancel"; text: I18n.t("common.cancel"); onClicked: root.closeLinkForm() }
+                    PillButton { objectName: "docs-link-cancel"; text: I18n.t("common.cancel"); onClicked: root.cancelLink() }
                     PillButton {
                         objectName: "docs-link-save"
                         text: I18n.t("common.add")
@@ -1627,7 +1661,8 @@ Rectangle {
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
-        width: 380
+        margins: Theme.spSm
+        width: Theme.popupWidth(380, QQC.Overlay.overlay)
         title: I18n.t("notes.folder.rename")
 
         function openFor(folder) {
@@ -1711,7 +1746,8 @@ Rectangle {
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
-        width: 380
+        margins: Theme.spSm
+        width: Theme.popupWidth(380, QQC.Overlay.overlay)
         title: I18n.t("notes.rename")
         function openFor(id, title) {
             pageRenamePopup.pageId = id;
@@ -1746,6 +1782,20 @@ Rectangle {
         PopupArrival { popup: docDialog }
         id: docDialog
         objectName: "knowledge-doc-dialog"
+        property string initialFields: ""
+        function fields() { return JSON.stringify([f1.text, f2.text, f3.text, codeArea.text]); }
+        readonly property bool dirty: docDialog.visible && docDialog.fields() !== docDialog.initialFields
+        function cancelDraft() {
+            if (docDialog.dirty) discard.ask(() => docDialog.close());
+            else docDialog.close();
+        }
+        focus: true
+        closePolicy: QQC.Popup.NoAutoClose
+        QQC.Overlay.onPressed: {
+            if (PopupStack.isTopmost(docDialog, QQC.Overlay.overlay)
+                    && PopupStack.pressedOutside(docDialog, AppController.lastPressGlobalPos()))
+                docDialog.cancelDraft();
+        }
         property string kind: "snippet"
         property var at: ({})
         readonly property bool isNew: docDialog.kind === "ref" ? !(docDialog.at.sec >= 0) : !(docDialog.at.idx >= 0)
@@ -1754,7 +1804,8 @@ Rectangle {
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
-        width: 520
+        margins: Theme.spSm
+        width: Theme.popupWidth(520, QQC.Overlay.overlay)
         title: I18n.t("knowledge." + docDialog.kind + (docDialog.isNew ? ".new" : ".edit"))
         function openFor(kind, data) {
             docDialog.kind = kind;
@@ -1767,6 +1818,7 @@ Rectangle {
             } else {
                 f1.text = v("name"); f2.text = v("role"); f3.text = v("mm"); codeArea.text = "";
             }
+            docDialog.initialFields = docDialog.fields();
             docDialog.open();
             f1.forceActiveFocus();
             f1.selectAll();
@@ -1776,7 +1828,7 @@ Rectangle {
                                         : docDialog.kind === "ref" ? f3.text.trim().length > 0
                                         : f1.text.trim().length > 0
         function commit() {
-            if (!docDialog.canSave) return;
+            if (!docDialog.opened || !docDialog.canSave || !root._docsForWrite()) return;
             const a = docDialog.at;
             if (docDialog.kind === "snippet") {
                 const title = f1.text.trim().length > 0 ? f1.text.trim()
@@ -1792,6 +1844,8 @@ Rectangle {
         }
         background: ModalSurface {}
         contentItem: ColumnLayout {
+            Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
+            Keys.onEscapePressed: docDialog.cancelDraft()
             spacing: Theme.spMd
             QQC.TextField {
                 id: f1
@@ -1834,6 +1888,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Theme.px(200)
                 QQC.TextArea {
+                    selectByMouse: true
                     id: codeArea
                     objectName: "knowledge-doc-code"
                     QQC.ContextMenu.menu: TextEditMenu { editor: codeArea }
@@ -1859,7 +1914,7 @@ Rectangle {
             spacing: Theme.spMd
             Layout.margins: Theme.sp2xl
             Item { Layout.fillWidth: true }
-            PillButton { text: I18n.t("common.cancel"); onClicked: docDialog.close() }
+            PillButton { text: I18n.t("common.cancel"); onClicked: docDialog.cancelDraft() }
             PillButton {
                 objectName: "knowledge-doc-save"
                 text: I18n.t("editor.btn.save")
@@ -1891,7 +1946,8 @@ Rectangle {
         anchors.centerIn: QQC.Overlay.overlay
         parent: QQC.Overlay.overlay
         padding: Theme.inset
-        width: 380
+        margins: Theme.spSm
+        width: Theme.popupWidth(380, QQC.Overlay.overlay)
         // The menu item's "…" is not the dialog's (A4-11).
         title: I18n.t("notes.rename.title")
 

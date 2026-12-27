@@ -616,6 +616,8 @@ qt_add_qml_module(heap_core
         qml/AppMenuSeparator.qml
         qml/AppComboBox.qml
         qml/DesktopField.qml
+        qml/SelectableText.qml
+        qml/DiscardPrompt.qml
         qml/DesktopKeys.js
         qml/AttachmentMenu.qml
         qml/TextEditMenu.qml

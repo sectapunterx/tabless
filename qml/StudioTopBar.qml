@@ -206,6 +206,34 @@ Rectangle {
             onClicked: Workspace.setSnapEnabled(!Workspace.snapEnabled)
         }
 
+        Repeater {
+            model: ["undo", "redo"]
+            delegate: Item {
+                id: historyButton
+                required property string modelData
+                readonly property bool undo: modelData === "undo"
+                objectName: "ws-history-" + modelData
+                visible: root.width >= Theme.px(700)
+                implicitWidth: Theme.px(26)
+                implicitHeight: Theme.px(32)
+                enabled: undo ? Workspace.canUndo : Workspace.canRedo
+                opacity: enabled ? 1 : 0.4
+                Icon {
+                    anchors.centerIn: parent
+                    name: "undo"
+                    transform: Scale { origin.x: Theme.iconSize / 2; xScale: historyButton.undo ? 1 : -1 }
+                    size: Theme.iconSize
+                    color: historyArea.hovered ? Theme.accent : Theme.textMuted
+                }
+                ClickArea {
+                    id: historyArea
+                    label: I18n.t(historyButton.undo ? "undo.action" : "undo.redoAction")
+                    shortcutId: historyButton.modelData
+                    onActivated: historyButton.undo ? Workspace.undoLayout() : Workspace.redoLayout()
+                }
+            }
+        }
+
         // Context hint / active selection status strip (actions live on the element itself & Inspector)
         Rectangle {
             Layout.fillWidth: true
@@ -401,8 +429,8 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: Theme.spXs
                             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.today.w." + twRow.modelData.id); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm }
-                            PillButton { small: true; text: "↑"; onClicked: Workspace.moveTodayWidget(twRow.modelData.id, -1) }
-                            PillButton { small: true; text: "↓"; onClicked: Workspace.moveTodayWidget(twRow.modelData.id, 1) }
+                            PillButton { small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveTodayWidget(twRow.modelData.id, -1) }
+                            PillButton { small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveTodayWidget(twRow.modelData.id, 1) }
                             AppSwitch { checked: !!twRow.modelData.visible; onToggled: Workspace.toggleTodayWidget(twRow.modelData.id) }
                         }
                     }
@@ -496,8 +524,8 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: Theme.spXs
                             Text { Layout.fillWidth: true; textFormat: Text.PlainText; text: I18n.t("ws.sec." + secRow.modelData.id); color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm; font.weight: Theme.fwTitle }
-                            PillButton { small: true; text: "↑"; onClicked: Workspace.moveSection(secRow.modelData.id, -1) }
-                            PillButton { small: true; text: "↓"; onClicked: Workspace.moveSection(secRow.modelData.id, 1) }
+                            PillButton { small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveSection(secRow.modelData.id, -1) }
+                            PillButton { small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveSection(secRow.modelData.id, 1) }
                             AppSwitch { checked: !!secRow.modelData.visible; onToggled: Workspace.toggleSection(secRow.modelData.id) }
                         }
                         DesktopField {
@@ -521,9 +549,9 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
                         PillButton { Layout.fillWidth: true; small: true; primary: root.activeCustomPageId === cpRow.modelData.id; solid: primary && Style.fills; text: cpRow.modelData.title; onClicked: root.customPageSelected(cpRow.modelData.id) }
-                        PillButton { small: true; text: "↑"; onClicked: Workspace.moveCustomPage(cpRow.modelData.id, -1) }
-                        PillButton { small: true; text: "↓"; onClicked: Workspace.moveCustomPage(cpRow.modelData.id, 1) }
-                        PillButton { small: true; text: "×"; onClicked: Workspace.deleteCustomPage(cpRow.modelData.id) }
+                        PillButton { small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.moveCustomPage(cpRow.modelData.id, -1) }
+                        PillButton { small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.moveCustomPage(cpRow.modelData.id, 1) }
+                        PillButton { small: true; text: "×"; actionHint: I18n.t("common.delete"); onClicked: Workspace.deleteCustomPage(cpRow.modelData.id) }
                     }
                 }
 

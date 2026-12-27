@@ -409,7 +409,7 @@ FocusScope {
                 Layout.preferredHeight: Theme.px(30)
                 radius: Theme.radiusMd
                 color: Theme.panel
-                border.color: searchField.activeFocus ? Theme.focusRing : Theme.border
+                border.color: searchField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                 border.width: searchField.activeFocus ? 2 : 1
                 TextField {
                     id: searchField

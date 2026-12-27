@@ -18,12 +18,13 @@ Rectangle {
         || (!!control.popup && control.popup.visible === true))
     radius: Theme.radiusMd
     color: Theme.panel2
-    border.color: focused ? Theme.focusRing : Theme.fieldBorder
-    border.width: focused ? 2 : 1
+    readonly property bool keyboardFocus: focused && AppController.keyboardNavigation
+    border.color: keyboardFocus ? Theme.focusRing : Theme.fieldBorder
+    border.width: keyboardFocus ? 2 : 1
 
     FocusRing {
         anchors.margins: 0
         radius: frame.radius
-        visible: frame.focused && AppController.keyboardNavigation && Qt.colorEqual(frame.border.color, Theme.focusRing)
+        visible: frame.keyboardFocus && Qt.colorEqual(frame.border.color, Theme.focusRing)
     }
 }

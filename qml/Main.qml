@@ -735,6 +735,11 @@ ApplicationWindow {
             win.finishLayout(() => win.close());
             return;
         }
+        if (quits && win._docsDirty) {
+            close.accepted = false;
+            win.settleDocs(() => win.close());
+            return;
+        }
         if (quits && win._taskEditor && win._taskEditor.isDirty()) {
             close.accepted = false;
             win._settleTaskEditor(() => win.close());
@@ -751,13 +756,19 @@ ApplicationWindow {
         win.hide();
     }
 
+    readonly property bool _docsDirty: !!notesLoader.item && (notesLoader.item as NotesView).docsDirty
+    function settleDocs(next) {
+        const notes = notesLoader.item as NotesView;
+        if (notes && notes.docsDirty) notes.settleDocs(next);
+        else next();
+    }
     function requestExit(install: bool) : void {
-        if (Workspace.dirty || (win._taskEditor && win._taskEditor.isDirty())) win._summon();
-        win.finishLayout(() => win._settleTaskEditor(() => {
+        if (Workspace.dirty || win._docsDirty || (win._taskEditor && win._taskEditor.isDirty())) win._summon();
+        win.finishLayout(() => win.settleDocs(() => win._settleTaskEditor(() => {
             AppController.flushSave();
             if (install) AppController.installUpdate();
             else Qt.quit();
-        }));
+        })));
     }
 
     function finishLayout(after) {
@@ -838,11 +849,14 @@ ApplicationWindow {
     QQC.Dialog {
         id: closeAsk
         objectName: "close-to-tray-ask"
+        focus: true
+        onOpened: trayChoice.forceActiveFocus(Qt.TabFocusReason)
         modal: true
         Overlay.modal: ModalScrim {}
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: 440
+        margins: Theme.spSm
+        width: Theme.popupWidth(440, QQC.Overlay.overlay)
         padding: Theme.inset
         topPadding: Theme.spMd
         title: I18n.t("close.ask.title")
@@ -884,6 +898,7 @@ ApplicationWindow {
                 }
             }
             PillButton {
+                id: trayChoice
                 objectName: "close-ask-tray"
                 text: I18n.t("close.ask.tray")
                 primary: true
@@ -3383,11 +3398,12 @@ ApplicationWindow {
         // A view may keep the bare key to what it shows (Knowledge: the
         // note's own edit, never a change on a screen not in sight).
         case "undo":
+            if (Workspace.editMode) return Workspace.canUndo && !win._overlayOpen && !win._typing;
             if (routed && b && typeof b.undoKeyLive === "function")
                 return (b.undoKeyLive() || (typeof b.undoKeyOwned === "function" && b.undoKeyOwned()))
                     && !win._overlayOpen && !win._typing;
             return AppController.hasPendingUndo && !win._overlayOpen && !win._typing;
-        case "redo": return AppController.canRedo && !win._overlayOpen && !win._typing;
+        case "redo": return (Workspace.editMode ? Workspace.canRedo : AppController.canRedo) && !win._overlayOpen && !win._typing;
         case "focus.immersion": return !!(AppController.safety && AppController.safety.immersion);
         case "standup.draft": return !!(AppController.safety && AppController.safety.standupDraft);
         }
@@ -3745,6 +3761,7 @@ ApplicationWindow {
         case "cal.taskTimeEarlier": win._moveViewTask(0, -1); return;
         case "cal.taskTimeLater": win._moveViewTask(0, 1); return;
         case "undo":
+            if (Workspace.editMode) { Workspace.undoLayout(); return; }
             if (taskDoc.opened && win._focusInPanel) taskDoc.undo();
             else if (b && typeof b.undoKey === "function") {
                 // Ctrl+Z itself (from a non-Latin layout it comes this way)
@@ -3754,7 +3771,7 @@ ApplicationWindow {
             }
             else AppController.undo();
             return;
-        case "redo": AppController.redo(); return;
+        case "redo": if (Workspace.editMode) Workspace.redoLayout(); else AppController.redo(); return;
         }
         win.runCommand(base);
     }
@@ -4114,12 +4131,14 @@ ApplicationWindow {
         // Not behind an open editor or dialog: it would change what the dialog
         // is showing (and could delete the task being edited). Inside a text
         // field Ctrl+Z belongs to the field, which takes it first.
-        enabled: sequence.length > 0 && win._globalKeysOn && AppController.hasPendingUndo && !win._overlayOpen
+        enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
+            && (Workspace.editMode ? Workspace.canUndo && !win._typing && !win._focusInPopup : AppController.hasPendingUndo)
             && !(boardLoader.item && boardLoader.item.dialogOpen === true)
         // In the open document it is the document's undo (IDIOT-DOC-17). In
         // Knowledge, past the note's own edits, it is the app's, said with a
         // Redo beside it (dogfood 2026-10-30).
         onActivated: {
+            if (Workspace.editMode) { Workspace.undoLayout(); return; }
             const b = win.activeViewItem();
             if (taskDoc.opened && win._focusInPanel) taskDoc.undo();
             else if (b && typeof b.undoKey === "function") b.undoKey(true);
@@ -4129,9 +4148,10 @@ ApplicationWindow {
     Shortcut {
         sequence: _kbd("redo")
         context: Qt.ApplicationShortcut
-        enabled: sequence.length > 0 && win._globalKeysOn && AppController.canRedo && !win._overlayOpen
+        enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
+            && (Workspace.editMode ? Workspace.canRedo && !win._typing && !win._focusInPopup : AppController.canRedo)
             && !(boardLoader.item && boardLoader.item.dialogOpen === true)
-        onActivated: AppController.redo()
+        onActivated: Workspace.editMode ? Workspace.redoLayout() : AppController.redo()
     }
     Shortcut {
         sequence: _kbd("search.focus")

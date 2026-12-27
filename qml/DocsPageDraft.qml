@@ -18,11 +18,26 @@ ColumnLayout {
     property string _originalTitle: ""
     property string _heading: ""
     property bool _committed: false
+    property string _initialParent: ""
+    readonly property bool dirty: !root._committed && (nameField.text !== root._originalTitle
+        || bodyField.text !== root._editorBody
+        || (!root.editing && String(parentField.currentValue || "") !== root._initialParent))
     signal committed(string id)
     signal cancelled()
     spacing: Theme.spLg
 
-    function start(id, title, parentId) {
+    function snapshot() {
+        return { id: root.pageId, original: root._originalTitle, title: nameField.text,
+                 body: bodyField.text, parent: String(parentField.currentValue || ""),
+                 initialParent: root._initialParent };
+    }
+    function restore(state) {
+        root.start(state.id, state.original, state.parent, false);
+        root._initialParent = state.initialParent;
+        nameField.text = state.title;
+        bodyField.text = state.body;
+    }
+    function start(id, title, parentId, focusField) {
         root._committed = false;
         root.pageId = id;
         root._originalTitle = title;
@@ -35,8 +50,11 @@ ColumnLayout {
         root._editorBody = bodyField.text;
         bodyField.cursorPosition = 0;
         parentField.currentIndex = Math.max(0, parentField.model.findIndex(p => p.id === parentId));
-        root.focusTitle();
-        nameField.selectAll();
+        root._initialParent = String(parentField.currentValue || "");
+        if (focusField !== false) {
+            root.focusTitle();
+            nameField.selectAll();
+        }
     }
     function focusTitle() { nameField.forceActiveFocus(); }
     function commit() {
@@ -113,6 +131,7 @@ ColumnLayout {
         background: FieldFrame {}
         QQC.TextArea {
             id: bodyField
+            selectByMouse: true
             objectName: "docs-page-content"
             QQC.ContextMenu.menu: TextEditMenu { editor: bodyField }
             placeholderText: I18n.t("docs.pageText")

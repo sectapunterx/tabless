@@ -2204,7 +2204,7 @@ Item {
                         // The folded Done is how the board keeps done work out
                         // of sight: "не готово" leaves its count and its cards
                         // to it (H2-Board shows "Готово 2").
-                        searchText: col.isDone && col.board ? col.board._searchKeepDone : root.searchText
+                        searchText: col.isDone && col.board ? col.board._searchKeepDone : (root ? root.searchText : "")
                         strictQuery: col.isDone && col.board ? col.board._strictKeepDone : AppController.strictQuery
                         priorities: root.activePriorities
                         sortMode: root.sortMode

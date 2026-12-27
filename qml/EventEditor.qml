@@ -796,7 +796,8 @@ FocusScope {
                         property int sel: 0
                         readonly property bool isOpen: attSuggest.visible && attSuggest.items.length > 0
                         y: attField.height + 2
-                        width: Math.max(attField.width, 240)
+                        margins: Theme.spSm
+                        width: Theme.popupWidth(Math.max(attField.width, 240), Overlay.overlay)
                         height: Math.min(attSuggest.items.length, 6) * Theme.rowH + 4
                         padding: Theme.sp2xs
                         focus: false

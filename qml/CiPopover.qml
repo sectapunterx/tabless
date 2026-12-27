@@ -16,7 +16,8 @@ QQC.Popup {
     id: root
     objectName: "ci-popover"
     padding: Theme.spMd
-    width: Theme.px(300)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(300), QQC.Overlay.overlay)
     focus: true
     background: PopupSurface {}
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside

@@ -362,7 +362,7 @@ ColumnLayout {
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
         leftPadding: Theme.spSm
-        background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.width: 1; border.color: refField.activeFocus ? Theme.focusRing : Theme.border }
+        background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.width: 1; border.color: refField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border }
         onAccepted: {
             const ref = refField.text.trim();
             if (ref.length === 0) { root._adding = ""; return; }

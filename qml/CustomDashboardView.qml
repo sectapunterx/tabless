@@ -846,10 +846,10 @@ FocusScope {
                                     font.pixelSize: Theme.fsXs
                                     font.weight: Theme.fwTitle
                                 }
-                                PillButton { small: true; text: "↑"; onClicked: Workspace.setWidgetLayer(root.pageId, card.wId, "up") }
-                                PillButton { small: true; text: "↓"; onClicked: Workspace.setWidgetLayer(root.pageId, card.wId, "down") }
+                                PillButton { small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.setWidgetLayer(root.pageId, card.wId, "up") }
+                                PillButton { small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.setWidgetLayer(root.pageId, card.wId, "down") }
                                 PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: Workspace.duplicateWidget(root.pageId, card.wId) }
-                                PillButton { objectName: "ws-widget-remove"; small: true; text: "×"; onClicked: Workspace.removeWidget(root.pageId, card.wId) }
+                                PillButton { objectName: "ws-widget-remove"; small: true; text: "×"; actionHint: I18n.t("ws.menu.deleteWidget"); onClicked: Workspace.removeWidget(root.pageId, card.wId) }
                             }
                         }
 

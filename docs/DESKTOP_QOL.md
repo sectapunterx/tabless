@@ -20,6 +20,27 @@ plan, not a claim that every OS and account combination was exercised by hand.
 | Commands, lists and task actions | Confirm explicit copy operations. Suppress key repeat on shared activations and quick submission. Guard the Docs commit against duplicate calls. | AuditTasks, KeyboardReach, TaskEditor |
 | Shared controls | Mouse or touch hides keyboard rings. Keyboard navigation restores them. Menus allow a window margin. Batch selection pickers dismiss outside. | ScaleLayout, AuditMenus, DialogOutsideClick |
 
+## Second pass
+
+| Convention | Applied behavior | Relevant suites |
+| --- | --- | --- |
+| Light dismiss and layered Escape | Close the visible picker before the sheet under it. More → Tools supports hover, arrows, Left and Esc. Dismissal returns to the Tools row. Preserve typed text in Quick Capture after closing. | Sidebar, DialogOutsideClick, SelfReminder, PanelKeys |
+| Placement and clipping | Use the actual window overlay to limit menu sizes. Flip Studio and sync menus when necessary. Scroll long menus. Reserve room for the action row on a short screen. | SmallScreenLayout, ScaleLayout, WorkspaceStudio |
+| Focus ownership | Focus the search or first editable field. Keep Tab inside modal prompts. Default to keeping drafts and cancelling unsafe file launches. Keyboard focus styling follows navigation, including fields, menus, list rows and common controls. | Knowledge, KeyboardReach, SettingsPage, FocusFlow |
+| Mouse and keyboard menus | Expose stored files on chips, in previews and on Markdown attachment links. Offer standard text actions in editable fields and selection and copy in read-only views. Keep password copying disabled. | Attachments, ImageViewer, AuditMenus, NotesView |
+| Keyboard editing | Preserve native editing keys and selection. Find searches the open document, including live Markdown blocks and logs. A nonempty Notes list filter stays reachable. Keep Enter for one-line submission and multiline editing where applicable. Accelerator labels follow the platform. | MdBlockEditing, KnowEditors, KnowledgeKeys, KeyboardCursor |
+| Navigation and hints | Use a single Tab stop with arrow navigation for widget results and settings navigation. Keep disabled actions out of reach, distinguish pointer, text and drag targets and show bound shortcuts in tooltips. | WorkspaceStudio, SettingsPage, HotkeysPanel, KeyboardReach |
+| Selection and feedback | Keep chrome out of clipboard selections. Allow selecting document text and read-only previews. A menu copy reports completion, including name and stored path. | AuditMenus, Attachments, AuditTasks |
+| Undo and confirmation | Keep up to 24 layout edits for Undo and Redo separately from task history. Restore a deleted screen or widget before saving. For outstanding changes offer a way back to editing when leaving or quitting. | WorkspaceStudio, TaskEditor, Knowledge |
+| Drafts and repeated input | Keep Docs drafts through changes of tab, view and profile. Scope drafts to the owning profile in memory. Confirm before dropping them on quit. Reject repeated key activation on common actions and duplicate commits on creation and import paths. | Knowledge, WorkspaceStudio, TableImport, QuickCaptureNotesPopup |
+| Persistence | Preserve existing window and pane preferences. Restore the scroll offset of each custom screen during the session and clamp it to the remaining content. Keep intermediate drag, resize and undo state out of saved settings until Save. | WorkspaceStudio, SettingsReturn, ScrollFeel |
+
+The review includes Today, board, list, calendar, Notes, Docs, the sidebar,
+custom screens, task and meeting panels, search and commands, settings,
+imports, reports, popovers and file viewers. Quick Capture, Companion,
+the focus pill and developer window also use shared controls. A focus pill
+or a hover preview should not take keyboard focus away from the work window.
+
 ## Scope and exceptions
 
 - The inventory found 45 single-line fields and 12 visible multiline fields without an attached menu. The remaining bare multiline control is the hidden source buffer in MdBlockEditor. The visible editor has its own menu.

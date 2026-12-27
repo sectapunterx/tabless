@@ -18,6 +18,11 @@ Rectangle {
 
     required property TextEdit editor
     required property Flickable flickable
+    // A block view draws virtualized rows. The hidden source has no useful
+    // glyph rectangles, so let its owner reveal and select the hit.
+    property bool virtualRows: false
+    signal revealMatch(int offset)
+    signal returnToMatch(int offset, int size)
 
     property bool caseSensitive: false
     readonly property string query: field.text
@@ -68,8 +73,11 @@ Rectangle {
         if (!root.visible) return;
         const at = root.current >= 0 && root.current < root.matches.length ? root.matches[root.current] : -1;
         root.visible = false;
-        root.editor.forceActiveFocus();
-        if (at >= 0) root.editor.select(at, at + root.query.length);
+        if (root.virtualRows) root.returnToMatch(at, root.query.length);
+        else {
+            root.editor.forceActiveFocus();
+            if (at >= 0) root.editor.select(at, at + root.query.length);
+        }
         root.closed();
     }
     // Hides without touching the text (another note opened, the view changed).
@@ -110,6 +118,10 @@ Rectangle {
     }
     // The current match into view, a third down the viewport when it has to move.
     function _reveal() {
+        if (root.virtualRows) {
+            root.revealMatch(root.current < 0 ? -1 : root.matches[root.current]);
+            return;
+        }
         if (root.current < 0) return;
         const r = root.editor.positionToRectangle(root.matches[root.current]);
         const top = root.editor.y + r.y;
@@ -244,7 +256,7 @@ Rectangle {
         ? Math.ceil((root.flickable.contentY + root.flickable.height - root.editor.y + 400) / 200) * 200
         : 0
     readonly property var _visibleMatches: {
-        if (!root.visible || root.matches.length === 0) return [];
+        if (root.virtualRows || !root.visible || root.matches.length === 0) return [];
         const list = root.matches;
         if (list.length <= 150 || root._viewBottom <= 0) {
             const all = [];
@@ -270,7 +282,7 @@ Rectangle {
         return out;
     }
     readonly property var _scrollbarMarks: {
-        if (!root.visible || root.matches.length === 0) return [];
+        if (root.virtualRows || !root.visible || root.matches.length === 0) return [];
         const list = root.matches;
         if (list.length <= 150) {
             const all = [];

@@ -31,7 +31,8 @@ Popup {
     // As wide as its buttons need: in Russian the third one stuck out past
     // the right edge of a fixed 428 (F3-EYES-4). 560 holds a ticket's chain
     // of columns on one line (dogfood 2026-10-30).
-    width: Math.max(Theme.px(560), footer.implicitWidth + 2 * Theme.inset)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Math.max(Theme.px(560), footer.implicitWidth + 2 * Theme.inset), Overlay.overlay)
     // The body's height before it scrolls: the window less the title and
     // the buttons.
     readonly property real bodyMax: Math.max(Theme.px(200), (root.parent ? root.parent.height : Theme.px(700)) - Theme.px(220))

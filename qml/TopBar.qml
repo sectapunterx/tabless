@@ -499,7 +499,7 @@ Rectangle {
             implicitHeight: Math.max(Theme.chipH + 2 * Theme.spSm, queryFlow.implicitHeight + 2 * Theme.spSm)
             radius: Theme.radiusLg
             color: Style.chipFill ? Theme.panel : "transparent"
-            border.color: searchField.activeFocus ? Theme.focusRing : Theme.border
+            border.color: searchField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
             border.width: 1
             RowLayout {
                 anchors.fill: parent
@@ -657,7 +657,8 @@ Rectangle {
                 id: seenPopup
                 y: searchBox.height + Theme.spXs
                 x: 0
-                width: Math.max(searchBox.width, 320)
+                margins: Theme.spSm
+                width: Theme.popupWidth(Math.max(searchBox.width, 320), QQC.Overlay.overlay)
                 padding: Theme.spSm
                 focus: false
                 closePolicy: QQC.Popup.NoAutoClose

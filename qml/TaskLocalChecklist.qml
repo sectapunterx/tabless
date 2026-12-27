@@ -102,6 +102,7 @@ ColumnLayout {
     property string _insertAfter: ""
     property int _insertLevel: 1
     QQC.TextArea {
+        selectByMouse: true
         id: addField
         Keys.onPressed: (event) => { DesktopKeys.atEdge(addField, event); }
         QQC.ContextMenu.menu: TextEditMenu { editor: addField }
@@ -159,7 +160,7 @@ ColumnLayout {
             radius: Theme.radiusMd
             color: Theme.panel2
             border.width: 1
-            border.color: textArea.activeFocus ? Theme.focusRing : Theme.border
+            border.color: textArea.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
         }
         Keys.onEscapePressed: {
             AppController.setTaskChecklistText(root.taskId, textArea.text);

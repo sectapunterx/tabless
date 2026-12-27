@@ -1443,7 +1443,12 @@ Popup {
                         small: true
                         visible: !!(prevCol.taskData.status)
                         key: I18n.t("query.key.status")
-                        value: prevCol.taskData.status ? AppController.statusName(prevCol.taskData.status) : ""
+                        value: {
+                            const id = prevCol.taskData.status;
+                            if (!id) return "";
+                            const status = AppController.statuses.find(st => st.id === id);
+                            return status ? status.name : String(id);
+                        }
                     }
                     PropertyChip {
                         small: true

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Dialogs
+import "DesktopKeys.js" as DesktopKeys
 import TodoCpp
 
 // A markdown document edited where it is drawn (heap 2, APP-265/269): the
@@ -132,6 +133,7 @@ Item {
     property bool _crlf: false
     property string _srcSeen: ""
     function _setSource(t) {
+        if (findLoader) findLoader.active = false;
         root._crlf = t.indexOf("\r\n") >= 0;
         root._rawLF = root._crlf ? t.replace(/\r\n/g, "\n") : t;
         root._loading = true;
@@ -190,6 +192,50 @@ Item {
     }
     // Take what is in the open block now (before a save, a switch).
     function flush() { root._commit(); }
+
+    readonly property bool finding: findLoader.active && !!findLoader.item && (findLoader.item as NoteFindBar).visible
+    function openFind() : void {
+        if (!root.visible || root.readOnly) return;
+        if (!root.finding) {
+            root._commit();
+            const start = root.editing ? root._lineStart(src.text, view.editFirst) : 0;
+            if (root.editing) src.select(start + field.selectionStart, start + field.selectionEnd);
+            else src.cursorPosition = 0;
+        }
+        findLoader.active = true;
+        const bar = findLoader.item as NoteFindBar;
+        if (bar) bar.open();
+    }
+    onVisibleChanged: if (!visible && findLoader) findLoader.active = false
+    Loader {
+        id: findLoader
+        active: false
+        z: 30
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: Theme.spMd
+        sourceComponent: NoteFindBar {
+            id: liveFind
+            objectName: "block-find-bar"
+            editor: src
+            flickable: view
+            virtualRows: true
+            onVisibleChanged: if (!visible && view) view.findRow = -1
+            onRevealMatch: offset => {
+                if (offset < 0) { view.findRow = -1; return; }
+                const line = src.text.substring(0, offset).split("\n").length - 1;
+                view.findRow = doc.rowForLine(line);
+                if (view.findRow >= 0) view.positionViewAtIndex(view.findRow, ListView.Center);
+            }
+            onReturnToMatch: (offset, size) => {
+                if (offset < 0) { root.focusDocument(); return; }
+                const line = src.text.substring(0, offset).split("\n").length - 1;
+                root.editLine(line, true);
+                const start = offset - root._lineStart(src.text, view.editFirst);
+                if (start >= 0 && start + size <= field.length) field.select(start, start + size);
+            }
+        }
+    }
     // The caret into the document: the block it was last in, else the
     // first block, or a new one if empty. Not into a hidden editor: Return
     // there wrote into a note nobody could see (IDIOT-KNOW-2).
@@ -775,7 +821,10 @@ Item {
                 onPasteRequested: if (!root.pasteBlock()) field.paste()
                 context: root.menuTitle
                 taskLink: true
-                onAboutToShow: fieldMenu.inTable = field.length > 0 && mdEditor.tableAnchor(field.cursorPosition) === field.cursorPosition
+                onAboutToShow: {
+                    fieldMenu.inTable = field.length > 0 && mdEditor.tableAnchor(field.cursorPosition) === field.cursorPosition;
+                    fieldMenu.attachmentId = DesktopKeys.attachmentAt(field);
+                }
                 onTableAction: (op) => {
                     mdEditor.setSelection(field.selectionStart, field.selectionEnd);
                     mdEditor.tableOp(op);

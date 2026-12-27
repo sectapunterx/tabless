@@ -189,6 +189,9 @@ TestCase {
         verify(title.width >= Theme.px(440));
         verify(main.width - d.width >= Theme.px(400), "the view beside the sheet is squeezed");
         // Whole pixels: a sheet at x.5 drew its text between pixels.
+        // The animation driver can miss a frame under parallel compilation.
+        // Wait for PanelArrival to finish before checking exact pixel alignment.
+        tryCompare(d, "opacity", 1, 2000);
         compare(sceneX(d), Math.round(sceneX(d)), "the sheet stands between pixels");
         // Закрыть.
         mouseClick(byName("task-doc-close-area", d));

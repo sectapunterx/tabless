@@ -466,6 +466,34 @@ TestCase {
         tc.win.activeCustomPageId = "";
     }
 
+    function test_04h_layout_undo_is_local_and_preserves_earlier_edits() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        const page = Workspace.addCustomPage("Temp", "bolt", "");
+        const widget = Workspace.addWidget(page, "clock", {}, 0, 0);
+        tc.win.activeCustomPageId = page;
+        tryVerify(() => !!byName("ws-widget-clock"));
+        Workspace.removeWidget(page, widget);
+        compare(Workspace.customPageById(page).widgets.length, 0);
+        byName("custom-dashboard-view").forceActiveFocus();
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        tryVerify(() => Workspace.customPageById(page).widgets.length === 1);
+        compare(Workspace.customPageById(page).widgets[0].id, widget);
+        verify(Workspace.canRedo);
+        mouseClick(byName("ws-history-redo"));
+        tryVerify(() => Workspace.customPageById(page).widgets.length === 0);
+        Workspace.undoLayout();
+        Workspace.deleteCustomPage(page);
+        verify(!Workspace.customPageById(page));
+        Workspace.undoLayout();
+        compare(Workspace.customPageById(page).widgets[0].id, widget);
+        Workspace.toggleCardField("key");
+        verify(!Workspace.canRedo);
+        Workspace.cancelDraft();
+        verify(!Workspace.canUndo && !Workspace.canRedo);
+        tc.win.activeCustomPageId = "";
+    }
+
     function test_05_card_fields_and_json_roundtrip() {
         Workspace.resetToDefault(true);
         Workspace.enterEdit();

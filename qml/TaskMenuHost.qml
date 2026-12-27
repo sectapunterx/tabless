@@ -448,7 +448,7 @@ Item {
                 const fd = statusMenu._firstDone;
                 if (fd >= 0 && index >= fd) {
                     if (index === fd) {
-                        if (!statusMenu._sep) statusMenu._sep = statusSepComponent.createObject(statusMenu);
+                        if (!statusMenu._sep) statusMenu._sep = statusSepComponent.createObject(statusMenu.contentItem);
                         statusMenu.insertItem(index + 1, statusMenu._sep);
                     }
                     statusMenu.insertItem(index + 2, object);

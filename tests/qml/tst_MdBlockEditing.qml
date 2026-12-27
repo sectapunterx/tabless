@@ -28,6 +28,21 @@ TestCase {
         wait(50);
         return ed;
     }
+    function test_find_in_virtual_rows_returns_to_the_matching_block() {
+        const ed = make();
+        ed.editLine(2, false);
+        ed.openFind();
+        const bar = findChild(ed, "block-find-bar");
+        tryCompare(bar, "hasKeys", true);
+        findChild(bar, "note-find-field").text = "paragraph";
+        tryVerify(() => bar.matches.length === 2);
+        keyClick(Qt.Key_Return);
+        keyClick(Qt.Key_Escape);
+        tryCompare(ed.editor, "activeFocus", true);
+        compare(ed.editor.selectedText, "paragraph");
+        compare(ed.source.text, tc.sample);
+    }
+
     function find(root, name) {
         if (!root) return null;
         if (root.objectName === name) return root;

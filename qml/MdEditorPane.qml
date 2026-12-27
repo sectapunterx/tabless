@@ -251,7 +251,17 @@ Item {
 
                 QQC.TextArea {
                     id: area
-                    QQC.ContextMenu.menu: TextEditMenu { editor: area }
+                    QQC.ContextMenu.menu: TextEditMenu {
+                        editor: area
+                        onAboutToShow: attachmentId = DesktopKeys.attachmentAt(area)
+                    }
+                    PointHandler {
+                        acceptedButtons: Qt.RightButton
+                        onActiveChanged: {
+                            if (active && area.selectionStart === area.selectionEnd)
+                                area.cursorPosition = area.positionAt(point.position.x, point.position.y);
+                        }
+                    }
                     objectName: "docpage-text"
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true

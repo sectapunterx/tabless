@@ -66,7 +66,7 @@ ColumnLayout {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             leftPadding: Theme.spSm
-            background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.width: 1; border.color: field.activeFocus ? Theme.focusRing : Theme.border }
+            background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.width: 1; border.color: field.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border }
             onTextChanged: root._pick = -1
             Keys.onDownPressed: root._pick = Math.min(root._pick + 1, root._matches.length - 1)
             Keys.onUpPressed: root._pick = Math.max(-1, root._pick - 1)

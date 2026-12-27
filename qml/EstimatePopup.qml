@@ -18,7 +18,8 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: Theme.spLg
-    width: Theme.px(360)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(360), Overlay.overlay)
 
     property string taskId: ""
     // Whose day and week: the ticket's tracker, "" for a local task.

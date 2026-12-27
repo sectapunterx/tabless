@@ -62,10 +62,12 @@ QQC.Dialog {
         root.open();
     }
     function run(asText) {
+        if (root.submitted) return;
         const o = root.options();
         o.asText = asText === true;
         const md = AppController.tableImportMarkdown(root.source, o);
         if (md.length === 0) return;
+        root.submitted = true;
         root.close();
         root.imported(md, root.intoCurrent && root.canInsert, root.baseName);
     }
@@ -77,6 +79,10 @@ QQC.Dialog {
     onCollapseChanged: if (root.opened) root.refresh()
     onSheetChanged: if (root.opened) root.refresh()
 
+    property bool submitted: false
+    onAboutToShow: root.submitted = false
+    focus: true
+    onOpened: (importTable.enabled ? importTable : cancelTable).forceActiveFocus(Qt.TabFocusReason)
     modal: true
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
@@ -412,11 +418,13 @@ QQC.Dialog {
             onClicked: root.run(true)
         }
         PillButton {
+            id: cancelTable
             objectName: "table-import-cancel"
             text: I18n.t("common.cancel")
             onClicked: root.close()
         }
         PillButton {
+            id: importTable
             objectName: "table-import-go"
             text: I18n.t("tableImport.import")
             primary: true

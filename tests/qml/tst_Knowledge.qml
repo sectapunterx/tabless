@@ -116,6 +116,41 @@ TestCase {
         compare(findChild(nv, "knowledge-title").text, I18n.t("siderail.notes"));
     }
 
+    function test_docs_drafts_belong_to_profile() {
+        const nv = docsOf();
+        const original = AppController.activeProfileId;
+        const title = findChild(nv, "docs-page-name");
+        const body = findChild(nv, "docs-page-content");
+        const address = findChild(nv, "docs-link-address");
+        nv.startPage("", false);
+        title.text = "My draft";
+        body.text = "Unsaved";
+        nv.startLink();
+        address.text = "https://example.org/draft";
+        const other = AppController.createProfile("Docs draft " + Date.now(), "");
+        try {
+            verify(other.length > 0);
+            AppController.activeProfileId = other;
+            verify(nv.docsDirty, "quitting must still guard parked drafts");
+            verify(!nv._pagePending);
+            nv.startLink();
+            compare(address.text, "");
+            nv.startPage("", false);
+            compare(title.text, "");
+            compare(body.text, "");
+            AppController.activeProfileId = original;
+            compare(nv.docTab, "ref");
+            compare(address.text, "https://example.org/draft");
+            nv.selectDocTab("page");
+            verify(nv.pageDirty);
+            compare(title.text, "My draft");
+            compare(body.text, "Unsaved");
+        } finally {
+            AppController.activeProfileId = original;
+            if (other) AppController.deleteProfile(other);
+        }
+    }
+
     function test_page_draft_and_nested_search() {
         const nv = docsOf();
         const pane = findChild(nv, "notes-list-pane");
@@ -125,8 +160,33 @@ TestCase {
         findChild(nv, "knowledge-new-page").activated();
         tryCompare(title, "activeFocus", true);
         title.text = "Cancelled";
+        content.text = "draft body";
+        nv.selectDocTab("ref");
+        nv.selectDocTab("page");
+        nv.mode = "notes";
+        nv.mode = "docs";
+        verify(findChild(nv, "docs-page-draft").visible);
+        compare(content.text, "draft body");
+        title.forceActiveFocus();
+        const guard = findChild(nv, "docs-page-discard");
         keyClick(Qt.Key_Escape);
-        verify(!findChild(nv, "docs-page-draft").visible);
+        tryCompare(guard, "opened", true);
+        const keep = findChild(guard, "draft-keep");
+        const drop = findChild(guard, "draft-discard");
+        tryCompare(keep, "activeFocus", true);
+        keyClick(Qt.Key_Tab);
+        tryCompare(drop, "activeFocus", true);
+        keyClick(Qt.Key_Tab);
+        tryCompare(keep, "activeFocus", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(guard, "visible", false);
+        compare(title.text, "Cancelled");
+        verify(nv.docsDirty);
+        findChild(nv, "docs-page-cancel").clicked();
+        tryCompare(guard, "opened", true);
+        mouseClick(findChild(guard, "draft-discard"));
+        tryVerify(() => !findChild(nv, "docs-page-draft").visible);
+        verify(!nv.docsDirty);
         compare(AppController.docPages.rowCount(), count);
 
         const parent = AppController.newDocPage("Parent probe");
@@ -177,8 +237,15 @@ TestCase {
             compare(nv.docTab, "ref");
             tryCompare(address, "activeFocus", true);
             address.text = "https://example.org/cancel";
-            keyClick(Qt.Key_Escape);
+            nv.selectDocTab("page");
             verify(!findChild(nv, "docs-link-form").visible);
+            create.activated();
+            compare(address.text, "https://example.org/cancel");
+            keyClick(Qt.Key_Escape);
+            const guard = findChild(pane, "draft-discard-prompt");
+            tryCompare(guard, "opened", true);
+            mouseClick(findChild(guard, "draft-discard"));
+            tryVerify(() => !findChild(nv, "docs-link-form").visible);
             compare(AppController.docsState, keep);
             create.activated();
             compare(address.text, "");

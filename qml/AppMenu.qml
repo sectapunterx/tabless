@@ -10,6 +10,9 @@ import "KeyRules.js" as KeyRules
 Menu {
     id: menu
     margins: Theme.spSm
+    width: Theme.popupWidth(implicitWidth, Overlay.overlay)
+    // The Basic menu's ListView scrolls automatically when constrained.
+    height: Theme.popupHeight(implicitHeight, Overlay.overlay)
     topPadding: Theme.spXs
     bottomPadding: Theme.spXs
     leftPadding: Theme.spXs

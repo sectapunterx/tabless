@@ -16,7 +16,8 @@ QQC.Popup {
     focus: true
     anchors.centerIn: QQC.Overlay.overlay
     parent: QQC.Overlay.overlay
-    width: Theme.px(480)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(480), QQC.Overlay.overlay)
     padding: Theme.inset
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
 
