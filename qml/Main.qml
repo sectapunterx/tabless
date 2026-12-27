@@ -47,11 +47,28 @@ ApplicationWindow {
     // setting the visibility earlier would show it.
     property bool _maximizeOnShow: false
     property string activeCustomPageId: ""
+    // Deep links open the underlying document even if the user replaced
+    // its screen. Selecting the section again returns to the saved layout.
+    property bool originalView: false
     readonly property string _activeCanvasPageId: win.activeCustomPageId.length > 0
         ? win.activeCustomPageId
-        : ((AppController.currentView === "today" && Workspace.todayCanvasMode) ? "__today__" : "")
+        : (win.originalView && !Workspace.editMode ? "" : Workspace.canvasForView(AppController.currentView))
+
+    function showOriginal(view: string) : void {
+        win.activeCustomPageId = "";
+        AppController.currentView = view;
+        win.originalView = true;
+    }
+
+    on_ActiveCanvasPageIdChanged: {
+        if (Workspace.selectedWidgetId.length) Workspace.clearSelection();
+    }
+
     Connections {
         target: Workspace
+        function onEditModeChanged() {
+            if (Workspace.editMode) win.originalView = false;
+        }
         function onActiveChanged() {
             if (win.activeCustomPageId.length > 0 && !Workspace.customPageById(win.activeCustomPageId))
                 win.activeCustomPageId = "";
@@ -298,7 +315,7 @@ ApplicationWindow {
             const hit = AppController.resolveNoteLink(target);
             if (hit.kind === "note" || hit.kind === "heading") {
                 AppController.activeNoteId = hit.noteId;
-                AppController.currentView = "notes";
+                win.showOriginal("notes");
                 return;
             }
             const t = AppController.taskById(String(target).trim());
@@ -1148,10 +1165,10 @@ ApplicationWindow {
             AppController.activeProfileId = hit.profileId;
         if (hit.kind === "note") {
             AppController.activeNoteId = hit.id;
-            AppController.currentView = "notes";
+            win.showOriginal("notes");
         } else if (hit.kind === "docPage") {
             AppController.activeDocPageId = hit.id;
-            AppController.currentView = "docs";
+            win.showOriginal("docs");
             notesBridge.requestedPage = hit.id;
         }
     }
@@ -1163,7 +1180,7 @@ ApplicationWindow {
             if (AppController.notes.indexOfId(noteId) < 0) return;
             win.activeCustomPageId = "";
             AppController.activeNoteId = noteId;
-            AppController.currentView = "notes";
+            win.showOriginal("notes");
         });
     }
 
@@ -1276,7 +1293,7 @@ ApplicationWindow {
         function onOpenNoteRequested(noteId) {
             win._summon();
             AppController.activeNoteId = noteId;
-            AppController.currentView = "notes";
+            win.showOriginal("notes");
         }
         function onTerminalLogSaved(message, profileId, noteId) {
             toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openTerminalLog(profileId, noteId));
@@ -1551,7 +1568,7 @@ ApplicationWindow {
             onOpenHotkeys: (anchor) => win._togglePopover(hotkeys, anchor)
             activeSavedViewId: savedViewsHost.activeView ? savedViewsHost.activeId : ""
             savedViewModified: savedViewsHost.modified
-            onSavedViewActivated: (id) => { win.activeCustomPageId = ""; savedViewsHost.toggle(id); }
+            onSavedViewActivated: (id) => { win.activeCustomPageId = ""; savedViewsHost.toggle(id); win.originalView = true; }
             onSavedViewRenameRequested: (id) => savedViewsHost.openRename(id)
             onSavedViewUpdateRequested: (id) => savedViewsHost.updateFromCurrent(id)
             onSavedViewEditRequested: (id) => savedViewsHost.openEdit(id)
@@ -1562,7 +1579,7 @@ ApplicationWindow {
                 if (taskDoc.opened) taskDoc.close();
                 if (eventEditor.opened) eventEditor.close();
             }
-            onSectionActivated: win.activeCustomPageId = ""
+            onSectionActivated: { win.activeCustomPageId = ""; win.originalView = false; }
             onPaletteRequested: cmdPalette.open()
             onCustomizeRequested: Workspace.editMode ? Workspace.cancelDraft() : Workspace.enterEdit()
             onToolCommandRequested: (cmdId) => {
@@ -1657,14 +1674,16 @@ ApplicationWindow {
                     Behavior on opacity { NumberAnimation { duration: Theme.durPop; easing.type: Theme.easeEnter } }
                     activeCustomPageId: win.activeCustomPageId
                     onElementPicked: (elType, dx, dy) => {
-                        if (win._activeCanvasPageId.length > 0) {
-                            Workspace.addWidget(win._activeCanvasPageId, elType, {}, dx, dy);
-                        } else if (AppController.currentView === "today") {
-                            Workspace.setTodayCanvasMode(true);
-                            Workspace.addWidget("__today__", elType, {}, dx, dy);
-                        } else {
-                            win.notice(I18n.t("ws.bar.needCanvasHint"));
+                        let key = win._activeCanvasPageId;
+                        if (!key.length) {
+                            key = Workspace.builtinKey(AppController.currentView);
+                            if (key.length) Workspace.setBuiltinCanvas(key, true);
+                            else {
+                                key = Workspace.addCustomPage("", "columns", "");
+                                win.activeCustomPageId = key;
+                            }
                         }
+                        Workspace.addWidget(key, elType, {}, dx, dy);
                     }
                     onCustomPageCreated: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
                     onCustomPageSelected: (pid) => { win.activeCustomPageId = (pid === "__today__") ? "" : pid; }
@@ -1725,7 +1744,7 @@ ApplicationWindow {
                 // DG-070): no lens tabs there.
                 // The Calendar (its own place since dogfood 2026-10-22) has
                 // this header too: the range, ‹ Today ›, the zoom.
-                visible: _taskish && win.activeCustomPageId.length === 0
+                visible: _taskish && win._activeCanvasPageId.length === 0
                 section: AppController.currentSection
                 view: AppController.currentView
                 onLensSelected: (id) => win.openLens(id)
@@ -1782,7 +1801,7 @@ ApplicationWindow {
                     Layout.rightMargin: Theme.pagePadX
                     Layout.topMargin: visible ? Theme.spSm : 0
                     Layout.bottomMargin: visible ? Theme.spSm : 0
-                    visible: win.activeCustomPageId.length === 0 && win._taskSection && (rows.length > 0 || firstLoads.length > 0)
+                    visible: win._activeCanvasPageId.length === 0 && win._taskSection && (rows.length > 0 || firstLoads.length > 0)
                     onSignInRequested: win.runCommand("settings:integrations")
                     onLogRequested: win._ensureDialog(eventLogLoader).open()
                 }
@@ -1806,7 +1825,7 @@ ApplicationWindow {
                                                       || AppController.currentView === "day"
                                                       || AppController.currentView === "week"
                                                       || AppController.currentView === "month"
-                    visible: win.activeCustomPageId.length === 0
+                    visible: win._activeCanvasPageId.length === 0
                           && (!_lensView || !!savedViewsHost.activeView)
                           && AppController.currentView !== "today"
                           && AppController.currentView !== "notes"
@@ -1986,10 +2005,12 @@ ApplicationWindow {
                             target: customPageLoader.item as CustomDashboardView
                             ignoreUnknownSignals: true
                             function onOpenTaskRequested(taskId) { win.openTask(taskId); }
+                            function onOpenEventRequested(id, occurrence) { win.openEvent(id, occurrence); }
+                            function onOriginalRequested() { win.showOriginal(AppController.currentView); }
                             function onOpenNoteRequested(noteId) {
                                 win.activeCustomPageId = "";
                                 AppController.activeNoteId = noteId;
-                                AppController.currentView = "notes";
+                                win.showOriginal("notes");
                             }
                             function onNewTaskInStatusRequested(statusId) { win.newTask(statusId); }
                             function onOpenCustomizerRequested() { Workspace.enterEdit(); }
@@ -2060,7 +2081,7 @@ ApplicationWindow {
                             const id = AppController.openDailyNote();
                             if (id && id.length > 0) {
                                 AppController.activeNoteId = id;
-                                AppController.currentView = "notes";
+                                win.showOriginal("notes");
                             }
                         }
                         // The first-run screen (APP-271).
@@ -2082,7 +2103,7 @@ ApplicationWindow {
                     // ReferenceError, and the two views would never activate.
                     Connections {
                         target: AppController
-                        function onCurrentSectionChanged() { win.activeCustomPageId = ""; }
+                        function onCurrentSectionChanged() { win.activeCustomPageId = ""; win.originalView = false; }
                         function onCurrentViewChanged() {
                             win.activeCustomPageId = "";
                             // Into Settings: where to come back to on Esc,
@@ -2100,7 +2121,12 @@ ApplicationWindow {
                             Qt.callLater(win._focusSwitchedView);
                         }
                     }
-                    Component.onCompleted: win.activateCurrentView()
+                    Component.onCompleted: {
+                        win.activateCurrentView();
+                        if (!Workspace.sidebarSections.some(s => s.visible) && Workspace.customPages.length
+                                && AppController.currentView !== "settings")
+                            win.activeCustomPageId = Workspace.customPages[0].id;
+                    }
                     // Under an open panel the view steps back and a click on
                     // it closes the panel, as on a sheet over a page: the
                     // board read as live and a click there did nothing.
@@ -2458,7 +2484,7 @@ ApplicationWindow {
         function onOpenTaskRequested(taskId) { win._summon(); win.openTask(taskId); }
         function onOpenCommandLineRequested() { win._summon(); cmdPalette.open(); }
         function onOpenMeetingNoteRequested(eventId, date) { win._summon(); AppController.openOrCreateMeetingNote(eventId, date); }
-        function onOpenNotesRequested() { win._summon(); AppController.currentView = "notes"; }
+        function onOpenNotesRequested() { win._summon(); win.showOriginal("notes"); }
         function onCaptured(title, body, taskId) { AppController.notifyCapture(taskId, title, body); }
     }
     Loader {
@@ -2774,6 +2800,7 @@ ApplicationWindow {
     function runCommand(id) {
         if (id.indexOf("settings:") === 0 || id.indexOf("view.") === 0
                 || id.indexOf("section.") === 0 || id.indexOf("savedview:") === 0) {
+            win.originalView = false;
             win.activeCustomPageId = "";
         }
         // The palette's "Отменить: …" (dogfood 2026-10-30): that step,
@@ -2850,16 +2877,18 @@ ApplicationWindow {
         }
         if (id.indexOf("savedview:") === 0) {
             savedViewsHost.apply(id.slice(10));
+            win.originalView = true;
             return;
         }
         if (id.indexOf("savedView.") === 0) {
             savedViewsHost.applyAt(Number(id.slice(10)));
+            win.originalView = true;
             return;
         }
         // Notes actions run in the Notes view, so go there first (SHELL-1);
         // Docs is the same view and keeps them.
         if (id.indexOf("notes.") === 0) {
-            if (AppController.currentView !== "docs") AppController.currentView = "notes";
+            win.showOriginal(AppController.currentView === "docs" ? "docs" : "notes");
             Qt.callLater(function () {
                 const v = win.activeViewItem();
                 if (v && v.runNotesCommand) v.runNotesCommand(id.slice(6));
@@ -3742,26 +3771,26 @@ ApplicationWindow {
         sequence: win._kbd("section.today")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.openSection("today")
+        onActivated: win.runCommand("section.today")
     }
     Shortcut {
         sequence: win._kbd("section.tasks")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: { win.leaveSavedView(); AppController.openSection("tasks"); }
+        onActivated: win.runCommand("section.tasks")
     }
     Shortcut {
         sequence: win._kbd("section.knowledge")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "notes"
+        onActivated: win.runCommand("section.knowledge")
     }
     // The Calendar's own place (dogfood 2026-10-22), on the zoom left last.
     Shortcut {
         sequence: win._kbd("section.calendar")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.openSection("calendar")
+        onActivated: win.runCommand("section.calendar")
     }
     Shortcut {
         sequence: _kbd("view.board")
@@ -3791,13 +3820,13 @@ ApplicationWindow {
         sequence: _kbd("view.docs")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "docs"
+        onActivated: win.runCommand("view.docs")
     }
     Shortcut {
         sequence: _kbd("view.notes")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.currentView = "notes"
+        onActivated: win.runCommand("view.notes")
     }
     Shortcut {
         sequence: _kbd("view.settings")
@@ -4312,7 +4341,7 @@ ApplicationWindow {
         sourceComponent: RetroDialog {
             onNoteCreated: (noteId) => {
                 AppController.activeNoteId = noteId;
-                AppController.currentView = "notes";
+                win.showOriginal("notes");
             }
             onOpened: AppController.noteFeatureUsed("yearRetro")
         }

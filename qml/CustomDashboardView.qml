@@ -31,6 +31,10 @@ FocusScope {
     signal openEventRequested(string eventId, var occurrence)
     signal openNoteRequested(string noteId)
     signal openCustomizerRequested()
+    signal originalRequested()
+    onPageIdChanged: {
+        if (gridScroll.viewport) gridScroll.viewport.contentY = 0;
+    }
     signal openSettingsRequested()
     signal newTaskInStatusRequested(string statusId)
     signal runCommandRequested(string cmd)
@@ -67,7 +71,29 @@ FocusScope {
     readonly property var page: Workspace.customPageById(root.pageId)
     readonly property var widgets: root.page && root.page.widgets ? root.page.widgets : []
     readonly property var selectedWidget: Workspace.selectedWidget(root.pageId)
-    readonly property bool singleCol: root.width < Theme.px(640)
+    readonly property bool singleCol: !Workspace.editMode && root.width < Theme.px(640)
+    readonly property var stackOffsets: {
+        const offsets = [0];
+        if (root.singleCol) {
+            for (const w of root.sortedWidgets)
+                offsets.push(offsets[offsets.length - 1] + Math.max(Theme.px(120), w.h) + root.gap);
+        }
+        return offsets;
+    }
+
+    function revealWidget() : void {
+        const w = root.selectedWidget;
+        if (!w || !Workspace.editMode || !gridScroll.viewport) return;
+        const top = gridScroll.viewport.contentY;
+        if (w.y < top || w.y + w.h > top + gridScroll.height)
+            gridScroll.viewport.contentY = Math.max(0, Math.min(w.y - Theme.spSm, gridCanvas.height - gridScroll.height));
+    }
+    Connections {
+        target: Workspace
+        function onSelectedWidgetIdChanged() {
+            if (Workspace.selectedWidgetId.length) Qt.callLater(root.revealWidget);
+        }
+    }
     readonly property int pad: Theme.sp2xl
     readonly property real gridW: Math.max(Theme.px(260), root.width - 2 * root.pad)
     readonly property int gap: Theme.spMd
@@ -493,12 +519,37 @@ FocusScope {
             Text {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
+                visible: !Workspace.editMode || !root.page || !!root.page.builtin
                 text: root.page ? (root.page.title || "") : ""
                 color: Theme.text
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsScreenTitle
                 font.weight: Theme.fwScreenTitle
                 elide: Text.ElideRight
+            }
+            QQC.TextField {
+                id: titleField
+                objectName: "ws-screen-title"
+                Layout.fillWidth: true
+                visible: Workspace.editMode && !!root.page && !root.page.builtin
+                text: visible ? root.page.title : ""
+                placeholderText: I18n.t("ws.screen.name")
+                Accessible.name: placeholderText
+                selectByMouse: true
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                background: FieldFrame {}
+                onTextEdited: {
+                    if (visible && root.pageId) Workspace.updateCustomPage(root.pageId, { title: text });
+                }
+            }
+            PillButton {
+                objectName: "ws-show-original"
+                visible: !Workspace.editMode && !!root.page && !!root.page.builtin
+                text: I18n.t("ws.openOriginal")
+                onClicked: root.originalRequested()
             }
             PillButton {
                 objectName: "custom-page-customize"
@@ -525,36 +576,58 @@ FocusScope {
                 }
             }
 
+            // A saved empty screen really is empty. The header and the
+            // sidebar remain usable without a permanent welcome card.
             Rectangle {
+                id: emptyCanvas
                 objectName: "custom-page-empty-recovery"
-                anchors.centerIn: parent
-                width: Math.min(parent.width - Theme.sp2xl, Theme.px(480))
-                implicitHeight: emptyCol.implicitHeight + 2 * Theme.sp2xl
+                anchors.fill: parent
+                visible: Workspace.editMode
+                color: Theme.withAlpha(Theme.accent, 0.025)
+                border.color: Theme.border
                 radius: Theme.radiusXl
-                color: root._widgetSurfaceColor(WP.DEFAULT_WIDGET_STYLE)
-                border.width: 1
-                border.color: Theme.borderStrong
+                clip: true
                 ColumnLayout {
-                    id: emptyCol
-                    anchors.fill: parent
-                    anchors.margins: Theme.sp2xl
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width - Theme.sp2xl, Theme.px(380))
                     spacing: Theme.spMd
+                    Icon {
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: emptyCanvas.height > Theme.px(230)
+                        name: "layout"
+                        size: Theme.px(36)
+                        color: Theme.accentStrong
+                    }
                     Text {
-                        Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                        visible: emptyCanvas.height > Theme.px(180)
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
                         text: I18n.t("ws.empty.title")
-                        color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsLg
+                        font.weight: Theme.fwHeading
                     }
                     Text {
-                        Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.WordWrap
+                        visible: emptyCanvas.height > Theme.px(180)
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
                         text: I18n.t("ws.empty.desc")
-                        color: Theme.textMuted; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
                     }
-                    Flow {
-                        Layout.fillWidth: true; Layout.topMargin: Theme.spXs; spacing: Theme.spSm
-                        PillButton { objectName: "ws-recovery-add"; primary: true; solid: Style.fills; text: "+ " + I18n.t("ws.bar.elements"); onClicked: { if (!Workspace.editMode) root.openCustomizerRequested(); root.addElementAtRequested(0, 0); } }
-                        PillButton { objectName: "ws-recovery-customize"; text: I18n.t("ws.customizeBtn"); onClicked: root.openCustomizerRequested() }
-                        PillButton { objectName: "ws-recovery-default"; text: I18n.t("ws.resetDefault"); onClicked: Workspace.resetToDefault(!Workspace.editMode) }
-                        PillButton { objectName: "ws-recovery-settings"; text: I18n.t("sidebar.settings"); onClicked: root.openSettingsRequested() }
+                    PillButton {
+                        objectName: "ws-recovery-add"
+                        Layout.alignment: Qt.AlignHCenter
+                        primary: true
+                        solid: Style.fills
+                        text: "+ " + I18n.t("ws.addWidget")
+                        onClicked: root.addElementAtRequested(0, 0)
                     }
                 }
             }
@@ -563,6 +636,7 @@ FocusScope {
         // Scrollable normalized free studio canvas
         QQC.ScrollView {
             id: gridScroll
+            readonly property Flickable viewport: contentItem as Flickable
             visible: root.widgets.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -573,7 +647,7 @@ FocusScope {
                 id: gridCanvas
                 width: root.gridW
                 height: root.singleCol
-                        ? Math.max(gridScroll.height, stackCol.implicitHeight + Theme.sp2xl)
+                        ? Math.max(gridScroll.height, root.stackOffsets[root.stackOffsets.length - 1] + Theme.sp2xl)
                         : Math.max(gridScroll.height, root.maxCanvasH)
 
                 // Canvas background: Left-click deselects, Right-click opens "+ Add Element Here" menu
@@ -597,8 +671,10 @@ FocusScope {
 
                 // Subtle studio grid overlay when editing on free canvas
                 Canvas {
-                    visible: Workspace.editMode && !root.singleCol
-                    anchors.fill: parent
+                    visible: Workspace.editMode
+                    width: gridCanvas.width
+                    height: gridScroll.height + 32
+                    y: gridScroll.viewport ? Math.floor(gridScroll.viewport.contentY / 32) * 32 : 0
                     z: 1
                     onWidthChanged: requestPaint()
                     onHeightChanged: requestPaint()
@@ -664,13 +740,6 @@ FocusScope {
                     }
                 }
 
-                ColumnLayout {
-                    id: stackCol
-                    visible: root.singleCol
-                    width: parent.width
-                    spacing: root.gap
-                }
-
                 // Placed widgets (free normalized X/W + pixel Y/H + 8-handle resize + ПКМ)
                 Repeater {
                     model: root.singleCol ? root.sortedWidgets : root.widgets
@@ -692,12 +761,9 @@ FocusScope {
                             ? String(card.wStyle.accentColor) : Theme.accentStrong
 
                         objectName: "ws-widget-" + card.wData.type
-                        parent: root.singleCol ? stackCol : gridCanvas
-                        Layout.fillWidth: root.singleCol
-                        Layout.preferredHeight: root.singleCol ? Math.max(Theme.px(120), card.pxH) : -1
                         x: root.singleCol ? 0 : card.pxX
-                        y: root.singleCol ? 0 : card.pxY
-                        width: root.singleCol ? stackCol.width : card.pxW
+                        y: root.singleCol ? (root.stackOffsets[card.index] || 0) : card.pxY
+                        width: root.singleCol ? gridCanvas.width : card.pxW
                         height: root.singleCol ? Math.max(Theme.px(120), card.pxH) : card.pxH
                         z: root.singleCol ? 1 : (Number(card.wData.z || (card.index + 1)) + (card.isSelected ? 500 : 0))
                         radius: root._widgetRadius(card.wStyle)
@@ -729,7 +795,7 @@ FocusScope {
 
                         // Floating selection pill bar above selected widget
                         Rectangle {
-                            visible: card.isSelected
+                            visible: card.isSelected && card.y > height + Theme.spXs && card.x + width <= root.gridW
                             anchors.bottom: parent.top
                             anchors.bottomMargin: Theme.sp2xs
                             anchors.left: parent.left
@@ -839,9 +905,9 @@ FocusScope {
                             property bool moved: false
 
                             onPressed: (m) => {
-                                Workspace.selectWidget(card.wId);
                                 root.forceActiveFocus();
                                 if (m.button === Qt.RightButton) {
+                                    Workspace.selectWidget(card.wId);
                                     root._menuWidgetId = card.wId;
                                     widgetCtxMenu.popup(card, m.x, m.y);
                                     return;
@@ -883,14 +949,16 @@ FocusScope {
                                 root._guideX = sn.guideX;
                                 root._guideY = sn.guideY;
                             }
-                            onReleased: {
-                                if (selectDragMA.moved) {
+                            onReleased: (m) => {
+                                // Opening the inspector on press would move the canvas under the pointer.
+                                if (m.button !== Qt.LeftButton) return;
+                                if (!selectDragMA.moved) Workspace.selectWidget(card.wId);
+                                else {
                                     root._dragActive = false;
                                     root._guideX = -1;
                                     root._guideY = -1;
                                     root._commitPixelBox(card.wId, root._previewPxX, root._previewPxY, card.pxW, card.pxH);
                                 }
-                                selectDragMA.moved = false;
                             }
                             onCanceled: {
                                 root._dragActive = false;

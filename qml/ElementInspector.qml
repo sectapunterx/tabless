@@ -248,7 +248,7 @@ Rectangle {
                 objectName: "ws-insp-del"
                 visible: root.isWidget
                 small: true
-                text: "×"
+                text: I18n.t("common.delete")
                 onClicked: Workspace.removeWidget(root.pageId, root.wId)
             }
             PillButton {

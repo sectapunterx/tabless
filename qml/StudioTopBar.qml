@@ -16,7 +16,8 @@ Rectangle {
     property string activeCustomPageId: ""
     readonly property string effectiveCanvasId: root.activeCustomPageId.length > 0
         ? root.activeCustomPageId
-        : ((AppController.currentView === "today" && Workspace.todayCanvasMode) ? "__today__" : "")
+        : Workspace.canvasForView(AppController.currentView)
+    readonly property string builtinKey: root.activeCustomPageId.length ? "" : Workspace.builtinKey(AppController.currentView)
     readonly property bool onCanvasScreen: root.effectiveCanvasId.length > 0
 
     signal elementPicked(string elementType, real dropX, real dropY)
@@ -144,13 +145,14 @@ Rectangle {
             objectName: "ws-btn-elements"
             iconName: "plus"
             label: I18n.t("ws.bar.elements")
-            accent: true
+            accent: root.onCanvasScreen
+            tip: root.builtinKey.length && !root.onCanvasScreen ? I18n.t("ws.replaceHint") : ""
             onClicked: root._togglePopup(elemPop, elemBtn)
         }
         TopBarBtn {
             id: screenBtn
             objectName: "ws-btn-screen"
-            iconName: "columns"
+            iconName: "layout"
             label: I18n.t("ws.tab.screen")
             active: screenPop.opened
             onClicked: root._togglePopup(screenPop, screenBtn)
@@ -172,15 +174,15 @@ Rectangle {
             onClicked: Workspace.selectTarget(lookBtn.active ? "" : "look")
         }
 
-        // Direct in-place Classic <-> Free Canvas switch when on Today tab
         TopBarBtn {
-            id: todayCanvasBtn
-            objectName: "ws-btn-today-canvas"
-            visible: root.activeCustomPageId.length === 0 && AppController.currentView === "today"
-            iconName: "today"
-            label: Workspace.todayCanvasMode ? I18n.t("ws.bar.freeCanvas") : I18n.t("ws.bar.toCanvas")
-            active: Workspace.todayCanvasMode
-            onClicked: Workspace.setTodayCanvasMode(!Workspace.todayCanvasMode)
+            id: modeBtn
+            objectName: "ws-screen-mode"
+            visible: root.builtinKey.length > 0
+            iconName: root.onCanvasScreen ? "undo" : "columns"
+            label: I18n.t(root.onCanvasScreen ? "ws.original" : "ws.replace")
+            tip: I18n.t(root.onCanvasScreen ? "ws.originalHint" : "ws.replaceHint")
+            accent: !root.onCanvasScreen
+            onClicked: Workspace.setBuiltinCanvas(root.builtinKey, !root.onCanvasScreen)
         }
 
         // Magnetic smart-guide snap toggle on free canvas
@@ -239,13 +241,6 @@ Rectangle {
         }
 
         TopBarBtn {
-            objectName: "ws-banner-default"
-            iconName: "undo"
-            compact: true
-            label: I18n.t("ws.resetDefault")
-            onClicked: Workspace.resetToDefault(false)
-        }
-        TopBarBtn {
             objectName: "ws-banner-cancel"
             iconName: "close"
             compact: true
@@ -293,29 +288,18 @@ Rectangle {
                 readonly property bool onToday: !activeCustom && AppController.currentView === "today"
                 readonly property bool onTasks: !activeCustom && (AppController.currentView === "board" || AppController.currentView === "list")
 
-                // Today Canvas controls (when Today is switched in-place to free canvas)
-                ColumnLayout {
-                    visible: scrCol.onTodayCanvas
+                RowLayout {
+                    visible: root.builtinKey.length > 0
                     Layout.fillWidth: true
-                    spacing: Theme.spSm
-                    RowLayout {
+                    PillButton {
                         Layout.fillWidth: true
-                        spacing: Theme.spXs
-                        PillButton {
-                            Layout.fillWidth: true; small: true; primary: true; solid: Style.fills
-                            text: I18n.t("ws.today.backClassic")
-                            onClicked: { Workspace.setTodayCanvasMode(false); screenPop.close(); }
-                        }
-                        PillButton {
-                            small: true
-                            text: I18n.t("ws.today.rebuildCanvas")
-                            onClicked: Workspace.resetTodayCanvasFromClassic()
-                        }
-                        PillButton {
-                            small: true
-                            text: I18n.t("ws.screen.clear")
-                            onClicked: Workspace.clearPageWidgets("__today__")
-                        }
+                        text: modeBtn.label
+                        onClicked: { modeBtn.clicked(); screenPop.close(); }
+                    }
+                    PillButton {
+                        visible: root.onCanvasScreen
+                        text: I18n.t("ws.screen.clear")
+                        onClicked: { Workspace.clearPageWidgets(root.effectiveCanvasId); screenPop.close(); }
                     }
                 }
 
@@ -371,17 +355,6 @@ Rectangle {
                     visible: scrCol.onToday && !scrCol.onTodayCanvas
                     Layout.fillWidth: true
                     spacing: Theme.spSm
-                    PillButton {
-                        objectName: "ws-convert-today"
-                        Layout.fillWidth: true
-                        primary: true
-                        solid: Style.fills
-                        text: I18n.t("ws.screen.convertToday")
-                        onClicked: {
-                            Workspace.setTodayCanvasMode(true);
-                            screenPop.close();
-                        }
-                    }
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.today.layout"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
                     RowLayout {
                         Layout.fillWidth: true
@@ -426,7 +399,7 @@ Rectangle {
 
                 // Tasks controls
                 ColumnLayout {
-                    visible: scrCol.onTasks
+                    visible: scrCol.onTasks && !root.onCanvasScreen
                     Layout.fillWidth: true
                     spacing: Theme.spSm
                     RowLayout {
@@ -458,39 +431,19 @@ Rectangle {
                     }
                 }
 
-                Text {
-                    visible: !scrCol.activeCustom && !scrCol.onToday && !scrCol.onTasks
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    text: I18n.t("ws.screen.otherHint")
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsSm
-                }
-
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
-
-                // Create new custom screens
-                RowLayout {
+                PillButton {
                     Layout.fillWidth: true
-                    spacing: Theme.spXs
-                    PillButton {
-                        Layout.fillWidth: true; small: true; primary: true; solid: Style.fills
-                        text: "+ " + I18n.t("ws.newScreenDash")
-                        onClicked: { const pid = Workspace.addCustomPage("", "bolt", "dashboard"); root.customPageCreated(pid); screenPop.close(); }
-                    }
-                    PillButton {
-                        Layout.fillWidth: true; small: true
-                        text: "+ " + I18n.t("ws.newScreenEmpty")
-                        onClicked: { const pid = Workspace.addCustomPage("", "columns", ""); root.customPageCreated(pid); screenPop.close(); }
+                    text: "+ " + I18n.t("ws.newScreenEmpty")
+                    onClicked: {
+                        root.customPageCreated(Workspace.addCustomPage("", "columns", ""));
+                        screenPop.close();
                     }
                 }
             }
         }
     }
 
-    // ── 3. Sidebar Settings Popover ──
     QQC.Popup {
         id: sidebarPop
         objectName: "ws-pop-sidebar"

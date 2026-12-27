@@ -131,6 +131,22 @@ Keys go to the innermost thing that holds the keyboard:
 | New contact | `Ctrl+Shift+U` |
 | Event log | `Ctrl+Shift+L` |
 
+## Editing screens
+
+Use the pencil beside **Screens** or press `Ctrl+Alt+C` to edit the workspace. The **+** button starts a blank screen. You can save it empty or add widgets from the catalog. Each copy of a widget has its own settings.
+
+To change one of the five built-in screens, open it in edit mode and choose **Use widgets**. **Restore original** switches back and keeps the widget layout for later. **Open original** outside edit mode shows the built-in view temporarily. Select the screen in the sidebar to return.
+
+| With a widget selected on the canvas | Key |
+|---|---|
+| Move | Arrow keys |
+| Resize | `Shift` + arrow keys |
+| Duplicate | `Ctrl+D` |
+| Remove | `Delete` or `Backspace` |
+| Drag without snapping | Hold `Alt` |
+
+**Save** applies the changes. **Cancel** discards the workspace draft.
+
 ## Go to — g
 
 | Where | Default |

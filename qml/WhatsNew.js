@@ -9,6 +9,9 @@
 var notes = {
     "0.13": {
         sections: [
+            { title: { en: "Your screens (0.13.8)", ru: "Свои экраны (0.13.8)" },
+              body: { en: "Use + next to Screens to start with a blank screen and add any combination of widgets. The pencil lets you replace any default screen, rearrange widgets and restore the original layout.",
+                      ru: "Нажмите + рядом с «Экранами», чтобы начать с пустого экрана и собрать любой набор виджетов. Карандаш позволяет заменить любой стандартный экран, переместить виджеты и вернуть исходный вид." } },
             { title: { en: "Terminal logs in Notes (0.13.7)", ru: "Логи из терминала в заметках (0.13.7)" },
               body: { en: "Run my_app 2>&1 | tabless note --stdin --title my_app to save a highlighted log and the original file. You can also import .log files or paste logs directly into Notes.",
                       ru: "Команда my_app 2>&1 | tabless note --stdin --title my_app сохранит лог с подсветкой и исходный файл. В «Заметках» можно импортировать .log или вставить текст лога из буфера обмена." } },
