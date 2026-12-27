@@ -127,6 +127,9 @@ TestCase {
         tryCompare(field, "activeFocus", true);
         field.text = "line";
         tryVerify(() => bar.matches.length === 3);
+        field.deselect();
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        tryCompare(field, "selectedText", "line");
         keyClick(Qt.Key_Escape);
         tryCompare(bar, "visible", false);
         verify(viewer.opened);

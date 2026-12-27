@@ -157,9 +157,16 @@ Rectangle {
             leftPadding: Theme.spSm
             background: Item { implicitHeight: Theme.px(26) }
             onTextChanged: if (root.visible) root._search(root.current >= 0 ? root.matches[root.current] : -1)
+            Keys.onShortcutOverride: event => {
+                if (event.matches(StandardKey.Find) || (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier))
+                    event.accepted = true;
+            }
             Keys.onPressed: (event) => {
                 const mods = event.modifiers & ~Qt.KeypadModifier;
-                if (event.key === Qt.Key_Escape && mods === Qt.NoModifier) {
+                if (event.matches(StandardKey.Find)) {
+                    field.selectAll();
+                    event.accepted = true;
+                } else if (event.key === Qt.Key_Escape && mods === Qt.NoModifier) {
                     root.close();
                     event.accepted = true;
                 } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (mods === Qt.NoModifier || mods === Qt.ShiftModifier)) {

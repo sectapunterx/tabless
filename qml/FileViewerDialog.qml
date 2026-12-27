@@ -158,11 +158,6 @@ QQC.Dialog {
             textView.forceActiveFocus();
         } else body.forceActiveFocus();
     }
-    Shortcut {
-        sequences: [StandardKey.Find]
-        enabled: root.opened && root.preview.kind === "text"
-        onActivated: fileFind.open()
-    }
     onClosed: {
         fileFind.dismiss();
         root.images = [];
@@ -254,6 +249,13 @@ QQC.Dialog {
         spacing: Theme.spMd
         focus: true
         Keys.onPressed: (event) => root.imageKey(event)
+        // A popup is not a window item on all Qt backends. Scope the
+        // fallback shortcut to the visible content, e.g. for toolbar focus.
+        Shortcut {
+            sequences: [StandardKey.Find]
+            enabled: root.opened && root.preview.kind === "text"
+            onActivated: fileFind.open()
+        }
 
         // Sheets of a workbook.
         Flow {
@@ -519,7 +521,15 @@ QQC.Dialog {
                 clip: true
                 QQC.TextArea {
                     id: textView
-                    Keys.onPressed: (event) => { DesktopKeys.atEdge(textView, event); }
+                    Keys.onShortcutOverride: event => {
+                        if (event.matches(StandardKey.Find)) event.accepted = true;
+                    }
+                    Keys.onPressed: event => {
+                        if (event.matches(StandardKey.Find)) {
+                            event.accepted = true;
+                            fileFind.open();
+                        } else DesktopKeys.atEdge(textView, event);
+                    }
                     objectName: "file-viewer-text"
                     QQC.ContextMenu.menu: TextEditMenu { editor: textView; attachmentId: root.attId }
                     readOnly: true
