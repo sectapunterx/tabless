@@ -226,7 +226,7 @@ QQC.Dialog {
                         onPicked: root.separator = modelData
                     }
                 }
-                QQC.TextField {
+                DesktopField {
                     objectName: "table-import-custom"
                     visible: root.separator === "custom"
                     width: Theme.px(48)

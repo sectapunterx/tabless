@@ -1,4 +1,5 @@
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -272,6 +273,7 @@ Item {
                         if (mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
                     }
                     Keys.onPressed: (event) => {
+                        if (DesktopKeys.atEdge(area, event)) return;
                         // Nothing left to undo in the text: the key belongs to
                         // the app's undo (a deleted page, a move).
                         if (event.matches(StandardKey.Undo) && !area.canUndo && AppController.hasPendingUndo) {

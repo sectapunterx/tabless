@@ -10,6 +10,8 @@ import "WorkspacePresets.js" as WP
 QtObject {
     id: ws
 
+    // Session only. Scrolling should never serialize a layout or mark it dirty.
+    readonly property var screenOffsets: ({})
     property bool editMode: false
     property var _draft: null
     // Theme choices belong to appearance, outside the exported workspace.

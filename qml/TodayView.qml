@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Shapes
 import QtQuick.Controls.Basic as QQC
@@ -1128,7 +1129,7 @@ FocusScope {
                                         font.family: Theme.fontUi
                                         font.pixelSize: Theme.fsMd
                                     }
-                                    QQC.TextField {
+                                    DesktopField {
                                         id: inlineAddInput
                                         objectName: "today-inline-add"
                                         Layout.fillWidth: true
@@ -1771,6 +1772,9 @@ FocusScope {
                             border.width: 1
                             border.color: Theme.border
                             QQC.TextArea {
+                                id: scratchArea
+                                Keys.onPressed: (event) => { DesktopKeys.atEdge(scratchArea, event); }
+                                QQC.ContextMenu.menu: TextEditMenu { editor: scratchArea }
                                 anchors.fill: parent
                                 anchors.margins: Theme.spXs
                                 wrapMode: TextEdit.Wrap

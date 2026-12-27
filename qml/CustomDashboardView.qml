@@ -32,8 +32,29 @@ FocusScope {
     signal openNoteRequested(string noteId)
     signal openCustomizerRequested()
     signal originalRequested()
-    onPageIdChanged: {
-        if (gridScroll.viewport) gridScroll.viewport.contentY = 0;
+    readonly property string scrollKey: JSON.stringify([AppController.activeProfileId, root.pageId])
+    function restoreScroll() : void {
+        const view = gridScroll.viewport;
+        if (!view || !root.visible || !root.pageId || Workspace.editMode) return;
+        const maxY = Math.max(0, gridCanvas.height - view.height);
+        view.contentY = Math.min(maxY, Number(Workspace.screenOffsets[root.scrollKey] || 0));
+    }
+    function rememberScroll() : void {
+        if (Workspace.editMode || !root.visible || !root.pageId || !gridScroll.viewport) return;
+        Workspace.screenOffsets[root.scrollKey] = Math.max(0, gridScroll.viewport.contentY);
+    }
+    onScrollKeyChanged: Qt.callLater(root.restoreScroll)
+    onVisibleChanged: if (visible) Qt.callLater(root.restoreScroll)
+    Component.onCompleted: Qt.callLater(root.restoreScroll)
+    Connections {
+        target: gridScroll.viewport
+        function onMovementEnded() { root.rememberScroll(); }
+    }
+    Connections {
+        target: gridScroll.QQC.ScrollBar.vertical
+        function onPressedChanged() {
+            if (!gridScroll.QQC.ScrollBar.vertical.pressed) root.rememberScroll();
+        }
     }
     signal openSettingsRequested()
     signal newTaskInStatusRequested(string statusId)
@@ -375,6 +396,7 @@ FocusScope {
 
         MouseArea {
             id: rhMA
+            preventStealing: true
             anchors.fill: parent
             anchors.margins: -3
             hoverEnabled: true
@@ -527,7 +549,7 @@ FocusScope {
                 font.weight: Theme.fwScreenTitle
                 elide: Text.ElideRight
             }
-            QQC.TextField {
+            DesktopField {
                 id: titleField
                 objectName: "ws-screen-title"
                 Layout.fillWidth: true
@@ -636,6 +658,12 @@ FocusScope {
         // Scrollable normalized free studio canvas
         QQC.ScrollView {
             id: gridScroll
+            objectName: "ws-grid-scroll"
+            contentWidth: gridCanvas.width
+            contentHeight: root.singleCol
+                ? root.stackOffsets[root.stackOffsets.length - 1] + Theme.sp2xl
+                : root.maxCanvasH
+            implicitHeight: 0
             readonly property Flickable viewport: contentItem as Flickable
             visible: root.widgets.length > 0
             Layout.fillWidth: true
@@ -898,6 +926,7 @@ FocusScope {
                             visible: Workspace.editMode
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: card.wStyle.locked ? Qt.PointingHandCursor : (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                            preventStealing: true
                             property real startPxX: 0
                             property real startPxY: 0
                             property real origX: 0

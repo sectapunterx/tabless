@@ -710,9 +710,8 @@ ApplicationWindow {
 
     // Close-to-tray: on platforms that have a tray icon (Windows/macOS via the
     // notification tray fallback), the window hides instead of quitting so the
-    // global capture hotkeys can summon it back. The tray menu's "Quit" calls
-    // QCoreApplication::quit() directly, so a real exit bypasses this. On Linux
-    // there is no tray icon, so closing quits as usual.
+    // global capture hotkeys can summon it back. An explicit tray quit or
+    // update goes through the same draft checks as closing the window.
     readonly property bool _minimizeToTray: Qt.platform.os === "windows" || Qt.platform.os === "osx"
 
     // Whether the X button hides to the tray: settings.system.closeToTray.
@@ -731,6 +730,11 @@ ApplicationWindow {
         // Hiding to the tray keeps the editor as it is; a quit asks about what
         // is typed in it first, then closes again (SHELL-29).
         const quits = !win._minimizeToTray || win._closeToTrayPref() === false;
+        if (quits && Workspace.dirty) {
+            close.accepted = false;
+            win.finishLayout(() => win.close());
+            return;
+        }
         if (quits && win._taskEditor && win._taskEditor.isDirty()) {
             close.accepted = false;
             win._settleTaskEditor(() => win.close());
@@ -745,6 +749,87 @@ ApplicationWindow {
             return;
         }
         win.hide();
+    }
+
+    function requestExit(install: bool) : void {
+        if (Workspace.dirty || (win._taskEditor && win._taskEditor.isDirty())) win._summon();
+        win.finishLayout(() => win._settleTaskEditor(() => {
+            AppController.flushSave();
+            if (install) AppController.installUpdate();
+            else Qt.quit();
+        }));
+    }
+
+    function finishLayout(after) {
+        if (layoutAsk.visible) return;
+        if (!Workspace.dirty) {
+            if (Workspace.editMode) Workspace.cancelDraft();
+            if (after) after();
+            return;
+        }
+        layoutAsk.pending = after || null;
+        layoutAsk.open();
+    }
+
+    QQC.Dialog {
+        id: layoutAsk
+        objectName: "layout-exit-dialog"
+        property var pending: null
+        function finish(save: bool) : void {
+            if (!layoutAsk.opened) return;
+            const next = layoutAsk.pending;
+            layoutAsk.close();
+            if (save) Workspace.saveDraft();
+            else Workspace.cancelDraft();
+            if (next) Qt.callLater(next);
+        }
+        modal: true
+        focus: true
+        closePolicy: QQC.Popup.CloseOnEscape
+        parent: Overlay.overlay
+        Overlay.modal: ModalScrim {}
+        anchors.centerIn: parent
+        width: Math.min(Theme.px(500), win.width - Theme.sp2xl)
+        padding: Theme.inset
+        background: ModalSurface {}
+        PopupArrival { popup: layoutAsk }
+        onOpened: keepLayout.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: layoutAsk.pending = null
+        contentItem: ColumnLayout {
+            spacing: Theme.spLg
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("ws.discardTitle")
+                wrapMode: Text.WordWrap
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                color: Theme.text
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    objectName: "layout-discard"
+                    text: I18n.t("ws.discardChanges")
+                    danger: true
+                    onClicked: layoutAsk.finish(false)
+                }
+                PillButton {
+                    id: keepLayout
+                    objectName: "layout-keep"
+                    text: I18n.t("ws.keepEditing")
+                    onClicked: layoutAsk.close()
+                }
+                PillButton {
+                    objectName: "layout-save"
+                    text: I18n.t("common.save")
+                    primary: true
+                    onClicked: layoutAsk.finish(true)
+                }
+            }
+        }
     }
 
     QQC.Dialog {
@@ -793,10 +878,7 @@ ApplicationWindow {
                 onClicked: {
                     win._setCloseToTray(false);
                     closeAsk.close();
-                    win._settleTaskEditor(() => {
-                        AppController.flushSave();
-                        Qt.quit();
-                    });
+                    win.requestExit(false);
                 }
             }
             PillButton {
@@ -1262,6 +1344,8 @@ ApplicationWindow {
         // OS-level global hotkeys. With heap focused the popup opens in the
         // app as usual; from anywhere else only the capture window comes up —
         // the main window stays minimized, in the tray or behind other apps.
+        function onTrayQuitRequested() { win.requestExit(false); }
+        function onUpdateInstallRequested() { win.requestExit(true); }
         function onQuickCaptureRequested() {
             AppController.noteFeatureUsed("quickCapture");
             if (win.active) quickCapture.open();
@@ -1581,7 +1665,7 @@ ApplicationWindow {
             }
             onSectionActivated: { win.activeCustomPageId = ""; win.originalView = false; }
             onPaletteRequested: cmdPalette.open()
-            onCustomizeRequested: Workspace.editMode ? Workspace.cancelDraft() : Workspace.enterEdit()
+            onCustomizeRequested: Workspace.editMode ? win.finishLayout(null) : Workspace.enterEdit()
             onToolCommandRequested: (cmdId) => {
                 win._fromToolsPopover = true;
                 win.runCommand(cmdId);
@@ -1668,6 +1752,7 @@ ApplicationWindow {
                 // Workspace Studio built-in top toolbar (unobstructed free-canvas editing)
                 StudioTopBar {
                     id: wsEditBanner
+                    onCancelRequested: win.finishLayout(null)
                     Layout.fillWidth: true
                     visible: Workspace.editMode
                     opacity: Workspace.editMode ? 1 : 0
@@ -2927,7 +3012,7 @@ ApplicationWindow {
         case "sync.all":             AppController.syncNow(); break;
         // The Tweaks popover is gone (APP-270): its key opens Appearance.
         case "tweaks.open":          win.runCommand("settings:appearance"); break;
-        case "workspace.customize":    if (Workspace.editMode) Workspace.cancelDraft(); else Workspace.enterEdit(); break;
+        case "workspace.customize":    if (Workspace.editMode) win.finishLayout(null); else Workspace.enterEdit(); break;
         case "hotkeys.open":         win.openCheatSheet(); break;
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
@@ -4110,7 +4195,7 @@ ApplicationWindow {
                  && !win._dimmerShown && !hotkeys.isCapturing && !splash.waiting && AppController.selectionCount === 0
         onActivated: win.leaveSettings()
     }
-    // Esc in Workspace Studio Edit Mode cancels the unsaved draft (1-click rollback).
+    // Esc backs out one layer at a time and never drops a dirty layout.
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
@@ -4119,7 +4204,7 @@ ApplicationWindow {
                  && !hotkeys.isCapturing && !splash.waiting && !AppController.immersion
         onActivated: {
             if (Workspace.selectedTarget.length > 0) Workspace.clearSelection();
-            else Workspace.cancelDraft();
+            else win.finishLayout(null);
         }
     }
     // A panel is open and the keyboard is somewhere else, with nothing on

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // The one filter line over every lens of "Tasks" (APP-259/261): conditions
@@ -63,6 +64,7 @@ Item {
             }
             TextInput {
                 id: input
+                QQC.ContextMenu.menu: TextEditMenu { editor: input }
                 objectName: "query-input"
                 width: Math.max(Theme.chipMaxW, flow.width - x - Theme.spMd)
                 height: Theme.chipHSmall

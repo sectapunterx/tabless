@@ -1,4 +1,5 @@
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Controls
 import QtQuick.Layouts
 import TodoCpp
@@ -903,6 +904,10 @@ Popup {
 
                 Keys.onPressed: (e) => {
                     const enter = e.key === Qt.Key_Return || e.key === Qt.Key_Enter;
+                    if (enter && e.isAutoRepeat && !(e.modifiers & Qt.ShiftModifier)) {
+                        e.accepted = true;
+                        return;
+                    }
                     // Ctrl M: "also a meeting" from the keyboard; the chip was
                     // mouse-only and Tab leaves for the document (A2-14).
                     if (e.key === Qt.Key_M && (e.modifiers & Qt.ControlModifier) && !(e.modifiers & Qt.ShiftModifier)) {
@@ -962,6 +967,7 @@ Popup {
                     // A reminder to self: Tab makes it an ordinary task, ↓
                     // steps into the times, which then take 1 2 3 and Enter.
                     if (!root._askLines && remind.handleKey(e)) return;
+                    if (DesktopKeys.atEdge(inputField, e)) return;
                     // Enter creates, Shift+Enter starts a new line (APP-266);
                     // Ctrl+Shift+Enter creates and stays open for the next.
                     if (enter) {

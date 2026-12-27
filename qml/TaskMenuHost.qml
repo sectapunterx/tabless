@@ -295,7 +295,7 @@ Item {
             height: visible ? implicitHeight : 0
             shortcutId: "task.copyLink"
             text: I18n.t("taskcard.copyLink")
-            onTriggered: AppController.copyToClipboard(String(host._ticket.url || ""))
+            onTriggered: { AppController.copyToClipboard(String(host._ticket.url || "")); AppController.showToast(I18n.t("md.link.copied")); }
         }
         // "Обновить из GitHub": the tracker's copy now, not at the next sync.
         AppMenuItem {
@@ -354,7 +354,7 @@ Item {
             text: I18n.t("taskcard.copyBranch")
             enabled: _has
             note: _has ? "" : I18n.t("taskmenu.why.noBranch")
-            onTriggered: if (_has) AppController.copyToClipboard(host._t.branch)
+            onTriggered: if (_has) { AppController.copyToClipboard(host._t.branch); AppController.showToast(I18n.t("settings.theme.copied")); }
         }
         AppMenuSeparator {}
         // To another profile (A5-14). A tracker card stays in the profile

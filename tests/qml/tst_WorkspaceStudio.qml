@@ -105,6 +105,68 @@ TestCase {
         compare(Workspace.customPages.length, 0);
     }
 
+    function test_02a_dismiss_only_the_top_layer_and_keep_the_draft() {
+        Workspace.enterEdit();
+        Workspace.toggleCardField("key");
+        try {
+            for (const kind of ["elements", "screen", "sidebar"]) {
+                const content = kind === "elements" ? "ws-elements-popover-content" : "ws-" + kind + "-content";
+                const btn = byName("ws-btn-" + kind);
+                waitForRendering(btn);
+                mouseClick(btn);
+                tryVerify(() => !!byName(content) && byName(content).visible, 2000, kind);
+                mouseClick(tc.win.contentItem, tc.win.width - 16, tc.win.height - 18);
+                tryVerify(() => !byName(content) || !byName(content).visible, 2000, kind);
+                verify(Workspace.editMode && Workspace.dirty);
+            }
+            mouseClick(byName("ws-btn-elements"));
+            tryVerify(() => !!byName("ws-elements-search") && byName("ws-elements-search").activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => !byName("ws-elements-search").activeFocus);
+            const first = tc.win.activeFocusItem;
+            verify(first.activeFocusOnTab);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => tc.win.activeFocusItem !== first && tc.win.activeFocusItem.activeFocusOnTab);
+            verify(!first.activeFocusOnTab);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !byName("ws-elements-search") || !byName("ws-elements-search").visible);
+            verify(Workspace.editMode && Workspace.dirty);
+            verify(!byName("layout-keep") || !byName("layout-keep").visible);
+            mouseClick(byName("ws-banner-cancel"));
+            tryVerify(() => !!byName("layout-keep") && byName("layout-keep").visible);
+            mouseClick(byName("layout-keep"));
+            tryVerify(() => !byName("layout-keep") || !byName("layout-keep").visible);
+            verify(Workspace.editMode && Workspace.dirty);
+            mouseClick(byName("ws-banner-cancel"));
+            tryVerify(() => !!byName("layout-discard") && byName("layout-discard").visible);
+            waitForRendering(byName("layout-discard"));
+            mouseClick(byName("layout-discard"));
+            tryCompare(Workspace, "editMode", false);
+            verify(!Workspace.dirty);
+        } finally {
+            if (Workspace.editMode) Workspace.cancelDraft();
+        }
+    }
+
+    function test_02b_exit_guard_can_cancel_and_save() {
+        Workspace.enterEdit();
+        const before = Workspace.cardField("key");
+        Workspace.toggleCardField("key");
+        let exited = false;
+        tc.win.finishLayout(() => { exited = true; });
+        tryVerify(() => !!byName("layout-keep") && byName("layout-keep").activeFocus);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !byName("layout-keep") || !byName("layout-keep").visible);
+        verify(!exited && Workspace.dirty && Workspace.editMode);
+        tc.win.finishLayout(() => { exited = true; });
+        tryVerify(() => !!byName("layout-keep") && byName("layout-keep").activeFocus);
+        mouseClick(byName("layout-save"));
+        tryVerify(() => exited);
+        verify(!Workspace.dirty && !Workspace.editMode);
+        compare(Workspace.cardField("key"), !before);
+        Workspace.resetToDefault(true);
+    }
+
     function test_03_free_canvas_visual_previews_and_legacy_migration() {
         // Legacy 24-col widget migrates seamlessly into normalized x,y,w,h
         const migrated = WP.normalizeWidget({ id: "leg1", type: "clock", col: 12, row: 2, w: 6, h: 4 }, 0, 24);
@@ -380,6 +442,28 @@ TestCase {
             if (i) verify(w.y >= list[i - 1].y + 420);
             list.push(w);
         }
+    }
+
+    function test_04g_scroll_stays_with_its_screen() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        const a = Workspace.addCustomPage("Tall A", "bolt", "");
+        const b = Workspace.addCustomPage("Tall B", "bolt", "");
+        for (const id of [a, b]) Workspace.addWidget(id, "clock", {}, 0, 1700);
+        Workspace.saveDraft();
+        tc.win.activeCustomPageId = a;
+        tryVerify(() => !!byName("ws-grid-scroll") && byName("ws-grid-scroll").visible);
+        const scroll = byName("ws-grid-scroll").viewport;
+        tryVerify(() => scroll.contentHeight > scroll.height + 350);
+        waitForRendering(scroll);
+        scroll.contentY = 320;
+        scroll.movementEnded();
+        tc.win.activeCustomPageId = b;
+        tryVerify(() => byName("ws-grid-scroll").viewport.contentY === 0);
+        tc.win.activeCustomPageId = a;
+        tryVerify(() => byName("ws-grid-scroll").viewport.contentY === 320);
+        verify(!Workspace.dirty);
+        tc.win.activeCustomPageId = "";
     }
 
     function test_05_card_fields_and_json_roundtrip() {

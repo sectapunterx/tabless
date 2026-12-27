@@ -56,7 +56,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spSm
-        QQC.TextField {
+        DesktopField {
             id: field
             objectName: "task-doc-tags-field"
             Layout.fillWidth: true
@@ -140,7 +140,7 @@ ColumnLayout {
                     }
                 }
             }
-            QQC.TextField {
+            DesktopField {
                 Layout.fillWidth: true
                 text: tagRow.modelData.id
                 font.family: Theme.fontUi

@@ -2,6 +2,7 @@
 // autocomplete. Mirrors the DocsView layout (header bar + scrollable body)
 // and the docsState round-trip pattern.
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Basic
@@ -1703,7 +1704,10 @@ Item {
                             onPasteRequested: {
                                 if (!root.pasteAttachment() && !root.pasteBlock()) editor.paste();
                             }
-                            onAboutToShow: noteTextMenu.inTable = root.caretInTable()
+                            onAboutToShow: {
+                                noteTextMenu.inTable = root.caretInTable();
+                                noteTextMenu.attachmentId = DesktopKeys.attachmentAt(editor);
+                            }
                             onTableAction: (op) => root.tableOp(op)
                         }
                         objectName: "notesEditor"
@@ -1856,6 +1860,7 @@ Item {
                             // Autocomplete navigation (when popup is open) takes
                             // priority over markdown continuation.
                             if (root._acKey(event)) { event.accepted = true; return; }
+                            if (DesktopKeys.atEdge(editor, event)) return;
 
                             // Tab indents here, so it cannot also be the way out
                             // (SHELL-18). Esc steps out to the list of notes;

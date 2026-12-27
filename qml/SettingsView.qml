@@ -2977,7 +2977,7 @@ Item {
                                     elide: Text.ElideRight
                                     MouseArea { anchors.fill: parent; onDoubleClicked: colRow.renaming = true }
                                 }
-                                TextField {
+                                DesktopField {
                                     Accessible.name: I18n.t("kanban.rename")
                                     id: renameField
                                     visible: colRow.renaming
@@ -3019,7 +3019,7 @@ Item {
                                         onActivated: colRow.editingWip = true
                                     }
                                 }
-                                TextField {
+                                DesktopField {
                                     Accessible.name: I18n.t("settings.cols.wip")
                                     visible: colRow.editingWip
                                     anchors.verticalCenter: parent.verticalCenter
@@ -3089,7 +3089,7 @@ Item {
                         font.pixelSize: Theme.fsMd
                         ClickArea { id: addColMA; label: parent.text; showTip: false; onActivated: addColField.visible = true }
                     }
-                    TextField {
+                    DesktopField {
                         Accessible.name: I18n.t("settings.cols.addPh")
                         id: addColField
                         visible: false
@@ -3562,7 +3562,7 @@ Item {
                         RowLayout {
                             spacing: Theme.spMd
                             Text { text: I18n.t("common.from"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
-                            TextField {
+                            DesktopField {
                                 Accessible.name: I18n.t("common.from")
                                 objectName: "settings-quiet-from"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
@@ -3573,7 +3573,7 @@ Item {
                                 onEditingFinished: if (acceptableInput) root.set("notifications", "quietFrom", root._hhmm(text))
                             }
                             Text { text: I18n.t("common.to"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
-                            TextField {
+                            DesktopField {
                                 Accessible.name: I18n.t("common.to")
                                 objectName: "settings-quiet-to"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
@@ -6346,7 +6346,7 @@ Item {
                         objectName: "settings-restart-update"
                         visible: AppController.updatePhase === "ready"
                         text: I18n.t("settings.about.restartToUpdate")
-                        onActivated: AppController.installUpdate()
+                        onActivated: AppController.updateInstallRequested()
                     }
                     Rectangle {
                         objectName: "settings-update-progress"

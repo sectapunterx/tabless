@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Controls.Basic as QQC
@@ -429,7 +430,7 @@ Rectangle {
                     spacing: Theme.spSm
 
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.titlePh"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                    QQC.TextField {
+                    DesktopField {
                         Layout.fillWidth: true; implicitHeight: Theme.px(30)
                         placeholderText: I18n.t("ws.sec.renamePh")
                         text: root.sectionObj ? String(root.sectionObj.label || "") : ""
@@ -472,7 +473,7 @@ Rectangle {
                     spacing: Theme.spSm
 
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.screen.name"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                    QQC.TextField {
+                    DesktopField {
                         Layout.fillWidth: true; implicitHeight: Theme.px(30)
                         text: root.customPageObj ? String(root.customPageObj.title || "") : ""
                         color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm
@@ -547,7 +548,7 @@ Rectangle {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
                     }
-                    QQC.TextField {
+                    DesktopField {
                         id: customTitleField
                         objectName: "ws-insp-title"
                         Layout.fillWidth: true
@@ -662,7 +663,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spSm
                         Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.query"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             text: String(root.wCfg.query || "")
@@ -832,7 +833,7 @@ Rectangle {
                         ToggleRow { label: I18n.t("ws.insp.clock24"); checked: root.wCfg.hour24 !== false; onToggled: (n) => root._setCfg({ hour24: n }) }
                         ToggleRow { label: I18n.t("ws.insp.clockSec"); checked: !!root.wCfg.showSeconds; onToggled: (n) => root._setCfg({ showSeconds: n }) }
                         ToggleRow { label: I18n.t("ws.insp.clockDate"); checked: root.wCfg.showDate !== false; onToggled: (n) => root._setCfg({ showDate: n }) }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.greetingPh")
@@ -951,7 +952,7 @@ Rectangle {
                         visible: root.wType === "actionButton"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.btnLabelPh")
@@ -985,7 +986,7 @@ Rectangle {
                                 }
                             }
                         }
-                        QQC.TextField {
+                        DesktopField {
                             visible: String(root.wCfg.action || "") === "openUrl" || String(root.wCfg.action || "") === "openView"
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
@@ -1004,7 +1005,7 @@ Rectangle {
                         visible: root.wType === "banner"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.widget.banner.headingPh")
@@ -1024,6 +1025,9 @@ Rectangle {
                             border.width: 1
                             border.color: Theme.border
                             QQC.TextArea {
+                                id: inspectorArea
+                                Keys.onPressed: (event) => { DesktopKeys.atEdge(inspectorArea, event); }
+                                QQC.ContextMenu.menu: TextEditMenu { editor: inspectorArea }
                                 anchors.fill: parent
                                 anchors.margins: Theme.spXs
                                 wrapMode: TextEdit.Wrap
@@ -1080,7 +1084,7 @@ Rectangle {
                             }
                         }
                         ToggleRow { label: I18n.t("ws.insp.circleFrame"); checked: !!root.wCfg.circleFrame; onToggled: (n) => root._setCfg({ circleFrame: n }) }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.captionPh")
@@ -1116,7 +1120,7 @@ Rectangle {
                             }
                         }
                         StepperRow { label: I18n.t("ws.insp.thickness"); value: Number(root.wCfg.thickness || 1); minVal: 1; maxVal: 6; onStepped: (n) => root._setCfg({ thickness: n }) }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.captionPh")

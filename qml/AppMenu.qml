@@ -9,6 +9,7 @@ import "KeyRules.js" as KeyRules
 // AppMenuSeparator.
 Menu {
     id: menu
+    margins: Theme.spSm
     topPadding: Theme.spXs
     bottomPadding: Theme.spXs
     leftPadding: Theme.spXs

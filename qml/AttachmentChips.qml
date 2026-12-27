@@ -77,8 +77,24 @@ Flow {
             Accessible.name: chip.broken ? I18n.t("att.chip.missing").arg(chip.attName)
                                          : chip.attName + ", " + String(modelData.sizeText || "")
             Accessible.description: I18n.t("att.chip.keys")
+            QQC.ContextMenu.menu: AttachmentMenu {
+                attachmentId: chip.attId
+                fileName: chip.attName
+                removable: root.removable
+                onOpenRequested: root.open(chip.attId, chip.attName)
+                onRemoveRequested: root.removeRequested(chip.attId, chip.attName)
+            }
             Keys.onPressed: (event) => {
                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
+                if ((event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)))) {
+                    event.accepted = true;
+                    if (!event.isAutoRepeat) chip.QQC.ContextMenu.menu.popup(chip, 0, chip.height);
+                    return;
+                }
+                if ((enter || event.key === Qt.Key_Space) && event.isAutoRepeat) {
+                    event.accepted = true;
+                    return;
+                }
                 if (enter && (event.modifiers & Qt.ShiftModifier)) {
                     if (!chip.broken) root.reveal(chip.attId);
                     event.accepted = true;
@@ -99,7 +115,7 @@ Flow {
             }
             HoverHandler { id: chipHover }
             FocusRing {}
-            QQC.ToolTip.visible: chipHover.hovered || chip.activeFocus
+            QQC.ToolTip.visible: chipHover.hovered || (chip.activeFocus && AppController.keyboardNavigation)
             QQC.ToolTip.delay: 500
             QQC.ToolTip.text: chip.broken ? I18n.t("att.chip.missing").arg(chip.attName) : I18n.t("att.chip.keys")
 

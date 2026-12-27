@@ -851,6 +851,11 @@ ListView {
                     }
                     ClickArea {
                         objectName: "mdImageOpen"
+                        QQC.ContextMenu.menu: AttachmentMenu {
+                            attachmentId: img.attId
+                            fileName: String(rowItem.model.imageAlt || img.attId)
+                            onOpenRequested: view.openImage(img.attId, String(rowItem.model.imageAlt || ""))
+                        }
                         enabled: !view.clickToEdit && img.attId.length > 0 && img.status === Image.Ready
                         visible: enabled
                         label: String(rowItem.model.imageAlt || "") || I18n.t("notes.image.open")

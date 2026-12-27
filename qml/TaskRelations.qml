@@ -351,7 +351,7 @@ ColumnLayout {
             }
         }
     }
-    QQC.TextField {
+    DesktopField {
         id: refField
         objectName: "task-doc-link-field"
         visible: root._adding.length > 0

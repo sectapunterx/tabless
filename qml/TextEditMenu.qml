@@ -17,6 +17,7 @@ AppMenu {
     required property var editor
     // What the field is, for the context line; none when empty.
     property string context: ""
+    property string attachmentId: ""
     // The field reads "[[" as the start of a link to a task or a note.
     property bool taskLink: false
     // Paste goes to the host as pasteRequested() (a note pastes a file as a
@@ -38,6 +39,13 @@ AppMenu {
         visible: menu.context.length > 0
         height: visible ? implicitHeight : 0
         text: menu.context
+    }
+    AppMenuItem {
+        objectName: "text-edit-reveal"
+        visible: menu.attachmentId.length > 0
+        height: visible ? implicitHeight : 0
+        text: I18n.t(Qt.platform.os === "windows" ? "att.explorer" : Qt.platform.os === "osx" ? "att.finder" : "att.chip.reveal")
+        onTriggered: AppController.revealAttachment(menu.attachmentId)
     }
     AppMenuItem {
         objectName: "text-edit-undo"

@@ -508,6 +508,11 @@ Item {
             // is the picture's, not the caret's.
             ClickArea {
                 objectName: "md-live-image-open"
+                QQC.ContextMenu.menu: AttachmentMenu {
+                    attachmentId: imageDeco.src.startsWith("attachments/") ? imageDeco.src.slice(12) : ""
+                    fileName: String(imageDeco.modelData.alt || attachmentId)
+                    onOpenRequested: root.imageActivated(imageDeco.src)
+                }
                 enabled: /^(attachments\/|tracker-image:)/.test(parent.src)
                 visible: enabled
                 // The caret's Enter opens it (MdLivePreview); not a

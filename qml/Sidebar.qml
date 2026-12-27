@@ -1128,7 +1128,7 @@ Rectangle {
                         label: updateAct.text
                         showTip: false
                         onActivated: {
-                            if (updateLine.phase === "ready") AppController.installUpdate();
+                            if (updateLine.phase === "ready") AppController.updateInstallRequested();
                             else if (updateLine.can) AppController.downloadUpdate();
                             else AppController.openLatestRelease();
                         }

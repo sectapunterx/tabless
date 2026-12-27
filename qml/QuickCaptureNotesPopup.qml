@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Controls
 import QtQuick.Layouts
 import TodoCpp
@@ -302,8 +303,10 @@ Popup {
                         }
                     }
 
+                    if (DesktopKeys.atEdge(editor, e)) return;
                     if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
                         e.accepted = true;
+                        if (e.isAutoRepeat && (e.modifiers & Qt.ControlModifier)) return;
                         // Ctrl+Enter → save the note (APP-209).
                         if (e.modifiers & Qt.ControlModifier) {
                             at.dismiss();

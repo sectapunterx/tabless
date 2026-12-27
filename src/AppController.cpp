@@ -116,6 +116,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLocale>
 #include <QNetworkAccessManager>
@@ -1183,22 +1184,33 @@ namespace {
 // it (see AppController::lastPressGlobalPos).
 class PressTracker : public QObject {
  public:
-  PressTracker(QPointF* out, QObject* parent) : QObject(parent), m_out(out) {
+  PressTracker(QPointF* out, QObject* parent, std::function<void(bool)> navigation) :
+      QObject(parent), m_out(out), m_navigation(std::move(navigation)) {
   }
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if(event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TouchBegin) {
+      m_navigation(false);
       auto* pointer = static_cast<QPointerEvent*>(event);
       if(pointer->pointCount() > 0) {
         *m_out = pointer->point(0).globalPosition();
       }
+    } else if(event->type() == QEvent::KeyPress && watched->isWindowType()) {
+      // Typing into a clicked field shouldn't suddenly turn on keyboard rings.
+      const auto* key = static_cast<QKeyEvent*>(event);
+      if(!key->text().isEmpty() && key->text().front().isPrint() && key->key() != Qt::Key_Space &&
+         !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+        return false;
+      }
+      m_navigation(true);
     }
     return QObject::eventFilter(watched, event);
   }
 
  private:
   QPointF* m_out;
+  std::function<void(bool)> m_navigation;
 };
 }  // namespace
 
@@ -1210,7 +1222,12 @@ AppController::AppController(QObject* parent) :
     m_saveTimer(new QTimer(this)),
     m_chrono(std::make_unique<heap::chrono::ChronoParser>(QLocale())) {
   if(QCoreApplication* const app = QCoreApplication::instance()) {
-    app->installEventFilter(new PressTracker(&m_lastPressGlobal, this));
+    app->installEventFilter(new PressTracker(&m_lastPressGlobal, this, [this](bool keyboard) {
+      if(m_keyboardNavigation != keyboard) {
+        m_keyboardNavigation = keyboard;
+        emit keyboardNavigationChanged();
+      }
+    }));
   }
   m_saveTimer->setSingleShot(true);
   m_saveTimer->setInterval(300);
@@ -1359,9 +1376,7 @@ AppController::AppController(QObject* parent) :
     // window, and "Quit" exits for real. Forwarded to QML / the event loop.
     connect(m_notifier.get(), &heap::notify::NotificationCenter::showWindowRequested, this, &AppController::showWindowRequested);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::companionRequested, this, &AppController::companionRequested);
-    connect(m_notifier.get(), &heap::notify::NotificationCenter::quitRequested, this, []() {
-      QCoreApplication::quit();
-    });
+    connect(m_notifier.get(), &heap::notify::NotificationCenter::quitRequested, this, &AppController::trayQuitRequested);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::trayMenuAboutToShow, this, &AppController::refreshTray);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::trayItemTriggered, this, &AppController::onTrayItem);
     connect(this, &AppController::languageChanged, this, &AppController::refreshTray);

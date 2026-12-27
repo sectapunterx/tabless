@@ -496,6 +496,7 @@ Popup {
                 AppController.currentView = "week";
             } else if (entry.kind === "devutil") {
                 AppController.copyToClipboard(String(entry.value || ""));
+                AppController.showToast(I18n.t("settings.theme.copied"));
                 root.close();
                 return;
             } else if (entry.kind === "seen") {
@@ -953,7 +954,7 @@ Popup {
                 if (t && t.isTiming) AppController.stopTaskTimer(id); else AppController.startTaskTimer(id);
             }
             break;
-        case "copyId": AppController.copyToClipboard(ids.join(", ")); break;
+        case "copyId": AppController.copyToClipboard(ids.join(", ")); AppController.showToast(I18n.t("settings.theme.copied")); break;
         case "external": if (ids.length > 0) AppController.openTaskExternal(ids[0]); break;
         case "branch": if (ids.length > 0) AppController.createBranchForTask(ids[0]); break;
         case "archive":

@@ -106,6 +106,9 @@
     <keyword>developer</keyword>
   </keywords>
   <releases>
+    <release version="0.13.9" date="2026-12-27">
+      <description><p>More consistent desktop controls, file menus, text navigation and editing safeguards.</p></description>
+    </release>
     <release version="0.13.8" date="2026-12-27">
       <description><p>Build custom screens from widgets, or replace any of the five default screens and restore it later.</p></description>
     </release>

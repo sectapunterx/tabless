@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
@@ -1031,6 +1032,7 @@ FocusScope {
             // The agenda: links, what to bring up. The meeting's notes.
             TextArea {
                 id: agenda
+                Keys.onPressed: (event) => { DesktopKeys.atEdge(agenda, event); }
                 objectName: "event-agenda"
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spLg

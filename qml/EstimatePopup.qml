@@ -145,7 +145,7 @@ Popup {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
             }
-            TextField {
+            DesktopField {
                 id: input
                 objectName: "estimate-input"
                 Layout.fillWidth: true

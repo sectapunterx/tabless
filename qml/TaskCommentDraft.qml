@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -69,6 +70,8 @@ ColumnLayout {
     }
     QQC.TextArea {
         id: field
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(field, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: field }
         objectName: "task-doc-draft-field"
         visible: root._shown
         Layout.fillWidth: true

@@ -175,7 +175,7 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }
-        TextField {
+        DesktopField {
             id: input
             objectName: "schedule-input"
             Layout.fillWidth: true

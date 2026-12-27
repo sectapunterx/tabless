@@ -134,7 +134,7 @@ Item {
                 anchors.leftMargin: root.quiet ? 0 : Theme.spXl
                 anchors.rightMargin: root.quiet ? 0 : Theme.spXl
                 spacing: Theme.spMd
-                QQC.TextField {
+                DesktopField {
                     id: input
                     objectName: "first-run-input"
                     Layout.fillWidth: true

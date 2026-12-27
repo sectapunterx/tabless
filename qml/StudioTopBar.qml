@@ -20,6 +20,7 @@ Rectangle {
     readonly property string builtinKey: root.activeCustomPageId.length ? "" : Workspace.builtinKey(AppController.currentView)
     readonly property bool onCanvasScreen: root.effectiveCanvasId.length > 0
 
+    signal cancelRequested()
     signal elementPicked(string elementType, real dropX, real dropY)
     signal customPageCreated(string pageId)
     signal customPageSelected(string pageId)
@@ -110,27 +111,34 @@ Rectangle {
     function openElementsAt(dropX: real, dropY: real) : void {
         elemPop.dropX = dropX;
         elemPop.dropY = dropY;
-        const ov = QQC.Overlay.overlay;
-        const pt = elemBtn.mapToItem(ov, 0, elemBtn.height + Theme.spXs);
-        elemPop.x = Math.max(Theme.spSm, Math.min((ov ? ov.width : 1200) - elemPop.width - Theme.spSm, pt.x));
-        elemPop.y = pt.y;
-        elemPop.open();
+        root._showPopup(elemPop, elemBtn);
     }
 
-    function _togglePopup(pop: QQC.Popup, anchorBtn: Item) : void {
-        if (pop.opened) { pop.close(); return; }
+    // Parent to the actual toggle. The overlay spans the entire window,
+    // so "outside parent" would never match a press on the canvas.
+    function _showPopup(pop: QQC.Popup, anchorBtn: Item) : void {
         if (pop !== elemPop) elemPop.close();
         if (pop !== screenPop) screenPop.close();
         if (pop !== sidebarPop) sidebarPop.close();
+        const ov = QQC.Overlay.overlay;
+        if (!ov) return;
+        const pt = anchorBtn.mapToItem(ov, 0, 0);
+        const gap = Theme.spSm;
+        const below = pt.y + anchorBtn.height + Theme.spXs;
+        const above = pt.y - Theme.spXs - pop.height;
+        const target = below + pop.height + gap > ov.height && above >= gap ? above : below;
+        pop.x = Math.max(gap, Math.min(ov.width - pop.width - gap, pt.x)) - pt.x;
+        pop.y = Math.max(gap, Math.min(ov.height - pop.height - gap, target)) - pt.y;
+        pop.open();
+    }
+
+    function _togglePopup(pop: QQC.Popup, anchorBtn: Item) : void {
+        if (pop.visible) { pop.close(); return; }
         if (pop === elemPop) {
             elemPop.dropX = -1;
             elemPop.dropY = -1;
         }
-        const ov = QQC.Overlay.overlay;
-        const pt = anchorBtn.mapToItem(ov, 0, anchorBtn.height + Theme.spXs);
-        pop.x = Math.max(Theme.spSm, Math.min((ov ? ov.width : 1200) - pop.width - Theme.spSm, pt.x));
-        pop.y = pt.y;
-        pop.open();
+        root._showPopup(pop, anchorBtn);
     }
 
     RowLayout {
@@ -246,7 +254,7 @@ Rectangle {
             compact: true
             label: I18n.t("common.cancel")
             tip: I18n.t("common.cancel") + " · Esc"
-            onClicked: Workspace.cancelDraft()
+            onClicked: root.cancelRequested()
         }
         TopBarBtn {
             objectName: "ws-banner-save"
@@ -260,7 +268,7 @@ Rectangle {
     // ── 1. + Elements Catalog Popover ──
     StudioElementsPopover {
         id: elemPop
-        parent: QQC.Overlay.overlay
+        parent: elemBtn
         onElementPicked: (elType, dx, dy) => root.elementPicked(elType, dx, dy)
     }
 
@@ -268,8 +276,10 @@ Rectangle {
     QQC.Popup {
         id: screenPop
         objectName: "ws-pop-screen"
-        parent: QQC.Overlay.overlay
-        width: Theme.px(360)
+        parent: screenBtn
+        focus: true
+        margins: Theme.spSm
+        width: Math.min(Theme.px(360), QQC.Overlay.overlay ? QQC.Overlay.overlay.width - 2 * Theme.spSm : Theme.px(360))
         height: Math.min(Theme.px(540), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(540))
         padding: Theme.spLg
         closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
@@ -277,6 +287,7 @@ Rectangle {
         background: Rectangle { radius: Theme.radiusXl; color: Theme.panel; border.width: 1; border.color: Theme.borderStrong }
 
         contentItem: QQC.ScrollView {
+            objectName: "ws-screen-content"
             clip: true
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
             ColumnLayout {
@@ -312,7 +323,7 @@ Rectangle {
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.spXs
-                        QQC.TextField {
+                        DesktopField {
                             id: customTitleField
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
@@ -447,8 +458,10 @@ Rectangle {
     QQC.Popup {
         id: sidebarPop
         objectName: "ws-pop-sidebar"
-        parent: QQC.Overlay.overlay
-        width: Theme.px(350)
+        parent: sidebarBtn
+        focus: true
+        margins: Theme.spSm
+        width: Math.min(Theme.px(350), QQC.Overlay.overlay ? QQC.Overlay.overlay.width - 2 * Theme.spSm : Theme.px(350))
         height: Math.min(Theme.px(540), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(540))
         padding: Theme.spLg
         closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
@@ -456,6 +469,7 @@ Rectangle {
         background: Rectangle { radius: Theme.radiusXl; color: Theme.panel; border.width: 1; border.color: Theme.borderStrong }
 
         contentItem: QQC.ScrollView {
+            objectName: "ws-sidebar-content"
             clip: true
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
             ColumnLayout {
@@ -486,7 +500,7 @@ Rectangle {
                             PillButton { small: true; text: "↓"; onClicked: Workspace.moveSection(secRow.modelData.id, 1) }
                             AppSwitch { checked: !!secRow.modelData.visible; onToggled: Workspace.toggleSection(secRow.modelData.id) }
                         }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true; implicitHeight: Theme.px(26)
                             placeholderText: I18n.t("ws.sec.renamePh")
                             text: secRow.modelData.label || ""
@@ -811,7 +825,7 @@ Rectangle {
                         AppController.showToast(I18n.t("ws.exportCopied"));
                     }
                 }
-                QQC.TextField {
+                DesktopField {
                     id: importBox
                     objectName: "ws-look-import"
                     Layout.fillWidth: true

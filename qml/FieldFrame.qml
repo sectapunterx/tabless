@@ -24,6 +24,6 @@ Rectangle {
     FocusRing {
         anchors.margins: 0
         radius: frame.radius
-        visible: frame.focused && Qt.colorEqual(frame.border.color, Theme.focusRing)
+        visible: frame.focused && AppController.keyboardNavigation && Qt.colorEqual(frame.border.color, Theme.focusRing)
     }
 }

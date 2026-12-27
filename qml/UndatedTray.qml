@@ -127,7 +127,7 @@ Rectangle {
             font.pixelSize: Theme.fsXs
             wrapMode: Text.Wrap
         }
-        TextField {
+        DesktopField {
             id: findField
             objectName: "undated-tray-find"
             visible: root.findable

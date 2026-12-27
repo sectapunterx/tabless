@@ -1,4 +1,5 @@
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -1393,6 +1394,7 @@ Popup {
                         // A reminder to self: Tab makes it an ordinary task, ↓
                         // steps into the times (ReminderCapture).
                         if (root.isNew && remind.handleKey(event)) return;
+                        if (DesktopKeys.atEdge(titleField, event)) return;
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             // Ctrl+Enter is the save shortcut's. Plain Enter in a
                             // new task's title creates it, as quick capture does;
@@ -1943,7 +1945,11 @@ Popup {
                         }
                         TextArea {
                             id: descField
-                            ContextMenu.menu: TextEditMenu { editor: descField }
+                            ContextMenu.menu: TextEditMenu {
+                                id: descMenu
+                                editor: descField
+                                onAboutToShow: descMenu.attachmentId = DesktopKeys.attachmentAt(descField)
+                            }
                             objectName: "te-desc"
                             placeholderText: I18n.t("editor.ph.desc")
                             wrapMode: TextEdit.Wrap
@@ -1965,6 +1971,7 @@ Popup {
                                 if (descMd.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
                             }
                             Keys.onPressed: (event) => {
+                                if (DesktopKeys.atEdge(descField, event)) return;
                                 if (event.matches(StandardKey.Paste) && root.pasteAttachment(descField)) {
                                     event.accepted = true;
                                     return;
@@ -2054,7 +2061,7 @@ Popup {
                             }
                         }
                     }
-                    TextField {
+                    DesktopField {
                         id: checklistAddField
                         objectName: "te-checklist-add"
                         Layout.fillWidth: true
@@ -2377,7 +2384,7 @@ Popup {
                                .concat([I18n.t("recur.custom")])
                         // Over the box while it is open: Enter sets the rule,
                         // Esc leaves the one there was.
-                        TextField {
+                        DesktopField {
                             id: recurCustomField
                             objectName: "te-recurrence-custom"
                             visible: recurBox._customOpen

@@ -173,6 +173,7 @@ TestCase {
         compare(v.attId, small);
         const flick = findChild(v.contentItem, "file-viewer-flick");
         tryCompare(findChild(v.contentItem, "file-viewer-image"), "status", Image.Ready);
+        waitForRendering(flick);
         mouseWheel(flick, flick.width / 2, flick.height / 2, 0, -120);
         compare(v.imageIndex, 0, "the wheel did not go on to the next picture");
         mouseWheel(flick, flick.width / 2, flick.height / 2, 0, 120);

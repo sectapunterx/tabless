@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -102,6 +103,8 @@ ColumnLayout {
     property int _insertLevel: 1
     QQC.TextArea {
         id: addField
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(addField, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: addField }
         objectName: "cl-add"
         visible: !root.textMode
         Layout.fillWidth: true
@@ -141,6 +144,8 @@ ColumnLayout {
     // ── the list as text ──
     QQC.TextArea {
         id: textArea
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(textArea, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: textArea }
         objectName: "cl-text"
         visible: root.textMode
         Layout.fillWidth: true
@@ -317,7 +322,7 @@ ColumnLayout {
                     onDoubleTapped: root._editId = row.itemId
                 }
             }
-            QQC.TextField {
+            DesktopField {
                 id: editField
                 objectName: "cl-edit"
                 visible: row.editing

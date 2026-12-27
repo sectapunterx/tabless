@@ -54,7 +54,7 @@ QQC.Popup {
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
-        QQC.TextField {
+        DesktopField {
             id: field
             objectName: "context-breadcrumb-input"
             Layout.fillWidth: true

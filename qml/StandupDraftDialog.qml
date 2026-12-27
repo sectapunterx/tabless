@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
@@ -71,6 +72,7 @@ Popup {
             clip: true
             TextArea {
                 id: draftField
+                ContextMenu.menu: TextEditMenu { editor: draftField }
                 objectName: "standup-draft-text"
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
@@ -89,8 +91,9 @@ Popup {
                     border.color: draftField.activeFocus ? Theme.borderStrong : Theme.fieldBorder
                 }
                 Keys.onPressed: (e) => {
+                    if (DesktopKeys.atEdge(draftField, e)) return;
                     if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
-                        root.copy();
+                        if (!e.isAutoRepeat) root.copy();
                         e.accepted = true;
                     }
                 }

@@ -2250,6 +2250,7 @@ Item {
     Popup {
         PopupArrival { popup: colorPopup; dialog: false }
         id: colorPopup
+        margins: Theme.spSm
         modal: false
         focus: true
         // Parented to the swatch it was opened from (see openFor), so "outside

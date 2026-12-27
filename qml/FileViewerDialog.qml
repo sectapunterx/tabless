@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -151,8 +152,19 @@ QQC.Dialog {
         }
         event.accepted = true;
     }
-    onOpened: body.forceActiveFocus()
+    onOpened: {
+        if (root.preview.kind === "text") {
+            textView.cursorPosition = 0;
+            textView.forceActiveFocus();
+        } else body.forceActiveFocus();
+    }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: root.opened && root.preview.kind === "text"
+        onActivated: fileFind.open()
+    }
     onClosed: {
+        fileFind.dismiss();
         root.images = [];
         root._fetch = ({});
     }
@@ -170,7 +182,13 @@ QQC.Dialog {
         spacing: Theme.spMd
         Item { Layout.preferredWidth: Theme.inset - Theme.spMd }
         Text {
+            id: fileTitle
             objectName: "file-viewer-title"
+            QQC.ContextMenu.menu: AttachmentMenu {
+                attachmentId: root.attId
+                fileName: fileTitle.text
+                external: true
+            }
             Layout.fillWidth: true
             Layout.topMargin: Theme.inset
             text: root.displayName.length > 0 ? root.displayName : String(root.preview.name || root.attId)
@@ -302,6 +320,11 @@ QQC.Dialog {
                 // Ctrl+wheel zooms; the wheel alone scrolls.
                 MouseArea {
                     objectName: "file-viewer-wheel"
+                    QQC.ContextMenu.menu: AttachmentMenu {
+                        attachmentId: root.attId
+                        fileName: fileTitle.text
+                        external: true
+                    }
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton
                     cursorShape: imgFlick.interactive ? (imgFlick.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.ArrowCursor
@@ -309,7 +332,7 @@ QQC.Dialog {
                     // a notch a picture (owner, 2026-10-23).
                     property real _notch: 0
                     onWheel: (wheel) => {
-                        const fits = imgFlick.contentHeight <= imgFlick.height + 1 && imgFlick.contentWidth <= imgFlick.width + 1;
+                        const fits = root.fit || (imgFlick.contentHeight <= imgFlick.height + 1 && imgFlick.contentWidth <= imgFlick.width + 1);
                         if (!(wheel.modifiers & Qt.ControlModifier) && fits && root.images.length > 1 && wheel.angleDelta.y !== 0) {
                             _notch += wheel.angleDelta.y;
                             if (Math.abs(_notch) >= 120) {
@@ -466,6 +489,8 @@ QQC.Dialog {
                 anchors.margins: Theme.spSm
                 QQC.TextArea {
                     id: cellArea
+                    Keys.onPressed: (event) => { DesktopKeys.atEdge(cellArea, event); }
+                    QQC.ContextMenu.menu: TextEditMenu { editor: cellArea }
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
@@ -480,27 +505,47 @@ QQC.Dialog {
         }
 
         // ── a text or a log ──
-        QQC.ScrollView {
+        Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: root.preview.kind === "text"
-            QQC.TextArea {
-                id: textView
-                objectName: "file-viewer-text"
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.PlainText
-                text: root.preview.kind === "text" ? String(root.preview.text || "") : ""
-                color: Theme.text
-                font.family: Theme.fontMono
-                font.pixelSize: Theme.fsSm
-                background: Rectangle { color: Theme.bg; border.color: Theme.border; border.width: 1; radius: Theme.radiusMd }
-                CodeHighlighter {
-                    target: textView.textDocument // qmllint disable missing-type
-                    language: String(root.preview.language || "")
-                    palette: Theme.codePalette
+            color: Theme.bg
+            border.color: Theme.border
+            radius: Theme.radiusMd
+            QQC.ScrollView {
+                id: fileScroll
+                anchors.fill: parent
+                anchors.margins: Theme.spXs
+                clip: true
+                QQC.TextArea {
+                    id: textView
+                    Keys.onPressed: (event) => { DesktopKeys.atEdge(textView, event); }
+                    objectName: "file-viewer-text"
+                    QQC.ContextMenu.menu: TextEditMenu { editor: textView; attachmentId: root.attId }
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.Wrap
+                    textFormat: TextEdit.PlainText
+                    text: root.preview.kind === "text" ? String(root.preview.text || "") : ""
+                    color: Theme.text
+                    font.family: Theme.fontMono
+                    font.pixelSize: Theme.fsSm
+                    background: Item {}
+                    CodeHighlighter {
+                        target: textView.textDocument // qmllint disable missing-type
+                        language: String(root.preview.language || "")
+                        palette: Theme.codePalette
+                    }
                 }
+            }
+            NoteFindBar {
+                id: fileFind
+                objectName: "file-find-bar"
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: Theme.spMd
+                editor: textView
+                flickable: fileScroll.contentItem as Flickable
             }
         }
 

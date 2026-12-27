@@ -317,7 +317,7 @@ Rectangle {
                 selectByMouse: true
                 background: FieldFrame {}
             }
-            QQC.TextField {
+            DesktopField {
                 id: passwordField
                 objectName: "calsub-dav-password"
                 Layout.fillWidth: true

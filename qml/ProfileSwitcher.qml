@@ -261,7 +261,7 @@ Item {
             id: pickCol
             anchors.fill: parent
             spacing: Theme.spXs
-            TextField {
+            DesktopField {
                 id: search
                 objectName: "sidebar-profile-search"
                 Layout.fillWidth: true

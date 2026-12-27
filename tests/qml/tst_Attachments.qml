@@ -74,6 +74,24 @@ TestCase {
         verify(chip.activeFocusOnTab, "a chip is a Tab stop");
         verify(!te.isDirty(), "attaching to an existing task is saved, not a pending edit");
 
+        tryVerify(() => chip.visible && chip.width > 0);
+        waitForRendering(chip);
+        mouseClick(chip, chip.width / 2, chip.height / 2, Qt.RightButton);
+        const menu = chip.ContextMenu.menu;
+        tryCompare(menu, "opened", true);
+        verify(findChild(menu, "attachment-menu-reveal").enabled);
+        verify(findChild(menu, "attachment-menu-path").enabled);
+        compare(menu.localPath, AppController.attachmentPath(chip.attId));
+        compare(AppController.attachmentPath("../missing"), "");
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+        verify(te.visible);
+        chip.forceActiveFocus();
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        tryCompare(menu, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+
         chip.forceActiveFocus();
         keyClick(Qt.Key_Delete);
         tryVerify(function () { return AppController.taskAttachments(id).length === 0; }, 2000);
@@ -84,6 +102,36 @@ TestCase {
         tryVerify(function () { return te._attachments.length === 1; }, 2000);
         te.close();
         AppController.deleteTask(id);
+    }
+
+    function test_log_find_and_visual_caret_boundaries() {
+        const viewer = make('import TodoCpp; FileViewerDialog {}');
+        viewer.preview = { kind: "text", text: "first line\nsecond line\nlast line", language: "log" };
+        viewer.open();
+        tryCompare(viewer, "opened", true);
+        const area = findChild(viewer.contentItem, "file-viewer-text");
+        area.forceActiveFocus();
+        area.cursorPosition = area.length - 4;
+        keyClick(Qt.Key_Down, Qt.ShiftModifier);
+        compare(area.selectedText, "line");
+        area.cursorPosition = area.length - 3;
+        keyClick(Qt.Key_Down);
+        compare(area.cursorPosition, area.length);
+        area.cursorPosition = 3;
+        keyClick(Qt.Key_Up);
+        compare(area.cursorPosition, 0);
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const bar = findChild(viewer.contentItem, "file-find-bar");
+        tryCompare(bar, "visible", true);
+        const field = findChild(bar, "note-find-field");
+        tryCompare(field, "activeFocus", true);
+        field.text = "line";
+        tryVerify(() => bar.matches.length === 3);
+        keyClick(Qt.Key_Escape);
+        tryCompare(bar, "visible", false);
+        verify(viewer.opened);
+        tryCompare(area, "activeFocus", true);
+        viewer.close();
     }
 
     function test_editor_script_asks_before_opening() {
@@ -202,6 +250,13 @@ TestCase {
         const editor = findChild(nv, "notesEditor");
         const id = "0123456789abcdef0123456789abcdef.png";
         editor.text = "Intro\n\n![a\\[1\\].png](attachments/" + id + ")\nkeep [x\\]](attachments/" + id + ") tail\n";
+        editor.cursorPosition = editor.text.indexOf("png]");
+        const linkMenu = editor.ContextMenu.menu;
+        linkMenu.aboutToShow();
+        compare(linkMenu.attachmentId, id);
+        editor.cursorPosition = 0;
+        linkMenu.aboutToShow();
+        compare(linkMenu.attachmentId, "");
         compare(nv.removeAttachmentRefs(id), 2);
         compare(editor.text, "Intro\n\nkeep  tail\n");
         nv.destroy();

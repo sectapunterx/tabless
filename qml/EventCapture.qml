@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
@@ -188,6 +189,7 @@ Popup {
         // the words it understood (R3-064, X-Dlg-Event).
         TextArea {
             id: input
+            Keys.onPressed: (event) => { DesktopKeys.atEdge(input, event); }
             objectName: "event-capture-input"
             Layout.fillWidth: true
             Layout.topMargin: Theme.spLg

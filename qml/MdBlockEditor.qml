@@ -920,17 +920,25 @@ Item {
                         return;
                     }
                 }
+                const vertical = event.key === Qt.Key_Up || event.key === Qt.Key_Down;
+                if (vertical && field.inputMethodComposing) return;
+                // The first and last line as drawn, not as typed: a long
+                // paragraph wraps, and ↑/↓ inside it left the block or did
+                // nothing at all instead of going up a line (dogfood
+                // 2026-10-16).
+                const caretY = vertical ? field.positionToRectangle(field.cursorPosition).y : 0;
+                const firstLine = vertical && caretY <= field.positionToRectangle(0).y + 1;
+                const lastLine = vertical && caretY >= field.positionToRectangle(field.length).y - 1;
                 // Shift+Up on the first line / Shift+Down on the last: the
                 // selection runs on into the block next to it.
                 if ((event.key === Qt.Key_Up || event.key === Qt.Key_Down) && mods === Qt.ShiftModifier) {
                     const caret = field.cursorPosition;
-                    const edge = event.key === Qt.Key_Up ? field.text.lastIndexOf("\n", caret - 1) < 0
-                                                         : field.text.indexOf("\n", caret) < 0;
-                    if (edge) root._commit();
+                    if (event.key === Qt.Key_Up ? !firstLine : !lastLine) return;
+                    root._commit();
                     const t = src.text;
                     const base = root._lineStart(t, view.editFirst);
                     const anchor = base + (caret === field.selectionStart ? field.selectionEnd : field.selectionStart);
-                    if (event.key === Qt.Key_Up && field.text.lastIndexOf("\n", caret - 1) < 0 && view.editFirst > 0) {
+                    if (event.key === Qt.Key_Up && view.editFirst > 0) {
                         let line = view.editFirst - 1;
                         while (line > 0 && t.substring(root._lineStart(t, line), root._lineEnd(t, line)).trim().length === 0) line--;
                         const row = doc.rowForLine(line);
@@ -940,7 +948,7 @@ Item {
                         return;
                     }
                     const total = root._lineCount(t);
-                    if (event.key === Qt.Key_Down && field.text.indexOf("\n", caret) < 0 && view.editLast < total - 1) {
+                    if (event.key === Qt.Key_Down && view.editLast < total - 1) {
                         let line = view.editLast + 1;
                         while (line < total - 1 && t.substring(root._lineStart(t, line), root._lineEnd(t, line)).trim().length === 0) line++;
                         const row = doc.rowForLine(line);
@@ -949,14 +957,10 @@ Item {
                         event.accepted = true;
                         return;
                     }
+                    field.select(anchor - base, event.key === Qt.Key_Up ? 0 : field.length);
+                    event.accepted = true;
+                    return;
                 }
-                // The first and last line as drawn, not as typed: a long
-                // paragraph wraps, and ↑/↓ inside it left the block or did
-                // nothing at all instead of going up a line (dogfood
-                // 2026-10-16).
-                const caretY = field.positionToRectangle(field.cursorPosition).y;
-                const firstLine = caretY <= field.positionToRectangle(0).y + 1;
-                const lastLine = caretY >= field.positionToRectangle(field.length).y - 1;
                 if (event.key === Qt.Key_Up && mods === Qt.NoModifier && firstLine) {
                     const prev = view.editFirst - 1;
                     // Nothing above: to the start of the line, as text fields do.

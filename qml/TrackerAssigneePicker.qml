@@ -92,7 +92,7 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: Theme.spXs
-        TextField {
+        DesktopField {
             id: field
             objectName: "tracker-assignee-field"
             Layout.fillWidth: true

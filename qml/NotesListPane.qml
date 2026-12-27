@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Dialogs
@@ -1553,7 +1554,7 @@ Rectangle {
                         AppMenuItem {
                             objectName: "note-menu-copy-link"
                             text: I18n.t("notes.menu.copyLink")
-                            onTriggered: AppController.copyToClipboard("[[" + (row.note.title || "") + "]]")
+                            onTriggered: { AppController.copyToClipboard("[[" + (row.note.title || "") + "]]"); AppController.showToast(I18n.t("md.link.copied")); }
                         }
                         AppMenuItem {
                             objectName: "note-menu-export"
@@ -1845,6 +1846,7 @@ Rectangle {
                     background: FieldFrame {}
                     // Enter is a new line in code; Ctrl+Enter saves.
                     Keys.onPressed: (e) => {
+                        if (DesktopKeys.atEdge(codeArea, e)) return;
                         if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
                             docDialog.commit();
                             e.accepted = true;
