@@ -568,10 +568,15 @@ bool AppController::reviewStillApplies(const QString& name, const QString& kind,
     });
     if(row >= 0 && it != seen.cend()) {
       const auto& live = m_profiles.at(row);
-      valid = kind == QLatin1String("task")   ? unchanged(it->tasks, live.tasks)
-              : kind == QLatin1String("note") ? unchanged(it->notes, live.notes)
-              : kind == QLatin1String("doc")  ? unchanged(it->docPages, live.docPages)
-                                              : kind == QLatin1String("person") && unchanged(it->people, live.people);
+      if(kind == QLatin1String("task")) {
+        valid = unchanged(it->tasks, live.tasks);
+      } else if(kind == QLatin1String("note")) {
+        valid = unchanged(it->notes, live.notes);
+      } else if(kind == QLatin1String("doc")) {
+        valid = unchanged(it->docPages, live.docPages);
+      } else {
+        valid = kind == QLatin1String("person") && unchanged(it->people, live.people);
+      }
     }
   }
   if(!valid) {

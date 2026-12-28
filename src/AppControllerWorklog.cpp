@@ -132,21 +132,21 @@ QJsonObject AppController::worklogRequest(const QString& taskId, const QString& 
   return {};
 }
 
-void AppController::keepWorklogs(const QString& id, const QString& sessionId, const QJsonArray& history) {
-  const auto row = m_tasks.indexOfId(id);
+void AppController::keepWorklogs(const QString& task, const QString& session, const QJsonArray& history) {
+  const auto row = m_tasks.indexOfId(task);
   if(row < 0) {
     return;
   }
-  auto task = m_tasks.items().at(row);
-  if(task.local.worklogs.value(sessionId).toArray() == history) {
+  auto updated = m_tasks.items().at(row);
+  if(updated.local.worklogs.value(session).toArray() == history) {
     return;
   }
   if(history.isEmpty()) {
-    task.local.worklogs.remove(sessionId);
+    updated.local.worklogs.remove(session);
   } else {
-    task.local.worklogs.insert(sessionId, history);
+    updated.local.worklogs.insert(session, history);
   }
-  m_tasks.upsert(task);
+  m_tasks.upsert(updated);
   scheduleSave();
 }
 
@@ -193,9 +193,12 @@ void AppController::worklogAction(const QString& taskId, const QString& sessionI
       if(valid && write && !form.value(QStringLiteral("uncertain")).toBool()) {
         keepWorklogs(taskId, sessionId, request.value(QStringLiteral("history")).toArray());
       }
-      const auto message = !valid                                         ? tr_("worklog.changed")
-                           : error.startsWith(QStringLiteral("worklog.")) ? tr_(error)
-                                                                          : providerReason(error);
+      QString message;
+      if(!valid) {
+        message = tr_("worklog.changed");
+      } else {
+        message = error.startsWith(QStringLiteral("worklog.")) ? tr_(error) : providerReason(error);
+      }
       emit worklogResult(taskId, sessionId, address, {}, message);
       if(write) {
         emit toast(message, QStringLiteral("warning"));

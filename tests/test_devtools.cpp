@@ -388,7 +388,7 @@ TEST(BranchTodoScannerTest, ReadsFinalHunksAndOnlySelectedLocalUntrackedFiles) {
   ASSERT_EQ(changes.size(), 2);
   EXPECT_EQ(changes[0].text, QStringLiteral("current api"));
   EXPECT_EQ(changes[1].text, QStringLiteral("staged api"));
-  QTemporaryDir root;
+  const QTemporaryDir root;
   ASSERT_TRUE(root.isValid());
   QFile file(root.filePath("new file.cpp"));
   ASSERT_TRUE(file.open(QIODevice::WriteOnly));
@@ -435,7 +435,7 @@ class ControllerDir {
 };
 
 TEST(AppControllerDevToolsTest, ErrorMemoryPointsAtTheBestMatchingZeroBasedLine) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   const QString error = QStringLiteral("ConnectionError: redis timeout on port 6380");
@@ -455,7 +455,7 @@ TEST(AppControllerDevToolsTest, ErrorMemoryPointsAtTheBestMatchingZeroBasedLine)
 }
 
 TEST(AppControllerDevToolsTest, MemoryLookupCancelsOutdatedQueriesAndPagesAllDocuments) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   const QString query = QStringLiteral("staging_lookup_edge_74");
@@ -492,7 +492,7 @@ TEST(AppControllerDevToolsTest, MemoryLookupCancelsOutdatedQueriesAndPagesAllDoc
 }
 
 TEST(AppControllerDevToolsTest, CaptureHintAndPaletteAgreeOnTheSourceOfALongTrace) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   app.setAppSettingsJson(QStringLiteral(R"({"safety":{"seenBefore":true}})"));
@@ -524,7 +524,7 @@ TEST(AppControllerDevToolsTest, CaptureHintAndPaletteAgreeOnTheSourceOfALongTrac
 }
 
 TEST(AppControllerDevToolsTest, DebugLogStaysInSectionAndKeepsRemoteDescriptionsReadOnly) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   const QString before = QStringLiteral("~~~md\r\n## Debug Log\r\n~~~\r\n\r\n> ## Debug Log\r\n\r\n## Debug Log\r\nOld entry\r\n");
@@ -569,7 +569,7 @@ TEST(AppControllerDevToolsTest, DebugLogStaysInSectionAndKeepsRemoteDescriptions
 }
 
 TEST(AppControllerDevToolsTest, ErrorMemoryFindsTailOfLongTraceAndCentresLongLines) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   const auto id = app.newNote(QStringLiteral("Synthetic"));
@@ -589,7 +589,7 @@ TEST(AppControllerDevToolsTest, ErrorMemoryFindsTailOfLongTraceAndCentresLongLin
 }
 
 TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
 
   AppController app;
@@ -645,7 +645,7 @@ TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
 }
 
 TEST(AppControllerDevToolsTest, IncidentKeepsAnAddressedSourceWhileSharingOnlyTheReviewedExplanation) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   const QString source = app.newNote(QStringLiteral("Trace | Private"), QStringLiteral("Local"));
@@ -682,7 +682,7 @@ TEST(AppControllerDevToolsTest, IncidentKeepsAnAddressedSourceWhileSharingOnlyTh
 }
 
 TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   EXPECT_EQ(app.i18nLookup(QStringLiteral("en"), QStringLiteral("common.save")), QStringLiteral("Save"));
@@ -696,7 +696,7 @@ TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {
 }
 
 TEST(FullTextNavigation, CountsAllSectionsAndReturnsOnlyTheRequestedSliceAtTheExactLine) {
-  heap::search::FullTextIndex index;
+  const heap::search::FullTextIndex index;
   Profile p;
   p.id = "work";
   p.name = "Work";
@@ -727,7 +727,7 @@ TEST(FullTextNavigation, CountsAllSectionsAndReturnsOnlyTheRequestedSliceAtTheEx
 }
 
 TEST(PerfOptimizations0131, AppSettingsCachedMapAndFullTextIndex) {
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   app.setAppSettingsJson(QStringLiteral(R"({"boardCollapsed":["done"],"customNum":42})"));
@@ -786,7 +786,7 @@ TEST(DebugAndSearch0133, DebugSeedDataAndProfileLifecycle) {
   }
   EXPECT_GE(doneLastYear, 120);
 
-  ControllerDir dir;
+  const ControllerDir dir;
   ASSERT_TRUE(dir.isValid());
   AppController app;
   EXPECT_FALSE(app.hasDebugProfile());

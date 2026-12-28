@@ -252,9 +252,10 @@ QVariantMap AppController::scratchpadDocument() const {
   }
   const auto id = m_profiles.at(profile).extra.value("scratchpadNoteId").toString();
   const bool exists = !id.isEmpty() && m_notes.indexOfId(id) >= 0;
-  QVariantMap doc{{"profileId", m_activeProfileId},
-                  {"noteId", exists ? id : QString()},
-                  {"text", exists ? (id == m_activeNoteId ? m_notesState : noteBody(id)) : QString()}};
+  QVariantMap doc{{"profileId", m_activeProfileId}, {"noteId", exists ? id : QString()}, {"text", QString()}};
+  if(exists) {
+    doc["text"] = id == m_activeNoteId ? m_notesState : noteBody(id);
+  }
   // Legacy scratchpads have no marker. An ordinary pinned note could
   // have exactly the same title, so only offer an explicit choice.
   if(id.isEmpty()) {
@@ -508,12 +509,9 @@ bool AppController::handleDeepLink(const QString& rawUri) {
       }
       if(count != 1) {
         emit deepLinkShowWindowRequested();
-        emit toast(count > 1 ? tr_("deepLink.ambiguous").arg(parsed->target)
-                             : tr_(page   ? "deepLink.noPage"
-                                   : note ? "notes.link.noNote"
-                                          : "notes.link.noTask")
-                                   .arg(parsed->target),
-                   QStringLiteral("warning"));
+        const auto* missing = note ? "notes.link.noNote" : "notes.link.noTask";
+        const auto* key = page ? "deepLink.noPage" : missing;
+        emit toast(tr_(count > 1 ? "deepLink.ambiguous" : key).arg(parsed->target), QStringLiteral("warning"));
         return true;
       }
       // Main resolves an open draft before changing profile or replacing the
@@ -649,7 +647,7 @@ QVariantMap AppController::widgetTaskPage(const QVariantMap& options, int offset
             {"prog", doing},
             {"done", done},
             {"doneToday", doneToday},
-            {"mins", qRound(seconds / 60.0)},
+            {"mins", qRound(static_cast<double>(seconds) / 60.0)},
             {"urgent", urgent},
             {"overdue", overdue},
             {"branch", branch}};

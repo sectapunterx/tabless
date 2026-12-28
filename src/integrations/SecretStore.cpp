@@ -129,7 +129,14 @@ QStringList SecretStore::chunkValue(const QString& value, int maxBytes) {
   for(qsizetype pos = 0; pos < value.size();) {
     const bool pair = value.at(pos).isHighSurrogate() && pos + 1 < value.size() && value.at(pos + 1).isLowSurrogate();
     const auto unit = value.at(pos).unicode();
-    const int size = pair ? 4 : unit < 0x80 ? 1 : unit < 0x800 ? 2 : 3;
+    int size = 1;
+    if(pair) {
+      size = 4;
+    } else if(unit >= 0x800) {
+      size = 3;
+    } else if(unit >= 0x80) {
+      size = 2;
+    }
     if(bytes != 0 && bytes + size > maxBytes) {
       parts.append(value.mid(start, pos - start));
       start = pos;

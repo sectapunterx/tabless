@@ -105,7 +105,7 @@ QString logBookmark(const QString& target) {
 }
 
 QString linkedId(const QString& target) {
-  const auto prefix = qstrlen(kRefPrefix);
+  const auto prefix = static_cast<qsizetype>(qstrlen(kRefPrefix));
   return target.mid(prefix, target.size() - prefix - logBookmark(target).size());
 }
 

@@ -3,6 +3,8 @@
 #include "FieldCount.h"
 #include "Models.h"
 
+#include "undo/JsonFields.h"
+
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
@@ -723,6 +725,9 @@ struct Entry {
   Edits<Task> tasks;
   // The calendar is shared. A focus block can belong to a hidden workspace.
   QHash<QString, Edits<Task>> otherFocusEdits;
+  // Calendar series splits and shifts change note addresses in each
+  // workspace that kept minutes. Bodies remain ordinary, editable notes.
+  QHash<QString, QPair<QJsonObject, QJsonObject>> meetingLinks;
   Edits<CalEvent> events;
   Edits<Person> people;
   Edits<WaitingOn> waits;
@@ -787,7 +792,7 @@ struct Entry {
   QHash<QString, QString> moveStatusAfter;   // id in moveTo -> the column it got
 
   bool isEmpty() const {
-    return otherFocusEdits.isEmpty() && worktrees.after.isEmpty() && waits.isEmpty() && capturedTasks.isEmpty() &&
+    return otherFocusEdits.isEmpty() && meetingLinks.isEmpty() && worktrees.after.isEmpty() && waits.isEmpty() && capturedTasks.isEmpty() &&
            capturedPeople.isEmpty() && capturedEvents.isEmpty() && !profileRemoved && !profileMove && !statusesTouched &&
            !docsStateTouched && !savedViewsTouched && !threadIgnoresTouched && !waitSnoozesTouched && tasks.isEmpty() && events.isEmpty() &&
            people.isEmpty() && docPages.isEmpty() && notes.isEmpty();

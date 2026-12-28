@@ -53,6 +53,62 @@ NoteOccurrence noteOccurrence(const QVector<CalEvent>& events, int row, QDate da
 
 }  // namespace
 
+void AppController::moveSeriesNotes(const CalEvent& master,
+                                    const CalEvent& target,
+                                    const QDate& from,
+                                    const std::function<QDate(const QDate&)>& destination) {
+  // A note belongs to its workspace. Even for a global calendar entry
+  // each profile keeps its own minutes. Never move a note between owners.
+  if(master.profileId != target.profileId || master.id.isEmpty()) {
+    return;
+  }
+  const auto prefix = QStringLiteral("ev:") + master.id + QLatin1Char('@');
+  for(auto& profile : m_profiles) {
+    if(!master.profileId.isEmpty() && profile.id != master.profileId) {
+      continue;
+    }
+    const auto before = meetingNotesMap(profile);
+    auto after = before;
+    QJsonObject additions;
+    // Remove first, then insert. When a daily series moves by one day,
+    // tomorrow's existing note also needs its own move.
+    for(auto it = before.constBegin(); it != before.constEnd(); ++it) {
+      const auto key = it.key();
+      if(!key.startsWith(prefix) || key.size() != prefix.size() + 10) {
+        continue;
+      }
+      const auto day = QDate::fromString(key.mid(prefix.size()), Qt::ISODate);
+      if(!day.isValid() || (from.isValid() && day < from) || (!destination && day != from)) {
+        continue;
+      }
+      // An entirely new pattern only has an unambiguous successor for
+      // the occurrence being edited. Its other notes stay in the notebook.
+      const auto next = destination ? destination(day) : target.date;
+      if(!next.isValid()) {
+        continue;
+      }
+      const auto address = heap::notes::meetingNoteKey(target.id, {}, target.rrule.isEmpty() ? QDate() : next);
+      if(address != key) {
+        after.remove(key);
+        additions.insert(address, it.value());
+      }
+    }
+    if(additions.isEmpty()) {
+      continue;
+    }
+    for(auto it = additions.constBegin(); it != additions.constEnd(); ++it) {
+      if(!after.contains(it.key())) {
+        after.insert(it.key(), it.value());
+      }
+    }
+    if(!m_pendingMeetingLinks.contains(profile.id)) {
+      m_pendingMeetingLinks[profile.id].first = before;
+    }
+    m_pendingMeetingLinks[profile.id].second = after;
+    writeMeetingNotesMap(profile, after);
+  }
+}
+
 QString AppController::meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const {
   const int row = m_events.indexOfId(eventId);
   if(row < 0) {

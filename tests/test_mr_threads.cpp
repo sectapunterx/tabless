@@ -11,6 +11,7 @@
 #include "git/ForgeApi.h"
 #include "git/MrThreads.h"
 #include "net/FeatureGate.h"
+#include "undo/JsonFields.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -283,14 +284,14 @@ TEST(MrThreadsIgnore, MarksRoundTripAndUndoKeyByKey) {
   QJsonObject now = afterFirst;
   now.insert(QStringLiteral("b"), ignoreToJson(mark));
   bool clean = false;
-  const QJsonObject undone = rebaseIgnores(now, afterFirst, before, &clean);
+  const QJsonObject undone = heap::undo::rebaseFields(now, afterFirst, before, &clean);
   EXPECT_TRUE(clean);
   EXPECT_FALSE(undone.contains(QStringLiteral("a")));
   EXPECT_TRUE(undone.contains(QStringLiteral("b")));
   // Taken back already (returned by hand since): not clean.
   QJsonObject returned = now;
   returned.remove(QStringLiteral("a"));
-  rebaseIgnores(returned, afterFirst, before, &clean);
+  heap::undo::rebaseFields(returned, afterFirst, before, &clean);
   EXPECT_FALSE(clean);
 }
 

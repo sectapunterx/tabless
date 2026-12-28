@@ -2971,7 +2971,7 @@ TEST_F(AppControllerTest, NeitherSyncEverythingNorTheTimerRebindsOtherProfiles) 
                          });
   app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QStringLiteral("tok"));
 
-  QSignalSpy skipped(app_.get(), &AppController::trackerProfileNotice);
+  const auto& skipped = QSignalSpy(app_.get(), &AppController::trackerProfileNotice);
   app_->syncNow(/*here=*/false);
   EXPECT_EQ(skipped.count(), 0);
   EXPECT_EQ(readIntegrationConfig(QStringLiteral("gitea")).value(QStringLiteral("profileId")).toString(),
@@ -5534,7 +5534,7 @@ TEST_F(AppControllerTest, ManagedLaunchDoesNotScheduleAnyAutomaticUpdateCheck) {
   app_ = std::make_unique<AppController>();
   qunsetenv("TABLESS_NO_UPDATE_CHECK");
   EXPECT_TRUE(app_->manualUpdatesOnly());
-  QSignalSpy status(app_.get(), &AppController::updateStatusChanged);
+  const auto& status = QSignalSpy(app_.get(), &AppController::updateStatusChanged);
   app_->autoCheckForUpdates();
   EXPECT_TRUE(app_->updateStatus().isEmpty());
   EXPECT_EQ(status.count(), 0);

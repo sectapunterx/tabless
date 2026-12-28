@@ -137,7 +137,7 @@ QString decodeText(const QByteArray& bytes) {
 // Reserve room for the end of the run: CI errors often occur after many
 // thousands of progress lines. Keep the two excerpts separate in Markdown.
 QString logPreview(QFile& file, const QString& gap, bool& clipped) {
-  constexpr qint64 kBytes = 256 * 1024;
+  constexpr qint64 kBytes = 256LL * 1024;
   constexpr qsizetype kLines = 2000;
   constexpr qsizetype kLineChars = 4096;
   if(!file.open(QIODevice::ReadOnly)) {
@@ -146,7 +146,8 @@ QString logPreview(QFile& file, const QString& gap, bool& clipped) {
   const auto decode = [](const QByteArray& bytes) {
     return decodeText(bytes).replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
   };
-  QString start, end;
+  QString start;
+  QString end;
   bool split = file.size() > kBytes;
   if(split) {
     auto head = file.read(kBytes / 2);
@@ -467,7 +468,7 @@ AttachmentBatch prepareAttachments(
         continue;
       }
       constexpr int kRowsIntoText = 200;
-      constexpr qsizetype kMaxTableChars = 1024 * 1024;
+      constexpr qsizetype kMaxTableChars = 1024LL * 1024;
       qsizetype available = kMaxTableChars;
       bool abbreviated = false;
       bool multiline = false;
@@ -605,7 +606,7 @@ bool AppController::deferAttachmentImport(const QVariantList& urls) const {
       return true;
     }
     bytes += QFileInfo(path).size();
-    if(bytes > 256 * 1024) {
+    if(bytes > 256LL * 1024) {
       return true;
     }
   }
@@ -890,7 +891,7 @@ att::AttachmentPages readAttachment(const QString& dir, const QString& id, bool 
       out["sourceChanged"] = true;
     }
     auto text = decodeText(bytes);
-    const auto log = kind == FileKind::Log || heap::md::looksLikeLog(text.left(128 * 1024));
+    const auto log = kind == FileKind::Log || heap::md::looksLikeLog(text.left(128LL * 1024));
     pages.setText(std::move(text), log);
   }
   return pages;
@@ -1326,7 +1327,7 @@ QVariantMap AppController::processTableImport(const QVariant& source, const QVar
   const auto input = source.toString() == QLatin1String("clipboard") ? QVariant::fromValue(readImportSource(source)) : source;
   if(input.metaType() == QMetaType::fromType<ImportSource>()) {
     const auto snapshot = input.value<ImportSource>();
-    if(snapshot.name.isEmpty() && snapshot.text.size() <= 16 * 1024 && !options.value("fileOnly").toBool()) {
+    if(snapshot.name.isEmpty() && snapshot.text.size() <= 16LL * 1024 && !options.value("fileOnly").toBool()) {
       return convertTable(snapshot, options, commit, {}, ru);
     }
   }

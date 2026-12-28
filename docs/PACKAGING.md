@@ -28,8 +28,9 @@ workflow refuses to publish if the two disagree.
   ```
   The tag name is used verbatim for the release and artifact names. A guard in
   the `meta` job fails the run if the tag's numeric core (`1.2.3`) does not
-  equal the CMake version. The release is marked **latest**, so the in-app
-  updater picks it up.
+  equal the CMake version. The workflow publishes a pre-release first.
+  After the full test suite passes, promotion marks the release as latest
+  and makes it visible to the in-app updater.
 
 - **Pre-release:** push a hyphenated tag such as `v1.2.3-rc.1` (its core must
   still match CMake). It is published but flagged **pre-release** and kept off
@@ -115,27 +116,15 @@ before `copy-deps.sh` walks and verifies the DLL closure, and fails the build if
 
 ## macOS signing & notarization
 
-By default the `.app` inside the `.dmg` is **ad-hoc codesigned** (no paid Apple
-Developer ID required). This gives it a *valid* signature — without it, the
-`install_name_tool` rpath rewrites `macdeployqt` performs on the arm64 binary
-and Qt frameworks leave broken signatures, and a downloaded (quarantined) copy
-fails to launch with the fatal *"Tabless is damaged and can't be opened"*.
+After `macdeployqt` rewrites paths, the workflow signs the complete app
+bundle. The default signature is ad hoc. Without a Developer ID and Apple
+notarization, [macOS can block the app](https://support.apple.com/en-us/102445).
+On a managed Mac, use your organization's approved distribution channel.
 
-Because the ad-hoc build is not notarized, first launch still shows the
-bypassable *"unidentified developer"* prompt. Open it either way:
-
-- **Right-click → *Open*** (then *Open* again in the dialog), or
-- strip the download quarantine flag:
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/Tabless.app
-  ```
-
-To codesign with a *Developer ID Application* certificate, notarize and staple
-the ticket automatically — which removes the prompt entirely — add these repo
-secrets. The workflow's optional step activates when `MACOS_CERT_P12` is
-present (it also signs with a hardened runtime + the `allow-jit` entitlement in
-[`packaging/macos/heap.entitlements`](../packaging/macos/heap.entitlements) that
-Qt's JS engine needs):
+To enable Developer ID signing, notarization and stapling, configure these
+repository secrets. The workflow activates when `MACOS_CERT_P12` is present.
+It uses the hardened runtime with the `allow-jit` entitlement in
+[`packaging/macos/heap.entitlements`](../packaging/macos/heap.entitlements).
 
 | Secret | Meaning |
 |--------|---------|
@@ -147,23 +136,13 @@ Qt's JS engine needs):
 
 ## Windows signing
 
-Windows binaries and the installer are **unsigned** by default, so SmartScreen
-shows an *"Unknown publisher"* warning on first download/run. Signing is wired to
-[**SignPath Foundation**](https://signpath.org) — free Authenticode code signing
-for qualifying open-source projects — and activates when `SIGNPATH_API_TOKEN` is
-present (mirrors the macOS optional-signing pattern). Unsigned builds still ship
-when it is absent.
-
-**What signing does — and does not — do.** As of 2024 **no certificate removes
-the SmartScreen warning instantly** ([Microsoft
-Learn](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation);
-EV lost its instant bypass). Signing (1) replaces *"Unknown publisher"* with the
-verified publisher **"SignPath Foundation"** (the certificate is issued to the
-Foundation, not to Tabless), and (2) lets SmartScreen reputation accumulate on that
-certificate so the warning fades over downloads. The Foundation cert is shared by
-many OSS projects, so it already carries some reputation — a head start over a
-fresh cert. The only way to a zero-warning first launch is Microsoft Store (MSIX)
-distribution, which is not used here.
+The default Windows packages are unsigned. The workflow uses
+[SignPath Foundation](https://signpath.org) when the project has been
+approved and `SIGNPATH_API_TOKEN` is present. Verify the signatures on both
+the portable package contents and the installer. [Microsoft Defender
+SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+can warn about a new file even when it carries a valid signature.
+Follow your organization's software policy if a package is blocked.
 
 Post-2023 CA rules forbid downloadable `.pfx` keys for publicly-trusted
 certificates (keys must live on an HSM/token or a managed service), which is why

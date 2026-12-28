@@ -213,7 +213,7 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
     QFile f(root.filePath(rel));
     if(f.size() > heap::notes::kMaxVaultFileBytes) {
       skipped++;
-      warnings << message("notes.vault.tooBig").arg(rel).arg(f.size() / (1024 * 1024));
+      warnings << message("notes.vault.tooBig").arg(rel).arg(f.size() / (1024LL * 1024));
       continue;
     }
     if(!f.open(QIODevice::ReadOnly)) {
@@ -268,9 +268,14 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
     if(!n.vaultPath.isEmpty() && incoming.contains(n.vaultPath)) {
       const QString key = n.vaultSource.isEmpty() ? QStringLiteral("legacy") : n.vaultSource;
       const QString previous = roots.value(key).toString();
-      const QString label = !previous.isEmpty()              ? QDir::toNativeSeparators(previous)
-                            : key == QLatin1String("legacy") ? message("notes.vault.legacy")
-                                                             : message("notes.vault.unknown") + QStringLiteral(" · ") + key.left(8);
+      QString label;
+      if(!previous.isEmpty()) {
+        label = QDir::toNativeSeparators(previous);
+      } else if(key == QLatin1String("legacy")) {
+        label = message("notes.vault.legacy");
+      } else {
+        label = message("notes.vault.unknown") + QStringLiteral(" · ") + key.left(8);
+      }
       candidates.insert(key, label);
     }
   }

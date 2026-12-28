@@ -380,6 +380,18 @@ TEST_F(SavedViewsTest, TheToastsUndoTakesBackItsOwnDeleteEvenOutOfOrder) {
   EXPECT_EQ(ids(), QStringList{a});
 }
 
+TEST_F(SavedViewsTest, LegacyPriorityChipsAgreeWithTheQueryAndThePersonalOverride) {
+  clearViews();
+  Task legacy = makeTask(QStringLiteral("C-1"), QStringLiteral("todo"), QStringLiteral("p1"));
+  Task local = makeTask(QStringLiteral("C-2"), QStringLiteral("todo"), QStringLiteral("P0"));
+  local.local.myPriority = QStringLiteral("p1");
+  app_->tasks()->reset({legacy, local});
+  const auto id = app_->saveView(QStringLiteral("Urgent"), state(QString(), QStringList{"P1"}));
+  EXPECT_EQ(app_->savedViewCounts().value(id).toInt(), 2);
+  EXPECT_EQ(app_->filteredCounts({}, {"P1"}, false).value("total").toInt(), 2);
+  EXPECT_EQ(app_->filteredCounts("priority:p1", {}, false).value("total").toInt(), 2);
+}
+
 TEST_F(SavedViewsTest, CountsMatchWhatTheViewShows) {
   clearViews();
   const Task p0 = makeTask(QStringLiteral("C-1"), QStringLiteral("todo"), QStringLiteral("P0"));

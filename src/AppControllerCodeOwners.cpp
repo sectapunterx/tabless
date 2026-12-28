@@ -670,9 +670,7 @@ void AppController::requestOwnerReview(
     }
     bumpMrRevision();
     if(!error.isEmpty() || !current()) {
-      const auto message = error.isEmpty()                                            ? tr_("ci.unconfirmed")
-                           : (error.startsWith("review.") || error.startsWith("ci.")) ? tr_(error)
-                                                                                      : providerReason(error);
+      const auto message = error.isEmpty() ? tr_("ci.unconfirmed") : providerReason(error);
       emit toast(message, QStringLiteral("warning"));
       return;
     }

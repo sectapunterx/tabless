@@ -1,3 +1,4 @@
+#include "local/Priority.h"
 #include "views/TaskListGroups.h"
 
 #include <QHash>
@@ -9,13 +10,6 @@
 namespace heap::tasklist {
 
 namespace {
-
-int priorityRank(const QString& p) {
-  if(p.size() == 2 && p.at(0) == QLatin1Char('P') && p.at(1) >= QLatin1Char('0') && p.at(1) <= QLatin1Char('3')) {
-    return p.at(1).digitValue();
-  }
-  return 9;
-}
 
 // Monday of the week `d` is in.
 QDate weekStart(const QDate& d) {
@@ -46,7 +40,7 @@ void sortMembers(QVector<int>& members, const QVector<Item>& items) {
     if(da.isValid() && da != db) {
       return da < db;
     }
-    return priorityRank(items.at(a).priority) < priorityRank(items.at(b).priority);
+    return heap::local::priorityRank(items.at(a).priority) < heap::local::priorityRank(items.at(b).priority);
   });
 }
 
@@ -119,8 +113,8 @@ QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate&
         value = t.status;
         order = t.statusIndex;
       } else if(by == QStringLiteral("priority")) {
-        const int r = priorityRank(t.priority);
-        value = r < 9 ? t.priority : QString();
+        const int r = heap::local::priorityRank(t.priority);
+        value = r < 9 ? t.priority.toUpper() : QString();
         order = r;
       } else {
         value = t.profile;

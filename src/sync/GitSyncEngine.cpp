@@ -205,11 +205,11 @@ std::optional<TaskIdCollision> newTaskCollision(const SyncStateBundle& base,
       }
       static const QRegularExpression invalid(QStringLiteral(R"([\s/\\])"));
       const auto prefix = invalid.match(task.id).hasMatch() ? QStringLiteral("TASK") : task.id;
-      QString next;
       int suffix = 2;
-      do {
+      QString next = prefix + '-' + QString::number(suffix++);
+      while(ids.contains(next.toCaseFolded())) {
         next = prefix + '-' + QString::number(suffix++);
-      } while(ids.contains(next.toCaseFolded()));
+      }
       return TaskIdCollision{profile.id, profile.name, task, claim.there->id, claim.there->name, claim.other->id, claim.other->title, next};
     }
   }
@@ -290,7 +290,7 @@ bool decodeEvents(const QJsonObject& json, SyncStateBundle& bundle, QString* err
   }
   QSet<QString> all;
   const auto events = json.value("events").toArray();
-  for(const QJsonValue& item : events) {
+  for(const auto& item : events) {
     const QString id = item.toObject().value("id").toString();
     if(id.isEmpty() || all.contains(id)) {
       return fail(error, QStringLiteral("Ambiguous event ID in the sync repository"));
@@ -337,7 +337,7 @@ void preserveLegacyNotes(QJsonObject& remote, const QJsonObject& current, const 
     return;
   }
   QJsonArray notes = remote.value("notes").toArray();
-  for(const QJsonValue& n : std::as_const(notes)) {
+  for(const auto& n : std::as_const(notes)) {
     if(n.toObject().value("body").toString() == old) {
       return;
     }
@@ -411,7 +411,7 @@ bool copyAttachments(const SyncStateBundle& local, const GitSyncOptions& options
       return fail(&res.error, QStringLiteral("Cannot copy attachment %1").arg(id));
     }
     while(!source.atEnd()) {
-      const QByteArray block = source.read(1024 * 1024);
+      const QByteArray block = source.read(1024LL * 1024);
       if(block.isEmpty() || dest.write(block) != block.size()) {
         return fail(&res.error, QStringLiteral("Incomplete attachment %1").arg(id));
       }
@@ -532,7 +532,7 @@ BundleMergeResult mergeBundles(const SyncStateBundle& base,
   const auto l = index(local.profiles);
   auto r = index(remote.profiles);
   for(auto it = r.begin(); it != r.end(); ++it) {
-    const QString id = it.key();
+    const QString& id = it.key();
     preserveUnknownTaskFields(it.value(), b.value(id), l.value(id), remote.omittedLocalFields.value(id));
     if(remote.legacyProfiles.contains(id)) {
       if(l.contains(id)) {
@@ -669,7 +669,7 @@ GitSyncResult runGitSync(const QString& gitExecutable,
   // An interrupted process or a failed push must not contaminate the next
   // fetch. The temporary checkout lives only for this run. Reuse the local
   // object cache, but keep the work tree and index separate from user repos.
-  QTemporaryDir checkout(QDir(workDir).filePath("checkout-XXXXXX"));
+  const QTemporaryDir checkout(QDir(workDir).filePath("checkout-XXXXXX"));
   const QString path = checkout.path();
   if(!checkout.isValid()) {
     res.error = checkout.errorString();

@@ -428,7 +428,10 @@ struct SourceEvent {
     if(!stamp.valid || stamp.dateOnly) {
       return {};
     }
-    const auto tz = stamp.utc ? QTimeZone::utc() : stamp.tzid.isEmpty() ? QTimeZone::systemTimeZone() : QTimeZone(stamp.tzid.toUtf8());
+    if(stamp.utc) {
+      return QDateTime(stamp.date, stamp.time, QTimeZone::utc());
+    }
+    const auto tz = stamp.tzid.isEmpty() ? QTimeZone::systemTimeZone() : QTimeZone(stamp.tzid.toUtf8());
     return tz.isValid() ? QDateTime(stamp.date, stamp.time, tz) : QDateTime{};
   }
 };
@@ -497,7 +500,7 @@ bool scheduledByServer(const detail::ContentLine& line) {
 
 int guestRow(const SourceEvent& event, const QString& address) {
   int result = -1;
-  for(int row : event.guests) {
+  for(const int row : event.guests) {
     const auto line = detail::parseLine(event.lines.at(row));
     if(detail::calAddress(line.value) == address) {
       if(result >= 0 || !scheduledByServer(line)) {
@@ -511,7 +514,7 @@ int guestRow(const SourceEvent& event, const QString& address) {
 
 QString changeGuest(QString text, const QString& action) {
   const auto guest = detail::parseLine(text);
-  QString head = text.left(text.size() - guest.value.size() - 1);
+  const QString head = text.left(text.size() - guest.value.size() - 1);
   // Locate parameters outside quoted names (a CN can contain semicolons).
   QString clean;
   bool quoted = false;
@@ -582,7 +585,7 @@ QVariantMap changeTarget(const Response& r, const QString& user) {
   }
   if(r.addresses.contains(host)) {
     if(movable && r.sendInvite) {
-      for(int row : event.guests) {
+      for(const int row : event.guests) {
         if(!scheduledByServer(detail::parseLine(event.lines.at(row)))) {
           return t;
         }
@@ -597,7 +600,7 @@ QVariantMap changeTarget(const Response& r, const QString& user) {
   }
   t["reason"] = "noRecipient";
   QString address;
-  for(int row : event.guests) {
+  for(const int row : event.guests) {
     const auto value = detail::calAddress(detail::parseLine(event.lines.at(row)).value);
     if(!r.addresses.contains(value)) {
       continue;

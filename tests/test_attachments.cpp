@@ -442,7 +442,8 @@ TEST(AttachmentPages, ASearchCrossesPageBoundariesAndNeverSplitsSurrogatePairs) 
 
 TEST(AttachmentPages, SheetSearchLocatesCellsBeyondBothRowsAndColumnsAndPreservesTheFullValue) {
   att::AttachmentPages pages;
-  heap::md::XlsxSheet first, other;
+  heap::md::XlsxSheet first;
+  heap::md::XlsxSheet other;
   first.name = QStringLiteral("First");
   first.rows = {{QStringLiteral("heading")}, {QStringLiteral("target")}};
   other.name = QStringLiteral("Other");
@@ -591,7 +592,7 @@ TEST_F(AttachmentAppTest, ExplicitLogImportRecognisesTextTraceAndRotatedFilesAnd
 }
 
 TEST_F(AttachmentAppTest, LargeAsyncImportsDoNotOverwriteTheNextTaskOrTheNextProfile) {
-  const QByteArray bytes = "INFO start\n" + QByteArray(300 * 1024, 'x') + "\nERROR last\n";
+  const QByteArray bytes = "INFO start\n" + QByteArray(300LL * 1024, 'x') + "\nERROR last\n";
   const auto input = urls({write(QStringLiteral("build.txt"), bytes)});
   ASSERT_TRUE(app_->deferAttachmentImport(input));
   QEventLoop loop;
@@ -882,7 +883,7 @@ TEST_F(AttachmentAppTest, AMeetingIsEnoughToKeepAndTransferAFileWithItsExactLogL
       EXPECT_EQ(row.value("name").toString(), "CI trace");
       const auto bytes = uniqueBytes("imported trace");
       row["data"] = QString::fromLatin1(bytes.toBase64());
-      row["size"] = double(bytes.size());
+      row["size"] = static_cast<double>(bytes.size());
       modified.append(row);
       found = true;
     }

@@ -153,11 +153,6 @@ QJsonObject ignoreToJson(const ThreadIgnore& mark);
 ThreadIgnore ignoreFromJson(const QJsonObject& o);
 // The marks of one request, by thread id.
 QHash<QString, ThreadIgnore> ignoresOf(const QJsonObject& store, const QString& mrUrl);
-// Takes one recorded change of the store (`from` -> `to`) the other way on
-// top of the store as it is now: only the keys it changed. `clean`: none of
-// them changed again since.
-QJsonObject rebaseIgnores(const QJsonObject& now, const QJsonObject& from, const QJsonObject& to, bool* clean);
-
 // `ignores`: the request's marks by thread id; a thread whose mark holds goes
 // to `ignored` and counts nowhere.
 MrWaits summarizeWaits(const MrBrief& mr, const MrThreadFacts& facts, const QString& me, const QHash<QString, ThreadIgnore>& ignores = {});

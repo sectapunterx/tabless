@@ -579,7 +579,7 @@ jobs:
       # VALID signature — this is the fix for the fatal Gatekeeper "damaged"
       # state. Developer ID + hardened runtime when the signing secret is present
       # (sign inside-out, app last); otherwise an ad-hoc signature, which is
-      # enough to make the app openable via right-click → Open. Runs always
+      # checked for integrity after deployment. Runs always
       # (branches internally) — unlike the notarize step it is not secret-gated.
       - name: Codesign the app
         run: |
@@ -755,14 +755,16 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           {
-            if [ "$MACOS_NOTARIZED" != "true" ]; then
-              echo "> **macOS:** this build is not notarized. On first launch, right-click Tabless.app → **Open**."
+            if [ "$MACOS_NOTARIZED" != "true" ] && compgen -G 'dist/*.dmg' > /dev/null; then
+              echo "> **macOS** — the app uses an ad-hoc signature and lacks Apple notarization."
               echo
             fi
             if [ "$WINDOWS_SIGNED" != "true" ]; then
-              echo "> **Windows:** this build is not code-signed, so SmartScreen may say \"Windows protected your PC\". Choose **More info → Run anyway**, after checking the SHA-256 below."
+              echo "> **Windows** — the portable binaries and installer are unsigned."
               echo
             fi
+            echo "On a managed device, use an approved package. If installation is blocked, contact your IT team."
+            echo
             cat <<EOF
           Verify a download: \`sha256sum -c SHA256SUMS\`, or \`gh attestation verify <file> --repo $REPO\`.
 
@@ -892,7 +894,7 @@ jobs:
             echo "- Commit: $SHA ($REF)"
             echo "- Built by: $RUN_URL"
             echo
-            echo "Unsigned. Windows: SmartScreen → **More info → Run anyway**. macOS: right-click Tabless.app → **Open**."
+            echo "Development build with unsigned Windows binaries and no Apple notarization. Follow your organization's software policy."
             echo
             echo '```'
             cat dist/SHA256SUMS

@@ -166,6 +166,47 @@ TEST_F(SeriesEditTest, DeletingAMovedOccurrenceRemovesTheOverride) {
 
 // ── "following" ──
 
+TEST_F(SeriesEditTest, SplittingAWeeklySeriesCarriesItsMinutesAndCanBeUndone) {
+  const auto id = seedWeekly();
+  const auto first = app_->openOrCreateMeetingNote(id, kMon);
+  const auto second = app_->openOrCreateMeetingNote(id, kMon.addDays(7));
+  const auto third = app_->openOrCreateMeetingNote(id, kMon.addDays(14));
+  ASSERT_FALSE(second.isEmpty());
+  ASSERT_NE(first, second);
+  ASSERT_NE(second, third);
+
+  auto draft = occurrenceOn(kMon.addDays(7));
+  draft["title"] = "New time";
+  const auto following = app_->saveOccurrence(draft, "following");
+  ASSERT_FALSE(following.isEmpty());
+  ASSERT_NE(following, id);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon), first);
+  EXPECT_EQ(app_->meetingNoteIdFor(following, {}, kMon.addDays(7)), second);
+  EXPECT_EQ(app_->meetingNoteIdFor(following, {}, kMon.addDays(14)), third);
+  app_->undo();
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon.addDays(7)), second);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon.addDays(14)), third);
+  app_->redo();
+  EXPECT_EQ(app_->meetingNoteIdFor(following, {}, kMon.addDays(14)), third);
+}
+
+TEST_F(SeriesEditTest, ShiftingAllDaysByOneDoesNotOverwriteTheNextMeetingsNote) {
+  const auto id = seedWeekly("FREQ=DAILY");
+  const auto first = app_->openOrCreateMeetingNote(id, kMon);
+  const auto second = app_->openOrCreateMeetingNote(id, kMon.addDays(1));
+  ASSERT_FALSE(first.isEmpty());
+  ASSERT_NE(first, second);
+  auto draft = occurrenceOn(kMon);
+  draft["date"] = kMon.addDays(1);
+  draft["endDate"] = kMon.addDays(1);
+  ASSERT_EQ(app_->saveOccurrence(draft, "all"), id);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon.addDays(1)), first);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon.addDays(2)), second);
+  app_->undo();
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon), first);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon.addDays(1)), second);
+}
+
 TEST_F(SeriesEditTest, EditingFollowingSplitsTheSeries) {
   seedWeekly();
   QVariantMap occ = occurrenceOn(kMon.addDays(14));

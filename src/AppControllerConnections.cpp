@@ -182,7 +182,7 @@ QVariantMap AppController::taskTrackerConnection(const QString& taskId) const {
   const auto slot = prefix.isEmpty() ? QStringLiteral("primary") : prefix.chopped(1);
   const auto choices = trackerConnections(provider);
   for(const auto& item : choices) {
-    const auto choice = item.toMap();
+    auto choice = item.toMap();
     if(choice.value(QStringLiteral("id")).toString() != slot) {
       continue;
     }

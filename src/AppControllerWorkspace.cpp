@@ -28,7 +28,10 @@ constexpr auto magic = "Tabless Workspace 1\n";
 
 QString localPath(const QString& path) {
   const QUrl url(path);
-  return url.isLocalFile() ? url.toLocalFile() : (QDir::isAbsolutePath(path) ? path : QString());
+  if(url.isLocalFile()) {
+    return url.toLocalFile();
+  }
+  return QDir::isAbsolutePath(path) ? path : QString();
 }
 
 QString managedName(const QString& source) {
@@ -58,7 +61,7 @@ bool savePng(const QImage& image, const QString& path) {
 QImage scaledImage(QImageReader& reader, int maxDim) {
   reader.setAutoTransform(true);
   const QSize original = reader.size();
-  if(!original.isValid() || original.isEmpty() || qint64(original.width()) * original.height() > 64000000) {
+  if(!original.isValid() || original.isEmpty() || static_cast<qint64>(original.width()) * original.height() > 64000000) {
     return {};
   }
   if(original.width() > maxDim || original.height() > maxDim) {
@@ -74,9 +77,13 @@ QImage scaledImage(QImageReader& reader, int maxDim) {
 void boxBlurH(const QRgb* src, QRgb* dst, int w, int h, int radius) {
   const int win = 2 * radius + 1;
   for(int y = 0; y < h; ++y) {
-    const QRgb* row = src + y * w;
-    QRgb* out = dst + y * w;
-    int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+    const auto offset = static_cast<qsizetype>(y) * w;
+    const QRgb* row = src + offset;
+    QRgb* out = dst + offset;
+    int rSum = 0;
+    int gSum = 0;
+    int bSum = 0;
+    int aSum = 0;
     for(int k = -radius; k <= radius; ++k) {
       const QRgb c = row[qBound(0, k, w - 1)];
       rSum += qRed(c);
@@ -99,7 +106,10 @@ void boxBlurH(const QRgb* src, QRgb* dst, int w, int h, int radius) {
 void boxBlurV(const QRgb* src, QRgb* dst, int w, int h, int radius) {
   const int win = 2 * radius + 1;
   for(int x = 0; x < w; ++x) {
-    int rSum = 0, gSum = 0, bSum = 0, aSum = 0;
+    int rSum = 0;
+    int gSum = 0;
+    int bSum = 0;
+    int aSum = 0;
     for(int k = -radius; k <= radius; ++k) {
       const QRgb c = src[qBound(0, k, h - 1) * w + x];
       rSum += qRed(c);
@@ -144,7 +154,7 @@ QImage fastBlurredImage(const QImage& input) {
 }
 
 QVariantMap storeImage(const QString& folder, const QString& source, bool background) {
-  QDir dir(folder);
+  const QDir dir(folder);
   const QString path = localPath(source);
   if(path.isEmpty() || !QFileInfo(path).isFile()) {
     return failure("ws.file.readImage");
@@ -260,7 +270,7 @@ QVariantMap writeBundle(const QString& folder, const QString& path, const QStrin
   }
   const QDir dir(folder);
   QSaveFile file(path);
-  if(!file.open(QIODevice::WriteOnly) || file.write(magic) != qint64(qstrlen(magic)) || !writePart(file, encoded)) {
+  if(!file.open(QIODevice::WriteOnly) || file.write(magic) != static_cast<qint64>(qstrlen(magic)) || !writePart(file, encoded)) {
     return failure("ws.file.write");
   }
   // Stream single assets. No giant base64 buffer or clipboard of image data.
@@ -311,7 +321,7 @@ QVariantMap readBundle(const QString& folder, const QString& path) {
   if(badReference) {
     return failure("ws.importErr");
   }
-  QDir dir(folder);
+  const QDir dir(folder);
   if(!dir.mkpath(".") || QFileInfo(folder).isSymLink()) {
     return failure("ws.file.write");
   }
@@ -404,16 +414,6 @@ QVariantMap AppController::workspacePinOwner(const QString& kind, const QString&
   return {{QStringLiteral("profileId"), match->id},
           {QStringLiteral("name"), match->name},
           {QStringLiteral("created"), match->createdAt.isValid() ? QString::number(match->createdAt.toMSecsSinceEpoch()) : QString()}};
-}
-
-// Plain C++ entry points for the disk tests. UI code always dispatches
-// the same operations through workspaceFile() below.
-QVariantMap AppController::importWorkspaceBackground(const QString& path) {
-  return storeImage(QDir(dataDir()).filePath("workspace"), path, true);
-}
-
-QVariantMap AppController::importWorkspaceAsset(const QString& path) {
-  return storeImage(QDir(dataDir()).filePath("workspace"), path, false);
 }
 
 bool AppController::workspaceFile(const QString& operation, const QString& source, const QString& layout) {

@@ -874,8 +874,10 @@ QVariantMap AppController::inboxReviews() const {
     add(t.id, r);
   }
   std::stable_sort(rows.begin(), rows.end(), [](const QVariant& a, const QVariant& b) {
-    const auto first = a.toMap(), second = b.toMap();
-    const auto at = first.value(QStringLiteral("updated")).toDateTime(), bt = second.value(QStringLiteral("updated")).toDateTime();
+    const auto first = a.toMap();
+    const auto second = b.toMap();
+    const auto at = first.value(QStringLiteral("updated")).toDateTime();
+    const auto bt = second.value(QStringLiteral("updated")).toDateTime();
     return at == bt ? first.value(QStringLiteral("url")).toString() < second.value(QStringLiteral("url")).toString() : at > bt;
   });
   return {{QStringLiteral("profile"), profile},
@@ -1123,8 +1125,12 @@ void AppController::ciCommand(
       m_ciJobsRead.remove(runKey);
     }
     const auto nextId = review.details.value(QStringLiteral("retryJobId")).toString();
-    const auto text =
-        retry ? (nextId.isEmpty() ? tr_("ci.accepted") : tr_("ci.newJob").arg(nextId)) : tr_(watch ? "ci.priority" : "ci.refreshed");
+    QString text;
+    if(retry) {
+      text = nextId.isEmpty() ? tr_("ci.accepted") : tr_("ci.newJob").arg(nextId);
+    } else {
+      text = tr_(watch ? "ci.priority" : "ci.refreshed");
+    }
     emit ciCommandFinished(taskId, targetKey, text, true);
   };
   ensureFreshToken(

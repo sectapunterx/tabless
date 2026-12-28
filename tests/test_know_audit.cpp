@@ -1166,7 +1166,8 @@ TEST(VaultReviewTest, EveryPageIsBoundedAndBothSidesReassembleIncludingLongUnico
   EXPECT_EQ(second.value("after").toString(), QStringLiteral("added\n"));
   const int count = first.value("pages").toInt();
   ASSERT_GT(count, 20);
-  QString a, b;
+  QString a;
+  QString b;
   for(int n = 1; n <= count; ++n) {
     const auto page = compare.page(n);
     for(const auto& key : {QStringLiteral("before"), QStringLiteral("after")}) {

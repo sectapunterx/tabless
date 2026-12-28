@@ -274,7 +274,7 @@ TEST_F(TrackerWrites, RetiredIssuesKeepTheirCardsAndCannotBeReconnectedOrPolled)
   for(const auto& row : app_->integrationHealth()) {
     EXPECT_NE(row.toMap().value(QStringLiteral("id")).toString(), id);
   }
-  QSignalSpy finished(app_.get(), &AppController::integrationActionFinished);
+  const auto& finished = QSignalSpy(app_.get(), &AppController::integrationActionFinished);
   app_->syncProvider(id);
   app_->testIntegration(id);
   ASSERT_EQ(finished.count(), 2);
@@ -327,8 +327,8 @@ TEST_F(TrackerWrites, AReadOnlyTaskCanLeaveItsFilterAndReturnWithoutLosingMyWork
 }
 
 TEST_F(TrackerWrites, CredentialsAndEveryGrantStayWithTheirOriginalConnection) {
-  FakeHttpServer first;
-  FakeHttpServer second;
+  const auto& first = FakeHttpServer{};
+  const auto& second = FakeHttpServer{};
   const auto id = QStringLiteral("gitlab");
   const QStringList rights{QStringLiteral("writeStatus"),
                            QStringLiteral("writeContent"),
@@ -1342,7 +1342,7 @@ ExternalTask jiraIssue(const QString& key) {
 }
 
 TEST_F(TrackerWrites, ReconnectAfterAMissingKeyNeedsSeparateConsentAndNeverUsesTheOldRefreshToken) {
-  FakeHttpServer server;
+  const auto& server = FakeHttpServer{};
   const auto jira = QStringLiteral("jira");
   const auto cfg = [&] {
     return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(jira).toObject();
@@ -1390,7 +1390,7 @@ TEST_F(TrackerWrites, ReconnectAfterAMissingKeyNeedsSeparateConsentAndNeverUsesT
 }
 
 TEST_F(TrackerWrites, TwoJiraAccountsOnTheSameServerKeepSeparateCardsDraftsAndPermissions) {
-  FakeHttpServer server;
+  const auto& server = FakeHttpServer{};
   const auto jira = QStringLiteral("jira");
   const auto cfg = [&] {
     return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(jira).toObject();
@@ -1714,7 +1714,7 @@ TEST_F(TrackerWrites, ReviewDraftFollowsTheSameUrlAndAccountAcrossRoleFilters) {
 
 TEST_F(TrackerWrites, ASharedGitlabMergeRequestKeepsItsOwnHeadAndDraftInEachConnection) {
   const auto lab = QStringLiteral("gitlab");
-  FakeHttpServer server;
+  const auto& server = FakeHttpServer{};
   app_->setIntegrationSecret(lab, "token", "first-pat");
   const auto cfg = [&] {
     return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(lab).toObject();
@@ -2441,9 +2441,9 @@ TEST_F(TrackerWrites, ConfirmedApprovalLeavesTheReviewQueueWithoutTouchingOtherD
   const auto key = target.value(QStringLiteral("key")).toString();
   app_->saveReviewDraft(id, key, QStringLiteral("thread1"), QStringLiteral("abc"), QStringLiteral("draft one"));
   QSignalSpy finished(app_.get(), &AppController::reviewFinished);
-  QVariantMap request{{QStringLiteral("action"), QStringLiteral("approve")},
-                      {QStringLiteral("head"), QStringLiteral("abc")},
-                      {QStringLiteral("target"), QStringLiteral("main")}};
+  const QVariantMap request{{QStringLiteral("action"), QStringLiteral("approve")},
+                            {QStringLiteral("head"), QStringLiteral("abc")},
+                            {QStringLiteral("target"), QStringLiteral("main")}};
   app_->publishReview(id, key, request);
   ASSERT_TRUE(heap::testing::waitUntil([&] {
     return !finished.isEmpty();
@@ -2495,7 +2495,7 @@ TEST_F(TrackerWrites, ReviewDraftStaysWithTheOriginalThreadAndRevision) {
   EXPECT_EQ(app_->reviewTarget(task).value("draftCount").toInt(), 0);
 }
 
-TEST_F(TrackerWrites, Ci_KeysScopeByRequestAndChangeOnRetryEvenWhenTheCommitAndOutcomeStayTheSame) {
+TEST_F(TrackerWrites, CiKeysScopeByRequestAndChangeOnRetryEvenWhenTheCommitAndOutcomeStayTheSame) {
   ExternalTask review = mergeRequest(QStringLiteral("MR opened"), QStringLiteral("opened"));
   review.details.insert(QStringLiteral("pipeline"), QStringLiteral("failed"));
   review.details.insert(QStringLiteral("headSha"), QStringLiteral("aaa"));

@@ -147,13 +147,18 @@ QVariantList AppController::evaluateDevUtils(const QString& input, bool window) 
     if(!window && error) {
       continue;
     }
-    const auto title = error ? tr_(row.title) : labels.contains(row.title) ? tr_("devtools.label." + labels.value(row.title)) : row.title;
+    auto title = row.title;
+    if(error) {
+      title = tr_(row.title);
+    } else if(labels.contains(row.title)) {
+      title = tr_("devtools.label." + labels.value(row.title));
+    }
     auto detail = row.subtitle;
     if(row.kind == "jwt") {
       detail = tr_("devtools.unverified");
     } else if(row.kind == "uuid") {
       detail = tr_("devtools.enter");
-    } else if(row.kind == "math") {
+    } else if(row.kind == "math" || (row.kind == "base64" && detail.endsWith(" chars"))) {
       detail.clear();
     } else if(row.kind == "timestamp" && detail.endsWith(" epoch")) {
       detail = detail.section(' ', 0, 0);
@@ -163,8 +168,6 @@ QVariantList AppController::evaluateDevUtils(const QString& input, bool window) 
       detail = detail.section(' ', 0, 0) + " B";
     } else if(row.kind == "base64" && detail == "auto-detected") {
       detail = QStringLiteral("UTF-8");
-    } else if(row.kind == "base64" && detail.endsWith(" chars")) {
-      detail.clear();
     }
     out.append(QVariantMap{{"kind", row.kind}, {"title", title}, {"value", row.value}, {"subtitle", detail}});
   }
@@ -599,7 +602,7 @@ QString AppController::recordIncident(const QString& title,
   } else {
     int longest = 2;
     int run = 0;
-    for(QChar c : sym) {
+    for(const QChar c : sym) {
       run = c == QLatin1Char('`') ? run + 1 : 0;
       longest = std::max(longest, run);
     }

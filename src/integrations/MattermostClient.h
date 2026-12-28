@@ -98,7 +98,7 @@ class MattermostClient : public QObject {
     std::function<void(const QVariantMap&)> finished;
   };
 
-  void conversation(const Chat& request);
+  void conversation(const Chat& chat);
 
  signals:
   void connectionTested(bool ok, const QString& error);

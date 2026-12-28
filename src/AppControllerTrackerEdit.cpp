@@ -343,11 +343,17 @@ void AppController::postTicketComment(const QString& id, const QVariantMap& prev
       emit toast(tr_("draft.posted"), QStringLiteral("success"));
       fetchTicketComments(id);
     } else {
-      const auto message = error == QLatin1String("format") ? tr_("draft.format")
-                           : error.isEmpty()                ? tr_("draft.unknown")
-                           : error == QLatin1String("review.changed") || error == QLatin1String("ticketForm.changed")
-                               ? tr_(error)
-                               : tr_("draft.failed").arg(providerReason(error));
+      QString message;
+      if(error == QLatin1String("format")) {
+        message = tr_("draft.format");
+      } else if(error.isEmpty()) {
+        message = tr_("draft.unknown");
+      } else if(error == QLatin1String("review.changed") || error == QLatin1String("ticketForm.changed") ||
+                error == QLatin1String("draft.notAllowed")) {
+        message = tr_(error);
+      } else {
+        message = tr_("draft.failed").arg(providerReason(error));
+      }
       emit ticketCommentPosted(id, false, message);
       emit toast(message, QStringLiteral("warning"));
     }
@@ -356,7 +362,7 @@ void AppController::postTicketComment(const QString& id, const QVariantMap& prev
       task.externalProvider,
       [this, id, task, current, finish]() {
         if(!current()) {
-          finish(false, tr_("draft.notAllowed"));
+          finish(false, QStringLiteral("draft.notAllowed"));
           return;
         }
         if(isReviewItem(task)) {

@@ -271,6 +271,29 @@ TestCase {
         return d.id;
     }
 
+    function test_search_preview_shows_real_checklist_text_and_completion() {
+        const id = _probeTask("palprobe refundretry");
+        const win = make('import QtQuick; import TodoCpp; Window { width: 1520; height: 900; visible: true; property alias palettePopup: cp; CommandPalette { id: cp } }');
+        const cp = win.palettePopup;
+        try {
+            AppController.setTaskChecklistText(id, "- [x] Compare logs\n- [ ] Retry <payment> in staging");
+            cp.openWith("refundretry");
+            tryCompare(cp, "opened", true);
+            tryVerify(() => cp._selectedEntry && cp._selectedEntry.taskId === id);
+            const first = findChild(cp.contentItem, "cmd-preview-step-0");
+            const second = findChild(cp.contentItem, "cmd-preview-step-1");
+            verify(first && second);
+            tryVerify(() => first.visible && second.visible);
+            compare(first.text, "☑ Compare logs");
+            compare(second.text, "☐ Retry <payment> in staging");
+            compare(second.textFormat, Text.PlainText);
+        } finally {
+            cp.close();
+            win.close();
+            AppController.deleteTask(id);
+            AppController.clearPendingUndo();
+        }
+    }
     // IDIOT-SHELL-8: Ctrl+K then an impatient Enter marked the card under the
     // cursor Done — the selection starts below the task's actions.
     function test_empty_line_does_not_start_on_a_task_action() {

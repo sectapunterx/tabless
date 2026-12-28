@@ -429,9 +429,9 @@ TEST_F(TimeAudit, ThreeDueRemindersInTwoProfilesHaveThreeIndependentAddresses) {
   t.id = "LOCAL-2";
   app_->tasks()->upsert(t);
   t.id = "OLD-3";
-  t.local.remindAt = at.addSecs(-13 * 3600);
+  t.local.remindAt = at.addSecs(-13LL * 3600);
   app_->tasks()->upsert(t);
-  QSignalSpy reminders(app_.get(), &AppController::reminderToast);
+  const auto& reminders = QSignalSpy(app_.get(), &AppController::reminderToast);
   app_->startImmersion();
   const auto now = at.addSecs(600);
   app_->runAutomationAt(now);
@@ -819,7 +819,7 @@ TEST_F(TimeAudit, PersonalAlarmFollowsOnlyTheMovedSubscriptionOccurrenceAcrossRe
   ASSERT_EQ(app_->replaceSubscriptionEvents("office", {master, moved}), 1);
   EXPECT_EQ(app_->localCalendarAlarm(moved.id, kMon), 30);
   EXPECT_FALSE(app_->setLocalCalendarAlarm(master.id, kMon, 45));
-  QSignalSpy spy(app_.get(), &AppController::notification);
+  const auto& spy = QSignalSpy(app_.get(), &AppController::notification);
   app_->runAutomationAt(QDateTime(kMon, QTime(9, 31)));
   EXPECT_EQ(meetingCount(spy), 0);
   app_->runAutomationAt(QDateTime(moved.date, QTime(9, 31)));
@@ -861,7 +861,7 @@ TEST_F(TimeAudit, HeldMeetingStillHasItsOwnActionsInTheWindowAndLog) {
   }
   EXPECT_TRUE(logged);
   EXPECT_FALSE(route.contains("private"));
-  QSignalSpy opened(app_.get(), &AppController::openEventRequested);
+  const auto& opened = QSignalSpy(app_.get(), &AppController::openEventRequested);
   app_->reminderAction(route, "open");
   ASSERT_EQ(opened.count(), 1);
   event.conferenceUrl = "https://meet.example.invalid/private/second";
@@ -882,7 +882,7 @@ TEST_F(TimeAudit, MeetingAlertOpensTheSameOccurrenceAfterRestartAndChangedLinksC
   original.conferenceUrl = "https://meet.example.invalid/private/first";
   app_->events()->upsert(original);
   const auto tick = QDateTime(today, QTime(9, 56));
-  QSignalSpy spy(app_.get(), &AppController::notification);
+  const auto& spy = QSignalSpy(app_.get(), &AppController::notification);
   app_->runAutomationAt(tick);
   ASSERT_EQ(meetingCount(spy), 1);
   QString route;
@@ -897,7 +897,7 @@ TEST_F(TimeAudit, MeetingAlertOpensTheSameOccurrenceAfterRestartAndChangedLinksC
   app_->flushSave();
   app_.reset();
   app_ = std::make_unique<AppController>();
-  QSignalSpy open(app_.get(), &AppController::openEventRequested);
+  const auto& open = QSignalSpy(app_.get(), &AppController::openEventRequested);
   app_->reminderAction(route, "open");
   ASSERT_EQ(open.count(), 1);
   EXPECT_EQ(open.at(0).at(0).toString(), event.value("id").toString());
@@ -906,7 +906,7 @@ TEST_F(TimeAudit, MeetingAlertOpensTheSameOccurrenceAfterRestartAndChangedLinksC
   auto changed = app_->events()->items().first();
   changed.conferenceUrl = "https://meet.example.invalid/private/second";
   app_->events()->upsert(changed);
-  QSignalSpy after(app_.get(), &AppController::notification);
+  const auto& after = QSignalSpy(app_.get(), &AppController::notification);
   app_->runAutomationAt(tick.addSecs(60));
   EXPECT_EQ(meetingCount(after), 0);
 }
@@ -1047,7 +1047,7 @@ TEST_F(TimeAudit, ADeadlineInQuietHoursIsHeldNotDropped) {
   const auto options = app_->reminderOptions(route);
   ASSERT_EQ(options.size(), 1);
   EXPECT_EQ(options.first().toMap().value("id").toString(), "open");
-  QSignalSpy opened(app_.get(), &AppController::openTaskRequested);
+  const auto& opened = QSignalSpy(app_.get(), &AppController::openTaskRequested);
   app_->reminderAction(route, "open");
   ASSERT_EQ(opened.count(), 1);
   t.dueAt = t.dueAt.addSecs(3600);
@@ -1095,7 +1095,7 @@ TEST_F(TimeAudit, ManyDeadlinesInOneTickAreEachSentOnceAndRemembered) {
 
   // The next minute sends none of them again. (The file is what a restart
   // reads; its contents are checked above.)
-  QSignalSpy again(app_.get(), &AppController::reminderToast);
+  const auto& again = QSignalSpy(app_.get(), &AppController::reminderToast);
   app_->runAutomationAt(tick.addSecs(60));
   EXPECT_EQ(again.count(), 0);
 }
@@ -1121,7 +1121,7 @@ TEST_F(TimeAudit, TheDateShortcutKeepsBothEdgesOfTheReminderWindow) {
                         task(QStringLiteral("LATE"), now.addSecs(-23 * 3600)),   // passed less than a day ago
                         task(QStringLiteral("FAR"), now.addDays(10)),            // nowhere near
                         task(QStringLiteral("OLD"), now.addSecs(-30 * 3600))});  // passed too long ago
-  QSignalSpy spy(app_.get(), &AppController::reminderToast);
+  const auto& spy = QSignalSpy(app_.get(), &AppController::reminderToast);
 
   app_->runAutomationAt(now);
 
@@ -1587,7 +1587,7 @@ TEST_F(TimeAudit, AnImportedCancellationDeletesTheStoredOccurrence) {
 }
 
 TEST_F(TimeAudit, OlderIcsDoesNotRestoreACancelledOccurrenceOrRewriteAnotherProfile) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   const QString path = dir.filePath(QStringLiteral("series.ics"));
   const auto file = QUrl::fromLocalFile(path);
   const QString weekly = QStringLiteral(
@@ -1665,7 +1665,7 @@ TEST_F(TimeAudit, ShareOneCalendarAndDateWithoutAnotherFeedOrAnExceptionAddress)
   app_->events()->reset({local, master, moved, other});
   const auto target = moved.date;
   QVariantMap options{{"subscriptionIds", QStringList{"office"}}, {"local", false}, {"details", false}, {"from", target}, {"to", target}};
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   const auto file = QUrl::fromLocalFile(dir.filePath("limited.ics"));
   const auto preview = app_->previewCalendarExport(options);
   ASSERT_EQ(preview.value("count").toInt(), 1);
@@ -1699,7 +1699,7 @@ TEST_F(TimeAudit, ShareOneCalendarAndDateWithoutAnotherFeedOrAnExceptionAddress)
 }
 
 TEST_F(TimeAudit, ImportedSubscriptionSnapshotIsEditableAndRedactionIsExplicit) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   const QString path = dir.filePath(QStringLiteral("copy.ics"));
   const auto file = QUrl::fromLocalFile(path);
   ASSERT_TRUE(writeFile(path,

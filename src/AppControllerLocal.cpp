@@ -335,7 +335,7 @@ QString AppController::repeatPersonalTask(const QString& profileId, const QStrin
   }
   auto fresh = heap::recur::freshPlan(m_tasks.items().at(row));
   auto draft = newTaskDraft({});
-  const auto newId = draft.value(QStringLiteral("id")).toString();
+  auto newId = draft.value(QStringLiteral("id")).toString();
   if(newId.isEmpty() || m_tasks.indexOfId(newId) >= 0) {
     return {};
   }
@@ -1382,12 +1382,10 @@ void materializeSessions(QVector<TimerSession>& entries, int tracked) {
 }
 
 bool pendingWorklog(const Task& task, const QString& sessionId) {
-  for(const auto& entry : task.local.worklogs.value(sessionId).toArray()) {
-    if(entry.toObject().value(QStringLiteral("id")).toString().isEmpty()) {
-      return true;
-    }
-  }
-  return false;
+  const auto entries = task.local.worklogs.value(sessionId).toArray();
+  return std::any_of(entries.cbegin(), entries.cend(), [](const QJsonValue& entry) {
+    return entry.toObject().value(QStringLiteral("id")).toString().isEmpty();
+  });
 }
 
 }  // namespace

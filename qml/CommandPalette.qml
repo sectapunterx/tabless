@@ -1717,9 +1717,11 @@ Popup {
                         delegate: Text {
                             id: pvStep
                             required property var modelData
+                            required property int index
+                            objectName: "cmd-preview-step-" + pvStep.index
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: (pvStep.modelData.done ? "☑ " : "☐ ") + (pvStep.modelData.title || "")
+                            text: (pvStep.modelData.done ? "☑ " : "☐ ") + (pvStep.modelData.text || "")
                             color: pvStep.modelData.done ? Theme.textDim : Theme.textMuted
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs

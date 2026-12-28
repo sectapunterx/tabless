@@ -313,31 +313,37 @@ void MattermostClient::conversation(const Chat& chat) {
   }
   if(!isConfigured() || chat.host != m_host || !apiId(chat.owner) || !apiId(chat.peer) || chat.owner == chat.peer || chat.login.isEmpty() ||
      (!chat.root.isEmpty() && !apiId(chat.root)) || (!chat.before.isEmpty() && !apiId(chat.before))) {
-    return failChat(chat, "changed");
+    failChat(chat, "changed");
+    return;
   }
   if(chat.action != ChatAction::Read && !chat.consent) {
-    return failChat(chat, "permission");
+    failChat(chat, "permission");
+    return;
   }
   if(chat.action == ChatAction::OpenDirect) {
     if(!chat.channel.isEmpty() || !chat.root.isEmpty() || chat.type != QLatin1String("D") || !chat.message.isEmpty()) {
-      return failChat(chat, "changed");
+      failChat(chat, "changed");
+      return;
     }
   } else if(!apiId(chat.channel) ||
             (chat.action == ChatAction::Post && (chat.message.trimmed().isEmpty() || (!chat.root.isEmpty() && chat.rootVersion.isEmpty()) ||
                                                  (chat.type != QLatin1String("D") && chat.root.isEmpty())))) {
     // The person picker is not a channel-wide announcement tool.
-    return failChat(chat, "changed");
+    failChat(chat, "changed");
+    return;
   }
   send("GET", "/users/me", {}, [this, chat](const ApiResult& r) {
     if(!currentChat(chat)) {
       return;
     }
     if(!r.ok) {
-      return failChat(chat, chatError(r.status), r.status);
+      failChat(chat, chatError(r.status), r.status);
+      return;
     }
     const auto me = parseMattermostUser(r.body);
     if(me.externalId != chat.owner || me.deactivated || me.username.isEmpty()) {
-      return failChat(chat, "changed");
+      failChat(chat, "changed");
+      return;
     }
     checkPeer(chat, me.username);
   });
@@ -349,21 +355,25 @@ void MattermostClient::checkPeer(const Chat& chat, const QString& account) {
       return;
     }
     if(!r.ok) {
-      return failChat(chat, chatError(r.status), r.status);
+      failChat(chat, chatError(r.status), r.status);
+      return;
     }
     const auto user = parseMattermostUser(r.body);
     if(user.externalId != chat.peer || user.username != chat.login || user.deactivated || user.isBot) {
-      return failChat(chat, "changed");
+      failChat(chat, "changed");
+      return;
     }
     if(chat.action == ChatAction::OpenDirect) {
       const auto body = QJsonDocument(QJsonArray{chat.owner, chat.peer}).toJson(QJsonDocument::Compact);
       send("POST", "/channels/direct", body, [chat, account](const ApiResult& reply) {
         if(!reply.ok) {
-          return failChat(chat, chatError(reply.status, true), reply.status);
+          failChat(chat, chatError(reply.status, true), reply.status);
+          return;
         }
         const auto channel = QJsonDocument::fromJson(reply.body).object();
         if(!directMatches(chat, channel)) {
-          return failChat(chat, "uncertain");
+          failChat(chat, "uncertain");
+          return;
         }
         chat.finished({{"code", "opened"}, {"account", account}, {"channel", channel.value("id").toString()}});
       });
@@ -379,34 +389,41 @@ void MattermostClient::checkAudience(const Chat& chat, const QString& account) {
       return;
     }
     if(!r.ok) {
-      return failChat(chat, chatError(r.status), r.status);
+      failChat(chat, chatError(r.status), r.status);
+      return;
     }
     const auto ch = QJsonDocument::fromJson(r.body).object();
     if(ch.value("id").toString() != chat.channel || ch.value("type").toString() != chat.type || ch.value("delete_at").toDouble() != 0) {
-      return failChat(chat, "changed");
+      failChat(chat, "changed");
+      return;
     }
     if(chat.type == QLatin1String("D")) {
       if(!directMatches(chat, ch)) {
-        return failChat(chat, "changed");
+        failChat(chat, "changed");
+        return;
       }
-      return fetchPosts(chat, account);
+      fetchPosts(chat, account);
+      return;
     }
     const bool group = chat.type == QLatin1String("G");
     if((!group && chat.type != QLatin1String("P") && chat.type != QLatin1String("O")) ||
        (!group && (chat.team.isEmpty() || ch.value("team_id").toString() != chat.team)) ||
        ch.value(group ? "display_name" : "name").toString() != chat.name) {
-      return failChat(chat, "changed");
+      failChat(chat, "changed");
+      return;
     }
     send("GET", "/channels/" + chat.channel + "/members/" + chat.peer, {}, [this, chat, account](const ApiResult& member) {
       if(!currentChat(chat)) {
         return;
       }
       if(!member.ok) {
-        return failChat(chat, chatError(member.status), member.status);
+        failChat(chat, chatError(member.status), member.status);
+        return;
       }
       const auto membership = QJsonDocument::fromJson(member.body).object();
       if(membership.value("user_id").toString() != chat.peer || membership.value("channel_id").toString() != chat.channel) {
-        return failChat(chat, "changed");
+        failChat(chat, "changed");
+        return;
       }
       fetchPosts(chat, account);
     });
@@ -416,7 +433,8 @@ void MattermostClient::checkAudience(const Chat& chat, const QString& account) {
 void MattermostClient::fetchPosts(const Chat& chat, const QString& account) {
   if(chat.action == ChatAction::Post) {
     if(chat.root.isEmpty()) {
-      return publishPost(chat, account);
+      publishPost(chat, account);
+      return;
     }
     // Never reply to a changed or removed parent message unseen.
     send("GET", "/posts/" + chat.root, {}, [this, chat, account](const ApiResult& r) {
@@ -424,12 +442,14 @@ void MattermostClient::fetchPosts(const Chat& chat, const QString& account) {
         return;
       }
       if(!r.ok) {
-        return failChat(chat, chatError(r.status), r.status);
+        failChat(chat, chatError(r.status), r.status);
+        return;
       }
       const auto post = QJsonDocument::fromJson(r.body).object();
       if(post.value("id").toString() != chat.root || post.value("channel_id").toString() != chat.channel ||
          !post.value("root_id").toString().isEmpty() || chatPost(post).value("version").toString() != chat.rootVersion) {
-        return failChat(chat, "changed");
+        failChat(chat, "changed");
+        return;
       }
       publishPost(chat, account);
     });
@@ -443,11 +463,13 @@ void MattermostClient::fetchPosts(const Chat& chat, const QString& account) {
       return;
     }
     if(!r.ok) {
-      return failChat(chat, chatError(r.status), r.status);
+      failChat(chat, chatError(r.status), r.status);
+      return;
     }
     const auto result = QJsonDocument::fromJson(r.body).object();
     if(!result.value("posts").isObject()) {
-      return failChat(chat, "invalid");
+      failChat(chat, "invalid");
+      return;
     }
     const auto posts = result.value("posts").toObject();
     QVariantList messages;
@@ -473,7 +495,8 @@ void MattermostClient::fetchPosts(const Chat& chat, const QString& account) {
       messages.append(post);
     }
     if(!chat.root.isEmpty() && version.isEmpty()) {
-      return failChat(chat, "gone");
+      failChat(chat, "gone");
+      return;
     }
     std::sort(messages.begin(), messages.end(), [](const QVariant& a, const QVariant& b) {
       return a.toMap().value("date").toDateTime() < b.toMap().value("date").toDateTime();
@@ -496,14 +519,16 @@ void MattermostClient::publishPost(const Chat& chat, const QString& account) {
   }
   send("POST", "/posts", QJsonDocument(payload).toJson(QJsonDocument::Compact), [chat, account](const ApiResult& r) {
     if(!r.ok) {
-      return failChat(chat, chatError(r.status, true), r.status);
+      failChat(chat, chatError(r.status, true), r.status);
+      return;
     }
     const auto raw = QJsonDocument::fromJson(r.body).object();
     auto post = chatPost(raw);
     if(post.isEmpty() || r.status != 201 || raw.value("channel_id").toString() != chat.channel ||
        raw.value("user_id").toString() != chat.owner || raw.value("root_id").toString() != chat.root ||
        raw.value("message").toString() != chat.message) {
-      return failChat(chat, "uncertain", r.status);
+      failChat(chat, "uncertain", r.status);
+      return;
     }
     post["author"] = "@" + account;
     chat.finished({{"code", "sent"}, {"post", post}, {"account", account}});

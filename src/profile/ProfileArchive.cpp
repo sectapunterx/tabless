@@ -102,7 +102,7 @@ QJsonArray attachmentsForExport(const Profile& p, const QVector<CalEvent>& event
 QHash<QString, QString> importAttachmentBlobs(const QJsonArray& blobs, const QString& directory, bool ru, QStringList* problems) {
   const att::Store store(directory);
   QHash<QString, QString> remap;
-  for(const QJsonValue& v : blobs) {
+  for(const auto& v : blobs) {
     const QJsonObject o = v.toObject();
     const QString claimed = o.value("id").toString();
     QString name = o.value("name").toString();
@@ -238,12 +238,12 @@ void freezeStateTimers(QJsonObject& root, const QDateTime& at) {
   // JSON values. Only a historical running timer needs a new session.
   auto profiles = root.value("profiles").toArray();
   bool changed = false;
-  for(qsizetype i = 0; i < profiles.size(); ++i) {
-    auto profile = profiles.at(i).toObject();
+  for(auto&& profileRow : profiles) {
+    auto profile = profileRow.toObject();
     auto tasks = profile.value("tasks").toArray();
     bool profileChanged = false;
-    for(qsizetype j = 0; j < tasks.size(); ++j) {
-      auto task = tasks.at(j).toObject();
+    for(auto&& taskRow : tasks) {
+      auto task = taskRow.toObject();
       if(!task.contains("timerStartedAt")) {
         continue;
       }
@@ -257,12 +257,12 @@ void freezeStateTimers(QJsonObject& root, const QDateTime& at) {
           task[key] = frozen.value(key);
         }
       }
-      tasks[j] = task;
+      taskRow = task;
       profileChanged = true;
     }
     if(profileChanged) {
       profile["tasks"] = tasks;
-      profiles[i] = profile;
+      profileRow = profile;
       changed = true;
     }
   }
@@ -511,8 +511,8 @@ QString ambiguousLink(const Import& src, const Profile& dst, const QVector<CalEv
     const auto originalNotes = index(from.notes);
     const auto destinationLinks = heap::notes::meetingNotesMap(dst);
     for(auto it = linked.constBegin(); it != linked.constEnd(); ++it) {
-      const auto meeting = heap::notes::eventIdFromMeetingNoteKey(it.key());
-      const auto noteId = it.value().toString();
+      auto meeting = heap::notes::eventIdFromMeetingNoteKey(it.key());
+      auto noteId = it.value().toString();
       if(!incomingEvents.contains(meeting) || !originalNotes.contains(noteId)) {
         continue;
       }

@@ -246,9 +246,12 @@ void AppController::inboxNotification(const QString& id, const QString& revision
     const bool valid = current();
     m_inboxRequest.clear();
     if(!valid || !error.isEmpty() || value.toObject().isEmpty()) {
-      const auto message = error.isEmpty()                              ? (write ? tr_("inbox.unknown") : tr_("inbox.changed"))
-                           : error.startsWith(QStringLiteral("inbox.")) ? tr_(error)
-                                                                        : providerReason(error);
+      QString message;
+      if(error.isEmpty()) {
+        message = write ? tr_("inbox.unknown") : tr_("inbox.changed");
+      } else {
+        message = error.startsWith(QStringLiteral("inbox.")) ? tr_(error) : providerReason(error);
+      }
       emit inboxNotificationResult(id, revision, {}, message);
       if(write) {
         emit toast(message, QStringLiteral("warning"));
@@ -319,9 +322,10 @@ void AppController::inboxCi(const heap::ci::Observation& observation, const heap
   }
   const auto src = reviewSourceOf(observation.taskId);
   const bool tracked = src.found && heap::ci::keyOf(src.url) == observation.key;
-  const auto provider =
-      tracked ? src.provider
-              : (observation.key.contains(QStringLiteral("/-/merge_requests/")) ? QStringLiteral("gitlab") : QStringLiteral("github"));
+  auto provider = src.provider;
+  if(!tracked) {
+    provider = observation.key.contains(QStringLiteral("/-/merge_requests/")) ? QStringLiteral("gitlab") : QStringLiteral("github");
+  }
   auto item = addressed(activeProfileId(), provider, scopeFingerprintFor(provider), observation.key, QStringLiteral("ci"));
   if(latest.state != QLatin1String("failed") && latest.state != QLatin1String("success")) {
     if(m_inbox.settle(heap::notify::ActionInbox::keyFor(item))) {

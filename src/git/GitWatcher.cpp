@@ -64,7 +64,7 @@ GitWatcher::GitWatcher(QObject* parent) :
 
   if(!QStandardPaths::isTestModeEnabled()) {
     QFile config(QDir::homePath() + QStringLiteral("/.ssh/config"));
-    if(config.open(QIODevice::ReadOnly | QIODevice::Text) && config.size() < 1024 * 1024) {
+    if(config.open(QIODevice::ReadOnly | QIODevice::Text) && config.size() < 1024LL * 1024) {
       parseSshConfigHosts(QString::fromUtf8(config.readAll()), nullptr, &m_sshAliases);
     }
   }
@@ -672,7 +672,7 @@ void GitWatcher::readBranchDiff(const QString& repo,
         done({}, {}, QStringLiteral("branchTodos.diffError"));
         return;
       }
-      if(out.first().out.size() > 32 * 1024 * 1024 || (untracked && out.last().out.size() > 4 * 1024 * 1024)) {
+      if(out.first().out.size() > 32LL * 1024 * 1024 || (untracked && out.last().out.size() > 4LL * 1024 * 1024)) {
         done({}, {}, QStringLiteral("branchTodos.tooLarge"));
         return;
       }
@@ -1310,7 +1310,7 @@ void GitWatcher::setForgeCredentials(const QList<ForgeAuth>& auths, const QSet<Q
 
 void GitWatcher::invalidateForgeReads() {
   ++m_authGen;
-  for(auto proc : std::as_const(m_inflight)) {
+  for(const auto& proc : std::as_const(m_inflight)) {
     if(proc && proc->state() != QProcess::NotRunning) {
       proc->kill();
     }

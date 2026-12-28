@@ -562,14 +562,18 @@ TEST(CliStdin, OnlyNoteAcceptsAStreamAndTitle) {
   Request target = parsed.request;
   target.queryNoteTarget = true;
   const auto resolved = decodeRequest(encodeRequest(target));
-  ASSERT_TRUE(resolved.has_value());
+  if(!resolved) {
+    FAIL() << "Expected resolved to contain a value";
+  }
   EXPECT_TRUE(resolved->queryNoteTarget);
   EXPECT_FALSE(resolved->stdinLog);
   Request capture = parsed.request;
   capture.stdinOwner = "profile-id";
   capture.stdinAttachment = "byte-id";
   const auto submitted = decodeRequest(encodeRequest(capture));
-  ASSERT_TRUE(submitted.has_value());
+  if(!submitted) {
+    FAIL() << "Expected submitted to contain a value";
+  }
   EXPECT_EQ(submitted->stdinOwner, capture.stdinOwner);
   EXPECT_EQ(submitted->stdinAttachment, capture.stdinAttachment);
   EXPECT_TRUE(parseArgs({"note", "--stdin"}).ok);
@@ -649,7 +653,7 @@ TEST_F(CliHeadlessTest, OpenWindowSerializesCapturesAndAcknowledgesOnlyPersisted
   QTimer timeout;
   timeout.setSingleShot(true);
   QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-  const auto complete = [&](Response response) {
+  const auto complete = [&](const Response& response) {
     ++replied;
     if(replied == 3) {
       EXPECT_EQ(response.exitCode, kExitData);
@@ -721,7 +725,9 @@ TEST_F(CliHeadlessTest, RejectedWindowSaveNeverClaimsSuccessOrLeavesAPendingNote
     loop.exec();
   }
   AppController::setStateWriterForTesting({});
-  ASSERT_TRUE(result);
+  if(!result) {
+    FAIL() << "Expected result to contain a value";
+  }
   EXPECT_EQ(result->exitCode, kExitData);
   EXPECT_TRUE(result->out.isEmpty());
   EXPECT_EQ(app.notes()->rowCount(), count);
@@ -802,7 +808,9 @@ TEST_F(CliHeadlessTest, SeenCanReadEveryResultInTheWindowAndHeadlessly) {
   const auto arg = parseArgs({"seen", "cliPagingProbeAborted", "--page", "2", "--json"});
   ASSERT_TRUE(arg.ok);
   const auto request = decodeRequest(encodeRequest(arg.request));
-  ASSERT_TRUE(request.has_value());
+  if(!request) {
+    FAIL() << "Expected request to contain a value";
+  }
   ASSERT_EQ(request->incidentPage, 2);
   const auto last = execute(app, *request, now);
   ASSERT_EQ(last.exitCode, kExitOk);
@@ -821,7 +829,9 @@ TEST_F(CliHeadlessTest, SeenCanReadEveryResultInTheWindowAndHeadlessly) {
     QTimer::singleShot(5000, &wait, &QEventLoop::quit);
     wait.exec();
   }
-  ASSERT_TRUE(result.has_value());
+  if(!result) {
+    FAIL() << "Expected result to contain a value";
+  }
   EXPECT_EQ(result->out, last.out);
   EXPECT_FALSE(parseArgs({"seen", "x", "--page", "0"}).ok);
   EXPECT_FALSE(parseArgs({"seen", "x", "--page", "2", "--page", "3"}).ok);
@@ -1447,7 +1457,7 @@ TEST_F(CliHeadlessTest, SyncRepliesOnlyAfterTheWorkerAndSaveFinish) {
   if(git.isEmpty()) {
     GTEST_SKIP() << "git not found on PATH";
   }
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const auto remote = QDir(tmp.path()).filePath("sync.git");
   ASSERT_EQ(QProcess::execute(git, {"init", "--bare", remote}), 0);
@@ -1469,7 +1479,9 @@ TEST_F(CliHeadlessTest, SyncRepliesOnlyAfterTheWorkerAndSaveFinish) {
   const auto sync = parseArgs({"sync", "--all-profiles", "--json"});
   ASSERT_TRUE(sync.ok);
   const auto transmitted = decodeRequest(encodeRequest(sync.request));
-  ASSERT_TRUE(transmitted);
+  if(!transmitted) {
+    FAIL() << "Expected transmitted to contain a value";
+  }
   EXPECT_EQ(transmitted->value, QStringLiteral("all-profiles"));
   bool serviced = false;
   QTimer::singleShot(0, &c, [&] {
@@ -1497,15 +1509,17 @@ TEST_F(CliHeadlessTest, AllProfilesNeverGrantsFileAccessAndTurningItOffRetainsBo
   if(git.isEmpty()) {
     GTEST_SKIP() << "git not found on PATH";
   }
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const auto remote = tmp.filePath("sync.git");
   ASSERT_EQ(QProcess::execute(git, {"init", "--bare", remote}), 0);
   const auto stored = [&]() {
+    // The bare repository's HEAD follows the machine's init.defaultBranch.
+    // Tabless creates main on the first write to an empty repository.
     QProcess tree;
-    tree.start(git, {"--git-dir", remote, "ls-tree", "-r", "--name-only", "HEAD", "--", "attachments"});
+    tree.start(git, {"--git-dir", remote, "ls-tree", "-r", "--name-only", "refs/heads/main", "--", "attachments"});
     EXPECT_TRUE(tree.waitForFinished(10000));
-    EXPECT_EQ(tree.exitCode(), 0);
+    EXPECT_EQ(tree.exitCode(), 0) << tree.readAllStandardError().toStdString();
     return QString::fromUtf8(tree.readAllStandardOutput()).trimmed();
   };
   AppController app;

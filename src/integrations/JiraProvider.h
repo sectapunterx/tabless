@@ -307,7 +307,7 @@ class JiraProvider : public IntegrationProvider {
   void worklogPage(const QJsonObject& form,
                    const TicketCurrent& current,
                    const FormResult& done,
-                   int startAt = 0,
+                   int offset = 0,
                    int previousTotal = -1,
                    const QJsonArray& previous = {});
   void editLoaded(const ContentEdit& edit, const QByteArray& issueJson);

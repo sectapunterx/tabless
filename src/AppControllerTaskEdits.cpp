@@ -117,7 +117,7 @@ bool AppController::passesFilter_(
   if((t.archived && !showArchived && !q.asksArchived()) || (hideDone && q.isDone(t))) {
     return false;
   }
-  if(!priorities.isEmpty() && !priorities.contains(heap::local::effectivePriority(t))) {
+  if(!priorities.isEmpty() && !priorities.contains(heap::local::effectivePriority(t), Qt::CaseInsensitive)) {
     return false;
   }
   const QString free = q.freeText();

@@ -233,14 +233,20 @@ void AppController::resolveGitSyncConflict(int index, bool useRemote) {
 
 bool AppController::renameGitSyncTask(const QString& proposal) {
   const auto job = m_personalSync;
-  if(m_gitSyncRunning || !job || proposal.isEmpty() || proposal != job->renameProposal.value("key").toString() || !job->result.collision ||
-     m_activeProfileId != job->result.collision->profileId || m_saveBlocked || m_loading ||
-     m_storageState == QLatin1String("writeFailed")) {
+  if(m_gitSyncRunning || !job || proposal.isEmpty() || proposal != job->renameProposal.value("key").toString() || m_saveBlocked ||
+     m_loading || m_storageState == QLatin1String("writeFailed")) {
+    return false;
+  }
+  const auto& collision = job->result.collision;
+  if(!collision) {
+    return false;
+  }
+  const auto& c = *collision;
+  if(m_activeProfileId != c.profileId) {
     return false;
   }
   emit flushEditorsRequested();
   flushNotesForUndo();
-  const auto& c = *job->result.collision;
   if(m_gitSyncRunning || job != m_personalSync || job->scope != gitSyncStatus().value("scope").toString() ||
      m_activeProfileId != c.profileId || m_saveBlocked || m_loading || m_storageState == QLatin1String("writeFailed")) {
     emit toast(tr_("settings.sync.changed"), QStringLiteral("warning"));
@@ -503,14 +509,13 @@ void AppController::finishPersonalSync(const std::shared_ptr<PersonalSyncJob>& j
         const auto unescape = [](QString component) {
           return component.replace(QStringLiteral("~1"), QStringLiteral("/")).replace(QStringLiteral("~0"), QStringLiteral("~"));
         };
-        const auto field = parts.at(6);
+        const auto& field = parts.at(6);
         const bool worklog = field == QLatin1String("worklogs");
         const bool link = field == QLatin1String("reviewLinks");
         if(worklog || link || field == QLatin1String("commentDraft") || field == QLatin1String("issueDrafts") ||
            field == QLatin1String("reviewDrafts") || field == QLatin1String("trackerDrafts")) {
-          const auto key = worklog ? QStringLiteral("settings.sync.worklogConflict")
-                           : link  ? QStringLiteral("settings.sync.reviewConflict")
-                                   : QStringLiteral("settings.sync.draftConflict");
+          const auto* other = link ? "settings.sync.reviewConflict" : "settings.sync.draftConflict";
+          const auto* key = worklog ? "settings.sync.worklogConflict" : other;
           row["caption"] = tr_(key).arg(trackerProfileName(unescape(parts.at(2))), unescape(parts.at(4)));
         }
       }

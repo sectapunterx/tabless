@@ -92,21 +92,29 @@ TEST(DeepLink, BuildersRoundTrip) {
   EXPECT_EQ(parsed->target, QStringLiteral("APP-77"));
   const QString profile = QStringLiteral("работа");
   const auto task = heap::platform::parseDeepLink(heap::platform::taskDeepLink(QStringLiteral("org/repo#42"), profile));
-  ASSERT_TRUE(task);
+  if(!task) {
+    FAIL() << "Expected task to contain a value";
+  }
   EXPECT_EQ(task->profile, profile);
   EXPECT_EQ(task->target, QStringLiteral("org/repo#42"));
-  for(int line : {0, 499}) {
+  for(const int line : {0, 499}) {
     auto note = heap::platform::parseDeepLink(heap::platform::noteDeepLink(QStringLiteral("note-1"), profile, line));
-    ASSERT_TRUE(note);
+    if(!note) {
+      FAIL() << "Expected note to contain a value";
+    }
     EXPECT_EQ(note->profile, profile);
     EXPECT_EQ(note->line, line);
     auto page = heap::platform::parseDeepLink(heap::platform::docPageDeepLink(QStringLiteral("doc-1"), profile, line));
-    ASSERT_TRUE(page);
+    if(!page) {
+      FAIL() << "Expected page to contain a value";
+    }
     EXPECT_EQ(page->kind, heap::platform::DeepLink::Kind::DocPage);
     EXPECT_EQ(page->line, line);
     auto local =
         heap::platform::parseDeepLink(heap::platform::taskDeepLink(QStringLiteral("APP-77"), profile, QStringLiteral("localNotes"), line));
-    ASSERT_TRUE(local);
+    if(!local) {
+      FAIL() << "Expected local to contain a value";
+    }
     EXPECT_EQ(local->section, "localNotes");
     EXPECT_EQ(local->line, line);
   }
@@ -260,7 +268,7 @@ TEST(GitSyncEngine, TwoDevicesKeepBothNotesDocsAndOnlyConsentedFiles) {
   if(git.isEmpty()) {
     GTEST_SKIP() << "git not found on PATH";
   }
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const QDir root(tmp.path());
   const auto remote = root.filePath("sync.git");
@@ -375,7 +383,9 @@ TEST(GitSyncEngine, OnlyNewIndependentLocalNumbersRequireAProfileSpecificRename)
   here.profiles[0].tasks = {a};
   there.profiles[1].tasks = {b, reserved};
   const auto blocked = mergeBundles(base, here, there);
-  ASSERT_TRUE(blocked.collision.has_value());
+  if(!blocked.collision) {
+    FAIL() << "Expected blocked.collision to contain a value";
+  }
   EXPECT_TRUE(blocked.error.contains("DEV-44"));
   EXPECT_TRUE(blocked.error.contains("Work"));
   EXPECT_TRUE(blocked.error.contains("Home"));
@@ -437,7 +447,9 @@ TEST(GitSyncEngine, ConcurrentAdditionsInOneProfileCanKeepEitherVersionOrBoth) {
   there.profiles[0].tasks[0].title = "Two";
   const auto conflict = mergeBundles(base, here, there);
   ASSERT_EQ(conflict.conflicts.size(), 1);
-  ASSERT_TRUE(conflict.collision);
+  if(!conflict.collision) {
+    FAIL() << "Expected conflict.collision to contain a value";
+  }
   EXPECT_EQ(conflict.collision->remoteTitle, "Two");
   const auto chosen = mergeBundles(base, here, there, {{conflict.conflicts.first(), true}});
   ASSERT_TRUE(chosen.conflicts.isEmpty());
@@ -453,7 +465,7 @@ TEST(GitSyncEngine, ConcurrentAdditionsInOneProfileCanKeepEitherVersionOrBoth) {
 
 TEST(GitSyncEngine, MissingDraftColumnsPreserveExistingDataAndAnExplicitClearNeedsAnUnchangedPeer) {
   using namespace heap::sync;
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   Profile p;
   p.id = "work";
@@ -528,7 +540,7 @@ TEST(GitSyncEngine, MissingDraftColumnsPreserveExistingDataAndAnExplicitClearNee
 
 TEST(GitSyncEngine, LegacyTextBecomesANoteAndAmbiguousOrCorruptStateStops) {
   using namespace heap::sync;
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   Profile p;
   p.id = "work";
@@ -603,7 +615,7 @@ TEST(DailyDriverCliAndController, GitKeepsTheLocalTaskAndItsLinksUntilTheExactRe
   if(git.isEmpty()) {
     GTEST_SKIP() << "git not found on PATH";
   }
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const auto remote = tmp.filePath("sync.git");
   ASSERT_EQ(QProcess::execute(git, {"init", "--bare", remote}), 0);
@@ -794,6 +806,22 @@ TEST(GitSyncEngine, RecoveryRetainsTheAddressButRevokesApprovalAndOpenReviews) {
   EXPECT_FALSE(clean.value("autoSync").toBool());
 }
 
+namespace {
+QVariantMap workspaceJob(AppController& app, const QString& op, const QString& file, const QString& json = {}) {
+  QSignalSpy finished(&app, &AppController::workspaceFileFinished);
+  if(!app.workspaceFile(op, file, json)) {
+    return {};
+  }
+  EXPECT_FALSE(app.workspaceFile(op, file, json));
+  if(!finished.wait(10000)) {
+    return {};
+  }
+  const auto args = finished.takeFirst();
+  EXPECT_EQ(args.first().toString(), op);
+  return args.last().toMap();
+}
+}  // namespace
+
 TEST(DailyDriverCliAndController, NewVerbsAndMeetingNotesFlow) {
   AppController c;
 
@@ -891,13 +919,13 @@ TEST(DailyDriverCliAndController, NewVerbsAndMeetingNotesFlow) {
   QImage probeImg(320, 200, QImage::Format_ARGB32);
   probeImg.fill(QColor(30, 80, 140));
   ASSERT_TRUE(probeImg.save(srcImgPath, "PNG"));
-  const QVariantMap bgRes = c.importWorkspaceBackground(srcImgPath);
+  const QVariantMap bgRes = workspaceJob(c, "background", srcImgPath);
   ASSERT_TRUE(bgRes.value(QStringLiteral("ok")).toBool()) << qPrintable(bgRes.value(QStringLiteral("error")).toString());
   const QString imgLocal = QUrl(bgRes.value(QStringLiteral("imageUrl")).toString()).toLocalFile();
   const QString blurLocal = QUrl(bgRes.value(QStringLiteral("blurUrl")).toString()).toLocalFile();
   EXPECT_TRUE(QFile::exists(imgLocal));
   EXPECT_TRUE(QFile::exists(blurLocal));
-  const QVariantMap assetRes = c.importWorkspaceAsset(srcImgPath);
+  const QVariantMap assetRes = workspaceJob(c, "asset", srcImgPath);
   ASSERT_TRUE(assetRes.value(QStringLiteral("ok")).toBool()) << qPrintable(assetRes.value(QStringLiteral("error")).toString());
   const QString assetLocal = QUrl(assetRes.value(QStringLiteral("imageUrl")).toString()).toLocalFile();
   EXPECT_TRUE(QFile::exists(assetLocal));
@@ -917,7 +945,7 @@ TEST(DailyDriverCliAndController, NewVerbsAndMeetingNotesFlow) {
 
 TEST(WorkspaceTransfer, PortableLayoutContainsOnlyChosenImagesAndRecoversAfterSourceRemoval) {
   AppController app;
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const QString source = tmp.filePath("chosen.png");
   const QString output = tmp.filePath("review.tabless-layout");
@@ -925,28 +953,15 @@ TEST(WorkspaceTransfer, PortableLayoutContainsOnlyChosenImagesAndRecoversAfterSo
   probe.fill(QColor(70, 120, 80));
   ASSERT_TRUE(probe.save(source, "PNG"));
 
-  QSignalSpy finished(&app, &AppController::workspaceFileFinished);
-  const auto fileJob = [&](const QString& op, const QString& file, const QString& json = {}) -> QVariantMap {
-    if(!app.workspaceFile(op, file, json)) {
-      return {};
-    }
-    EXPECT_FALSE(app.workspaceFile(op, file, json));
-    if(!finished.wait(10000)) {
-      return {};
-    }
-    const auto args = finished.takeFirst();
-    EXPECT_EQ(args.first().toString(), op);
-    return args.last().toMap();
-  };
-  const auto asset = fileJob("asset", source);
-  const auto bg = fileJob("background", source);
+  const auto asset = workspaceJob(app, "asset", source);
+  const auto bg = workspaceJob(app, "background", source);
   ASSERT_TRUE(asset.value("ok").toBool());
   ASSERT_TRUE(bg.value("ok").toBool());
   const auto json =
       QStringLiteral(
           R"({"version":3,"sidebar":{},"shell":{"bgImage":"%1","bgBlurImage":"%2"},"customPages":[{"id":"mine","widgets":[{"type":"imageWidget","config":{"imageUrl":"%3"}}]}]})")
           .arg(bg.value("reference").toString(), bg.value("blurReference").toString(), asset.value("reference").toString());
-  const auto saved = fileJob("save", output, json);
+  const auto saved = workspaceJob(app, "save", output, json);
   ASSERT_TRUE(saved.value("ok").toBool());
   EXPECT_EQ(saved.value("images").toInt(), 3);
   QFile file(output);
@@ -960,7 +975,7 @@ TEST(WorkspaceTransfer, PortableLayoutContainsOnlyChosenImagesAndRecoversAfterSo
   app.clearWorkspaceBackground();
   ASSERT_TRUE(QFile::remove(QUrl(asset.value("imageUrl").toString()).toLocalFile()));
   ASSERT_TRUE(QFile::remove(source));
-  const auto loaded = fileJob("open", output);
+  const auto loaded = workspaceJob(app, "open", output);
   ASSERT_TRUE(loaded.value("ok").toBool());
   EXPECT_EQ(loaded.value("images").toInt(), 3);
   const auto recovered = QJsonDocument::fromJson(loaded.value("layout").toString().toUtf8()).object();
@@ -975,7 +990,7 @@ TEST(WorkspaceTransfer, PortableLayoutContainsOnlyChosenImagesAndRecoversAfterSo
   EXPECT_TRUE(app.workspaceImageSource("workspace:cache/report.png").isEmpty());
 
   // A missing source cannot replace an existing export.
-  EXPECT_FALSE(fileJob("save", output, json).value("ok").toBool());
+  EXPECT_FALSE(workspaceJob(app, "save", output, json).value("ok").toBool());
   ASSERT_TRUE(file.open(QIODevice::ReadOnly));
   EXPECT_EQ(file.readAll(), bytes);
   file.close();
@@ -986,7 +1001,7 @@ TEST(WorkspaceTransfer, PortableLayoutContainsOnlyChosenImagesAndRecoversAfterSo
   ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
   ASSERT_EQ(file.write(bytes.chopped(11)), bytes.size() - 11);
   file.close();
-  const auto failed = fileJob("open", output);
+  const auto failed = workspaceJob(app, "open", output);
   EXPECT_EQ(failed.value("error").toString(), "ws.importErr");
   EXPECT_EQ(folder.entryList(QDir::Files), files);
 }
@@ -995,7 +1010,7 @@ TEST(DesktopEditing, PastingIntoAnEmptyFieldCullsOffscreenLinesWithoutClearingUn
   QQmlEngine engine;
   QQmlComponent component(&engine);
   component.setData("import QtQuick\nTextEdit { width: 720; text: 'one' }", QUrl());
-  std::unique_ptr<QObject> editor(component.create());
+  const std::unique_ptr<QObject> editor(component.create());
   ASSERT_NE(editor, nullptr) << component.errorString().toStdString();
   auto* item = qobject_cast<QQuickItem*>(editor.get());
   ASSERT_NE(item, nullptr);

@@ -232,12 +232,17 @@ RetroReport buildRetro(const RetroInput& input) {
     ++nameCount[p.name];
   }
   for(const auto& p : input.profiles) {
-    const auto name = p.name.isEmpty() ? p.id : (nameCount.value(p.name) == 1 ? p.name : p.name + QStringLiteral(" · ") + p.id);
+    auto name = p.name.isEmpty() ? p.id : p.name;
+    if(!p.name.isEmpty() && nameCount.value(p.name) > 1) {
+      name += QStringLiteral(" · ") + p.id;
+    }
     names.insert(p.id, name);
   }
-  rep.scope = input.allProfiles
-                  ? (rep.ru ? QStringLiteral("Все профили и общие календари") : QStringLiteral("All profiles and shared calendars"))
-                  : names.value(input.activeProfileId, input.activeProfileId);
+  if(input.allProfiles) {
+    rep.scope = rep.ru ? QStringLiteral("Все профили и общие календари") : QStringLiteral("All profiles and shared calendars");
+  } else {
+    rep.scope = names.value(input.activeProfileId, input.activeProfileId);
+  }
   QHash<QPair<QDate, int>, QSet<QPair<QString, QString>>> linked;
   QSet<QDate> recorded;
   // Split sessions at local midnights. The elapsed seconds may differ from

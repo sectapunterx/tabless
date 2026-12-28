@@ -1,3 +1,4 @@
+#include "local/Priority.h"
 #include "plan/DueHorizon.h"
 
 #include <QMap>
@@ -6,17 +7,6 @@
 #include <cstdlib>
 
 namespace heap::plan {
-
-namespace {
-
-int priorityRank(const QString& p) {
-  if(p.size() == 2 && p.at(0).toUpper() == QLatin1Char('P') && p.at(1) >= QLatin1Char('0') && p.at(1) <= QLatin1Char('3')) {
-    return p.at(1).unicode() - '0';
-  }
-  return 9;
-}
-
-}  // namespace
 
 const QVector<int>& deadlineHorizonChoices() {
   static const QVector<int> choices = {1, 3, 7, 14, 30};
@@ -79,7 +69,7 @@ QVector<DueDay> groupDueByDay(const QVector<DueEntry>& entries, const QDate& tod
       if(ea.hasTime && ea.due.time() != eb.due.time()) {
         return ea.due.time() < eb.due.time();
       }
-      return priorityRank(ea.priority) < priorityRank(eb.priority);
+      return heap::local::priorityRank(ea.priority) < heap::local::priorityRank(eb.priority);
     });
     DueDay day;
     day.date = it.key();

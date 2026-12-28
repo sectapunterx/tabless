@@ -129,10 +129,14 @@ void AppController::submitJiraTransition(const QString& taskId, const QString& a
     }
     if(!error.isEmpty() || !current()) {
       m_pendingPushes.remove(key);
-      const auto message = error.isEmpty() ? tr_("transition.unknown")
-                           : (error.startsWith(QStringLiteral("transition.")) || error.startsWith(QStringLiteral("ticketForm.")))
-                               ? tr_(error)
-                               : providerReason(error);
+      QString message;
+      if(error.isEmpty()) {
+        message = tr_("transition.unknown");
+      } else if(error.startsWith(QStringLiteral("transition.")) || error.startsWith(QStringLiteral("ticketForm."))) {
+        message = tr_(error);
+      } else {
+        message = providerReason(error);
+      }
       if(current()) {
         markPushHeld(task.id, task.status, message);
       }

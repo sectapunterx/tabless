@@ -35,7 +35,7 @@ void freezeStateTimers(QJsonObject& root, const QDateTime& at);
 Export pack(const Profile& profile, const QVector<CalEvent>& events, const QString& directory, const QString& version);
 Import parse(const QByteArray& bytes);
 Import read(const QString& path, const QString& expectedHash = {});
-void inspect(Import& incoming, const Profile& target, const QVector<CalEvent>& events);
+void inspect(Import& incoming, const Profile& target, const QVector<CalEvent>& calendar);
 QStringList unpack(Import& incoming, const QString& directory, bool ru);
 
 // Add missing catalogue entries, preserving local entries on conflicts.

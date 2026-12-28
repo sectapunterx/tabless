@@ -514,7 +514,7 @@ TEST_F(CredentialTest, RedirectedProfileUsesMemoryAndNeverWritesTokensToDisk) {
   EXPECT_EQ(session.value(jira, token), "sample-secret");
   session.retryKeychain(jira);
   EXPECT_FALSE(QFile::exists(path));
-  SecretStore next;
+  const auto& next = SecretStore{};
   EXPECT_FALSE(next.has(jira, token));
 }
 
@@ -2946,6 +2946,29 @@ TEST_F(PagingWalk, GitHubReviewRequestNeedsAnUnchangedHeadAndAnExplicitRight) {
   EXPECT_EQ(writes(server), 1);
   const auto sent = QJsonDocument::fromJson(server.lastRequest("POST " + path + "/requested_reviewers").body).object();
   EXPECT_EQ(sent.value("reviewers").toArray(), QJsonArray{QStringLiteral("alex")});
+}
+
+TEST_F(PagingWalk, GitLabRejectsAnInvalidJobTotalInsteadOfReportingZeroFailures) {
+  heap::testing::FakeHttpServer server;
+  server.route("GET /api/v4/projects/acme%2Fapp/pipelines/901/jobs",
+               {200, R"([{"id":55,"name":"test","stage":"test","status":"failed"}])", {{"X-Total", "unknown"}}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("gitlab")));
+  provider.setConfig({{QStringLiteral("host"), server.base()}, {QStringLiteral("token"), QStringLiteral("tok")}});
+  QString error;
+  bool answered = false;
+  QObject::connect(&provider,
+                   &IntegrationProvider::ciJobsFetched,
+                   &provider,
+                   [&](const QString&, const QVariantList& jobs, const QString& reason, const QVariantMap&) {
+                     EXPECT_TRUE(jobs.isEmpty());
+                     error = reason;
+                     answered = true;
+                   });
+  provider.fetchCiJobs(QStringLiteral("!17"), QStringLiteral("acme/app"), QStringLiteral("901"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answered;
+  }));
+  EXPECT_EQ(error, QStringLiteral("ci.invalid"));
 }
 
 TEST_F(PagingWalk, GitlabFailedJobsAndALogTail) {

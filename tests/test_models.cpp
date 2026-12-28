@@ -806,6 +806,10 @@ TEST(TaskFilterProxy, AnEmptyPrioritySetIsNoFilterAtAll) {
   ASSERT_EQ(proxy.count(), 1);
   EXPECT_EQ(proxy.data(proxy.index(0, 0), TaskModel::IdRole).toString(), QStringLiteral("A-1"));
 
+  proxy.setPriorities({QStringLiteral("p2")});
+  ASSERT_EQ(proxy.count(), 1);
+  EXPECT_EQ(proxy.data(proxy.index(0, 0), TaskModel::IdRole).toString(), QStringLiteral("A-2"));
+
   proxy.setPriorities({});
   EXPECT_EQ(proxy.count(), 2);
 }

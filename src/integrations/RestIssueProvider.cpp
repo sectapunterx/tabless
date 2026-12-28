@@ -698,7 +698,8 @@ QUrl RestIssueProvider::nextPageUrl(const QByteArray& body, const QByteArray& li
       const auto root = QJsonDocument::fromJson(body).object();
       const auto total = root.value(QStringLiteral("total_count")).toInt(-1);
       const auto last = root.value(QStringLiteral("last_page"));
-      if(last.isBool() ? last.toBool() : total >= 0 ? m_pull.offset + lastCount >= total : lastCount < size) {
+      const bool exhausted = total >= 0 ? m_pull.offset + lastCount >= total : lastCount < size;
+      if(last.isBool() ? last.toBool() : exhausted) {
         return {};
       }
       const int step = m_desc.paging.offsetStep > 0 ? m_desc.paging.offsetStep : lastCount;
@@ -1374,7 +1375,7 @@ void RestIssueProvider::rememberReviewCi(const ExternalTask& review, bool watch)
   if(open && watch) {
     m_priorityReview = review.url;
     m_priorityRun = runStamp(review);
-    m_priorityUntil = QDateTime::currentDateTime().addSecs(30 * 60);
+    m_priorityUntil = QDateTime::currentDateTime().addSecs(30LL * 60);
   } else if(m_priorityReview == review.url && (!open || (m_priorityRun != runStamp(review) &&
                                                          review.details.value(QStringLiteral("pipeline")) != QLatin1String("running")))) {
     stopWatchingCi();
@@ -1525,7 +1526,14 @@ void RestIssueProvider::ciJobsPage(const QString& project,
                 return;
               }
               const auto count = lab ? reply->rawHeader("X-Total") : QByteArray();
-              const int total = lab ? (count.isEmpty() ? -1 : count.toInt()) : obj.value(QStringLiteral("total_count")).toInt(-1);
+              bool validTotal = false;
+              const auto labTotal = count.toInt(&validTotal);
+              const auto reported = validTotal ? labTotal : -1;
+              const int total = lab ? reported : obj.value(QStringLiteral("total_count")).toInt(-1);
+              if(lab && !count.isEmpty() && (!validTotal || labTotal < 0)) {
+                done({}, QStringLiteral("ci.invalid"));
+                return;
+              }
               const auto jobs = data.toArray();
               if((total >= 0 && pages->total >= 0 && pages->total != total) || total > 10000 || jobs.size() > 100) {
                 done({}, QStringLiteral("ci.invalid"));
@@ -1780,7 +1788,7 @@ void RestIssueProvider::getFollowing(const QString& url, const LogResult& done, 
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   QNetworkReply* reply = m_nam->get(req);
   auto log = std::make_shared<heap::ci::LogWindow>();
-  reply->setReadBufferSize(64 * 1024);
+  reply->setReadBufferSize(64LL * 1024);
   connect(reply, &QIODevice::readyRead, this, [reply, log] {
     log->append(reply->readAll());
   });
@@ -2227,9 +2235,12 @@ void RestIssueProvider::pushStatusChange(const QString& externalId, const QStrin
     }
     const QVector<ExternalTask> parsed =
         m_desc.parser ? m_desc.parser(issue, base) : parseWithFieldMap(issue, m_desc.fields, m_desc.id, base);
-    const auto expected = state == QLatin1String("close")    ? QStringLiteral("closed")
-                          : state == QLatin1String("reopen") ? QStringLiteral("opened")
-                                                             : state;
+    auto expected = state;
+    if(state == QLatin1String("close")) {
+      expected = QStringLiteral("closed");
+    } else if(state == QLatin1String("reopen")) {
+      expected = QStringLiteral("opened");
+    }
     if(!matchingIssue(parsed, externalId, project) || parsed.first().status != expected) {
       emit taskPushed(externalId, project, false, QStringLiteral("the tracker did not confirm the requested status"), QString());
       return;

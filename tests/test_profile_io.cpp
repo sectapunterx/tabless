@@ -180,7 +180,7 @@ TEST_F(ProfileIoTest, PreviewThenMergeKeepsMatchingIds) {
 }
 
 TEST_F(ProfileIoTest, FileRevisionTargetAndMissingFilesAreVisibleBeforeApplying) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   const auto url = QUrl::fromLocalFile(dir.filePath("import.json"));
   const auto write = [&](const QByteArray& data) {
@@ -214,7 +214,7 @@ TEST_F(ProfileIoTest, FileRevisionTargetAndMissingFilesAreVisibleBeforeApplying)
 }
 
 TEST_F(ProfileIoTest, MergeAddsDocsCatalogueAndKeepsLocalLinkNames) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   const auto url = QUrl::fromLocalFile(dir.filePath("catalogue.json"));
   QFile f(url.toLocalFile());
@@ -246,7 +246,7 @@ TEST_F(ProfileIoTest, MergeAddsDocsCatalogueAndKeepsLocalLinkNames) {
 }
 
 TEST_F(ProfileIoTest, LargeExportHoldsTheSelectedProfileAndAllowsEventsBeforeCompletion) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   const auto file = QUrl::fromLocalFile(dir.filePath("big.json"));
   QVector<Task> tasks;
@@ -327,7 +327,7 @@ TEST_F(ProfileIoTest, RenumberedHistoryAndWaitingLinksFollowTheImportedTask) {
 }
 
 TEST_F(ProfileIoTest, ImportCannotAttachAnOverrideOrTaskLinkToAnUnrelatedLocalRecord) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   const auto file = QUrl::fromLocalFile(dir.filePath("peer.json"));
   const auto write = [&](const QByteArray& data) {
@@ -426,7 +426,7 @@ TEST_F(ProfileIoTest, CopiedAndImportedMeetingsKeepTheNoteForTheOriginalOccurren
 }
 
 TEST_F(ProfileIoTest, MergedMeetingsNeverAssumeASubscriptionOrAnUnrelatedNote) {
-  QTemporaryDir dir;
+  const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
   const auto file = QUrl::fromLocalFile(dir.filePath("team.json"));
   const auto write = [&](const QByteArray& data) {

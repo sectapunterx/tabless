@@ -116,7 +116,7 @@ QString AppController::addImportedProfile(Profile imported, QVector<CalEvent> im
   return QString();
 }
 
-QString AppController::mergeImportedProfile(Profile in, QVector<CalEvent> importedEvents) {
+QString AppController::mergeImportedProfile(Profile imported, QVector<CalEvent> importedEvents) {
   const int ai = profileIndexOf(m_activeProfileId);
   if(ai < 0) {
     return tr_("profileImport.changed");
@@ -135,35 +135,35 @@ QString AppController::mergeImportedProfile(Profile in, QVector<CalEvent> import
   };
   const QSet<QString> haveTasks = idsOf(target.tasks);
   QVector<Task> newTasks;
-  for(const Task& t : in.tasks) {
+  for(const Task& t : imported.tasks) {
     if(haveTasks.contains(t.id)) {
       kept << t.id;
     } else {
       newTasks.append(t);
     }
   }
-  in.tasks = newTasks;
+  imported.tasks = newTasks;
   // A skipped task cannot donate history to an unrelated local task.
   const QSet<QString> newIds = idsOf(newTasks);
-  in.waitingOn.removeIf([&](const auto& item) {
+  imported.waitingOn.removeIf([&](const auto& item) {
     return !newIds.contains(item.taskId);
   });
-  in.statusLog.removeIf([&](const auto& item) {
+  imported.statusLog.removeIf([&](const auto& item) {
     return !newIds.contains(item.taskId);
   });
-  heap::profiles::retarget(in, target.id);
+  heap::profiles::retarget(imported, target.id);
   // A task id another profile holds gets a fresh one (PLAT-9).
-  reissueSharedTaskIds(in, &importedEvents);
+  reissueSharedTaskIds(imported, &importedEvents);
   // A column the profile does not have comes with its tasks.
   QSet<QString> haveStatuses;
   for(const QVariant& v : target.statuses) {
     haveStatuses.insert(v.toMap().value("id").toString());
   }
-  for(const QVariant& v : in.statuses) {
+  for(const QVariant& v : imported.statuses) {
     const QString sid = v.toMap().value("id").toString();
     if(!sid.isEmpty() && !haveStatuses.contains(sid)) {
       bool used = false;
-      for(const Task& t : in.tasks) {
+      for(const Task& t : imported.tasks) {
         used = used || t.status == sid;
       }
       if(used) {
@@ -172,7 +172,7 @@ QString AppController::mergeImportedProfile(Profile in, QVector<CalEvent> import
       }
     }
   }
-  for(const Task& t : in.tasks) {
+  for(const Task& t : imported.tasks) {
     target.tasks.append(t);
     ++added;
   }
@@ -190,21 +190,21 @@ QString AppController::mergeImportedProfile(Profile in, QVector<CalEvent> import
       }
     }
   };
-  mergeById(target.notes, in.notes);
-  mergeById(target.docPages, in.docPages);
-  mergeById(target.people, in.people);
-  mergeById(target.savedViews, in.savedViews);
-  target.waitingOn += in.waitingOn;
-  target.statusLog += in.statusLog;
+  mergeById(target.notes, imported.notes);
+  mergeById(target.docPages, imported.docPages);
+  mergeById(target.people, imported.people);
+  mergeById(target.savedViews, imported.savedViews);
+  target.waitingOn += imported.waitingOn;
+  target.statusLog += imported.statusLog;
   std::stable_sort(target.statusLog.begin(), target.statusLog.end(), [](const auto& a, const auto& b) {
     return a.at < b.at;
   });
-  const int catalogKept = heap::profiles::mergeDocs(target.docsState, in.docsState, &added);
+  const int catalogKept = heap::profiles::mergeDocs(target.docsState, imported.docsState, &added);
   if(catalogKept) {
     kept << tr_("profileImport.catalogKept").arg(catalogKept);
   }
 
-  added += addProfileEvents(target, in, importedEvents, &kept);
+  added += addProfileEvents(target, imported, importedEvents, &kept);
 
   clearPendingUndo();
   applyProfileToModels(target);
@@ -237,7 +237,7 @@ bool ProfileTransfer::busy() const {
 }
 
 bool ProfileTransfer::applying() const {
-  return bool(m_pending);
+  return m_pending != nullptr;
 }
 
 bool ProfileTransfer::exportFile(const QUrl& file) {

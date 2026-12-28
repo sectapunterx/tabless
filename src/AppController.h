@@ -1928,9 +1928,8 @@ class AppController : public QObject {
   Q_INVOKABLE bool noteUpdateUsesAppHistory() const {
     return m_noteAppHistory;
   }
+
   Q_INVOKABLE QString expandSnippet(const QString& text) const;
-  QVariantMap importWorkspaceBackground(const QString& sourceUrlOrPath);
-  QVariantMap importWorkspaceAsset(const QString& sourceUrlOrPath);
   Q_INVOKABLE bool workspaceFile(const QString& operation, const QString& source, const QString& layout = QString());
   Q_INVOKABLE QString workspaceImageSource(const QString& address) const;
   Q_INVOKABLE void clearWorkspaceBackground();
@@ -3673,7 +3672,7 @@ class AppController : public QObject {
     Task task;
   };
 
-  ReminderTask reminderTask(const QString& ref) const;
+  ReminderTask reminderTask(const QString& route) const;
   bool currentTaskSignal(const QString& kind, const QString& ref) const;
   std::pair<QString, Person> reminderPerson(const QString& ref) const;
   void markReminderWritten(const QString& ref);
@@ -3762,6 +3761,12 @@ class AppController : public QObject {
   // saveEvent's second half: normalizes the span, checks the rule and stores.
   // Series edits build a CalEvent themselves and come in here.
   void storeEvent(CalEvent e);
+  QString splitEditedSeries(
+      const CalEvent& master, CalEvent tail, const QDate& original, const QString& draftRule, const QStringList& following);
+  void moveSeriesNotes(const CalEvent& master,
+                       const CalEvent& target,
+                       const QDate& from,
+                       const std::function<QDate(const QDate&)>& destination);
   bool inQuietHours(const QDateTime& when) const;
   static double nextQuarterHour(const QDateTime& when);
   // What is taken on `date` (APP-253): meetings and task blocks of the
@@ -3944,6 +3949,7 @@ class AppController : public QObject {
   heap::undo::UndoStack m_undo;
   heap::undo::WorktreeChanges m_pendingWorktrees;
   QHash<QString, heap::undo::Edits<Task>> m_pendingFocusEdits;
+  QHash<QString, QPair<QJsonObject, QJsonObject>> m_pendingMeetingLinks;
   int m_undoScopeDepth = 0;
   quint64 m_undoSerialCounter = 0;
   quint64 m_openUndoSerial = 0;  // serial of the outermost scope being recorded

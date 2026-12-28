@@ -181,7 +181,7 @@ class RestIssueProvider : public IntegrationProvider {
     int page = 1;
   };
 
-  void ciJobsPage(const QString& project, const QString& ref, const JsonResult& done, const std::shared_ptr<JobPages>& pages = {});
+  void ciJobsPage(const QString& project, const QString& ref, const JsonResult& done, const std::shared_ptr<JobPages>& previous = {});
   QString repositoryPath(const QString& project) const;
   QString reviewPath(const ExternalTask& review) const;
   void reviewVersion(const ExternalTask& review, const JsonResult& done);

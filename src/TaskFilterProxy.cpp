@@ -1,6 +1,7 @@
 #include "TaskFilterProxy.h"
 
 #include "local/Effective.h"
+#include "local/Priority.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -180,20 +181,6 @@ void TaskFilterProxy::setSortMode(const QString& v) {
   emit sortModeChanged();
 }
 
-namespace {
-
-// P0 is the most urgent, so it sorts first. `?? 4` rather than `|| 4`: a
-// priority that maps to 0 is P0, and the falsy-zero form would send it to the
-// bottom — the same bug that once demoted every P0 in four views.
-int priorityRank(const QString& p) {
-  static const QHash<QString, int> kRanks = {
-      {QStringLiteral("P0"), 0}, {QStringLiteral("P1"), 1}, {QStringLiteral("P2"), 2}, {QStringLiteral("P3"), 3}};
-  const auto it = kRanks.constFind(p);
-  return it == kRanks.constEnd() ? 4 : *it;
-}
-
-}  // namespace
-
 int TaskFilterProxy::compareTaskIds(const QString& a, const QString& b) {
   // "APP-9" before "APP-10": the key's text first, then its trailing number
   // as a number. A plain string compare put APP-10 between APP-1 and APP-2.
@@ -248,8 +235,8 @@ bool TaskFilterProxy::lessThan(const QModelIndex& left, const QModelIndex& right
   int cmp = 0;
 
   if(mode == QStringLiteral("priority")) {
-    cmp = priorityRank(src->data(left, TaskModel::PriorityRole).toString()) -
-          priorityRank(src->data(right, TaskModel::PriorityRole).toString());
+    cmp = heap::local::priorityRank(src->data(left, TaskModel::PriorityRole).toString()) -
+          heap::local::priorityRank(src->data(right, TaskModel::PriorityRole).toString());
   } else if(mode == QStringLiteral("due")) {
     const QDateTime ld = src->data(left, TaskModel::DueAtRole).toDateTime();
     const QDateTime rd = src->data(right, TaskModel::DueAtRole).toDateTime();
@@ -319,7 +306,7 @@ bool TaskFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
     if(m_archivedOnly ? !t.archived : (!m_showArchived && t.archived)) {
       return false;
     }
-    if(!m_priorities.isEmpty() && !m_priorities.contains(heap::local::effectivePriority(t))) {
+    if(!m_priorities.isEmpty() && !m_priorities.contains(heap::local::effectivePriority(t), Qt::CaseInsensitive)) {
       return false;
     }
     // The model's cached haystack (see SearchTextRole), not a concatenation
@@ -346,7 +333,7 @@ bool TaskFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex& sourceP
   }
   // An empty priority set means "no filter", not "nothing passes" — the filter
   // bar starts with every chip off.
-  if(!m_priorities.isEmpty() && !m_priorities.contains(src->data(idx, TaskModel::PriorityRole).toString())) {
+  if(!m_priorities.isEmpty() && !m_priorities.contains(src->data(idx, TaskModel::PriorityRole).toString(), Qt::CaseInsensitive)) {
     return false;
   }
   // SearchTextRole is the model's own prebuilt haystack: already lowercased,

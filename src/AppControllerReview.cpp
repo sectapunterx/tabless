@@ -8,6 +8,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include <algorithm>
+
 namespace {
 
 QString draftAddress(const QString& profile, const QString& scope, const QString& url, const QString& thread) {
@@ -180,13 +182,10 @@ void AppController::fetchReviewHistory(
       return false;
     }
     const auto conversations = reviewConversations(taskId);
-    for(const auto& item : conversations) {
+    return std::ranges::any_of(conversations, [&](const QVariant& item) {
       auto conversation = item.toMap();
-      if(conversation.value(QStringLiteral("id")).toString() == thread && conversation.value(QStringLiteral("last")).toString() == last) {
-        return true;
-      }
-    }
-    return false;
+      return conversation.value(QStringLiteral("id")).toString() == thread && conversation.value(QStringLiteral("last")).toString() == last;
+    });
   };
   if(m_reviewActions.contains(targetKey) || !current()) {
     emit reviewHistoryReady(taskId, targetKey, thread, last, before, {}, tr_("review.changed"));
@@ -319,10 +318,7 @@ void AppController::publishReview(const QString& taskId, const QString& targetKe
     }
     bumpMrRevision();
     if(!error.isEmpty() || !current()) {
-      const auto message = error.isEmpty() ? tr_("ci.unconfirmed")
-                           : (error.startsWith(QStringLiteral("review.")) || error.startsWith(QStringLiteral("ci.")))
-                               ? tr_(error)
-                               : providerReason(error);
+      const auto message = error.isEmpty() ? tr_("ci.unconfirmed") : providerReason(error);
       emit reviewFinished(taskId, targetKey, message, false);
       return;
     }
