@@ -289,6 +289,10 @@ add_executable(heap_caldav_tests test_caldav.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDav.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDavClient.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/CalDavClient.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/GoogleCalendarProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/GoogleCalendarProvider.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/GraphCalendarProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/cal/GraphCalendarProvider.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp)

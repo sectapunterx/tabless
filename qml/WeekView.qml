@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
+import QtQuick.Shapes
 import TodoCpp
 import "Overlap.js" as Overlap
 import "Segments.js" as Seg
@@ -806,6 +807,59 @@ Item {
         return parts.join(" · ");
     }
     // An hour on the week's gutter: "10" (DG-043); the day keeps "10:00".
+    // Secondary timezone ruler (reads settings.calendar.secondaryTz).
+    readonly property string secondaryTz: {
+        try {
+            const s = JSON.parse(AppController.appSettingsJson || "{}");
+            return (s && s.calendar && s.calendar.secondaryTz) ? String(s.calendar.secondaryTz).trim() : "";
+        } catch (e) {
+            return "";
+        }
+    }
+    function secondaryHourLabel(h) {
+        if (!root.secondaryTz || !root.weekStart || !root.weekStart.getFullYear) return "";
+        try {
+            const d = new Date(root.weekStart.getFullYear(), root.weekStart.getMonth(), root.weekStart.getDate(), h, 0, 0);
+            const parts = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: root.secondaryTz }).formatToParts(d);
+            for (let i = 0; i < parts.length; i++) if (parts[i].type === "hour") return parts[i].value;
+        } catch (e) {}
+        return "";
+    }
+    // Timed recurring task ghosts for the hour grid (dashed blocks).
+    readonly property var flatGhosts: {
+        if (root.taskRev < 0 || root.eventRev < 0 || !root.days || root.days.length === 0) return [];
+        const start = root.days[0].date;
+        const end = root.days[root.days.length - 1].date;
+        const colOf = [];
+        for (let d = 0; d <= root._daysBetween(start, end); d++) {
+            const dt = new Date(start.getFullYear(), start.getMonth(), start.getDate() + d);
+            let found = -1;
+            for (let c = 0; c < root.days.length; c++) {
+                if (root._daysBetween(root.days[c].date, dt) === 0) { found = c; break; }
+            }
+            colOf.push(found);
+        }
+        const out = [];
+        const ghosts = AppController.calendarRepeats(start, end);
+        for (let i = 0; i < ghosts.length; i++) {
+            const g = ghosts[i];
+            if (!g.hasTime || !(g.hour >= 0)) continue;
+            const col = g.day >= 0 && g.day < colOf.length ? colOf[g.day] : -1;
+            if (col < 0 || !root.passesFilter(g)) continue;
+            const mins = g.blockMinutes > 0 ? g.blockMinutes : 60;
+            out.push({
+                id: g.id,
+                title: g.title || "",
+                recurrence: g.recurrence || "",
+                dayIndex: col,
+                start: g.hour,
+                end: Math.min(24, g.hour + mins / 60.0),
+                date: g.date
+            });
+        }
+        return out;
+    }
+
     function hourLabel(h) {
         if (root.dayZoom || Theme.twelveHour) return Theme.fmtHour(h);
         return String(h).padStart(2, "0");
@@ -1898,17 +1952,17 @@ Item {
                 }
             }
 
-            // What still needs a slot, beside the grid that has the slots.
-            UnscheduledRail {
+            // Unified planning drawer (Due this week / Overdue / Undated).
+            UndatedTray {
                 id: unscheduledRail
                 objectName: "unscheduled-rail"
+                hostVisible: root.activeView
                 visible: gridHost.railVisible
                 anchors.top: parent.top; anchors.bottom: parent.bottom
                 anchors.right: parent.right
                 width: gridHost.railW
-                // From the week's dates alone: read off `root.days`, every
-                // task change handed the rail a new array and it rebuilt
-                // twice, once for the change and once for the array (APP-203).
+                compact: true
+                activeTab: "week"
                 days: {
                     const out = [];
                     const ev = root.eventDays.days;
@@ -1919,6 +1973,7 @@ Item {
                 taskRev: root.taskRev
                 eventRev: root.eventRev
                 onTaskClicked: (id) => root.taskClicked(id)
+                onTaskOpened: (id) => root.taskClicked(id)
                 z: 3
             }
 
@@ -1972,6 +2027,25 @@ Item {
                                 font.family: Theme.fontUi
                                 font.features: Theme.tabularNums
                                 font.pixelSize: Theme.fsXs
+                            }
+                        }
+                        // Secondary timezone hour labels in gutter (when configured).
+                        Repeater {
+                            model: root.secondaryTz.length > 0 ? (root.hoursEnd - root.hoursStart) : 0
+                            Text {
+                                required property int index
+                                x: 0
+                                readonly property real _line: index * root.hourH
+                                y: Math.max(0, _line + 7)
+                                width: gridHost.gutterW - 8
+                                horizontalAlignment: Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: root.secondaryHourLabel(root.hoursStart + index)
+                                color: Theme.accent
+                                opacity: 0.72
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                font.pixelSize: Math.max(8, Theme.fsXs - 2)
                             }
                         }
                     }
@@ -2504,12 +2578,28 @@ Item {
                                 onCanceled: { weEv.dragDx = 0; weEv.dragDy = 0; didDrag = false; if (root._activeDrag === weMove) root._activeDrag = null; }
                             }
 
-                            // Top resize handle.
+                            // Hover Join pill on meeting blocks.
+                            HoverHandler { id: weHover }
+                            PillButton {
+                                id: weJoinPill
+                                objectName: "week-event-join-" + weEv.modelData.id
+                                readonly property string joinUrl: weEv.modelData.occ ? String(weEv.modelData.occ.joinUrl || "") : ""
+                                visible: weHover.hovered && joinUrl.length > 0 && weEv.height >= Theme.px(24)
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: Theme.spXs
+                                z: 8
+                                small: true
+                                primary: true
+                                solid: true
+                                text: I18n.t("today.join")
+                                onClicked: AppController.openExternalLink(weJoinPill.joinUrl)
+                            }
+
+                            // Top resize handle (works for single-day AND start segment of multi-day timed events).
                             MouseArea {
                                 id: weTop
-                                // A piece of an overnight event has no edge of
-                                // its own on this day, as in the day panel.
-                                enabled: weEv.modelData.segFirst && weEv.modelData.segLast
+                                enabled: weEv.modelData.segFirst
                                 visible: enabled
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                                 height: 6
@@ -2534,10 +2624,10 @@ Item {
                                 onCanceled: { resizing = false; weEv.pendingStartH = NaN; }
                             }
 
-                            // Bottom resize handle.
+                            // Bottom resize handle (works for single-day AND end segment of multi-day timed events).
                             MouseArea {
                                 id: weBot
-                                enabled: weEv.modelData.segFirst && weEv.modelData.segLast
+                                enabled: weEv.modelData.segLast
                                 visible: enabled
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                                 height: 6
@@ -2560,6 +2650,53 @@ Item {
                                     root._commitResize(weEv.modelData.occ, weEv.modelData.start, ne, () => { if (weEv) weEv.pendingEndH = NaN; });
                                 }
                                 onCanceled: { resizing = false; weEv.pendingEndH = NaN; }
+                            }
+                        }
+                    }
+
+                    // Timed recurring task ghosts: dashed blocks on the hour grid.
+                    Repeater {
+                        model: root.flatGhosts
+                        delegate: Rectangle {
+                            id: wkGhost
+                            required property var modelData
+                            objectName: "week-ghost-block-" + wkGhost.modelData.id
+                            x: gridHost.gutterW + wkGhost.modelData.dayIndex * gridHost.dayW + root.laneInset
+                            y: (wkGhost.modelData.start - root.hoursStart) * root.hourH
+                            width: gridHost.dayW - 2 * root.laneInset
+                            height: Math.max(Theme.px(20), (wkGhost.modelData.end - wkGhost.modelData.start) * root.hourH - 2)
+                            radius: Theme.radiusSm
+                            color: Theme.withAlpha(Theme.accent, 0.08)
+                            opacity: 0.78
+                            z: 3
+                            Shape {
+                                anchors.fill: parent
+                                ShapePath {
+                                    strokeColor: Theme.accent
+                                    strokeWidth: 1
+                                    strokeStyle: ShapePath.DashLine
+                                    dashPattern: [4, 3]
+                                    fillColor: "transparent"
+                                    startX: 0.5; startY: 0.5
+                                    PathLine { x: wkGhost.width - 0.5; y: 0.5 }
+                                    PathLine { x: wkGhost.width - 0.5; y: wkGhost.height - 0.5 }
+                                    PathLine { x: 0.5; y: wkGhost.height - 0.5 }
+                                    PathLine { x: 0.5; y: 0.5 }
+                                }
+                            }
+                            Text {
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                anchors.margins: Theme.spXs
+                                textFormat: Text.PlainText
+                                text: "↻ " + wkGhost.modelData.title
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                elide: Text.ElideRight
+                            }
+                            ClickArea {
+                                label: root.ghostTip(wkGhost.modelData)
+                                onActivated: root.taskClicked(wkGhost.modelData.id)
                             }
                         }
                     }

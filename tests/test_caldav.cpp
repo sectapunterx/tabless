@@ -6,7 +6,10 @@
 
 #include "cal/CalDav.h"
 #include "cal/CalDavClient.h"
+#include "cal/GoogleCalendarProvider.h"
+#include "cal/GraphCalendarProvider.h"
 #include "cal/IcsSubscription.h"
+#include "cal/MeetingLink.h"
 #include "net/Network.h"
 
 #include <QCoreApplication>
@@ -408,9 +411,196 @@ TEST(CalDavClient, APasswordNeverFollowsARedirectToAnotherOrigin) {
   }
 }
 
+TEST(CalDav, StandaloneCancelledVeventDoesNotAbortSync) {
+  const QByteArray body = R"(<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
+ <d:response>
+  <d:href>/cal/ok.ics</d:href>
+  <d:propstat>
+   <d:prop>
+    <d:getetag>"e1"</d:getetag>
+    <cal:calendar-data>BEGIN:VCALENDAR&#13;
+VERSION:2.0&#13;
+BEGIN:VEVENT&#13;
+UID:ok-1&#13;
+DTSTART:20261116T100000Z&#13;
+DTEND:20261116T110000Z&#13;
+SUMMARY:Active meeting&#13;
+END:VEVENT&#13;
+END:VCALENDAR&#13;
+</cal:calendar-data>
+   </d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+ </d:response>
+ <d:response>
+  <d:href>/cal/cancelled.ics</d:href>
+  <d:propstat>
+   <d:prop>
+    <d:getetag>"e2"</d:getetag>
+    <cal:calendar-data>BEGIN:VCALENDAR&#13;
+VERSION:2.0&#13;
+BEGIN:VEVENT&#13;
+UID:gone-1&#13;
+DTSTART:20261116T120000Z&#13;
+DTEND:20261116T130000Z&#13;
+STATUS:CANCELLED&#13;
+SUMMARY:Cancelled meeting&#13;
+END:VEVENT&#13;
+END:VCALENDAR&#13;
+</cal:calendar-data>
+   </d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+ </d:response>
+</d:multistatus>)";
+  const Multistatus ms = parseMultistatus(body);
+  ASSERT_TRUE(ms.ok);
+  const heap::cal::IcsImport imp = importCalendarData(ms.responses, QTimeZone::UTC, {}, QStringLiteral("cal1"));
+  ASSERT_TRUE(imp.recognised);
+  ASSERT_EQ(imp.events.size(), 1);
+  EXPECT_EQ(imp.cancelledCount, 1);
+  EXPECT_EQ(imp.events.first().etag, QStringLiteral("\"e1\""));
+  EXPECT_EQ(imp.events.first().remoteHref, QStringLiteral("/cal/ok.ics"));
+  EXPECT_EQ(imp.events.first().calendarId, QStringLiteral("cal1"));
+}
+
+TEST(CalDav, ParsesColorSyncTokenAndUpdatesPartstat) {
+  const QByteArray home = R"(<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/">
+ <d:response>
+  <d:href>/dav/calendars/me/work/</d:href>
+  <d:propstat>
+   <d:prop>
+    <d:resourcetype><d:collection/><cal:calendar/></d:resourcetype>
+    <d:displayname>Work</d:displayname>
+    <a:calendar-color>#4F8DF7FF</a:calendar-color>
+    <d:sync-token>https://server/sync/100</d:sync-token>
+   </d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+ </d:response>
+</d:multistatus>)";
+  const auto infos = calendarInfosIn(QUrl(QStringLiteral("https://server/dav/calendars/me/")), parseMultistatus(home));
+  ASSERT_EQ(infos.size(), 1);
+  EXPECT_EQ(infos.first().color, QStringLiteral("#4f8df7"));
+  EXPECT_EQ(infos.first().syncToken, QStringLiteral("https://server/sync/100"));
+
+  const QString ics = QStringLiteral(
+      "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m1\r\n"
+      "DTSTART:20261116T100000Z\r\nDTEND:20261116T103000Z\r\n"
+      "ATTENDEE;CN=\"Me\";PARTSTAT=NEEDS-ACTION:mailto:me@corp.local\r\n"
+      "END:VEVENT\r\nEND:VCALENDAR\r\n");
+  const QString updated = updateAttendeePartstat(ics, {QStringLiteral("me@corp.local")}, QStringLiteral("accepted"));
+  EXPECT_TRUE(updated.contains(QStringLiteral("PARTSTAT=ACCEPTED")));
+  EXPECT_FALSE(updated.contains(QStringLiteral("PARTSTAT=NEEDS-ACTION")));
+}
+
+TEST(CalDavClient, PutAndDeleteSendIfMatchEtag) {
+  heap::net::Network::instance().resetForTests();
+  FakeHttpServer server;
+  server.route("PUT /dav/cal/ev1.ics", {204, {}, {{"ETag", "\"v2\""}}});
+  server.route("DELETE /dav/cal/ev1.ics", {204, {}, {}});
+  const QUrl origin(server.base() + QStringLiteral("/dav/"));
+  const QUrl evUrl(server.base() + QStringLiteral("/dav/cal/ev1.ics"));
+
+  CalDavClient putter;
+  QSignalSpy putSpy(&putter, &CalDavClient::writeFinished);
+  putter.putEvent(origin, evUrl, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n", QStringLiteral("\"v1\""), {}, {});
+  ASSERT_TRUE(putSpy.wait(10000));
+  const auto pr = putSpy.first().first().value<WriteResult>();
+  EXPECT_TRUE(pr.ok);
+  EXPECT_EQ(pr.etag, QStringLiteral("\"v2\""));
+  EXPECT_EQ(server.lastRequest("PUT /dav/cal/ev1.ics").headers.value("if-match"), QByteArray("\"v1\""));
+
+  CalDavClient deleter;
+  QSignalSpy delSpy(&deleter, &CalDavClient::writeFinished);
+  deleter.deleteEvent(origin, evUrl, QStringLiteral("\"v2\""), {}, {});
+  ASSERT_TRUE(delSpy.wait(10000));
+  EXPECT_TRUE(delSpy.first().first().value<WriteResult>().ok);
+  EXPECT_EQ(server.lastRequest("DELETE /dav/cal/ev1.ics").headers.value("if-match"), QByteArray("\"v2\""));
+}
+
+TEST(MeetingLink, RespectsPriorityAndSkipsNoise) {
+  EXPECT_EQ(heap::cal::extractMeetingLink(QStringLiteral("https://meet.google.com/abc-defg-hij"),
+                                            QStringLiteral("https://us02web.zoom.us/j/123"),
+                                            QStringLiteral("https://teams.microsoft.com/l/meetup-join/xyz"),
+                                            QStringLiteral("https://example.com/info")),
+            QStringLiteral("https://meet.google.com/abc-defg-hij"));
+
+  EXPECT_EQ(heap::cal::extractMeetingLink(QString(),
+                                            QStringLiteral("Room 4"),
+                                            QStringLiteral("Banner https://corp.example/logo.png and https://telemost.yandex.ru/j/999"),
+                                            QStringLiteral("https://safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com")),
+            QStringLiteral("https://telemost.yandex.ru/j/999"));
+
+  // SafeLink wrapping a known Teams meeting is unwrapped safely.
+  EXPECT_EQ(heap::cal::extractMeetingLink(
+                QString(),
+                QString(),
+                QStringLiteral("Join: https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fteams.microsoft.com%2Fl%2Fmeetup-join%2Fabc&data=1"),
+                QString()),
+            QStringLiteral("https://teams.microsoft.com/l/meetup-join/abc"));
+
+  // Plain banner/safelink fallback yields empty instead of junk.
+  EXPECT_TRUE(heap::cal::extractMeetingLink(QString(), QString(), QStringLiteral("https://corp.example/banner.png"), QString()).isEmpty());
+}
+
+TEST(GoogleAndGraphCalendar, ParsesSyncTokensAndBuildsRsvpPayloads) {
+  const QByteArray gEvents = R"({
+    "nextSyncToken": "tok-123",
+    "items": [
+      {
+        "id": "g1",
+        "etag": "\"ge1\"",
+        "summary": "Sync",
+        "hangoutLink": "https://meet.google.com/aaa-bbbb-ccc",
+        "start": {"dateTime": "2026-11-16T10:00:00Z", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-11-16T10:30:00Z", "timeZone": "UTC"},
+        "attendees": [{"email": "me@example.com", "self": true, "responseStatus": "accepted"}]
+      },
+      {"id": "g2", "status": "cancelled"}
+    ]
+  })";
+  const auto gr = heap::cal::google::parseEventsPage(gEvents, QStringLiteral("primary"), QStringLiteral("goog1"), QTimeZone::UTC);
+  ASSERT_TRUE(gr.ok);
+  EXPECT_EQ(gr.nextSyncToken, QStringLiteral("tok-123"));
+  ASSERT_EQ(gr.events.size(), 1);
+  EXPECT_EQ(gr.events.first().conferenceUrl, QStringLiteral("https://meet.google.com/aaa-bbbb-ccc"));
+  EXPECT_EQ(gr.events.first().response, QStringLiteral("accepted"));
+  EXPECT_EQ(gr.deletedIds, QStringList{QStringLiteral("sub:goog1:g2")});
+  EXPECT_TRUE(heap::cal::google::rsvpPatchJson(QStringLiteral("me@example.com"), QStringLiteral("tentative"), gr.events.first().attendeeList)
+                  .contains("\"tentative\""));
+
+  const QByteArray msEvents = R"({
+    "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?token=xyz",
+    "value": [
+      {
+        "id": "m1",
+        "@odata.etag": "W/\"1\"",
+        "subject": "Weekly",
+        "onlineMeeting": {"joinUrl": "https://teams.microsoft.com/l/meetup-join/123"},
+        "responseStatus": {"response": "tentativelyAccepted"},
+        "start": {"dateTime": "2026-11-16T14:00:00", "timeZone": "UTC"},
+        "end": {"dateTime": "2026-11-16T15:00:00", "timeZone": "UTC"}
+      },
+      {"id": "m2", "@removed": {"reason": "deleted"}}
+    ]
+  })";
+  const auto mr = heap::cal::graph::parseEventsDelta(msEvents, QStringLiteral("cal1"), QStringLiteral("ms1"), QTimeZone::UTC);
+  ASSERT_TRUE(mr.ok);
+  EXPECT_EQ(mr.deltaLink, QStringLiteral("https://graph.microsoft.com/v1.0/delta?token=xyz"));
+  ASSERT_EQ(mr.events.size(), 1);
+  EXPECT_EQ(mr.events.first().conferenceUrl, QStringLiteral("https://teams.microsoft.com/l/meetup-join/123"));
+  EXPECT_EQ(mr.events.first().response, QStringLiteral("tentative"));
+  EXPECT_EQ(mr.deletedIds, QStringList{QStringLiteral("sub:ms1:m2")});
+  EXPECT_EQ(heap::cal::graph::rsvpActionPath(QStringLiteral("tentative")), QStringLiteral("tentativelyAccept"));
+}
+
 int main(int argc, char** argv) {
   const QCoreApplication app(argc, argv);
   qRegisterMetaType<heap::cal::dav::FetchResult>();
+  qRegisterMetaType<heap::cal::dav::WriteResult>();
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }

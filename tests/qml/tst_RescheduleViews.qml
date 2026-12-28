@@ -146,7 +146,11 @@ TestCase {
         const c = center(bottom);
         const from = bottom.mapToItem(wv, c.x, c.y);
         dragTo(wv, bottom, { x: from.x, y: from.y + wv.hourH });
-        compare(task(id).estimateMinutes, 120);
+        // Resizing a time-block updates the block duration, NOT Task::estimateMinutes!
+        compare(task(id).estimateMinutes, 60);
+        const blocks = AppController.timeBlocksForTask(id);
+        verify(blocks.length >= 1, "a TimeBlock was created");
+        compare(blocks[0].minutes, 120);
         verify(sameMinute(task(id).scheduledAt, day(2031, 3, 12, 10, 0)), "the start stays");
         AppController.undo();
         compare(task(id).estimateMinutes, 60);

@@ -674,6 +674,9 @@ struct Entry {
   bool savedViewsTouched = false;
   QVector<heap::savedviews::SavedView> savedViewsBefore;
   QVector<heap::savedviews::SavedView> savedViewsAfter;
+  bool timeBlocksTouched = false;
+  QVector<TimeBlock> timeBlocksBefore;
+  QVector<TimeBlock> timeBlocksAfter;
   // Threads set aside (dogfood 2026-10-22): one small JSON map, kept whole
   // and taken back key by key.
   bool threadIgnoresTouched = false;
@@ -706,8 +709,9 @@ struct Entry {
   QHash<QString, QString> moveStatusAfter;   // id in moveTo -> the column it got
 
   bool isEmpty() const {
-    return !profileRemoved && !profileMove && !statusesTouched && !docsStateTouched && !savedViewsTouched && !threadIgnoresTouched &&
-           !waitSnoozesTouched && tasks.isEmpty() && events.isEmpty() && people.isEmpty() && docPages.isEmpty() && notes.isEmpty();
+    return !profileRemoved && !profileMove && !statusesTouched && !docsStateTouched && !savedViewsTouched && !timeBlocksTouched &&
+           !threadIgnoresTouched && !waitSnoozesTouched && tasks.isEmpty() && events.isEmpty() && people.isEmpty() && docPages.isEmpty() &&
+           notes.isEmpty();
   }
 };
 

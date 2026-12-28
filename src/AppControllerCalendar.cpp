@@ -9,6 +9,7 @@
 #include "local/Effective.h"
 #include "plan/DayPlan.h"
 #include "query/TaskQuery.h"
+#include "recur/RecurrenceEngine.h"
 
 #include <algorithm>
 
@@ -40,17 +41,47 @@ QVariantList AppController::dayLoads(const QDate& from, int days) const {
   }
   QVector<heap::plan::TaskIn> timed;
   for(const Task& t : m_tasks.items()) {
-    if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid()) {
+    if(t.archived) {
       continue;
     }
-    if(t.scheduledAt.date() < from || t.scheduledAt.date() > to) {
+    if(t.scheduledHasTime && t.scheduledAt.isValid() && t.scheduledAt.date() >= from && t.scheduledAt.date() <= to) {
+      heap::plan::TaskIn in;
+      in.id = t.id;
+      in.title = t.title;
+      in.scheduledAt = t.scheduledAt;
+      in.minutes = taskBlockMinutes(t.id);
+      timed.append(in);
+    }
+    // Include timed recurring task ghosts in day load calculation.
+    if(!t.recurrence.isEmpty() && statusCategory(t.status) != QLatin1String("done")) {
+      const QDateTime dueAt = heap::local::effectiveDueAt(t);
+      const bool hasTime = t.scheduledAt.isValid() ? t.scheduledHasTime : heap::local::effectiveDueHasTime(t);
+      if(hasTime) {
+        const QDate anchor = dueAt.isValid() ? dueAt.date() : t.scheduledAt.date();
+        const QTime clock = t.scheduledAt.isValid() ? t.scheduledAt.time() : dueAt.time();
+        const int mins = taskBlockMinutes(t.id);
+        for(const QDate& rd : heap::recur::occurrencesBetween(t.recurrence, anchor, m_today, from, to)) {
+          heap::plan::TaskIn gin;
+          gin.id = t.id + QLatin1Char('@') + rd.toString(Qt::ISODate);
+          gin.title = t.title;
+          gin.scheduledAt = QDateTime(rd, clock);
+          gin.minutes = mins;
+          timed.append(gin);
+        }
+      }
+    }
+  }
+  // Include first-class TimeBlocks in day load calculation.
+  for(const TimeBlock& b : m_timeBlocks) {
+    if(!b.date.isValid() || b.date < from || b.date > to || b.end <= b.start) {
       continue;
     }
+    const int row = m_tasks.indexOfId(b.taskId);
     heap::plan::TaskIn in;
-    in.id = t.id;
-    in.title = t.title;
-    in.scheduledAt = t.scheduledAt;
-    in.minutes = taskBlockMinutes(t.id);
+    in.id = b.id;
+    in.title = row >= 0 ? m_tasks.items().at(row).title : b.taskId;
+    in.scheduledAt = QDateTime(b.date, heap::cal::hourToTime(b.start));
+    in.minutes = static_cast<int>(std::lround((b.end - b.start) * 60.0));
     timed.append(in);
   }
   for(int i = 0; i < days; ++i) {

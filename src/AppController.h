@@ -1935,7 +1935,15 @@ class AppController : public QObject {
   // in when an Exchange server will not publish a calendar as a link. Same
   // read-only subscription, kind "outlook", no link.
   Q_INVOKABLE bool outlookDesktopAvailable() const;
+  Q_INVOKABLE bool googleCalendarOAuthAvailable() const;
+  Q_INVOKABLE bool graphCalendarOAuthAvailable() const;
   Q_INVOKABLE QVariantMap addOutlookDesktopCalendar(int minutes);
+  Q_INVOKABLE bool setCalendarSubscriptionVisible(const QString& id, bool visible);
+  Q_INVOKABLE bool setCalendarSubscriptionColor(const QString& id, const QString& color);
+  Q_INVOKABLE bool setCalendarSubscriptionWritable(const QString& id, bool writable);
+  Q_INVOKABLE bool rsvpEvent(const QString& eventId, const QString& response);
+  Q_INVOKABLE bool isCalendarEventWritable(const QString& eventId) const;
+  Q_INVOKABLE QString calendarColorForEvent(const QString& eventId) const;
   // A CalDAV server: Nextcloud, Radicale, SOGo, Zimbra… `address`
   // is a calendar, a calendar home, a principal or the server's DAV root;
   // every calendar with events under it is read. Same read-only
@@ -2000,6 +2008,21 @@ class AppController : public QObject {
   // goes to `date` at `startHour`, and the length becomes the estimate. One
   // undo step.
   Q_INVOKABLE bool resizeTaskBlock(const QString& taskId, const QDate& date, double startHour, double endHour);
+  // First-class TimeBlock helpers (multiple blocks per task; resizing never touches Task::estimateMinutes).
+  Q_INVOKABLE QVariantList timeBlocksForTask(const QString& taskId) const;
+  Q_INVOKABLE QVariantList timeBlocksInRange(const QDate& from, const QDate& to) const;
+  Q_INVOKABLE QString addTimeBlock(const QString& taskId, const QDate& date, double startHour, double endHour);
+  Q_INVOKABLE bool updateTimeBlock(const QString& blockId, const QDate& date, double startHour, double endHour);
+  Q_INVOKABLE bool removeTimeBlock(const QString& blockId);
+  // Morning rollover: unfinished tasks scheduled strictly before `today`.
+  Q_INVOKABLE QVariantList rolloverTasks() const;
+  Q_INVOKABLE bool moveTaskToToday(const QString& taskId);
+  // Unified calendar planning drawer (dueThisWeek, overdue, undated).
+  Q_INVOKABLE QVariantMap calendarPlanningItems(const QDate& from, const QDate& to, const QString& search = {}) const;
+  // Rank free-window task candidates whose estimate fits `gapMinutes`.
+  Q_INVOKABLE QVariantList fitTasksForGap(int gapMinutes, int limit = 5) const;
+  // Current IANA timezone id (for defaulting new local events).
+  Q_INVOKABLE QString localTimeZoneId() const;
   // A "doing" column gets a focus block for a card that enters it and gives
   // the future ones back when the card leaves. In Progress always is.
   Q_INVOKABLE bool isDoingStatus(const QString& statusId) const;
@@ -2894,6 +2917,7 @@ class AppController : public QObject {
   void appActiveChanged();
   void keyboardNavigationChanged();
   void calendarSubscriptionsChanged();
+  void timeBlocksChanged();
   void statusesChanged();
   void pendingUndoChanged();
   void onboardingChanged();
@@ -3759,6 +3783,7 @@ class AppController : public QObject {
     QVariantList m_statuses;
     QString m_docsState;
     QVector<heap::savedviews::SavedView> m_savedViews;
+    QVector<TimeBlock> m_timeBlocks;
     QJsonObject m_threadIgnores;
     QJsonObject m_waitSnoozes;
   };
@@ -4010,6 +4035,10 @@ class AppController : public QObject {
     // CalDAV: the calendars found under the address, so a refresh skips
     // discovery. Empty until the first read, and after a failed one.
     QList<QUrl> davCalendars;
+    QHash<QString, QString> davSyncTokens;
+    QString color;
+    bool visible = true;
+    bool writable = false;
   };
 
   void fetchCalDavSubscription(const QString& id, const QVariantMap& settings);
@@ -4024,6 +4053,10 @@ class AppController : public QObject {
   QThread* m_outlookThread = nullptr;
   QHash<QString, CalSubState> m_calSubState;
   QSet<QString> m_calSubSecretsLoaded;
+  QVector<TimeBlock> m_timeBlocks;
+  QString m_nextMeetingEventId;
+  QDate m_nextMeetingDate;
+  QString m_nextMeetingUrl;
   // The desktop Outlook's change events (dogfood 2026-10-19): the watch
   // thread while an Outlook subscription exists, whether it is attached, and
   // the debounce that turns a burst of events into one read.

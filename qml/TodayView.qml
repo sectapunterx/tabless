@@ -482,9 +482,12 @@ FocusScope {
     }
     property real _freeSlotHour: -1
     property var _freeCandidates: []
-    function openFreeSlotMenu(anchor, startHour) {
+    property bool _rolloverExpanded: true
+    function openFreeSlotMenu(anchor, startHour, endHour) {
         root._freeSlotHour = startHour;
-        root._freeCandidates = root._freeSlotCandidates();
+        const gapMin = (endHour && endHour > startHour) ? Math.round((endHour - startHour) * 60) : 60;
+        const fitted = AppController.fitTasksForGap(gapMin, 8);
+        root._freeCandidates = (fitted && fitted.length > 0) ? fitted : root._freeSlotCandidates();
         freeSlotMenu.popup(anchor, 0, anchor.height + Theme.spXs);
     }
     AppMenu {
@@ -502,6 +505,7 @@ FocusScope {
                 required property var modelData
                 text: (freeCandItem.modelData.priority ? "[" + freeCandItem.modelData.priority + "] " : "")
                       + freeCandItem.modelData.title
+                      + (freeCandItem.modelData.estimateMinutes > 0 ? " (~" + I18n.fmtMinutes(freeCandItem.modelData.estimateMinutes) + ")" : "")
                 onTriggered: {
                     if (AppController.placeTaskAt(freeCandItem.modelData.id, root.day, root._freeSlotHour))
                         root._rev++;
@@ -896,6 +900,147 @@ FocusScope {
                             font.features: Theme.tabularNums
                             font.pixelSize: Theme.fsXs
                             font.weight: Theme.fwTitle
+                        }
+                    }
+                }
+            }
+
+            // Capacity bar (meetings / tasks / free / overWork) from dayData.load.
+            ColumnLayout {
+                id: capacityBar
+                objectName: "today-capacity-bar"
+                readonly property var ld: root.dayData.load || ({ meetings: 0, tasks: 0, free: 0, overWork: 0 })
+                readonly property int totalWork: Math.max(1, (ld.meetings || 0) + (ld.tasks || 0) + (ld.free || 0))
+                readonly property bool overbooked: (ld.overWork || 0) > 0
+                visible: !root.firstRun && !root.stacked && root.dayData.workday !== false && ((ld.meetings || 0) + (ld.tasks || 0) > 0)
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spXs
+                spacing: Theme.spXs
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.px(6)
+                        radius: Theme.px(3)
+                        color: Theme.panel3
+                        clip: true
+                        Row {
+                            anchors.fill: parent
+                            Rectangle {
+                                width: Math.round(parent.width * Math.min(1, (capacityBar.ld.meetings || 0) / capacityBar.totalWork))
+                                height: parent.height
+                                color: Theme.accent
+                            }
+                            Rectangle {
+                                width: Math.round(parent.width * Math.min(1, (capacityBar.ld.tasks || 0) / capacityBar.totalWork))
+                                height: parent.height
+                                color: Theme.success
+                            }
+                        }
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: capacityBar.overbooked
+                              ? I18n.t("today.capacity.overbooked").arg(I18n.fmtMinutes(capacityBar.ld.overWork))
+                              : I18n.t("today.capacity.summary")
+                                    .arg(I18n.fmtMinutes(capacityBar.ld.meetings || 0))
+                                    .arg(I18n.fmtMinutes(capacityBar.ld.tasks || 0))
+                                    .arg(I18n.fmtMinutes(capacityBar.ld.free || 0))
+                        color: capacityBar.overbooked ? Theme.signalUrgent : Theme.textDim
+                        font.family: Theme.fontUi
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsXs
+                    }
+                }
+            }
+        }
+
+        // Morning Rollover: unfinished tasks scheduled strictly before today.
+        ColumnLayout {
+            id: rolloverBox
+            objectName: "today-rollover"
+            readonly property var items: root.isToday ? (root.dayData.rollover || []) : []
+            visible: !root.firstRun && rolloverBox.items.length > 0
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.spMd
+            spacing: Theme.spXs
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                Text {
+                    textFormat: Text.PlainText
+                    text: (root._rolloverExpanded ? "▾ " : "▸ ") + I18n.t("today.rollover.title").arg(rolloverBox.items.length)
+                    color: Theme.signalUrgent
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    font.weight: Theme.fwTitle
+                    ClickArea {
+                        label: parent.text
+                        onActivated: root._rolloverExpanded = !root._rolloverExpanded
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+            ColumnLayout {
+                visible: root._rolloverExpanded
+                Layout.fillWidth: true
+                spacing: Theme.spXs
+                Repeater {
+                    model: rolloverBox.items
+                    delegate: Rectangle {
+                        id: roRow
+                        required property var modelData
+                        objectName: "today-rollover-" + roRow.modelData.id
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(34)
+                        radius: Theme.radiusMd
+                        color: root.plain ? "transparent" : Theme.panel2
+                        border.width: root.plain ? 0 : 1
+                        border.color: Theme.border
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spMd
+                            anchors.rightMargin: Theme.spSm
+                            spacing: Theme.spSm
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: roRow.modelData.title
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                elide: Text.ElideRight
+                                ClickArea {
+                                    label: parent.text
+                                    onActivated: root.taskClicked(roRow.modelData.id)
+                                }
+                            }
+                            PillButton {
+                                objectName: "rollover-move-" + roRow.modelData.id
+                                small: true
+                                text: I18n.t("today.rollover.moveToday")
+                                onClicked: {
+                                    if (AppController.moveTaskToToday(roRow.modelData.id)) root._rev++;
+                                }
+                            }
+                            PillButton {
+                                objectName: "rollover-slot-" + roRow.modelData.id
+                                small: true
+                                text: I18n.t("today.rollover.nextSlot")
+                                onClicked: {
+                                    AppController.scheduleTaskAtNextFreeSlot(roRow.modelData.id, root.day);
+                                    root._rev++;
+                                }
+                            }
+                            PillButton {
+                                objectName: "rollover-unplan-" + roRow.modelData.id
+                                small: true
+                                text: I18n.t("today.rollover.unplan")
+                                onClicked: {
+                                    if (AppController.clearTaskDate(roRow.modelData.id, "scheduled")) root._rev++;
+                                }
+                            }
                         }
                     }
                 }
@@ -2434,6 +2579,36 @@ FocusScope {
                     opacity: shown ? 1 : 0
                     Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     PillButton {
+                        objectName: "today-row-rsvp-accept"
+                        small: true
+                        visible: dr.meeting && drHover.hovered
+                        solid: dr.b.response === "accepted"
+                        text: "✓"
+                        onClicked: {
+                            if (AppController.rsvpEvent(dr.b.id, "accepted")) root._rev++;
+                        }
+                    }
+                    PillButton {
+                        objectName: "today-row-rsvp-tentative"
+                        small: true
+                        visible: dr.meeting && drHover.hovered
+                        solid: dr.b.response === "tentative"
+                        text: "?"
+                        onClicked: {
+                            if (AppController.rsvpEvent(dr.b.id, "tentative")) root._rev++;
+                        }
+                    }
+                    PillButton {
+                        objectName: "today-row-rsvp-decline"
+                        small: true
+                        visible: dr.meeting && drHover.hovered
+                        solid: dr.b.response === "declined"
+                        text: "✕"
+                        onClicked: {
+                            if (AppController.rsvpEvent(dr.b.id, "declined")) root._rev++;
+                        }
+                    }
+                    PillButton {
                         // Reveal secondary actions to the left of the stable
                         // right edge. Never replace Join under the pointer.
                         objectName: "today-row-note"
@@ -2616,7 +2791,7 @@ FocusScope {
         }
         Text {
             id: freeEndText
-            visible: !root.plain && (dr.modelData.kind === "free" || dr.modelData.kind === "end")
+            visible: dr.modelData.kind === "free" || (!root.plain && dr.modelData.kind === "end")
             anchors.left: timeT.right
             anchors.leftMargin: Theme.spLg + Theme.spLg
             anchors.verticalCenter: parent.verticalCenter
@@ -2634,7 +2809,7 @@ FocusScope {
                 visible: dr.modelData.kind === "free"
                 label: I18n.t("today.free.plan")
                 tip: I18n.t("today.free.plan")
-                onActivated: root.openFreeSlotMenu(freeEndText, dr.modelData.start)
+                onActivated: root.openFreeSlotMenu(freeEndText, dr.modelData.start, dr.modelData.end || 0)
             }
         }
         // Now: amber with a dot in bold; a thin grey line with the time on

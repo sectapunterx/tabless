@@ -113,7 +113,7 @@ QVariantMap AppController::companionData() const {
     nm[QStringLiteral("time")] = heap::text::formatTime(heap::cal::hourToTime(bestEvent->start), twelveHourClock());
     nm[QStringLiteral("ongoing")] = bestOngoing;
     nm[QStringLiteral("inMinutes")] = bestOngoing ? 0 : qMax(1, static_cast<int>(std::lround((bestEvent->start - nowHour) * 60.0)));
-    const QString joinUrl = !bestEvent->url.isEmpty() ? bestEvent->url : heap::cal::firstMeetingUrl(bestEvent->location, bestEvent->notes);
+    const QString joinUrl = heap::cal::extractMeetingLink(*bestEvent);
     nm[QStringLiteral("url")] = joinUrl;
     out[QStringLiteral("nextMeeting")] = nm;
   }

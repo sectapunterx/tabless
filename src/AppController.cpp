@@ -11,6 +11,9 @@
 #include "board/Rank.h"
 #include "cal/CalDavClient.h"
 #include "cal/EventClamp.h"
+#include "cal/GoogleCalendarProvider.h"
+#include "cal/GraphCalendarProvider.h"
+#include "cal/MeetingLink.h"
 #include "cal/EventSpan.h"
 #include "cal/IcsCodec.h"
 #include "cal/IcsSubscription.h"
@@ -469,6 +472,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
        {"The server pointed to another address; the password is only sent to the one you entered",
         "Сервер указал на другой адрес; пароль отправляется только на введённый"}},
       {"calsub.dav.defaultName", {"CalDAV calendar", "Календарь CalDAV"}},
+      {"rsvp.syncFailed", {"Could not send RSVP to calendar: %1", "Не удалось отправить ответ в календарь: %1"}},
       {"calsub.dav.auth", {"The server did not accept the user or password", "Сервер не принял пользователя или пароль"}},
       {"calsub.dav.notCalDav", {"The address answered, but not as a CalDAV calendar", "Адрес ответил, но это не календарь CalDAV"}},
       {"calsub.dav.invalidData",
@@ -1458,9 +1462,12 @@ AppController::AppController(QObject* parent) :
             if(notif.value("soundOnPing", false).toBool() && kind != QLatin1String("ciPassed")) {
               QApplication::beep();
             }
-            // The title is what says why ("Starting now", "Deadline in 1 hour"); the
-            // in-app toast used to show only the body, a bare task title.
-            emit toast(title.isEmpty() ? body : title + QStringLiteral(" · ") + body);
+            const QString inApp = title.isEmpty() ? body : title + QStringLiteral(" · ") + body;
+            if(!routeId.isEmpty() && (appointment || kind == QStringLiteral("taskBlock") || kind == QStringLiteral("remind"))) {
+              emit reminderToast(routeId, inApp, kind);
+            } else {
+              emit toast(inApp);
+            }
           });
 
   // Invalidate the status-count cache from the model's own signals, so every
@@ -5703,6 +5710,13 @@ void AppController::deleteTask(const QString& id) {
   for(const QString& eventId : linkedEventIds) {
     m_events.removeById(eventId);
   }
+  const auto tbBefore = m_timeBlocks.size();
+  m_timeBlocks.removeIf([&](const TimeBlock& b) {
+    return b.taskId == id;
+  });
+  if(m_timeBlocks.size() != tbBefore) {
+    emit timeBlocksChanged();
+  }
   // Deleting a mirrored issue is how the user says "not mine". Without a note
   // of that, the next pull re-creates it verbatim and the deletion looks like
   // it never happened. Undo lifts the note again (applyUndoEntry).
@@ -5871,10 +5885,27 @@ void AppController::saveEvent(const QVariantMap& draft) {
   e.rrule = str("rrule", prev ? prev->rrule : QString());
   e.masterId = str("masterId", prev ? prev->masterId : QString());
   e.originalDate = draft.contains("originalDate") ? draft.value("originalDate").toDate() : (prev ? prev->originalDate : QDate());
-  e.tz = str("tz", prev ? prev->tz : QString());
+  const bool floating = draft.value("floating").toBool();
+  if(floating) {
+    e.tz.clear();
+  } else if(draft.contains(QLatin1String("tz"))) {
+    e.tz = draft.value("tz").toString();
+  } else if(prev) {
+    e.tz = prev->tz;
+  } else if(!e.allDay) {
+    e.tz = QString::fromUtf8(QTimeZone::systemTimeZone().id());
+  }
   e.location = str("location", prev ? prev->location : QString());
   e.notes = str("notes", prev ? prev->notes : QString());
   e.url = str("url", prev ? prev->url : QString());
+  e.conferenceUrl = str("conferenceUrl", prev ? prev->conferenceUrl : QString());
+  e.calendarId = str("calendarId", prev ? prev->calendarId : QString());
+  e.etag = str("etag", prev ? prev->etag : QString());
+  e.remoteHref = str("remoteHref", prev ? prev->remoteHref : QString());
+  e.response = str("response", prev ? prev->response : QString());
+  if(prev) {
+    e.attendeeList = prev->attendeeList;
+  }
   e.reminderMinutes = draft.contains("reminderMinutes") && draft.value("reminderMinutes").isValid()
                           ? draft.value("reminderMinutes").toInt()
                           : (prev ? prev->reminderMinutes : CalEvent::kReminderDefault);
@@ -6048,6 +6079,20 @@ QVariantMap occurrenceToVariant(const CalEvent& e) {
   m["url"] = e.url;
   m["reminderMinutes"] = e.reminderMinutes;
   m["response"] = e.response;
+  m["calendarId"] = e.calendarId;
+  m["etag"] = e.etag;
+  m["remoteHref"] = e.remoteHref;
+  m["conferenceUrl"] = e.conferenceUrl;
+  m["joinUrl"] = heap::cal::extractMeetingLink(e);
+  QVariantList attList;
+  for(const Attendee& a : e.attendeeList) {
+    attList.append(QVariantMap{{"email", a.email},
+                               {"name", a.name},
+                               {"partstat", a.partstat},
+                               {"role", a.role},
+                               {"organizer", a.organizer}});
+  }
+  m["attendeeList"] = attList;
   return m;
 }
 
@@ -6189,13 +6234,42 @@ QDate mapOccurrence(const QString& oldText, const QDate& oldStart, const QString
 
 QVariantList AppController::eventOccurrences(const QDate& from, const QDate& to) const {
   QVariantList out;
+  QSet<QString> hiddenSubs;
+  QHash<QString, QString> subColors;
+  QHash<QString, bool> subWritable;
+  for(const QVariant& v : calendarSubscriptionSettings()) {
+    const QVariantMap sm = v.toMap();
+    const QString sid = sm.value(QStringLiteral("id")).toString();
+    if(sid.isEmpty()) {
+      continue;
+    }
+    if(!sm.value(QStringLiteral("visible"), true).toBool()) {
+      hiddenSubs.insert(sid);
+    }
+    const QString col = sm.value(QStringLiteral("color")).toString();
+    if(!col.isEmpty()) {
+      subColors.insert(sid, col);
+    }
+    subWritable.insert(sid, sm.value(QStringLiteral("writable"), false).toBool());
+  }
   QDate covered;
   const QVector<heap::cal::Occurrence> occurrences = heap::cal::expandEvents(m_events.items(), from, to, &covered);
   if(covered.isValid() && covered < to) {
     qWarning() << "eventOccurrences: range" << from << "…" << to << "cut short at" << covered;
   }
   for(const heap::cal::Occurrence& o : occurrences) {
+    const QString subId = heap::cal::subscriptionOfEventId(o.event.id);
+    if(!subId.isEmpty() && hiddenSubs.contains(subId)) {
+      continue;
+    }
     QVariantMap m = occurrenceToVariant(o.event);
+    if(!subId.isEmpty()) {
+      m["subscriptionId"] = subId;
+      m["calendarColor"] = subColors.value(subId);
+      m["calendarWritable"] = subWritable.value(subId, false);
+    } else {
+      m["calendarWritable"] = true;
+    }
     // An occurrence of a series carries no rule of its own, and must not look
     // as if it did: handed back to saveOccurrence, an empty "rrule" reads as
     // "stop repeating". The rule is the master's (eventSeriesMaster).
@@ -6546,6 +6620,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   out["deadlineDays"] = deadlineDays;
   out["deadlineHorizon"] = horizon;
   out["overdue"] = overdue;
+  out["rollover"] = date == m_today ? rolloverTasks() : QVariantList();
   out["undated"] = undated;
   // The week's last working day: Today offers the weekly recap there, so it
   // is found where the week ends instead of only in the command line.
@@ -7370,6 +7445,9 @@ QVariantList AppController::calendarSubscriptions() const {
     const CalSubState st = m_calSubState.value(id);
     m.insert(QStringLiteral("minutes"), m.value(QStringLiteral("minutes"), kCalSubDefaultMinutes).toInt());
     m.insert(QStringLiteral("auto"), m.value(QStringLiteral("auto"), true).toBool());
+    m.insert(QStringLiteral("visible"), m.value(QStringLiteral("visible"), true).toBool());
+    m.insert(QStringLiteral("writable"), m.value(QStringLiteral("writable"), false).toBool());
+    m.insert(QStringLiteral("color"), m.value(QStringLiteral("color")).toString());
     m.insert(QStringLiteral("kind"), m.value(QStringLiteral("kind"), QStringLiteral("link")).toString());
     const bool desktop = m.value(QStringLiteral("kind")).toString() == QStringLiteral("outlook");
     m.insert(QStringLiteral("live"), desktop && m_outlookLive);
@@ -7401,6 +7479,194 @@ QVariantMap AppController::addCalendarSubscription(const QString& name, const QS
 
 bool AppController::outlookDesktopAvailable() const {
   return heap::cal::outlookDesktopAvailable();
+}
+
+bool AppController::googleCalendarOAuthAvailable() const {
+  return heap::cal::google::oauthAvailable();
+}
+
+bool AppController::graphCalendarOAuthAvailable() const {
+  return heap::cal::graph::oauthAvailable();
+}
+
+bool AppController::setCalendarSubscriptionVisible(const QString& id, bool visible) {
+  QVariantList list = calendarSubscriptionSettings();
+  bool changed = false;
+  for(QVariant& v : list) {
+    QVariantMap m = v.toMap();
+    if(m.value(QStringLiteral("id")).toString() != id) {
+      continue;
+    }
+    if(m.value(QStringLiteral("visible"), true).toBool() != visible) {
+      m.insert(QStringLiteral("visible"), visible);
+      v = m;
+      changed = true;
+    }
+  }
+  if(changed) {
+    writeCalendarSubscriptionSettings(list);
+    m_events.reset(m_events.items());
+    emit calendarSubscriptionsChanged();
+  }
+  return changed;
+}
+
+bool AppController::setCalendarSubscriptionColor(const QString& id, const QString& color) {
+  const QString norm = heap::cal::dav::normalizeCalendarColor(color);
+  QVariantList list = calendarSubscriptionSettings();
+  bool changed = false;
+  for(QVariant& v : list) {
+    QVariantMap m = v.toMap();
+    if(m.value(QStringLiteral("id")).toString() != id) {
+      continue;
+    }
+    if(m.value(QStringLiteral("color")).toString() != norm) {
+      m.insert(QStringLiteral("color"), norm);
+      v = m;
+      changed = true;
+    }
+  }
+  if(changed) {
+    writeCalendarSubscriptionSettings(list);
+    m_events.reset(m_events.items());
+    emit calendarSubscriptionsChanged();
+  }
+  return changed;
+}
+
+bool AppController::setCalendarSubscriptionWritable(const QString& id, bool writable) {
+  QVariantList list = calendarSubscriptionSettings();
+  bool changed = false;
+  for(QVariant& v : list) {
+    QVariantMap m = v.toMap();
+    if(m.value(QStringLiteral("id")).toString() != id) {
+      continue;
+    }
+    if(m.value(QStringLiteral("writable"), false).toBool() != writable) {
+      m.insert(QStringLiteral("writable"), writable);
+      v = m;
+      changed = true;
+    }
+  }
+  if(changed) {
+    writeCalendarSubscriptionSettings(list);
+    emit calendarSubscriptionsChanged();
+  }
+  return changed;
+}
+
+bool AppController::isCalendarEventWritable(const QString& eventId) const {
+  const QString subId = heap::cal::subscriptionOfEventId(eventId);
+  if(subId.isEmpty()) {
+    return true;
+  }
+  for(const QVariant& v : calendarSubscriptionSettings()) {
+    const QVariantMap m = v.toMap();
+    if(m.value(QStringLiteral("id")).toString() == subId) {
+      return m.value(QStringLiteral("writable"), false).toBool();
+    }
+  }
+  return false;
+}
+
+QString AppController::calendarColorForEvent(const QString& eventId) const {
+  const QString subId = heap::cal::subscriptionOfEventId(eventId);
+  if(subId.isEmpty()) {
+    return {};
+  }
+  for(const QVariant& v : calendarSubscriptionSettings()) {
+    const QVariantMap m = v.toMap();
+    if(m.value(QStringLiteral("id")).toString() == subId) {
+      return m.value(QStringLiteral("color")).toString();
+    }
+  }
+  return {};
+}
+
+bool AppController::rsvpEvent(const QString& eventId, const QString& response) {
+  const QString resp = response.trimmed().toLower();
+  if(resp != QLatin1String("accepted") && resp != QLatin1String("tentative") && resp != QLatin1String("declined") &&
+     resp != QLatin1String("needsaction")) {
+    return false;
+  }
+  const int row = m_events.indexOfId(eventId);
+  if(row < 0) {
+    return false;
+  }
+  CalEvent e = m_events.items().at(row);
+  const QString normalized = resp == QLatin1String("needsaction") ? QStringLiteral("needsAction") : resp;
+  const QString subId = heap::cal::subscriptionOfEventId(eventId);
+
+  const QStringList self = calendarSelfAddresses();
+  for(Attendee& a : e.attendeeList) {
+    if(!self.isEmpty() && self.contains(a.email.toLower())) {
+      a.partstat = normalized;
+    }
+  }
+  e.response = normalized;
+  m_events.upsert(e);
+  scheduleSave();
+
+  if(!subId.isEmpty() && !e.remoteHref.isEmpty()) {
+    QVariantMap subSettings;
+    for(const QVariant& v : calendarSubscriptionSettings()) {
+      const QVariantMap sm = v.toMap();
+      if(sm.value(QStringLiteral("id")).toString() == subId) {
+        subSettings = sm;
+        break;
+      }
+    }
+    if(subSettings.value(QStringLiteral("kind")).toString() == QLatin1String("caldav") &&
+       subSettings.value(QStringLiteral("writable"), false).toBool()) {
+      const QUrl origin(subSettings.value(QStringLiteral("url")).toString());
+      const QUrl eventUrl = heap::cal::dav::resolve(origin, e.remoteHref);
+      const QString user = subSettings.value(QStringLiteral("user")).toString();
+      const QString pass = m_secretStore ? m_secretStore->value(kCalSubSecretProvider, subId) : QString();
+      const QStringList davSelf = calendarSelfAddresses(user);
+      auto* getter = new heap::cal::dav::CalDavClient(this);
+      connect(getter,
+              &heap::cal::dav::CalDavClient::writeFinished,
+              this,
+              [this, getter, origin, eventUrl, user, pass, davSelf, normalized, eventId](const heap::cal::dav::WriteResult& gr) {
+                getter->deleteLater();
+                if(!gr.ok) {
+                  emit toast(tr_("rsvp.syncFailed").arg(gr.error), QStringLiteral("warning"));
+                  return;
+                }
+                const QString updatedIcs = heap::cal::dav::updateAttendeePartstat(QString::fromUtf8(gr.body), davSelf, normalized);
+                if(updatedIcs.isEmpty()) {
+                  return;
+                }
+                auto* putter = new heap::cal::dav::CalDavClient(this);
+                connect(putter,
+                        &heap::cal::dav::CalDavClient::writeFinished,
+                        this,
+                        [this, putter, eventId](const heap::cal::dav::WriteResult& pr) {
+                          putter->deleteLater();
+                          if(!pr.ok) {
+                            emit toast(tr_("rsvp.syncFailed").arg(pr.error), QStringLiteral("warning"));
+                            return;
+                          }
+                          if(!pr.etag.isEmpty()) {
+                            const int r = m_events.indexOfId(eventId);
+                            if(r >= 0) {
+                              CalEvent cur = m_events.items().at(r);
+                              cur.etag = pr.etag;
+                              m_events.upsert(cur);
+                              scheduleSave();
+                            }
+                          }
+                        });
+                putter->putEvent(origin, eventUrl, updatedIcs.toUtf8(), gr.etag, user, pass);
+              });
+      getter->getEvent(origin, eventUrl, user, pass);
+    }
+  }
+  return true;
+}
+
+QString AppController::localTimeZoneId() const {
+  return QString::fromUtf8(QTimeZone::systemTimeZone().id());
 }
 
 QVariantMap AppController::addCalDavCalendar(
@@ -7458,14 +7724,55 @@ void AppController::fetchCalDavSubscription(const QString& id, const QVariantMap
       }
     } else {
       state.davCalendars = r.calendars;
+      for(auto it = r.syncTokens.constBegin(); it != r.syncTokens.constEnd(); ++it) {
+        state.davSyncTokens.insert(it.key(), it.value());
+      }
+      // Adopt server-provided calendar color when the user hasn't picked one yet.
+      if(!r.calendarInfos.isEmpty() && !r.calendarInfos.first().color.isEmpty()) {
+        QVariantList list = calendarSubscriptionSettings();
+        bool colorUpdated = false;
+        for(QVariant& v : list) {
+          QVariantMap sm = v.toMap();
+          if(sm.value(QStringLiteral("id")).toString() == id && sm.value(QStringLiteral("color")).toString().isEmpty()) {
+            sm.insert(QStringLiteral("color"), r.calendarInfos.first().color);
+            v = sm;
+            colorUpdated = true;
+            break;
+          }
+        }
+        if(colorUpdated) {
+          writeCalendarSubscriptionSettings(list);
+        }
+      }
       const heap::cal::IcsImport parsed =
-          heap::cal::dav::importCalendarData(r.results, QTimeZone::systemTimeZone(), calendarSelfAddresses(r.user));
+          heap::cal::dav::importCalendarData(r.results, QTimeZone::systemTimeZone(), calendarSelfAddresses(r.user), id);
       if(!parsed.recognised) {
         state.error = tr_("calsub.dav.invalidData");
         emit calendarSubscriptionsChanged();
         return;
       }
-      replaceSubscriptionEvents(id, heap::cal::subscriptionEvents(parsed, id));
+      const QVector<CalEvent> incoming = heap::cal::subscriptionEvents(parsed, id);
+      if(r.incremental) {
+        // Apply incremental deltas without discarding unchanged events.
+        const QString prefix = heap::cal::subscriptionPrefix(id);
+        for(const QString& delHref : r.deletedHrefs) {
+          QStringList doomed;
+          for(const CalEvent& existing : m_events.items()) {
+            if(existing.id.startsWith(prefix) && existing.remoteHref == delHref) {
+              doomed << existing.id;
+            }
+          }
+          for(const QString& did : std::as_const(doomed)) {
+            m_events.removeById(did);
+          }
+        }
+        for(const CalEvent& e : incoming) {
+          m_events.upsert(e);
+        }
+        scheduleSave();
+      } else {
+        replaceSubscriptionEvents(id, incoming);
+      }
       m_calSubState[id].lastSync = QDateTime::currentDateTime();
       m_calSubState[id].error.clear();
     }
@@ -7479,7 +7786,8 @@ void AppController::fetchCalDavSubscription(const QString& id, const QVariantMap
                 m_secretStore ? m_secretStore->value(kCalSubSecretProvider, id) : QString(),
                 from,
                 to,
-                st.davCalendars);
+                st.davCalendars,
+                st.davSyncTokens);
 }
 
 QVariantMap AppController::addOutlookDesktopCalendar(int minutes) {
@@ -9381,6 +9689,7 @@ QVariantList AppController::calendarRepeats(const QDate& from, const QDate& to) 
       m["day"] = static_cast<int>(from.daysTo(d));
       m["hasTime"] = timed;
       m["hour"] = timed ? clock.hour() + (clock.minute() / 60.0) : -1.0;
+      m["blockMinutes"] = taskBlockMinutes(t.id);
       // What the views' search reads, as calendarTasks hands it.
       m["searchText"] = m_tasks.data(idx, TaskModel::SearchTextRole);
       m["ticket"] = m_tasks.data(idx, TaskModel::TicketRole);
@@ -9556,17 +9865,45 @@ QVector<QPair<double, double>> AppController::busySpans(const QDate& date, const
   }
   QVector<heap::plan::TaskIn> timed;
   for(const Task& t : m_tasks.items()) {
-    if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid() || t.id == exceptTaskId) {
+    if(t.archived || t.id == exceptTaskId) {
       continue;
     }
-    if(t.scheduledAt.date() != date || statusCategory(t.status) == QLatin1String("done")) {
+    if(t.scheduledHasTime && t.scheduledAt.isValid() && t.scheduledAt.date() == date && statusCategory(t.status) != QLatin1String("done")) {
+      heap::plan::TaskIn in;
+      in.id = t.id;
+      in.title = t.title;
+      in.scheduledAt = t.scheduledAt;
+      in.minutes = taskBlockMinutes(t.id);
+      timed.append(in);
+    }
+    if(!t.recurrence.isEmpty() && statusCategory(t.status) != QLatin1String("done")) {
+      const QDateTime dueAt = heap::local::effectiveDueAt(t);
+      const bool hasTime = t.scheduledAt.isValid() ? t.scheduledHasTime : heap::local::effectiveDueHasTime(t);
+      if(hasTime) {
+        const QDate anchor = dueAt.isValid() ? dueAt.date() : t.scheduledAt.date();
+        const QTime clock = t.scheduledAt.isValid() ? t.scheduledAt.time() : dueAt.time();
+        const int mins = taskBlockMinutes(t.id);
+        for(const QDate& rd : heap::recur::occurrencesBetween(t.recurrence, anchor, m_today, date, date)) {
+          heap::plan::TaskIn gin;
+          gin.id = t.id + QLatin1Char('@') + rd.toString(Qt::ISODate);
+          gin.title = t.title;
+          gin.scheduledAt = QDateTime(rd, clock);
+          gin.minutes = mins;
+          timed.append(gin);
+        }
+      }
+    }
+  }
+  for(const TimeBlock& b : m_timeBlocks) {
+    if(b.date != date || b.taskId == exceptTaskId || b.end <= b.start) {
       continue;
     }
+    const int row = m_tasks.indexOfId(b.taskId);
     heap::plan::TaskIn in;
-    in.id = t.id;
-    in.title = t.title;
-    in.scheduledAt = t.scheduledAt;
-    in.minutes = taskBlockMinutes(t.id);
+    in.id = b.id;
+    in.title = row >= 0 ? m_tasks.items().at(row).title : b.taskId;
+    in.scheduledAt = QDateTime(b.date, heap::cal::hourToTime(b.start));
+    in.minutes = static_cast<int>(std::lround((b.end - b.start) * 60.0));
     timed.append(in);
   }
   const heap::plan::Day day = heap::plan::buildDay(date, now, events, timed, m_workdayStart, m_workdayEnd, true);
@@ -9826,19 +10163,299 @@ bool AppController::resizeTaskBlock(const QString& taskId, const QDate& date, do
   const heap::cal::HourRange hours = heap::cal::clampHours(startHour, endHour, snapStepHours());
   const QDateTime at(date, heap::cal::hourToTime(hours.start));
   const int minutes = static_cast<int>(std::lround((hours.end - hours.start) * 60.0));
-  if(t.scheduledAt == at && t.scheduledHasTime && t.estimateMinutes == minutes) {
+  if(minutes <= 0) {
+    return false;
+  }
+  int blockIdx = -1;
+  for(int i = 0; i < m_timeBlocks.size(); ++i) {
+    if(m_timeBlocks.at(i).taskId == taskId && (m_timeBlocks.at(i).date == date || m_timeBlocks.at(i).date == t.scheduledAt.date())) {
+      blockIdx = i;
+      break;
+    }
+  }
+  if(blockIdx >= 0 && t.scheduledAt == at && t.scheduledHasTime && m_timeBlocks.at(blockIdx).date == date &&
+     std::abs(m_timeBlocks.at(blockIdx).start - hours.start) < 1e-6 && std::abs(m_timeBlocks.at(blockIdx).end - hours.end) < 1e-6) {
     return false;
   }
   const UndoScope scope(this, tr_("undo.schedule").arg(t.id));
   const QDateTime was = t.scheduledAt;
   t.scheduledAt = at;
   t.scheduledHasTime = true;
-  t.estimateMinutes = minutes;
+  // Resizing a time-block must NEVER silently overwrite Task::estimateMinutes!
   m_tasks.upsert(t);
+  if(blockIdx >= 0) {
+    TimeBlock& b = m_timeBlocks[blockIdx];
+    b.date = date;
+    b.start = hours.start;
+    b.end = hours.end;
+  } else {
+    m_timeBlocks.append(TimeBlock{.id = QStringLiteral("tb-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8),
+                                  .taskId = taskId,
+                                  .date = date,
+                                  .start = hours.start,
+                                  .end = hours.end,
+                                  .externalEventId = QString()});
+  }
   moveLinkedFocusBlocks(t.id, was, at);
   emit undoableToast(tr_("reschedule.block").arg(t.id, dateTimeLabel(at, QStringLiteral("weekdayDay")), eventHourLabel(hours.end)), 5);
+  emit timeBlocksChanged();
   scheduleSave();
   return true;
+}
+
+QVariantList AppController::timeBlocksForTask(const QString& taskId) const {
+  QVariantList out;
+  for(const TimeBlock& b : m_timeBlocks) {
+    if(b.taskId != taskId) {
+      continue;
+    }
+    out.append(QVariantMap{{"id", b.id},
+                           {"taskId", b.taskId},
+                           {"date", b.date},
+                           {"start", b.start},
+                           {"end", b.end},
+                           {"minutes", static_cast<int>(std::lround((b.end - b.start) * 60.0))},
+                           {"externalEventId", b.externalEventId}});
+  }
+  return out;
+}
+
+QVariantList AppController::timeBlocksInRange(const QDate& from, const QDate& to) const {
+  QVariantList out;
+  if(!from.isValid() || !to.isValid() || to < from) {
+    return out;
+  }
+  for(const TimeBlock& b : m_timeBlocks) {
+    if(!b.date.isValid() || b.date < from || b.date > to) {
+      continue;
+    }
+    const int row = m_tasks.indexOfId(b.taskId);
+    out.append(QVariantMap{{"id", b.id},
+                           {"taskId", b.taskId},
+                           {"title", row >= 0 ? m_tasks.items().at(row).title : b.taskId},
+                           {"priority", row >= 0 ? heap::local::effectivePriority(m_tasks.items().at(row)) : QStringLiteral("P3")},
+                           {"date", b.date},
+                           {"start", b.start},
+                           {"end", b.end},
+                           {"minutes", static_cast<int>(std::lround((b.end - b.start) * 60.0))},
+                           {"externalEventId", b.externalEventId}});
+  }
+  return out;
+}
+
+QString AppController::addTimeBlock(const QString& taskId, const QDate& date, double startHour, double endHour) {
+  if(m_tasks.indexOfId(taskId) < 0 || !date.isValid()) {
+    return {};
+  }
+  const heap::cal::HourRange hours = heap::cal::clampHours(startHour, endHour, snapStepHours());
+  if(hours.end <= hours.start) {
+    return {};
+  }
+  const QString id = QStringLiteral("tb-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  m_timeBlocks.append(TimeBlock{.id = id, .taskId = taskId, .date = date, .start = hours.start, .end = hours.end, .externalEventId = {}});
+  emit timeBlocksChanged();
+  scheduleSave();
+  return id;
+}
+
+bool AppController::updateTimeBlock(const QString& blockId, const QDate& date, double startHour, double endHour) {
+  if(!date.isValid()) {
+    return false;
+  }
+  const heap::cal::HourRange hours = heap::cal::clampHours(startHour, endHour, snapStepHours());
+  if(hours.end <= hours.start) {
+    return false;
+  }
+  for(TimeBlock& b : m_timeBlocks) {
+    if(b.id == blockId) {
+      b.date = date;
+      b.start = hours.start;
+      b.end = hours.end;
+      emit timeBlocksChanged();
+      scheduleSave();
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AppController::removeTimeBlock(const QString& blockId) {
+  const auto before = m_timeBlocks.size();
+  m_timeBlocks.removeIf([&](const TimeBlock& b) {
+    return b.id == blockId;
+  });
+  if(m_timeBlocks.size() != before) {
+    emit timeBlocksChanged();
+    scheduleSave();
+    return true;
+  }
+  return false;
+}
+
+QVariantList AppController::rolloverTasks() const {
+  QVariantList out;
+  const QDate todayDate = m_today.isValid() ? m_today : QDate::currentDate();
+  for(const Task& t : m_tasks.items()) {
+    if(t.archived || statusCategory(t.status) == QLatin1String("done")) {
+      continue;
+    }
+    if(!t.scheduledAt.isValid() || t.scheduledAt.date() >= todayDate) {
+      continue;
+    }
+    out.append(QVariantMap{{"id", t.id},
+                           {"title", t.title},
+                           {"status", t.status},
+                           {"category", statusCategory(t.status)},
+                           {"priority", heap::local::effectivePriority(t)},
+                           {"estimateMinutes", t.estimateMinutes},
+                           {"blockMinutes", taskBlockMinutes(t.id)},
+                           {"scheduledDate", t.scheduledAt.date()},
+                           {"daysAgo", static_cast<int>(t.scheduledAt.date().daysTo(todayDate))}});
+  }
+  std::sort(out.begin(), out.end(), [](const QVariant& a, const QVariant& b) {
+    return a.toMap().value(QStringLiteral("scheduledDate")).toDate() > b.toMap().value(QStringLiteral("scheduledDate")).toDate();
+  });
+  return out;
+}
+
+bool AppController::moveTaskToToday(const QString& taskId) {
+  const int row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return false;
+  }
+  const Task& t = m_tasks.items().at(row);
+  const QDate todayDate = m_today.isValid() ? m_today : QDate::currentDate();
+  const QTime time = t.scheduledHasTime ? t.scheduledAt.time() : QTime(0, 0);
+  return rescheduleTask(taskId, QStringLiteral("scheduled"), QDateTime(todayDate, time), t.scheduledHasTime);
+}
+
+QVariantMap AppController::calendarPlanningItems(const QDate& from, const QDate& to, const QString& search) const {
+  const QString needle = search.trimmed().toLower();
+  const QDate todayDate = m_today.isValid() ? m_today : QDate::currentDate();
+  QSet<QString> slotted;
+  if(from.isValid() && to.isValid()) {
+    for(const heap::cal::Occurrence& o : heap::cal::expandEvents(m_events.items(), from, to)) {
+      if(!o.event.taskId.isEmpty()) {
+        slotted.insert(o.event.taskId);
+      }
+    }
+    for(const TimeBlock& b : m_timeBlocks) {
+      if(b.date >= from && b.date <= to && !b.taskId.isEmpty()) {
+        slotted.insert(b.taskId);
+      }
+    }
+  }
+  QVariantList dueThisWeek;
+  QVariantList overdue;
+  const int maxRank = 9;
+  const auto prioRank = [](const QString& p) {
+    if(p == QLatin1String("P0")) return 0;
+    if(p == QLatin1String("P1")) return 1;
+    if(p == QLatin1String("P2")) return 2;
+    if(p == QLatin1String("P3")) return 3;
+    return 9;
+  };
+  for(int row = 0; row < m_tasks.rowCount(); ++row) {
+    const Task& t = m_tasks.items().at(row);
+    if(t.archived || statusCategory(t.status) == QLatin1String("done")) {
+      continue;
+    }
+    if(!needle.isEmpty() && !m_tasks.searchTextAt(row).contains(needle)) {
+      continue;
+    }
+    const QDateTime due = heap::local::effectiveDueAt(t);
+    const bool dueHasTime = heap::local::effectiveDueHasTime(t);
+    const QString prio = heap::local::effectivePriority(t);
+    QVariantMap item{{"id", t.id},
+                     {"title", t.title},
+                     {"status", t.status},
+                     {"category", statusCategory(t.status)},
+                     {"priority", prio},
+                     {"estimateMinutes", t.estimateMinutes},
+                     {"blockMinutes", taskBlockMinutes(t.id)},
+                     {"deadline", due},
+                     {"scheduledDate", t.scheduledAt.isValid() ? QVariant(t.scheduledAt.date()) : QVariant()}};
+    const bool isOverdue = (due.isValid() && due.date() < todayDate) || (t.scheduledAt.isValid() && t.scheduledAt.date() < todayDate);
+    if(isOverdue) {
+      overdue.append(item);
+      continue;
+    }
+    if(from.isValid() && to.isValid() && due.isValid() && due.date() >= from && due.date() <= to && !t.scheduledHasTime && !dueHasTime &&
+       !slotted.contains(t.id)) {
+      dueThisWeek.append(item);
+    }
+  }
+  std::sort(dueThisWeek.begin(), dueThisWeek.end(), [&](const QVariant& a, const QVariant& b) {
+    const QVariantMap ma = a.toMap();
+    const QVariantMap mb = b.toMap();
+    const QDate da = ma.value(QStringLiteral("deadline")).toDateTime().date();
+    const QDate db = mb.value(QStringLiteral("deadline")).toDateTime().date();
+    if(da != db) {
+      return da < db;
+    }
+    return qMin(maxRank, prioRank(ma.value(QStringLiteral("priority")).toString())) <
+           qMin(maxRank, prioRank(mb.value(QStringLiteral("priority")).toString()));
+  });
+  std::sort(overdue.begin(), overdue.end(), [&](const QVariant& a, const QVariant& b) {
+    const QVariantMap ma = a.toMap();
+    const QVariantMap mb = b.toMap();
+    const QDate da = ma.value(QStringLiteral("deadline")).toDateTime().date();
+    const QDate db = mb.value(QStringLiteral("deadline")).toDateTime().date();
+    if(da.isValid() && db.isValid() && da != db) {
+      return da < db;
+    }
+    return qMin(maxRank, prioRank(ma.value(QStringLiteral("priority")).toString())) <
+           qMin(maxRank, prioRank(mb.value(QStringLiteral("priority")).toString()));
+  });
+  return QVariantMap{{"dueThisWeek", dueThisWeek}, {"overdue", overdue}, {"undated", undatedTasks(search)}};
+}
+
+QVariantList AppController::fitTasksForGap(int gapMinutes, int limit) const {
+  if(gapMinutes <= 0 || limit <= 0) {
+    return {};
+  }
+  const auto prioRank = [](const QString& p) {
+    if(p == QLatin1String("P0")) return 0;
+    if(p == QLatin1String("P1")) return 1;
+    if(p == QLatin1String("P2")) return 2;
+    if(p == QLatin1String("P3")) return 3;
+    return 9;
+  };
+  struct Cand {
+    int score = 0;
+    int est = 0;
+    QVariantMap map;
+  };
+  QVector<Cand> cands;
+  const QDate todayDate = m_today.isValid() ? m_today : QDate::currentDate();
+  for(const Task& t : m_tasks.items()) {
+    if(t.archived || statusCategory(t.status) == QLatin1String("done") || t.scheduledHasTime) {
+      continue;
+    }
+    const int est = t.estimateMinutes > 0 ? t.estimateMinutes : taskBlockMinutes(t.id);
+    if(est > gapMinutes) {
+      continue;
+    }
+    const bool hasExplicitEst = t.estimateMinutes > 0;
+    const QDateTime due = heap::local::effectiveDueAt(t);
+    const bool urgent = due.isValid() && due.date() <= todayDate.addDays(2);
+    const int waste = gapMinutes - est;
+    const int score = (hasExplicitEst ? 0 : 1000) + (urgent ? 0 : 300) + (prioRank(heap::local::effectivePriority(t)) * 40) + waste;
+    cands.append({score, est, QVariantMap{{"id", t.id},
+                                          {"title", t.title},
+                                          {"priority", heap::local::effectivePriority(t)},
+                                          {"estimateMinutes", est},
+                                          {"hasEstimate", hasExplicitEst},
+                                          {"fits", true}}});
+  }
+  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+    return a.score != b.score ? a.score < b.score : a.est > b.est;
+  });
+  QVariantList out;
+  for(int i = 0; i < cands.size() && i < limit; ++i) {
+    out.append(cands.at(i).map);
+  }
+  return out;
 }
 
 void AppController::moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now) {
@@ -12380,6 +12997,7 @@ AppController::UndoScope::UndoScope(AppController* owner, QString label) :
     m_statuses(m_outermost ? owner->m_statuses : QVariantList{}),
     m_docsState(m_outermost ? owner->m_docsState : QString{}),
     m_savedViews(m_outermost ? owner->m_savedViews : QVector<heap::savedviews::SavedView>{}),
+    m_timeBlocks(m_outermost ? owner->m_timeBlocks : QVector<TimeBlock>{}),
     m_threadIgnores(m_outermost ? owner->m_threadIgnores : QJsonObject{}),
     m_waitSnoozes(m_outermost ? owner->m_waitSnoozes : QJsonObject{}) {
   ++owner->m_undoScopeDepth;
@@ -12442,6 +13060,11 @@ AppController::UndoScope::~UndoScope() {
     entry.savedViewsTouched = true;
     entry.savedViewsBefore = m_savedViews;
     entry.savedViewsAfter = m_owner->m_savedViews;
+  }
+  if(m_timeBlocks != m_owner->m_timeBlocks) {
+    entry.timeBlocksTouched = true;
+    entry.timeBlocksBefore = m_timeBlocks;
+    entry.timeBlocksAfter = m_owner->m_timeBlocks;
   }
   const bool wasEmpty = entry.isEmpty();
   entry.at = QDateTime::currentDateTime();
@@ -12547,6 +13170,10 @@ void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
   if(entry.savedViewsTouched) {
     setSavedViews(backward ? entry.savedViewsBefore : entry.savedViewsAfter);
   }
+  if(entry.timeBlocksTouched) {
+    m_timeBlocks = backward ? entry.timeBlocksBefore : entry.timeBlocksAfter;
+    emit timeBlocksChanged();
+  }
   if(entry.threadIgnoresTouched) {
     // Key by key on top of the marks as they are now: another thread set
     // aside since stays aside.
@@ -12638,7 +13265,8 @@ bool AppController::undoEntry(double serialValue) {
   const bool clean = statusesClean && ignoresClean && snoozesClean && heap::undo::untouchedSince(m_tasks, copy.tasks) &&
                      heap::undo::untouchedSince(m_events, copy.events) && heap::undo::mergeableSince(m_people, copy.people) &&
                      heap::undo::mergeableSince(m_docPages, copy.docPages) && heap::undo::mergeableSince(m_notes, copy.notes) &&
-                     docsClean && (!copy.savedViewsTouched || m_savedViews == copy.savedViewsAfter);
+                     docsClean && (!copy.savedViewsTouched || m_savedViews == copy.savedViewsAfter) &&
+                     (!copy.timeBlocksTouched || m_timeBlocks == copy.timeBlocksAfter);
   if(!clean) {
     emit toast(tr_("undo.changedSince"));
     return false;
@@ -16804,13 +17432,16 @@ void AppController::snapshotActiveProfile() {
   p.savedViews = m_savedViews;
   p.statusLog = m_statusLog;
   p.waitingOn = m_waitingOn;
+  p.timeBlocks = m_timeBlocks;
   // Events are global — not snapshotted into the profile.
 }
 
 void AppController::applyProfileToModels(const Profile& p) {
   m_statusLog = p.statusLog;
   m_waitingOn = p.waitingOn;
+  m_timeBlocks = p.timeBlocks;
   emit waitingOnChanged();
+  emit timeBlocksChanged();
   // Imports and hand-edited files may still carry rank ties (see Rank.h).
   QVector<Task> tasks = p.tasks;
   heap::board::spreadTiedRanks(tasks);
@@ -20534,6 +21165,18 @@ void AppController::deleteSelectedTasks() {
   for(const QString& eventId : linkedEventIds) {
     m_events.removeById(eventId);
   }
+  const auto tbBefore = m_timeBlocks.size();
+  m_timeBlocks.removeIf([&](const TimeBlock& b) {
+    for(const auto& p : snap) {
+      if(b.taskId == p.second.id) {
+        return true;
+      }
+    }
+    return false;
+  });
+  if(m_timeBlocks.size() != tbBefore) {
+    emit timeBlocksChanged();
+  }
   for(const auto& p : snap) {
     // Same "not mine" note a single delete records, so a bulk delete of
     // mirrored issues is not undone by the next pull.
@@ -21999,6 +22642,10 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
   // A task block's own buttons (APP-256).
   if(actionId == QLatin1String(heap::notify::kSnoozeBlock)) {
     snoozeReminderAt(notificationId, 15, QDateTime::currentDateTime());
+    return;
+  }
+  if(actionId == QLatin1String("snooze5")) {
+    snoozeReminderAt(notificationId, 5, QDateTime::currentDateTime());
     return;
   }
   if(actionId == QLatin1String(heap::notify::kTomorrow)) {

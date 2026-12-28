@@ -1517,6 +1517,26 @@ ApplicationWindow {
         // The start of a planned task block (APP-256, opt-in): its buttons.
         // A task's own "remind me" (APP-319): open it or put it off.
         function onReminderToast(notificationId, msg, kind) {
+            // In-app meeting reminder: [Join] (when link exists), [Snooze 5m], [Open], [Dismiss].
+            if (kind === "meeting" || kind === "standup") {
+                const sep = notificationId.indexOf(":");
+                const eventId = sep >= 0 ? notificationId.slice(sep + 1) : notificationId;
+                const joinUrl = kind === "meeting" ? AppController.meetingJoinUrl(eventId) : "";
+                const actions = [];
+                if (joinUrl.length > 0) {
+                    actions.push({ label: I18n.t("today.join"), fn: function () { AppController.reminderAction(notificationId, "join") } });
+                }
+                actions.push({ label: I18n.t("reminder.snooze5"), fn: function () { AppController.reminderAction(notificationId, "snooze5") } });
+                actions.push({ label: I18n.t("reminder.open"), fn: function () { AppController.reminderAction(notificationId, "open") } });
+                actions.push({ label: I18n.t("reminder.dismiss"), fn: function () {} });
+                let persistSecs = 20;
+                try {
+                    const parsed = JSON.parse(AppController.appSettingsJson || "{}");
+                    if (parsed && parsed.notifications && parsed.notifications.meetingBanner) persistSecs = 60;
+                } catch (e) {}
+                toast.showWithActions(msg, actions, persistSecs);
+                return;
+            }
             // "Кому написать" at its time (dogfood 2026-10-20).
             if (kind === "ping") {
                 toast.showWithActions(msg, [

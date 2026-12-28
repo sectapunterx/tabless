@@ -183,6 +183,27 @@ struct Task {
   bool operator==(const Task&) const = default;
 };
 
+struct Attendee {
+  QString email;
+  QString name;
+  QString partstat;  // accepted / tentative / declined / needsAction / ""
+  QString role;      // REQ-PARTICIPANT / OPT-PARTICIPANT / CHAIR / NON-PARTICIPANT / ""
+  bool organizer = false;
+
+  bool operator==(const Attendee&) const = default;
+};
+
+struct TimeBlock {
+  QString id;
+  QString taskId;
+  QDate date;
+  double start{};  // hour 0..24
+  double end{};
+  QString externalEventId;  // optional linked CalEvent id (focus / synced block)
+
+  bool operator==(const TimeBlock&) const = default;
+};
+
 struct CalEvent {
   QString id;
   QString title;
@@ -228,8 +249,18 @@ struct CalEvent {
   // My answer to the invitation, as the calendar that sent the
   // meeting says it: "accepted", "tentative", "declined", "needsAction", or
   // "" when it does not say (my own events, a feed that names no attendee
-  // that is me). Read-only: Tabless never answers an invitation.
+  // that is me).
   QString response;
+  // Structured attendees parsed from ICS / CalDAV / Google / Graph / Outlook.
+  // Legacy flat `attendees` string stays populated for backward compatibility.
+  QVector<Attendee> attendeeList;
+  // Two-way sync metadata (empty for local-only events).
+  QString calendarId;
+  QString etag;
+  QString remoteHref;
+  // Explicit video-call URL from X-GOOGLE-CONFERENCE / RFC 7986 CONFERENCE /
+  // provider hangoutLink / onlineMeeting.joinUrl.
+  QString conferenceUrl;
   // Keys this build does not read, carried through a save (PLAT-15).
   QJsonObject extra;
 
@@ -374,6 +405,9 @@ struct Profile {
   // Tasks waiting on someone's reply (APP-158; profile key `waitingOn`,
   // absent = none). See safety/WaitingOn.h.
   QVector<WaitingOn> waitingOn;
+  // First-class task time blocks (multiple blocks per task allowed; resizing
+  // a block never alters Task::estimateMinutes).
+  QVector<TimeBlock> timeBlocks;
   // Keys of the profile object this build does not read, carried through a
   // save untouched (PLAT-26). Only filled for a document at the current schema.
   QJsonObject extra;

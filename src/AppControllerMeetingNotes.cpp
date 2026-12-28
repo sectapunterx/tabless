@@ -57,7 +57,7 @@ QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDa
     startH = ev.start;
     endH = ev.end;
     attendees = ev.attendees;
-    joinUrl = !ev.url.isEmpty() ? ev.url : heap::cal::firstMeetingUrl(ev.location, ev.notes);
+    joinUrl = heap::cal::extractMeetingLink(ev);
     if(!day.isValid()) {
       day = ev.date;
     }

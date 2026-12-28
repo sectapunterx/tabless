@@ -37,7 +37,7 @@ static_assert(heap::meta::fieldCount<ExternalMeta>() == 22,
               "ExternalMeta gained or lost a field. Update externalMetaToJson/FromJson here AND "
               "in src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<CalEvent>() == 23,
+static_assert(heap::meta::fieldCount<CalEvent>() == 28,
               "CalEvent gained or lost a field. Update eventToJson/eventFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullEvent() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -502,6 +502,42 @@ QVector<QDate> datesFromJson(const QJsonArray& a) {
   return v;
 }
 
+namespace {
+
+QJsonArray attendeesToJson(const QVector<Attendee>& xs) {
+  QJsonArray a;
+  for(const Attendee& at : xs) {
+    QJsonObject o;
+    o["email"] = at.email;
+    o["name"] = at.name;
+    o["partstat"] = at.partstat;
+    o["role"] = at.role;
+    o["organizer"] = at.organizer;
+    a.append(o);
+  }
+  return a;
+}
+
+QVector<Attendee> attendeesFromJson(const QJsonArray& a) {
+  QVector<Attendee> out;
+  out.reserve(a.size());
+  for(const auto& v : a) {
+    const QJsonObject o = v.toObject();
+    Attendee at;
+    at.email = o["email"].toString();
+    at.name = o["name"].toString();
+    at.partstat = o["partstat"].toString();
+    at.role = o["role"].toString();
+    at.organizer = o["organizer"].toBool();
+    if(!at.email.isEmpty() || !at.name.isEmpty()) {
+      out.append(at);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 QJsonObject eventToJson(const CalEvent& e) {
   QJsonObject o = e.extra;  // unknown keys first (PLAT-15)
   o["id"] = e.id;
@@ -531,6 +567,11 @@ QJsonObject eventToJson(const CalEvent& e) {
   o["reminderMinutes"] = e.reminderMinutes;
   // Invitation response: an older build keeps it as an unknown key.
   o["response"] = e.response;
+  o["attendeeList"] = attendeesToJson(e.attendeeList);
+  o["calendarId"] = e.calendarId;
+  o["etag"] = e.etag;
+  o["remoteHref"] = e.remoteHref;
+  o["conferenceUrl"] = e.conferenceUrl;
   return o;
 }
 
@@ -558,14 +599,19 @@ CalEvent eventFromJson(const QJsonObject& o, const QString& fallbackProfileId) {
   e.url = o["url"].toString();
   e.reminderMinutes = o["reminderMinutes"].toInt(CalEvent::kReminderDefault);
   e.response = o["response"].toString();
-  static const QSet<QString> kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
-                                       QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
-                                       QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
-                                       QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
-                                       QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
-                                       QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
-                                       QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
-                                       QStringLiteral("response")};
+  e.attendeeList = attendeesFromJson(o["attendeeList"].toArray());
+  e.calendarId = o["calendarId"].toString();
+  e.etag = o["etag"].toString();
+  e.remoteHref = o["remoteHref"].toString();
+  e.conferenceUrl = o["conferenceUrl"].toString();
+  static const QSet<QString> kKnown = {
+      QStringLiteral("id"),           QStringLiteral("title"),        QStringLiteral("type"),            QStringLiteral("start"),
+      QStringLiteral("end"),          QStringLiteral("attendees"),    QStringLiteral("date"),            QStringLiteral("taskId"),
+      QStringLiteral("profileId"),    QStringLiteral("context"),      QStringLiteral("allDay"),          QStringLiteral("endDate"),
+      QStringLiteral("rrule"),        QStringLiteral("exdates"),      QStringLiteral("masterId"),        QStringLiteral("originalDate"),
+      QStringLiteral("tz"),           QStringLiteral("location"),     QStringLiteral("notes"),           QStringLiteral("url"),
+      QStringLiteral("reminderMinutes"), QStringLiteral("response"),  QStringLiteral("attendeeList"),    QStringLiteral("calendarId"),
+      QStringLiteral("etag"),         QStringLiteral("remoteHref"),   QStringLiteral("conferenceUrl")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }
@@ -878,6 +924,21 @@ QJsonObject profileToJson(const Profile& p) {
     }
     o["waitingOn"] = waiting;
   }
+  if(!p.timeBlocks.isEmpty()) {
+    QJsonArray blocks;
+    for(const TimeBlock& b : p.timeBlocks) {
+      QJsonObject bo{{"id", b.id},
+                     {"taskId", b.taskId},
+                     {"date", b.date.isValid() ? b.date.toString(Qt::ISODate) : QString()},
+                     {"start", b.start},
+                     {"end", b.end}};
+      if(!b.externalEventId.isEmpty()) {
+        bo["externalEventId"] = b.externalEventId;
+      }
+      blocks.append(bo);
+    }
+    o["timeBlocks"] = blocks;
+  }
   return o;
 }
 
@@ -926,6 +987,19 @@ Profile profileFromJson(const QJsonObject& o, QVector<CalEvent>* outLegacyEvents
       p.waitingOn.append(w);
     }
   }
+  for(const auto& v : o["timeBlocks"].toArray()) {
+    const QJsonObject bo = v.toObject();
+    TimeBlock b;
+    b.id = bo["id"].toString();
+    b.taskId = bo["taskId"].toString();
+    b.date = QDate::fromString(bo["date"].toString(), Qt::ISODate);
+    b.start = bo["start"].toDouble();
+    b.end = bo["end"].toDouble();
+    b.externalEventId = bo["externalEventId"].toString();
+    if(!b.id.isEmpty() && !b.taskId.isEmpty() && b.date.isValid() && b.end > b.start) {
+      p.timeBlocks.append(b);
+    }
+  }
   if(outLegacyEvents && o.contains("events")) {
     outLegacyEvents->append(eventsFromJson(o["events"].toArray(), p.id));
   }
@@ -947,6 +1021,7 @@ Profile profileFromJson(const QJsonObject& o, QVector<CalEvent>* outLegacyEvents
                                        QStringLiteral("savedViews"),
                                        QStringLiteral("statusLog"),
                                        QStringLiteral("waitingOn"),
+                                       QStringLiteral("timeBlocks"),
                                        QStringLiteral("events")};
   for(auto it = o.constBegin(); it != o.constEnd(); ++it) {
     if(!kKnown.contains(it.key())) {

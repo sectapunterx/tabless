@@ -4,23 +4,25 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import TodoCpp
 
-// "Without a date" (APP-264): the tasks with no plan and no deadline, beside
-// the calendar that has the days and hours for them. Drag one onto an hour or
-// a day, or pick it and click the slot (or press S for the next free window).
-// The same rule as "is:undated" in the list and the count on Today, narrowed
-// by the section's query. Empty, it is not there at all.
+// Unified Calendar Planning Drawer: 3 tabs (`dueThisWeek`, `overdue`, `undated`),
+// draggable onto both WeekView and TodayView. Replaces the separate
+// UnscheduledRail and UndatedTray components.
 Rectangle {
     id: root
     objectName: "undated-tray"
 
     property string searchText: ""
-    // Narrow beside a tight grid: slimmer margins, the hint left out, so
-    // the rows keep their titles (F2-REG-2..4 left it under 180px).
     property bool compact: false
-    // The task picked for a click on the grid; "" when none.
     property string armedId: ""
+    // Optional visible date range (for "Due this week" tab).
+    property var days: []
+    property int taskRev: 0
+    property int eventRev: 0
+    // "week" | "overdue" | "undated"
+    property string activeTab: "undated"
+
     signal taskOpened(string id)
-    // s on a row: the window opens the "when" field for it (A1-19).
+    signal taskClicked(string id)
     signal scheduleRequested(string id)
 
     color: Theme.bg
@@ -35,12 +37,24 @@ Rectangle {
         function onRowsRemoved() { taskTick.bump() }
         function onModelReset() { taskTick.bump() }
     }
-    // The revision is read in the expression itself: an unused local that
-    // only reads it is dropped by the compiler, and with it the dependency.
-    readonly property var items: taskTick.rev >= 0 ? AppController.undatedTasks(root.searchText) : []
-    readonly property int count: root.items.length
-    // A long tray gets its own find field (100+ tasks are a scroll otherwise).
-    readonly property bool findable: root.count > 12
+
+    readonly property var _range: {
+        if (!root.days || root.days.length === 0) return { from: new Date(NaN), to: new Date(NaN) };
+        return { from: root.days[0], to: root.days[root.days.length - 1] };
+    }
+    readonly property var _planning: (taskTick.rev >= 0 && root.taskRev >= 0 && root.eventRev >= 0)
+                                     ? AppController.calendarPlanningItems(root._range.from, root._range.to, root.searchText)
+                                     : ({ dueThisWeek: [], overdue: [], undated: [] })
+    readonly property var weekItems: root._planning.dueThisWeek || []
+    readonly property var overdueItems: root._planning.overdue || []
+    readonly property var undatedItems: root._planning.undated || []
+
+    readonly property var items: root.activeTab === "week" ? root.weekItems
+                               : root.activeTab === "overdue" ? root.overdueItems
+                               : root.undatedItems
+    readonly property int count: root.undatedItems.length
+    readonly property int totalCount: root.weekItems.length + root.overdueItems.length + root.undatedItems.length
+    readonly property bool findable: root.items.length > 12
     readonly property var shown: {
         const needle = findField.text.trim().toLowerCase();
         if (!root.findable || needle.length === 0) return root.items;
@@ -48,9 +62,6 @@ Rectangle {
     }
     onItemsChanged: if (root.armedId && !root.items.some(t => t.id === root.armedId)) root.armedId = ""
 
-    // Down / Up (j / k) walk the rows' key stops, so S on any of them asks
-    // when: the list's own arrows put focus on a bare row, where S was the
-    // calendar's "go to date" (F2-NEW-1).
     signal rowFocusRequested(int index)
     function focusRow(i: int): bool {
         if (i < 0 || i >= list.count) return false;
@@ -59,14 +70,11 @@ Rectangle {
         return true;
     }
 
-    // The row of task `id` on screen, or null: the window's "when" field
-    // opens under it (F2-NEW-3).
     function rowItem(id: string): Item {
         const i = root.shown.findIndex(t => t.id === id);
         return i >= 0 ? list.itemAtIndex(i) : null;
     }
 
-    // S on the picked task: the next free window of the selected day (APP-253).
     function scheduleArmed() {
         if (!root.armedId) return false;
         AppController.scheduleTaskAtNextFreeSlot(root.armedId, AppController.selectedDate);
@@ -74,8 +82,6 @@ Rectangle {
         return true;
     }
 
-    // Quiet (Q-Calendar, R2-011): no divider, no hint, the title in grey
-    // as "Без даты · 3"; bold keeps the panel line, the bold title and the hint.
     readonly property bool plain: Style.plainRows
 
     Rectangle {
@@ -92,7 +98,35 @@ Rectangle {
         anchors.topMargin: Theme.spLg
         spacing: Theme.spXs
 
-        // A compact tray elides its title before the count goes off the edge.
+        // 3-tab selector: Due this week / Overdue / Undated
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spXs
+            PillButton {
+                objectName: "tray-tab-week"
+                visible: root.days && root.days.length > 0
+                small: true
+                solid: root.activeTab === "week"
+                text: I18n.t("tray.tab.week") + " (" + root.weekItems.length + ")"
+                onClicked: root.activeTab = "week"
+            }
+            PillButton {
+                objectName: "tray-tab-overdue"
+                visible: root.overdueItems.length > 0 || root.activeTab === "overdue"
+                small: true
+                solid: root.activeTab === "overdue"
+                text: I18n.t("tray.tab.overdue") + " (" + root.overdueItems.length + ")"
+                onClicked: root.activeTab = "overdue"
+            }
+            PillButton {
+                objectName: "tray-tab-undated"
+                small: true
+                solid: root.activeTab === "undated"
+                text: I18n.t("tray.tab.undated") + " (" + root.undatedItems.length + ")"
+                onClicked: root.activeTab = "undated"
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spXs
@@ -102,7 +136,9 @@ Rectangle {
                 Layout.maximumWidth: implicitWidth
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: I18n.t("tray.title") + (root.plain ? " · " + root.count : "")
+                text: (root.activeTab === "week" ? I18n.t("rail.unscheduled")
+                       : root.activeTab === "overdue" ? I18n.t("tray.tab.overdue")
+                       : I18n.t("tray.title")) + (root.plain ? " · " + root.items.length : "")
                 color: root.plain ? Theme.textDim : Theme.text
                 font.pixelSize: Theme.fsMd
                 font.weight: root.plain ? Theme.fwBody : Theme.fwHeading
@@ -112,7 +148,7 @@ Rectangle {
                 objectName: "undated-tray-count"
                 visible: !root.plain
                 textFormat: Text.PlainText
-                text: root.count
+                text: root.items.length
                 color: Theme.textDim
                 font.pixelSize: Theme.fsMd
                 font.features: Theme.tabularNums
@@ -139,6 +175,17 @@ Rectangle {
             background: FieldFrame {}
         }
 
+        Text {
+            visible: root.items.length === 0
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spSm
+            textFormat: Text.PlainText
+            text: root.activeTab === "week" ? I18n.t("rail.allBlocked") : I18n.t("tray.empty")
+            color: Theme.textDim
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
+        }
+
         ListView {
             id: list
             objectName: "undated-tray-list"
@@ -156,7 +203,7 @@ Rectangle {
                 required property int index
                 objectName: "undated-" + row.modelData.id
                 width: list.width
-                height: Theme.px(34)
+                height: Theme.px(38)
                 readonly property bool armed: root.armedId === row.modelData.id
                 Connections {
                     target: root
@@ -188,17 +235,37 @@ Rectangle {
                     StatusRing {
                         category: row.modelData.category || "todo"
                     }
-                    Text {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: row.modelData.title
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.pixelSize: Theme.fsSm
-                        elide: Text.ElideRight
+                        spacing: 0
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.modelData.title
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.pixelSize: Theme.fsSm
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: row.modelData.estimateMinutes > 0 || !!row.modelData.deadline
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: {
+                                const parts = [];
+                                if (row.modelData.priority) parts.push(row.modelData.priority);
+                                if (row.modelData.estimateMinutes > 0) parts.push("~" + I18n.fmtMinutes(row.modelData.estimateMinutes));
+                                if (row.modelData.deadline && row.modelData.deadline.getFullYear) {
+                                    parts.push(I18n.fmtDate(row.modelData.deadline, "weekdayDay"));
+                                }
+                                return parts.join(" · ");
+                            }
+                            color: root.activeTab === "overdue" ? Theme.signalUrgent : Theme.textDim
+                            font.pixelSize: Theme.fsXs
+                            font.features: Theme.tabularNums
+                            elide: Text.ElideRight
+                        }
                     }
                 }
-                // The keyboard's way in: Return picks it, S asks when (the
-                // schedule field), O opens it.
                 ClickArea {
                     id: rowKey
                     objectName: "undated-key-" + row.modelData.id
@@ -208,8 +275,6 @@ Rectangle {
                     onActivated: root.armedId = row.armed ? "" : row.modelData.id
                     Keys.onPressed: (event) => {
                         const km = (id) => AppController.keyMatches(id, event.key, event.modifiers, event.text, event.nativeScanCode);
-                        // The keymap's keys first (s / Ctrl+Shift+S asks when,
-                        // i / F2 opens), so they follow the scheme and a rebinding.
                         if (km("task.schedule")) {
                             root.scheduleRequested(row.modelData.id);
                             event.accepted = true;
@@ -217,11 +282,11 @@ Rectangle {
                         }
                         if (km("task.rename")) {
                             root.taskOpened(row.modelData.id);
+                            root.taskClicked(row.modelData.id);
                             event.accepted = true;
                             return;
                         }
                         const plain = event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier;
-                        // At either end it stays put rather than move the grid.
                         if ((plain && event.key === Qt.Key_Down) || km("board.cursorDown")) {
                             root.focusRow(row.index + 1);
                             event.accepted = true;
@@ -231,18 +296,15 @@ Rectangle {
                         } else if (event.modifiers !== Qt.NoModifier || AppController.keymapScheme !== "vim") {
                             return;
                         } else if (event.key === Qt.Key_S) {
-                            // The "when" field, as s everywhere else: the
-                            // first free hour was taken without asking (A1-19).
                             root.scheduleRequested(row.modelData.id);
                             event.accepted = true;
                         } else if (event.key === Qt.Key_O) {
                             root.taskOpened(row.modelData.id);
+                            root.taskClicked(row.modelData.id);
                             event.accepted = true;
                         }
                     }
                 }
-                // A click picks it (and a second one lets go), a double click
-                // opens it, a drag carries it onto the grid.
                 MouseArea {
                     id: rowArea
                     anchors.fill: parent
@@ -259,7 +321,10 @@ Rectangle {
                     }
                     onReleased: if (ghost.Drag.active) ghost.Drag.drop()
                     onClicked: root.armedId = row.armed ? "" : row.modelData.id
-                    onDoubleClicked: root.taskOpened(row.modelData.id)
+                    onDoubleClicked: {
+                        root.taskOpened(row.modelData.id);
+                        root.taskClicked(row.modelData.id);
+                    }
                     Binding {
                         target: root
                         property: "_dragging"
@@ -272,8 +337,6 @@ Rectangle {
         }
     }
 
-    // What a drag carries: the grid's DropArea reads `taskId`, and
-    // `plainSchedule` tells it to plan the task rather than book a block.
     property bool _dragging: false
     Rectangle {
         id: ghost
