@@ -118,8 +118,8 @@ test.describe('tracker writes are described as off by default', () => {
   test('en', async ({ page }) => {
     await page.goto('');
     const card = page.locator('[data-card="Read-only until you turn it on"]');
-    await expect(card).toContainText('By default nothing is written to your trackers.');
-    await expect(card).toContainText('Status write-back is turned on per tracker');
+    await expect(card).toContainText('Tracker access starts read-only.');
+    await expect(card).toContainText('You can separately allow status changes, Jira field edits and comments on Jira, GitLab or GitHub. Each comment requires confirmation on the ticket.');
     await expect(page.locator('#faq')).toContainText('by default nothing is written back');
     // the old site promised that closing a card closes the issue
     expect(await page.locator('body').innerText()).not.toMatch(/issue closes|closes the issue/i);
@@ -128,8 +128,8 @@ test.describe('tracker writes are described as off by default', () => {
   test('ru', async ({ page }) => {
     await page.goto('ru/');
     const card = page.locator('[data-card="Только чтение, пока не включите"]');
-    await expect(card).toContainText('По умолчанию в трекеры ничего не пишется.');
-    await expect(card).toContainText('Запись статуса включается для каждого трекера отдельно');
+    await expect(card).toContainText('По умолчанию Tabless только читает задачи.');
+    await expect(card).toContainText('Для каждого трекера можно отдельно разрешить смену статуса, редактирование полей Jira и публикацию комментариев в Jira, GitLab или GitHub. Каждый комментарий нужно подтвердить в тикете.');
     await expect(page.locator('#faq')).toContainText('обратно по умолчанию ничего не пишется');
   });
 });
