@@ -283,6 +283,18 @@ TEST(CliNow, TimerInAnotherProfileStillCounts) {
   EXPECT_EQ(r.source, QStringLiteral("timer"));
 }
 
+TEST(CliNow, ExplicitLocalKeySurvivesAChangeOfBranchPrefix) {
+  auto s = twoProfiles();
+  s.profiles[0].tasks.append(mkTask(QStringLiteral("OPS-92"), QStringLiteral("Restore payments")));
+  const auto branch = QStringLiteral("hotfix/OPS-92-timeout");
+  const auto now = resolveNow(s, branch);
+  ASSERT_TRUE(now.ref.found());
+  EXPECT_EQ(s.profiles.at(now.ref.profile).tasks.at(now.ref.task).id, QStringLiteral("OPS-92"));
+  QString why;
+  EXPECT_TRUE(resolveTaskArg(s, QStringLiteral("."), branch, &why).found());
+  EXPECT_FALSE(resolveTaskArg(s, QStringLiteral("."), QStringLiteral("hotfix/OTHER-92-timeout"), &why).found());
+}
+
 TEST(CliNow, BranchResolvesAMirroredIssueByItsKey) {
   Snapshot s = twoProfiles();
   Task issue = mkTask(QStringLiteral("jira-LUX-7"), QStringLiteral("mirrored"));

@@ -942,7 +942,7 @@ class AppController : public QObject {
 
   // ── Editing what came from the tracker (owner item 16, 2026-10-23) ──
   // A ticket's description, title, due date, assignee and Smart Checklist,
-  // edited here and written to the tracker. Comments are never sent.
+  // edited here and written to the tracker. Comments have a separate permission.
   // Whether the tracker can take such edits at all (Jira for now).
   Q_INVOKABLE bool trackerCanEditContent(const QString& providerId) const;
   // The switch, per tracker (settings integrations.<id>.writeContent). Off
@@ -1230,13 +1230,16 @@ class AppController : public QObject {
   Q_INVOKABLE bool addBlockLink(const QString& id, const QString& ref, bool blocksOther);
   Q_INVOKABLE void removeBlockLink(const QString& blockerId, const QString& blockedId);
 
-  // The comment draft (APP-241). Saved as typed; never sent anywhere.
+  // The comment draft stays local until the user confirms publication.
   Q_INVOKABLE QString taskCommentDraft(const QString& id) const;
   Q_INVOKABLE void setTaskCommentDraft(const QString& id, const QString& text);
   Q_INVOKABLE void clearTaskCommentDraft(const QString& id);
   // Puts the draft on the clipboard (markdown, plus HTML for rich editors
   // such as Jira's) and returns the ticket's URL for the caller to open.
   Q_INVOKABLE QString copyCommentDraft(const QString& id);
+  Q_INVOKABLE bool canPostTicketComment(const QString& id) const;
+  Q_INVOKABLE void postTicketComment(const QString& id);
+  Q_INVOKABLE bool postingTicketComment(const QString& id) const;
 
   // Estimates (APP-246): {count, minutes, without} over `ids` — the tasks
   // with no estimate are a count of their own, not zero minutes.
@@ -2191,6 +2194,7 @@ class AppController : public QObject {
   // The clause fields the search box understands ("deadline", "status", …),
   // sorted. For the hint under the field.
   Q_INVOKABLE QStringList searchFields() const;
+  Q_INVOKABLE QVariantMap taskFilterValues() const;
   Q_INVOKABLE QString eventHourLabel(double hour) const;
   // The Jira sprint in progress when a card is in one (APP-255), else the ISO
   // week ("wk 41").
@@ -2348,7 +2352,7 @@ class AppController : public QObject {
   // section, in the palette's row shape: { kind: "note"|"docPage", label, sub,
   // body, profileId, noteId|pageId, line, color }. Every word of `query` must
   // appear; `limit` <= 0 means no limit.
-  Q_INVOKABLE QVariantList searchFullText(const QString& query, int limit = 50) const;
+  Q_INVOKABLE QVariantList searchFullText(const QString& query, int limit = 50, bool paletteSnapshot = false) const;
   // Ids of the active profile's notes / doc pages whose title, folder or body
   // contain every word of `query` — what the list filters show.
   Q_INVOKABLE QStringList notesMatching(const QString& query) const;
@@ -2865,6 +2869,7 @@ class AppController : public QObject {
   // `routeId` ("meeting:<event id>") makes it a reminder with buttons
   // (APP-155); empty for a plain heads-up.
   void notification(const QString& title, const QString& body, const QString& kind, const QString& routeId = QString());
+  void ticketCommentPosted(const QString& taskId, bool sent, const QString& message);
   // Settings → Network changed, or a certificate was refused / trusted.
   void networkChanged();
   // `kind` tints the toast: "info" (default when empty), "success", "warning"
@@ -3802,6 +3807,7 @@ class AppController : public QObject {
  private:
   QTimer* m_liveTimer = nullptr;
   QHash<QString, heap::integrations::live::ProbeState> m_liveProbe;
+  QSet<QString> m_postingComments;
   // The keys of the status-history lookup in flight, per tracker.
   QHash<QString, QStringList> m_statusTimesAsked;
   // A history lookup asks about this many issues a sync (Jira's own cap).

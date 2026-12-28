@@ -92,9 +92,9 @@ Rectangle {
     // quoted strings, the user's other clauses and their text intact.
     readonly property var branches: {
         const parts = [[]];
-        const words = root.searchText.match(/(?:[^\s"]+|"[^"]*"?)+/g) || [];
+        const words = QueryWords.tokens(root.searchText);
         for (const word of words) {
-            if (word === "OR") parts.push([]);
+            if (QueryWords.isOr(word)) parts.push([]);
             else parts[parts.length - 1].push(word);
         }
         return parts;
@@ -121,8 +121,70 @@ Rectangle {
     // shown on the badge, so a typo does not read as an empty board.
     readonly property var searchProblems: AppController.searchProblems(root.searchText)
 
-    function _tokens(t) { return String(t || "").match(/"[^"]*"|\S+/g) || []; }
-    function _isClause(tok) { return /^-?[a-z]+:\S+$/i.test(tok); }
+    function _tokens(t) { return QueryWords.tokens(t); }
+    function _isClause(tok) {
+        return /^-?[a-zа-яё]+:(?!\/\/)(?:"[^"]+"|[^\s"]+)$/i.test(tok);
+    }
+    property var catalog: ({})
+    property bool proposing: false
+    property int chosen: -1
+    readonly property var caret: QueryWords.context(searchField.text, searchField.selectionStart, root.catalog)
+    readonly property var proposals: {
+        if (!proposing || !searchField.activeFocus || searchField.inputMethodComposing) return [];
+        const left = [root._committed, searchField.text.slice(0, root.caret.start)].join(" ").trim();
+        const parts = root._tokens(left);
+        const join = !!parts.length && !QueryWords.isOr(parts[parts.length - 1]) && !/^is:open$/i.test(left);
+        return QueryWords.offers(root.caret, root.catalog, join);
+    }
+    onProposalsChanged: chosen = -1
+    readonly property bool offerOpen: visible && searchField.activeFocus && proposing && !searchField.inputMethodComposing
+        && (proposals.length > 0 || /^-?(status|remote|статус|трекер|tag|source|priority|is|has|due):/i.test(caret.word))
+    onOfferOpenChanged: {
+        if (root.offerOpen) Qt.callLater(root.openOffers);
+        else hints.close();
+    }
+    function openOffers() {
+        if (root.offerOpen && !hints.visible && searchField.Window.window) hints.open();
+    }
+    function useOffer(index) {
+        const item = root.proposals[index];
+        if (!item) return;
+        const t = searchField.text, c = root.caret;
+        let before = t.slice(0, c.start);
+        const after = t.slice(c.end).replace(/^\s+/, "");
+        if (item.insert === "OR " && root._committed) {
+            before = root._committed + " " + before;
+            root._committed = "";
+        }
+        const inserted = before + item.insert;
+        root._sync = true;
+        searchField.text = inserted + (after && !/\s$/.test(inserted) ? " " : "") + after;
+        searchField.cursorPosition = inserted.length;
+        root._sync = false;
+        root._onTyped();
+        root.proposing = item.more || searchField.text.length === 0;
+        searchField.forceActiveFocus();
+    }
+    function editCondition(index) {
+        const tokens = root._tokens(root._committed);
+        const raw = tokens.splice(index, 1)[0];
+        if (!raw) return;
+        root.focusEnd();
+        root._sync = true;
+        root._committed = tokens.join(" ");
+        searchField.text = (searchField.text ? searchField.text + " " : "") + raw;
+        const start = searchField.text.length - raw.length + raw.indexOf(":") + 1;
+        searchField.select(start, searchField.text.length);
+        root._sync = false;
+        root.proposing = true;
+        root._compose();
+    }
+    function finishSearch() {
+        if (hints.visible && root.chosen >= 0) { root.useOffer(root.chosen); return; }
+        root.proposing = false;
+        root.commitTyped();
+        root.leaveRequested();
+    }
     // The placeholder's shorthands as the clauses they mean, so "p1 " becomes
     // a chip like "priority:p1 " does (PERSONA-14). Search reads them too.
     readonly property var _whenWords: ({ "week": "week", "неделя": "week", "неделе": "week", "today": "today",
@@ -140,9 +202,10 @@ Rectangle {
         const toks = root._tokens(t).map(root._canon);
         // An OR query stays as typed: its parts belong together.
         // The same condition once (A6-26): a second "p0" made a second chip.
-        const chips = toks.indexOf("OR") >= 0 ? [] : toks.filter(root._isClause)
+        const alternative = toks.some(QueryWords.isOr);
+        const chips = alternative ? [] : toks.filter(root._isClause)
             .filter((x, i, all) => all.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i);
-        const rest = toks.indexOf("OR") >= 0 ? toks : toks.filter(x => !root._isClause(x));
+        const rest = alternative ? toks : toks.filter(x => !root._isClause(x));
         root._sync = true;
         root._committed = chips.join(" ");
         searchField.text = rest.join(" ");
@@ -150,19 +213,22 @@ Rectangle {
     }
     function _compose() {
         root._sync = true;
-        root.searchText = [root._committed, searchField.text].filter(x => x.length > 0).join(" ");
+        const typed = QueryWords.completeStatuses(searchField.text, root.catalog);
+        root.searchText = [root._committed, typed].filter(x => x.length > 0).join(" ");
         root._sync = false;
     }
     // A finished "key:value " moves out of the field into a chip.
     function _onTyped() {
         if (root._sync) return;
-        const m = /^(.*?)(\S+)\s$/.exec(searchField.text);
-        const clause = m ? root._canon(m[2]) : "";
-        if (m && root._isClause(clause) && searchField.text.indexOf(" OR ") < 0) {
+        const tokens = root._tokens(QueryWords.completeStatuses(searchField.text, root.catalog));
+        const clause = tokens.length ? root._canon(tokens[tokens.length - 1]) : "";
+        if (/\s$/.test(searchField.text) && root._isClause(clause) && !tokens.some(QueryWords.isOr)
+            && !root._tokens(root._committed).some(QueryWords.isOr)
+            && !AppController.searchProblems(clause).length) {
             root._sync = true;
             const have = root._tokens(root._committed).some(x => x.toLowerCase() === clause.toLowerCase());
             if (!have) root._committed = [root._committed, clause].filter(x => x.length > 0).join(" ");
-            searchField.text = m[1].trim();
+            searchField.text = tokens.slice(0, -1).join(" ");
             root._sync = false;
         }
         root._compose();
@@ -171,7 +237,7 @@ Rectangle {
     // "priority:p1" without its trailing space stayed raw beside its own chip
     // after a saved view took it (PERSONA-17).
     function commitTyped() {
-        if (searchField.text.length > 0 && root._tokens(searchField.text).some(t => root._isClause(root._canon(t)))) {
+        if (searchField.text.length > 0 && root._tokens(root.searchText).some(t => root._isClause(root._canon(t)))) {
             root._split(root.searchText);
             root._compose();
         }
@@ -191,7 +257,7 @@ Rectangle {
     // A clause as a chip: a word for the field, a word for the value.
     function _chip(raw) {
         const c = QueryWords.clause(raw) || { key: I18n.t("query.key.other"), value: raw };
-        const bad = root.searchProblems.indexOf(raw) >= 0;
+        const bad = root.searchProblems.includes(raw.replace(/"/g, ""));
         return { key: c.key, value: c.value + (bad ? " · " + I18n.t("query.unknown") : ""), raw: raw, bad: bad };
     }
     // The "seen this before" hint under the search was clicked (APP-159).
@@ -202,7 +268,10 @@ Rectangle {
     // back (Esc on an empty field, Return) or the lens changes; not on a
     // plain focus loss, which its own right-click menu causes too.
     onLeaveRequested: if (searchField.text.length === 0) root.editing = false
-    onViewChanged: if (searchField.text.length === 0) root.editing = false
+    onViewChanged: {
+        root.proposing = false;
+        if (searchField.text.length === 0) root.editing = false;
+    }
 
     function focusSearch() {
         root._queryOpened = true;
@@ -228,6 +297,97 @@ Rectangle {
         searchField.forceActiveFocus();
         searchField.cursorPosition = searchField.text.length;
     }
+    // Keep focus and IME ownership in the input. The popup is a completion
+    // list, so no row steals Tab or triggers a query on hover.
+    Popup {
+        id: hints
+        objectName: "task-query-offers"
+        parent: searchField
+        y: searchField.height + Theme.spSm
+        margins: Theme.spSm
+        padding: Theme.spXs
+        focus: false
+        modal: false
+        closePolicy: Popup.CloseOnPressOutsideParent
+        onClosed: if (root.offerOpen) root.proposing = false
+        width: Theme.popupWidth(Theme.px(400), Overlay.overlay)
+        height: Theme.popupHeight(Math.min(offerList.contentHeight, Theme.px(284)) + hintLine.implicitHeight
+                                  + 2 * padding + Theme.spMd, Overlay.overlay)
+        background: Rectangle {
+            color: Theme.panel
+            border.color: Theme.borderStrong
+            radius: Theme.radiusMd
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spXs
+            ListView {
+                id: offerList
+                objectName: "query-options"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                currentIndex: root.chosen
+                model: root.proposals
+                onModelChanged: positionViewAtBeginning()
+                ScrollBar.vertical: ThinScrollBar {}
+                delegate: Rectangle {
+                    id: offer
+                    required property var modelData
+                    required property int index
+                    objectName: "query-offer-" + index
+                    width: offerList.width
+                    height: Theme.px(35)
+                    radius: Theme.radiusSm
+                    color: index === root.chosen ? Theme.accentSoft : pick.hovered ? Theme.surfaceCardHover : "transparent"
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spMd
+                        anchors.rightMargin: Theme.spLg
+                        spacing: Theme.spMd
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: offer.modelData.label
+                            color: offer.index === root.chosen ? Theme.accentStrong : Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.maximumWidth: offer.width * 0.62
+                            textFormat: Text.PlainText
+                            text: offer.modelData.hint
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            elide: Text.ElideRight
+                        }
+                    }
+                    ClickArea {
+                        id: pick
+                        label: offer.modelData.label + " · " + offer.modelData.hint
+                        activeFocusOnTab: false
+                        showTip: false
+                        onActivated: root.useOffer(offer.index)
+                    }
+                }
+            }
+            Text {
+                id: hintLine
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spMd
+                Layout.rightMargin: Theme.spMd
+                textFormat: Text.PlainText
+                text: root.proposals.length ? I18n.t("query.combine") : I18n.t("query.noMatch")
+                wrapMode: Text.Wrap
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+        }
+    }
+
     implicitHeight: headCol.implicitHeight + headCol.anchors.topMargin + headCol.anchors.bottomMargin
 
     ColumnLayout {
@@ -350,7 +510,7 @@ Rectangle {
                         objectName: "view-header-option-" + modelData.id
                         text: modelData.label
                         checkable: true
-                        checked: !!root.option && root.option.current === modelData.id
+                        checked: modelData.ticked !== undefined ? modelData.ticked : !!root.option && root.option.current === modelData.id
                         onTriggered: root.optionPicked(modelData.id)
                     }
                     onObjectAdded: (index, object) => optionMenu.insertItem(index, object)
@@ -540,6 +700,7 @@ Rectangle {
                             key: qc.modelData.key
                             value: qc.modelData.value
                             valueColor: qc.modelData.bad ? Theme.warning : Theme.text
+                            onClicked: root.editCondition(qc.index)
                             onRemoved: root.removeCondition(qc.index)
                         }
                     }
@@ -575,7 +736,12 @@ Rectangle {
                     ContextMenu.menu: TextEditMenu { editor: searchField }
                     objectName: "topbar-search"
                     onActiveFocusChanged: {
-                        if (activeFocus) return;
+                        if (activeFocus) {
+                            root.catalog = AppController.taskFilterValues();
+                            root.proposing = true;
+                            return;
+                        }
+                        root.proposing = false;
                         if (root.searchText.length === 0) root._queryOpened = false;
                         else root.commitTyped();
                     }
@@ -591,8 +757,19 @@ Rectangle {
                     // hands the keyboard back to the view, so the board cursor
                     // can walk what the search left. It used to do neither.
                     onTextChanged: root._onTyped()
+                    onTextEdited: root.proposing = true
+                    TapHandler {
+                        onTapped: {
+                            root.proposing = true;
+                            root.openOffers();
+                        }
+                    }
                     Keys.onEscapePressed: (event) => {
-                        if (searchField.text.length > 0) searchField.clear();
+                        if (hints.visible) root.proposing = false;
+                        else if (searchField.text.length > 0) {
+                            searchField.clear();
+                            root.proposing = false;
+                        }
                         else root.leaveRequested();
                         event.accepted = true;
                     }
@@ -601,6 +778,25 @@ Rectangle {
                     // every chip and done tasks flooded in (IDIOT-TASKS-10).
                     // Its × still removes it.
                     Keys.onPressed: (event) => {
+                        if (event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier)) {
+                            root.proposing = true;
+                            root.openOffers();
+                            event.accepted = true;
+                            return;
+                        }
+                        if (hints.visible && root.proposals.length > 0) {
+                            const n = root.proposals.length;
+                            if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                                root.chosen = event.key === Qt.Key_Down ? (root.chosen + 1) % n : root.chosen <= 0 ? n - 1 : root.chosen - 1;
+                                event.accepted = true;
+                                return;
+                            }
+                            if (event.key === Qt.Key_Tab && !event.modifiers) {
+                                root.useOffer(Math.max(0, root.chosen));
+                                event.accepted = true;
+                                return;
+                            }
+                        }
                         // Ctrl S saves what the field filters as a view, the key
                         // the command line shows for it (A6-25).
                         if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier)) {
@@ -618,14 +814,8 @@ Rectangle {
                             event.accepted = true;
                         }
                     }
-                    Keys.onReturnPressed: { root.commitTyped(); root.leaveRequested(); }
-                    Keys.onEnterPressed: { root.commitTyped(); root.leaveRequested(); }
-                    // The syntax is only discoverable if something says it out
-                    // loud; the field itself is the only place the user looks.
-                    QQC.ToolTip.visible: searchField.activeFocus && searchField.text.length === 0
-                    QQC.ToolTip.delay: 600
-                    QQC.ToolTip.text: I18n.t("topbar.searchQueryHint").arg(AppController.searchFields().join(": · ") + ":")
-                                                        .arg(AppController.shortcutText("palette.open"))
+                    Keys.onReturnPressed: root.finishSearch()
+                    Keys.onEnterPressed: root.finishSearch()
                 }
                 // Clause count is not worth showing; that it *is* a query is.
                 Rectangle {
@@ -735,7 +925,7 @@ Rectangle {
                     objectName: "query-quiet-chip-" + qq.index
                     value: qq.modelData.value
                     valueColor: qq.modelData.bad ? Theme.warning : Theme.textMuted
-                    onClicked: root.focusEnd()
+                    onClicked: root.editCondition(qq.index)
                     removable: false
                 }
             }

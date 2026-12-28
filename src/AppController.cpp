@@ -270,6 +270,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       // APP-180: the new tickets by name, three at most, then how many more.
       {"sync.summaryNamed", {"%1: %2 new — %3 · %4 updated", "%1: %2 новых — %3 · %4 обновлено"}},
       {"sync.newMore", {"%1 more", "ещё %1"}},
+      {"sync.newTickets", {"%1 · New tickets (%2)", "%1 · Новые задачи (%2)"}},
       {"shortcut.log.open.label", {"Event log", "Журнал событий"}},
       {"shortcut.log.open.desc",
        {"What the notices said lately: syncs, new tickets, refusals, errors.",
@@ -381,6 +382,14 @@ const QHash<QString, I18nEntry>& i18nTable() {
       // The local layer (APP-236…241, 251).
       {"local.waitsOn", {"%1 waits on %2 — still open", "%1 ждёт %2 — ещё открыто"}},
       {"local.draftCopied", {"Draft copied — paste it into the ticket", "Черновик скопирован — вставьте его в тикет"}},
+      {"draft.notAllowed",
+       {"Sync the ticket and allow comments in its tracker settings.", "Обновите тикет и разрешите комментарии в настройках трекера."}},
+      {"draft.posted", {"Comment published", "Комментарий опубликован"}},
+      {"draft.unknown",
+       {"No confirmation. Check the ticket before sending again.", "Нет подтверждения. Проверьте тикет перед повторной отправкой."}},
+      {"draft.format",
+       {"Jira cannot preserve this formatting. Draft saved.", "Jira не сможет сохранить форматирование. Черновик сохранён."}},
+      {"draft.failed", {"Comment not confirmed. Draft saved. %1", "Публикация не подтверждена. Черновик сохранён. %1"}},
       {"local.draftCleared", {"Draft cleared", "Черновик очищен"}},
       {"local.notesCopied", {"Notes copied to the note “%1”", "Заметки скопированы в заметку «%1»"}},
       {"local.notesFrom", {"From the notes of task %1", "Из заметок задачи %1"}},
@@ -1324,6 +1333,9 @@ AppController::AppController(QObject* parent) :
       const bool active = (state == Qt::ApplicationActive);
       if(m_appActive != active) {
         m_appActive = active;
+        if(!active) {
+          m_livePresence = heap::integrations::live::Presence::Background;
+        }
         emit appActiveChanged();
       }
       if(active) {
@@ -1335,20 +1347,18 @@ AppController::AppController(QObject* parent) :
       const QDateTime now = QDateTime::currentDateTime();
       if(state == Qt::ApplicationActive) {
         m_livePresence = heap::integrations::live::Presence::Active;
-        if(m_liveTimer && m_liveTimer->isActive()) {
-          m_liveTimer->setInterval(heap::integrations::live::kTickSecs * 1000);
-        }
         if(m_gitWatcher) {
           m_gitWatcher->setRemotePollMs(60 * 1000);
         }
-        if(!QStandardPaths::isTestModeEnabled() && heap::integrations::live::returnedAfterAway(m_liveLeftAt, now)) {
-          liveCatchUpAt(now);
+        if(!QStandardPaths::isTestModeEnabled()) {
+          if(heap::integrations::live::returnedAfterAway(m_liveLeftAt, now)) {
+            liveCatchUpAt(now);
+          } else {
+            liveTickAt(now);
+          }
         }
         m_liveLeftAt = QDateTime();
       } else {
-        if(m_liveTimer && m_liveTimer->isActive()) {
-          m_liveTimer->setInterval(60 * 1000);
-        }
         if(m_gitWatcher) {
           m_gitWatcher->setRemotePollMs(5 * 60 * 1000);
         }
@@ -1861,6 +1871,9 @@ AppController::AppController(QObject* parent) :
     m_liveTimer->setTimerType(Qt::VeryCoarseTimer);
     m_liveTimer->setInterval(heap::integrations::live::kTickSecs * 1000);
     connect(m_liveTimer, &QTimer::timeout, this, [this]() {
+      if(m_syncProviders.empty() || !liveUpdatesEnabled()) {
+        return;
+      }
       namespace live = heap::integrations::live;
       auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
       if(app != nullptr && app->applicationState() == Qt::ApplicationActive) {
@@ -1938,6 +1951,9 @@ AppController::AppController(QObject* parent) :
 }
 
 AppController::~AppController() {
+  for(const auto& provider : m_syncProviders) {
+    disconnect(provider.get(), &QObject::destroyed, this, nullptr);
+  }
   // A group QML never closed records nothing: the models are going away.
   for(auto& group : m_undoGroups) {
     group->abandon();
@@ -5071,7 +5087,7 @@ QString AppController::displayKey(const QString& id) const {
   if(row < 0) {
     return id;
   }
-  const QString key = externalKeyOf(m_tasks.items().at(row));
+  const QString key = displayTicketKey(m_tasks.items().at(row));
   return key.isEmpty() ? id : key;
 }
 
@@ -10495,7 +10511,7 @@ QVariantMap AppController::commandLine(const QString& text, int limit) const {
             statusName = v.toMap().value(QStringLiteral("name")).toString();
           }
         }
-        const QString key = externalKeyOf(t);
+        const QString key = displayTicketKey(t);
         tasks.append(QVariantMap{{"id", t.id},
                                  // The name the card shows: the tracker key where
                                  // there is one (A3-10).
@@ -12945,6 +12961,16 @@ void AppController::offerReviewFoldHint(const QString& issueId, const Task& revi
                   {QStringLiteral("mr"), review.externalId}});
 }
 
+static heap::ci::Observation reviewObservation(const heap::integrations::ExternalTask& ext) {
+  heap::ci::Observation o;
+  o.key = heap::ci::keyOf(ext.url);
+  o.run = ext.details.value(QStringLiteral("ciSha")).toString();
+  o.state = heap::ci::normalState(ext.details.value(QStringLiteral("pipeline")).toString());
+  o.finishedAt = QDateTime::fromString(ext.details.value(QStringLiteral("pipelineAt")).toString(), Qt::ISODate);
+  o.title = ext.externalId + QChar(' ') + ext.title;
+  return o;
+}
+
 AppController::MergeStats AppController::mergeExternalTasks(const QString& providerId,
                                                             const QString& idPrefix,
                                                             const QVector<heap::integrations::ExternalTask>& issues,
@@ -13040,13 +13066,7 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
       if((reviewKind == QLatin1String("mr") || reviewKind == QLatin1String("pr")) &&
          (stage == QLatin1String("open") || stage == QLatin1String("opened")) && !ext.url.isEmpty() &&
          ext.details.value(QStringLiteral("mine")).toBool(true)) {
-        heap::ci::Observation o;
-        o.key = heap::ci::keyOf(ext.url);
-        o.run = ext.details.value(QStringLiteral("ciSha")).toString();
-        o.state = heap::ci::normalState(ext.details.value(QStringLiteral("pipeline")).toString());
-        o.finishedAt = QDateTime::fromString(ext.details.value(QStringLiteral("pipelineAt")).toString(), Qt::ISODate);
-        o.title = ext.externalId + QChar(' ') + ext.title;
-        ciSeen.append(o);
+        ciSeen.append(reviewObservation(ext));
         ciAt = ciSeen.size() - 1;
       }
     }
@@ -13656,6 +13676,17 @@ void AppController::reportSync(const QString& label, const MergeStats& stats, bo
   // otherwise it is a plain toast. Either way the log keeps it.
   logEvent(QStringLiteral("sync"), message, newIds);
   if(!newIds.isEmpty()) {
+    // A background sync used to disappear as a ten-second in-window toast.
+    // Never pop up for initial imports or for a manual refresh.
+    if(settlePull && m_livePresence != heap::integrations::live::Presence::Active && m_unseenTaskIds.contains(newIds.first()) &&
+       settingsMap().value(QStringLiteral("notifications")).toMap().value(QStringLiteral("desktopNotif"), true).toBool()) {
+      const auto kind = QStringLiteral("tracker");
+      emit notification(tr_("sync.newTickets").arg(label).arg(newIds.size()),
+                        names.join(QStringLiteral(" · ")),
+                        kind,
+                        heap::notify::routingId(kind, heap::notify::taskRef(m_activeProfileId, newIds.first())));
+      return;
+    }
     emit syncNews(message, newIds);
     return;
   }
@@ -14060,10 +14091,16 @@ void AppController::applyIntegrationSettings() {
               // What the board now accounts for, for the live probe.
               QDateTime newest;
               for(const heap::integrations::ExternalTask& issue : issues) {
+                // The issue probe never sees the MR list. A newer review must
+                // not mask an issue assigned during a long pull.
+                if(issue.details.value(QStringLiteral("kind")).toString() == QLatin1String("mr")) {
+                  continue;
+                }
                 if(issue.updatedAt.isValid() && (!newest.isValid() || issue.updatedAt > newest)) {
                   newest = issue.updatedAt;
                 }
               }
+              const bool previouslySynced = m_liveProbe.value(providerId).lastPull.isValid();
               if(heap::integrations::live::pullAnswered(m_liveProbe[providerId], newest, QDateTime::currentDateTime())) {
                 // A probe saw a change while this pull ran: one more takes it in.
                 QTimer::singleShot(0, this, [this, providerId]() {
@@ -14084,6 +14121,10 @@ void AppController::applyIntegrationSettings() {
               const bool canFetchStatusChanges = provider->canFetchStatusChanges();
               const MergeStats stats = mergeExternalTasks(
                   providerId, idPrefix, issues, provider->lastPullComplete(), provider->canLookUpIssues() ? &goneCandidates : nullptr);
+              // An empty filter on the first pull is a valid baseline too.
+              if(previouslySynced && !stats.addedIds.isEmpty() && !m_unseenTaskIds.contains(stats.addedIds.first())) {
+                markTasksUnseen(stats.addedIds);
+              }
               // Moves made while the tracker was out of reach go now that it
               // answers (INT-6). Deferred: sending builds on the provider list,
               // which this handler's own settings writes may rebuild.
@@ -14143,6 +14184,44 @@ void AppController::applyIntegrationSettings() {
             [this, providerId](const QVector<heap::integrations::ExternalStatusChange>& changes) {
               applyTrackerStatusChanges(providerId, changes);
               countStatusTimeTries(providerId, m_statusTimesAsked.take(providerId), changes);
+            });
+    connect(provider,
+            &heap::integrations::IntegrationProvider::reviewCiUpdated,
+            this,
+            [this, providerId](const heap::integrations::ExternalTask& review) {
+              if(!liveUpdatesEnabled() || !trackerAutoSync(providerId) ||
+                 integrationConfig(providerId).value(QStringLiteral("profileId")).toString() != activeProfileId() ||
+                 dismissedTasks(providerId).contains(review.externalId)) {
+                return;
+              }
+              const QScopedValueRollback<bool> fromTracker(m_historySync, true);
+              auto observation = reviewObservation(review);
+              const auto now = QDateTime::currentDateTime();
+              m_reviewSeenAt.insert(review.url, now);
+              QString cardId;
+              for(const Task& t : m_tasks.items()) {
+                if(t.externalProvider == providerId && t.externalUrl == review.url) {
+                  cardId = t.id;
+                  observation.taskId = cardId;
+                  break;
+                }
+              }
+              // Never merge this partial answer as a fresh issue list. Preserve
+              // the user's column, notes, other reviews and all unrelated cards.
+              for(auto it = m_foldedReviews.cbegin(); it != m_foldedReviews.cend(); ++it) {
+                if(it->provider == providerId && it->url == review.url) {
+                  auto folded = it.value();
+                  observation.taskId = it.key();
+                  folded.details = review.details;
+                  folded.seenAt = now;
+                  applyFold(observation.taskId, folded);
+                  break;
+                }
+              }
+              if(!cardId.isEmpty()) {
+                keepFoldedCiCurrent(cardId, review.details);
+              }
+              observeCiAt({observation}, QStringLiteral("tracker:") + providerId, now);
             });
     connect(provider,
             &heap::integrations::IntegrationProvider::changesProbed,
@@ -18138,7 +18217,7 @@ QVariantList AppController::commandPaletteEntries() const {
       m["kind"] = "task";
       // A mirrored ticket is named by its tracker key ("PROJ-123", "#42"),
       // as its card names it; its local id is only a lookup (A3-10).
-      const QString key = externalKeyOf(t);
+      const QString key = displayTicketKey(t);
       m["label"] = QString("%1 · %2").arg(key.isEmpty() ? t.id : key, t.title);
       // The column as the board names it, not its raw id (A1-16).
       QString column = statusName(p.statuses, t.status);
@@ -20634,7 +20713,7 @@ void AppController::liveTickAt(const QDateTime& now) {
   namespace live = heap::integrations::live;
   const bool slept = live::sleptBetween(m_liveLastTick, now, live::kTickSecs);
   m_liveLastTick = now;
-  if(!liveUpdatesEnabled() || m_syncProviders.empty()) {
+  if(m_syncProviders.empty() || !liveUpdatesEnabled()) {
     return;
   }
   if(slept) {
@@ -20686,7 +20765,7 @@ void AppController::liveTickAt(const QDateTime& now) {
 
 void AppController::liveCatchUpAt(const QDateTime& now) {
   namespace live = heap::integrations::live;
-  if(!liveUpdatesEnabled() || m_syncProviders.empty()) {
+  if(m_syncProviders.empty() || !liveUpdatesEnabled()) {
     return;
   }
   if(!live::catchUpDue(QDateTime(), m_liveLastCatchUp, now)) {

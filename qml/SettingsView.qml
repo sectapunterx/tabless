@@ -4900,6 +4900,15 @@ Item {
                                     options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
                                     onSelected: (v) => AppController.setTrackerWriteEnabled(intCard.intKey, v === "on")
                                 }
+                                SegRow {
+                                    objectName: "int-write-comments-" + intCard.intKey
+                                    visible: ["jira", "gitlab", "github"].includes(intCard.intKey)
+                                    label: I18n.t("settings.trk.writeComments")
+                                    hint: I18n.t("settings.trk.writeComments.hint")
+                                    value: intCard.conf.writeComments === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => root.setNested("integrations", intCard.intKey, "writeComments", v === "on")
+                                }
                                 // Editing what came from the tracker — description,
                                 // checklist, title, due, assignee — off until the
                                 // user turns it on (dogfood 2026-10-23 #16).

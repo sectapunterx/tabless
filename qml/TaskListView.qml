@@ -24,8 +24,23 @@ Item {
     // H2-List insets rows 8px, Q-List 10px (R3-034).
     readonly property int _rowInset: Style.fills ? Theme.spMd : Theme.spLg
     property bool showArchived: false
-    // date | status | priority | profile
+    // tickets | flat | date | status | priority | profile | month
     property string groupBy: "date"
+    readonly property bool sheet: !_archive && (groupBy === "tickets" || groupBy === "flat")
+    readonly property bool byRemoteStatus: QueryWords.tokens(root.searchText).some(w => /^-?(remote|трекер):/i.test(w))
+    readonly property bool modern: sheet || (!_archive && groupBy === "status")
+    readonly property bool wide: list.width >= Theme.px(600)
+    readonly property int statusWidth: wide ? Theme.px(132) : Theme.statusRingSize
+    readonly property int dateWidth: list.width > Theme.px(860) ? Theme.px(150) : (wide ? Theme.px(108) : Theme.px(76))
+    readonly property bool showDate: Workspace.listCol("date") && (!modern || list.width >= Theme.px(360))
+    readonly property int actionSpace: modern && wide ? Theme.px(44) + Theme.sp2xs : 0
+    property var collapsedParents: ({})
+    function toggleParent(id) {
+        const next = Object.assign({}, root.collapsedParents);
+        if (next[id]) delete next[id]; else next[id] = true;
+        root.collapsedParents = next;
+        root._layout();
+    }
     signal taskClicked(string id)
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
@@ -126,6 +141,7 @@ Item {
             const r = root._all[i];
             if (r.kind === "task") {
                 n++;
+                if (r.parentId && root.collapsedParents[r.parentId] && !root._searching) continue;
                 if (root.isFolded(r.groupId)) continue;
             }
             out.push(r);
@@ -147,6 +163,11 @@ Item {
     }
     property bool _dirtyWhileHidden: false
     Timer { id: refreshSoon; interval: 0; onTriggered: root.refresh() }
+    function flushPendingSearch() {
+        if (!refreshSoon.running) return;
+        refreshSoon.stop();
+        root.refresh();
+    }
     function _refreshSoon() {
         if (!root.activeView) {
             root._dirtyWhileHidden = true;
@@ -176,7 +197,7 @@ Item {
         target: AppController
         function onStatusesChanged() { root._refreshSoon(); }
         function onTodayChanged() { root._refreshSoon(); }
-        function onActiveProfileChanged() { root._refreshSoon(); }
+        function onActiveProfileChanged() { root.collapsedParents = ({}); root._refreshSoon(); }
     }
     Component.onCompleted: { root._loadFolds(); root.refresh(); }
 
@@ -202,6 +223,10 @@ Item {
     property string _spotlightTaskId: ""
     property int _spotlightSeq: 0
     function revealTask(taskId) {
+        if (root.groupBy === "tickets") {
+            const child = root._all.find(r => r.id === taskId && r.parentId);
+            if (child && root.collapsedParents[child.parentId]) root.toggleParent(child.parentId);
+        }
         const i = root._indexOfTask(taskId);
         if (i < 0) return;
         list.positionViewAtIndex(i, ListView.Center);
@@ -304,7 +329,14 @@ Item {
     // z a: fold the group the cursor is in.
     function toggleCursorColumn() {
         const i = root._indexOfTask(root.cursorTaskId);
-        if (i >= 0) root.toggleGroup(root._rows[i].groupId);
+        if (i < 0) return;
+        const r = root._rows[i];
+        if (root.sheet) {
+            if (root._searching || (!r.childCount && !r.parentId)) return;
+            root.cursorTaskId = r.parentId || r.id;
+            root.toggleParent(root.cursorTaskId);
+            root._reveal();
+        } else root.toggleGroup(r.groupId);
     }
     Connections {
         target: AppController
@@ -322,6 +354,40 @@ Item {
         anchors.fill: parent
         spacing: 0
 
+        RowLayout {
+            visible: root.sheet && root.taskCount > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.pagePadX + root._rowInset
+            Layout.rightMargin: Theme.pagePadX + root._rowInset
+            Layout.topMargin: Theme.spMd
+            Layout.bottomMargin: Theme.spMd
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                text: I18n.t("ticket.section")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+            Text {
+                Layout.preferredWidth: root.statusWidth
+                text: root.wide ? (root.byRemoteStatus ? I18n.t("query.key.remote") : I18n.t("task.status")) : ""
+                elide: Text.ElideRight
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+            Text {
+                visible: root.showDate
+                Layout.preferredWidth: root.dateWidth
+                text: I18n.t("list.dueHeader")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+            Item { visible: root.wide; implicitWidth: root.actionSpace; implicitHeight: 1 }
+        }
+
         ListView {
             id: list
             objectName: "task-list"
@@ -331,7 +397,7 @@ Item {
             Layout.leftMargin: Theme.pagePadX
             Layout.rightMargin: Theme.pagePadX
             // Quiet rows keep to a reading width (Q-List: 900 px, DG-032).
-            Layout.maximumWidth: Style.fills ? -1 : Theme.px(900)
+            Layout.maximumWidth: Style.fills || root.modern ? -1 : Theme.px(900)
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             model: root._rows
@@ -348,6 +414,9 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool isGroup: row.modelData.kind === "group"
+                readonly property bool hasChildren: !!row.modelData.childCount
+                readonly property bool nested: !!row.modelData.parentId
+                readonly property bool showParent: root.modern && !row.nested && !!row.modelData.parentKey
                 readonly property string taskId: row.isGroup ? "" : row.modelData.id
                 readonly property string returnKey: "task:" + row.taskId
                 // A tracker task's sync facts, for its mark (R3-144); only a
@@ -364,7 +433,7 @@ Item {
                 ListView.onReused: row._arrive()
                 NumberAnimation { id: rowFade; target: row; property: "opacity"; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
                 height: row.isGroup ? groupHead.implicitHeight + (row.index === 0 ? Theme.spLg : Theme.sp2xl) + Theme.spMd
-                                    : Theme.px(36)
+                                    : root.modern ? Theme.px(row.showParent ? 67 : 53) : Theme.px(36)
 
                 // ── a group ──
                 Item {
@@ -424,9 +493,11 @@ Item {
                     anchors.fill: parent
                     readonly property bool cursored: root.cursorVisible && root.cursorTaskId === row.taskId
                     readonly property bool selected: AppController.selectionCount >= 0 && AppController.isTaskSelected(row.taskId)
-                    radius: Theme.radiusMd
-                    color: taskRow.selected || taskRow.cursored ? Theme.surfaceCard
-                         : rowHover.hovered ? Theme.surfaceCardHover : "transparent"
+                    radius: root.sheet ? 0 : Theme.radiusMd
+                    color: taskRow.selected || taskRow.cursored ? (root.modern ? Theme.accentSoft : Theme.surfaceCard)
+                         : rowHover.hovered ? Theme.surfaceCardHover
+                         : row.hasChildren ? Qt.tint(Theme.surfaceCard, Theme.withAlpha(Theme.accent, 0.045))
+                         : root.modern ? Theme.surfaceCard : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     // Out of step with the tracker: the edge says so, as on
                     // the card — amber / red in bold, a plain line in quiet.
@@ -439,7 +510,7 @@ Item {
                         anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                         height: 1
                         color: Theme.border
-                        visible: Style.chipFill && !taskRow.cursored && !taskRow.selected
+                        visible: (root.modern || Style.chipFill) && !taskRow.cursored && !taskRow.selected
                     }
                     SpotlightPulse {
                         objectName: "list-row-spotlight"
@@ -460,8 +531,43 @@ Item {
                         anchors.fill: parent
                         anchors.leftMargin: root._rowInset
                         anchors.rightMargin: root._rowInset
-                        spacing: Theme.spLg
+                        spacing: root.modern ? Theme.spMd : Theme.spLg
                         Item {
+                            visible: root.groupBy === "tickets" && !root._archive
+                            Layout.preferredWidth: Theme.px(row.nested ? 34 : 20)
+                            Layout.fillHeight: true
+                            Rectangle {
+                                visible: row.nested
+                                x: Theme.px(10)
+                                width: 1
+                                height: row.modelData.lastChild ? Math.ceil(parent.height / 2) : parent.height
+                                color: Theme.borderStrong
+                            }
+                            Rectangle {
+                                visible: row.nested
+                                x: Theme.px(10)
+                                y: Math.floor(parent.height / 2)
+                                height: 1
+                                width: parent.width - x
+                                color: Theme.borderStrong
+                            }
+                            Icon {
+                                visible: row.hasChildren
+                                anchors.centerIn: parent
+                                name: root.collapsedParents[row.taskId] && !root._searching ? "chevron-right" : "chevron-down"
+                                color: foldParent.hovered ? Theme.accentStrong : Theme.textMuted
+                            }
+                            ClickArea {
+                                id: foldParent
+                                objectName: "list-fold-parent"
+                                visible: row.hasChildren && !root._searching
+                                enabled: visible
+                                label: (root.collapsedParents[row.taskId] ? I18n.t("list.expand") : I18n.t("list.collapse")) + " " + String(row.modelData.key || "")
+                                onActivated: root.toggleParent(row.taskId)
+                            }
+                        }
+                        Item {
+                            visible: !root.modern || taskRow.selected || taskRow.cursored
                             Layout.preferredWidth: Theme.statusRingSize
                             Layout.preferredHeight: Theme.statusRingSize
                             StatusRing {
@@ -494,30 +600,50 @@ Item {
                                 shown: taskRow.cursored
                             }
                         }
-                        // Bold: key before the title; quiet: after it (Q-List).
+                        TicketSource {
+                            visible: root.modern && !row.isGroup && provider.length > 0
+                            provider: String(row.modelData.provider || "")
+                        }
                         Text {
                             objectName: "list-row-key"
-                            visible: Style.chipFill && !root._archive && Workspace.listCol("key")
-                            Layout.preferredWidth: Theme.px(68)
+                            visible: (root.modern || Style.chipFill) && !root._archive && Workspace.listCol("key")
+                                     && (!root.modern || list.width >= Theme.px(420))
+                            Layout.preferredWidth: root.modern ? Math.min(implicitWidth, Theme.px(root.wide ? 195 : 108)) : Theme.px(68)
                             text: row.isGroup ? "" : row.modelData.key
                             textFormat: Text.PlainText
                             color: Theme.textDim
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.fsXs
-                            elide: Text.ElideRight
+                            elide: Text.ElideMiddle
+                            HoverHandler { id: keyHover }
+                            ToolTip.visible: keyHover.hovered && truncated
+                            ToolTip.text: text
                         }
-                        Text {
-                            objectName: "list-row-title"
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: row.isGroup ? "" : row.modelData.title
-                            textFormat: Text.PlainText
-                            // An archive row is a quiet record (X/N-Oth-Archive-People).
-                            color: rowMark.gone || root._archive ? Theme.textMuted : Theme.text
-                            font.strikeout: rowMark.gone
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsMd
-                            font.weight: root._archive ? Theme.fwBody : Theme.fwTaskTitle
-                            elide: Text.ElideRight
+                            spacing: Theme.sp2xs
+                            Text {
+                                objectName: "list-row-title"
+                                Layout.fillWidth: true
+                                text: row.isGroup ? "" : row.modelData.title
+                                textFormat: Text.PlainText
+                                color: rowMark.gone || root._archive ? Theme.textMuted : Theme.text
+                                font.strikeout: rowMark.gone
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsMd
+                                font.weight: row.hasChildren ? Theme.fwTitle : root._archive || root.modern ? Theme.fwBody : Theme.fwTaskTitle
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                visible: row.showParent
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: row.showParent ? "↳ " + row.modelData.parentKey + (row.modelData.parentTitle ? " · " + row.modelData.parentTitle : "") : ""
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                elide: Text.ElideRight
+                            }
                         }
                         // A merge / pull request's two dots (dogfood 2026-10-20 item 9).
                         MrDots {
@@ -538,7 +664,7 @@ Item {
                         }
                         Rectangle {
                             objectName: "list-row-label"
-                            visible: Style.chipFill && !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
+                            visible: !root.modern && Style.chipFill && !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
                                      && root.width >= Theme.px(560) && Workspace.listCol("label")
                             radius: Theme.radiusSm
                             color: Theme.chipBg
@@ -558,7 +684,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-key-quiet"
-                            visible: !Style.chipFill && !root._archive && Workspace.listCol("key")
+                            visible: !root.modern && !Style.chipFill && !root._archive && Workspace.listCol("key")
                             text: row.isGroup ? "" : row.modelData.key
                             textFormat: Text.PlainText
                             color: Theme.textDim
@@ -567,7 +693,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-priority"
-                            visible: !root._archive && Workspace.listCol("priority")
+                            visible: !root.modern && !root._archive && Workspace.listCol("priority")
                             readonly property string pri: row.isGroup ? "" : String(row.modelData.priority || "")
                             Layout.preferredWidth: Theme.px(24)
                             textFormat: Text.PlainText
@@ -576,6 +702,53 @@ Item {
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsXs
                             font.weight: Theme.fwTitle
+                        }
+                        RowLayout {
+                            visible: root.wide && row.hasChildren
+                            spacing: Theme.spXs
+                            Rectangle {
+                                implicitWidth: Theme.px(42)
+                                implicitHeight: Theme.px(4)
+                                radius: height / 2
+                                color: Theme.panel3
+                                Rectangle {
+                                    height: parent.height
+                                    width: row.hasChildren ? parent.width * row.modelData.childrenDone / row.modelData.childCount : 0
+                                    radius: parent.radius
+                                    color: Theme.accent
+                                }
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: row.hasChildren ? row.modelData.childrenDone + "/" + row.modelData.childCount : ""
+                                color: Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                        }
+                        RowLayout {
+                            visible: root.sheet
+                            Layout.preferredWidth: root.statusWidth
+                            Layout.minimumWidth: root.statusWidth
+                            Layout.maximumWidth: root.statusWidth
+                            spacing: Theme.spXs
+                            StatusRing {
+                                id: statusMark
+                                category: String(row.modelData.category || "todo")
+                                ink: category === "done" ? Theme.success : category === "prog" ? Theme.signalNow
+                                    : category === "blocked" ? Theme.signalUrgent : Theme.textMuted
+                            }
+                            Text {
+                                visible: root.wide
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                objectName: "list-row-status-name"
+                                text: root.byRemoteStatus ? String(row.modelData.remoteStatus || "—") : String(row.modelData.statusName || "")
+                                elide: Text.ElideRight
+                                color: statusMark.ink
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                            }
                         }
                         // The archive row's facts: "APP-111 · 6 окт", the key and the
                         // day it left (R3-055).
@@ -591,16 +764,16 @@ Item {
                         }
                         Text {
                             objectName: "list-row-date"
-                            visible: !root._archive && Workspace.listCol("date")
+                            visible: !root._archive && root.showDate
                             // A fixed column, as the sheet's 92 px: a long date
                             // ("сегодня · 10:00 · срок 16 окт") widened its own
                             // row and pushed the label and P out of line. It ends
                             // with "…" instead (b-03).
-                            Layout.preferredWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
-                            Layout.minimumWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
-                            Layout.maximumWidth: root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.preferredWidth: root.modern ? root.dateWidth : root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.minimumWidth: Layout.preferredWidth
+                            Layout.maximumWidth: Layout.preferredWidth
                             elide: Text.ElideRight
-                            horizontalAlignment: Text.AlignRight
+                            horizontalAlignment: root.sheet ? Text.AlignLeft : Text.AlignRight
                             readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)
                             readonly property int days: d ? TaskDates.daysFrom(d.date, AppController.today) : NaN
                             textFormat: Text.PlainText
@@ -614,7 +787,11 @@ Item {
                         // Inline quick actions on hover (timer toggle & mark done)
                         Row {
                             id: rowQuickActions
-                            visible: !root._archive && !row.isGroup && row.taskId.length > 0 && rowHover.hovered
+                            visible: !root._archive && !row.isGroup && row.taskId.length > 0 && (root.modern ? root.wide : rowHover.hovered)
+                            Layout.preferredWidth: root.modern ? root.actionSpace : implicitWidth
+                            Layout.minimumWidth: root.modern ? root.actionSpace : implicitWidth
+                            opacity: rowHover.hovered ? 1 : 0
+                            enabled: rowHover.hovered
                             spacing: Theme.sp2xs
                             readonly property bool timing: !!(row._task && row._task.isTiming)
                             Rectangle {

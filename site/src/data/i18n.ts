@@ -137,7 +137,7 @@ const ru = {
     cards: [
       ['Офлайн', 'Задачи, встречи и заметки хранятся в одном файле state.json. Сеть нужна только для проверки обновлений и того, что вы подключили сами.'],
       ['Без регистрации', 'Скачали, открыли, работаете. Ни аккаунта, ни почты.'],
-      ['Только чтение, пока не включите', 'По умолчанию в трекеры ничего не пишется. Запись статуса включается для каждого трекера отдельно: «Менять статус в Jira при перемещении карточки». Перед каждой записью задача проверяется ещё раз: если её уже поменяли в трекере, ничего не отправится. Заголовки, описания и комментарии не пишутся никогда.'],
+      ['Только чтение, пока не включите', 'По умолчанию Tabless только читает задачи. Для каждого трекера можно отдельно разрешить смену статуса, редактирование полей Jira и публикацию комментариев в Jira, GitLab или GitHub. Каждый комментарий нужно подтвердить в тикете.'],
       ['Можно откатиться назад', 'Резервные копии по расписанию (по умолчанию раз в день, хранятся последние 20) и машина времени: снимки каждый час за двое суток и каждый день за месяц.'],
     ],
     whereH: 'Где лежат данные',
@@ -336,7 +336,7 @@ const en: typeof ru = {
     cards: [
       ['Offline', 'Tasks, meetings and notes live in one file, state.json. The network is used only for the update check and for what you connect yourself.'],
       ['No sign-up', 'Download, open, work. No account, no email.'],
-      ['Read-only until you turn it on', 'By default nothing is written to your trackers. Status write-back is turned on per tracker: “Change the status in Jira when I move a card”. Before every write the task is checked again; if the tracker changed it meanwhile, nothing is sent. Titles, descriptions and comments are never written.'],
+      ['Read-only until you turn it on', 'Tracker access starts read-only. You can separately allow status changes, Jira field edits and comments on Jira, GitLab or GitHub. Each comment requires confirmation on the ticket.'],
       ['You can roll back', 'Scheduled backups (daily by default, the last 20 kept) and a time machine: hourly snapshots for two days, daily ones for a month.'],
     ],
     whereH: 'Where your data lives',

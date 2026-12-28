@@ -25,9 +25,9 @@ ProbeState pulledAtT0() {
 }  // namespace
 
 TEST(LiveSync, CadenceFollowsPresenceAndBatterySaver) {
-  EXPECT_EQ(probeIntervalSecs(Presence::Active, false), 60);
-  EXPECT_EQ(probeIntervalSecs(Presence::Background, false), 5 * 60);
-  EXPECT_EQ(probeIntervalSecs(Presence::Hidden, false), 15 * 60);
+  EXPECT_EQ(probeIntervalSecs(Presence::Active, false), 15);
+  EXPECT_EQ(probeIntervalSecs(Presence::Background, false), 30);
+  EXPECT_EQ(probeIntervalSecs(Presence::Hidden, false), 30);
   EXPECT_EQ(probeIntervalSecs(Presence::Active, true), 15 * 60) << "battery saver slows even the front window";
   EXPECT_EQ(probeIntervalSecs(Presence::Hidden, true), 15 * 60);
 }
@@ -39,10 +39,10 @@ TEST(LiveSync, NeverPulledMeansPullNotProbe) {
 
 TEST(LiveSync, ProbesOnceTheIntervalHasPassed) {
   const ProbeState s = pulledAtT0();
-  EXPECT_EQ(nextAction(s, Presence::Active, false, false, t0().addSecs(30)), Action::None) << "a pull just answered";
-  EXPECT_EQ(nextAction(s, Presence::Active, false, false, t0().addSecs(55)), Action::Probe) << "half a tick of slack";
-  EXPECT_EQ(nextAction(s, Presence::Background, false, false, t0().addSecs(120)), Action::None);
-  EXPECT_EQ(nextAction(s, Presence::Background, false, false, t0().addSecs(300)), Action::Probe);
+  EXPECT_EQ(nextAction(s, Presence::Active, false, false, t0().addSecs(5)), Action::None) << "a pull just answered";
+  EXPECT_EQ(nextAction(s, Presence::Active, false, false, t0().addSecs(14)), Action::Probe) << "half a tick of slack";
+  EXPECT_EQ(nextAction(s, Presence::Background, false, false, t0().addSecs(15)), Action::None);
+  EXPECT_EQ(nextAction(s, Presence::Background, false, false, t0().addSecs(30)), Action::Probe);
 }
 
 TEST(LiveSync, NothingWhileAPullOrAProbeIsUnderWay) {

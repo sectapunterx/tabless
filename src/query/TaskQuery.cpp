@@ -15,6 +15,7 @@ namespace {
 
 const QSet<QString>& knownFields() {
   static const QSet<QString> f = {QStringLiteral("status"),
+                                  QStringLiteral("remote"),
                                   QStringLiteral("priority"),
                                   QStringLiteral("deadline"),
                                   QStringLiteral("due"),
@@ -34,7 +35,7 @@ const QSet<QString>& knownFields() {
 }
 
 // Whitespace-separated tokens, except that a double-quoted run stays one token
-// with its quotes removed: status:"code review".
+// including its quotes, so "OR" can still mean the literal word.
 QStringList tokenize(const QString& text) {
   QStringList out;
   QString cur;
@@ -43,6 +44,7 @@ QStringList tokenize(const QString& text) {
   for(const QChar c : text) {
     if(c == QLatin1Char('"')) {
       quoted = !quoted;
+      cur.append(c);
       any = true;
       continue;
     }
@@ -59,6 +61,33 @@ QStringList tokenize(const QString& text) {
   }
   if(any) {
     out << cur;
+  }
+  // Saved filters and command-palette queries can bypass TopBar. Accept
+  // Jira's common status = "On Hold" syntax here too, without rewriting
+  // quoted free text. Equality names the tracker, ':' the local column.
+  if(text.contains(QLatin1Char('='))) {
+    static const QRegularExpression eq(QStringLiteral("^(-?)(?:status|статус)(?:=(.*))?$"), QRegularExpression::CaseInsensitiveOption);
+    for(qsizetype i = 0; i < out.size(); ++i) {
+      const auto m = eq.match(out.at(i));
+      if(!m.hasMatch()) {
+        continue;
+      }
+      qsizetype last = i;
+      QString rhs = m.captured(2);
+      if(m.capturedStart(2) < 0) {
+        if(!out.value(i + 1).startsWith(QChar('='))) {
+          continue;
+        }
+        rhs = out.at(++last).mid(1);
+      }
+      if(rhs.isEmpty() && last + 1 < out.size()) {
+        rhs = out.at(++last);
+      }
+      out[i] = m.captured(1) + QStringLiteral("remote:") + rhs;
+      if(last > i) {
+        out.remove(i + 1, last - i);
+      }
+    }
   }
   return out;
 }
@@ -83,12 +112,19 @@ QString slug(const QString& s) {
 // A token of the shape `field:value` with a word for a field — as opposed to a
 // URL ("https://…"), a time ("10:30") or a lone colon.
 bool looksLikeFieldToken(const QString& token, QString* field, QString* value) {
-  static const QRegularExpression rx(QStringLiteral("^([A-Za-z]+):(.+)$"));
+  static const QRegularExpression rx(QStringLiteral("^([A-Za-zА-Яа-яЁё]+):(.+)$"));
   const QRegularExpressionMatch m = rx.match(token);
   if(!m.hasMatch() || m.captured(2).startsWith(QStringLiteral("//"))) {
     return false;
   }
   *field = m.captured(1).toLower();
+  static const QHash<QString, QString> aliases{{QStringLiteral("статус"), QStringLiteral("status")},
+                                               {QStringLiteral("приоритет"), QStringLiteral("priority")},
+                                               {QStringLiteral("трекер"), QStringLiteral("remote")},
+                                               {QStringLiteral("метка"), QStringLiteral("tag")},
+                                               {QStringLiteral("источник"), QStringLiteral("source")},
+                                               {QStringLiteral("срок"), QStringLiteral("due")}};
+  *field = aliases.value(*field, *field);
   *value = m.captured(2);
   return true;
 }
@@ -263,7 +299,8 @@ bool TaskQuery::mergeSingleValued(QVector<Clause>& group, const Clause& cl) {
   if(cl.negate || (cl.op != Op::Eq && cl.op != Op::In) || !cl.special.isEmpty()) {
     return false;
   }
-  if(cl.field != QLatin1String("priority") && cl.field != QLatin1String("status") && cl.field != QLatin1String("source")) {
+  if(cl.field != QLatin1String("priority") && cl.field != QLatin1String("status") && cl.field != QLatin1String("source") &&
+     cl.field != QLatin1String("remote")) {
     return false;
   }
   for(Clause& prev : group) {
@@ -320,7 +357,8 @@ TaskQuery TaskQuery::compile(
   };
 
   for(QString token : tokenize(text)) {
-    if(token == QStringLiteral("OR") || token == QStringLiteral("|")) {
+    if(token.compare(QStringLiteral("OR"), Qt::CaseInsensitive) == 0 || token.compare(QStringLiteral("ИЛИ"), Qt::CaseInsensitive) == 0 ||
+       token == QStringLiteral("|")) {
       if(!q.m_groups.constLast().isEmpty() || !groupWords.constLast().isEmpty()) {
         q.m_groups.append(QVector<Clause>());
         groupWords.append(QStringList());
@@ -328,6 +366,14 @@ TaskQuery TaskQuery::compile(
       q.m_isQuery = true;
       continue;
     }
+    if(token == QStringLiteral("AND") || token == QStringLiteral("И")) {
+      continue;
+    }
+    if(token.startsWith(QLatin1Char('"')) && token.endsWith(QLatin1Char('"'))) {
+      addWord(token.mid(1, token.size() - 2).toLower());
+      continue;
+    }
+    token.remove(QLatin1Char('"'));
     bool negate = false;
     if(token.size() > 1 && token.startsWith(QLatin1Char('-'))) {
       negate = true;
@@ -563,6 +609,9 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
       return heap::local::effectivePriority(t).isEmpty();
     }
     return c.values.contains(heap::local::effectivePriority(t).toLower());
+  }
+  if(c.field == QLatin1String("remote")) {
+    return !t.externalProvider.isEmpty() && c.values.contains(t.externalMeta.status.toLower());
   }
   if(c.field == QLatin1String("source")) {
     // The tracker a card came from (A1-26); "local" is a task of my own.

@@ -9,6 +9,12 @@
 var notes = {
     "0.13": {
         sections: [
+            { title: { en: "Working with tickets (0.13.10)", ru: "Работа с тикетами (0.13.10)" },
+              body: { en: "Click a parent to find it on the board, or double-click to open it. The list groups Jira subtasks under their parent. Type status: to choose a column or a tracker status, then use OR for alternatives.",
+                      ru: "Нажмите на родителя, чтобы найти его на доске, или дважды, чтобы открыть. В списке подзадачи Jira собраны под родителем. Введите status: и выберите колонку или статус трекера. Для альтернатив используйте OR." } },
+            { title: { en: "Tracker updates and comments", ru: "Обновления и комментарии" },
+              body: { en: "Tabless checks Jira, GitLab and GitHub more often, including in the tray. CI on your open GitLab merge requests is checked separately. To reply on a ticket, enable Publish comments in its tracker settings. Confirm each comment before sending.",
+                      ru: "Tabless чаще проверяет Jira, GitLab и GitHub, даже в трее. CI ваших открытых MR в GitLab проверяется отдельно. Чтобы отвечать в тикете, включите «Публиковать комментарии» в настройках трекера. Каждую отправку нужно подтвердить." } },
             { title: { en: "Desktop shortcuts (0.13.9)", ru: "Удобнее с мышью и клавиатурой (0.13.9)" },
               body: { en: "Right-click an attachment to show it in its folder or copy its path. Search text files and logs with Ctrl+F (⌘F on Mac). Click outside the widget picker to close it. Leaving a changed layout offers to save your work.",
                       ru: "Правый клик по вложению позволяет показать файл в папке или скопировать путь. В текстовых файлах и логах работает поиск по Ctrl+F (⌘F на Mac). Каталог виджетов закрывается кликом снаружи. При выходе из редактора можно сохранить изменения экрана." } },

@@ -6,11 +6,8 @@ import QtQuick.Shapes
 import TodoCpp
 import "ImageGallery.js" as ImageGallery
 
-// The ticket's comments in its tracker, read only (dogfood 2026-10-19). Read
-// when the ticket opens and kept in a local cache, so an opened ticket shows
-// them offline too; newest first, the first few, then "show all". Tabless
-// never posts a comment: the draft under it is copied and pasted by hand
-// (APP-241).
+// Cache tracker comments for offline reading. TaskCommentDraft handles
+// explicit publication, then refreshes this list through the same cache.
 ColumnLayout {
     id: root
     objectName: "task-doc-comments"

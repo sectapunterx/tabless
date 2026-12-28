@@ -49,8 +49,11 @@ class RestIssueProvider : public IntegrationProvider {
 
   void testConnection() override;
   void pullTasks() override;
+  bool canProbeChanges() const override;
+  void probeChanges(int withinMinutes) override;
   void pushStatusChange(const QString& externalId, const QString& newStatus, const QString& project) override;
   void fetchComments(const QString& externalId, const QString& project) override;
+  void postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) override;
   // GET issuePathTemplate. In a repo/project filter the issue is in it when
   // it still lives there; under "assigned to me" when the signed-in user is
   // one of its assignees (selfUserPath, asked once per provider).
@@ -73,6 +76,7 @@ class RestIssueProvider : public IntegrationProvider {
   // The list endpoint: the zero-config "assigned to me" path when the scoping
   // field is blank and a self endpoint exists, else the scoped list path.
   QString listPath() const;
+  QString commentsUrl(const QString& externalId, const QString& project) const;
   // True when the descriptor has a self endpoint and the scoping field is blank.
   bool inSelfScope() const;
 
@@ -113,6 +117,14 @@ class RestIssueProvider : public IntegrationProvider {
   void emitAll(const QVector<ExternalTask>& tasks);
   // The CI of the next queued open merge / pull request, then the rest.
   void nextCi();
+  QString gitlabReviewUrl(const ExternalTask& task) const;
+  void probeReview();
+  QVector<ExternalTask> m_liveReviews;
+  quint64 m_reviewGeneration = 0;
+  quint64 m_reviewTurn = 0;
+  bool m_reviewInFlight = false;
+  QByteArray m_probeETag;
+  QDateTime m_probeNewest;
   void storeCi(
       int index, const QString& state, const QString& url, const QString& ref, const QString& at, const QString& sha, const QString& head);
   // A GET whose answer may be a redirect to another host (a GitHub log is

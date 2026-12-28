@@ -122,8 +122,11 @@ inline QString normalizeSort(const QString& s) {
                                      QStringLiteral("when"),
                                      QStringLiteral("estimate"),
                                      QStringLiteral("updated"),
-                                     QStringLiteral("title")};
-  return kModes.contains(s) ? s : QStringLiteral("manual");
+                                     QStringLiteral("title"),
+                                     QStringLiteral("id")};
+  const bool descending = s.endsWith(QStringLiteral("-desc"));
+  const auto base = descending ? s.chopped(5) : s;
+  return kModes.contains(base) && base != QStringLiteral("manual") ? s : QStringLiteral("manual");
 }
 
 inline QString normalizeView(const QString& v) {

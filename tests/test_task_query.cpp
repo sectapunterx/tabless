@@ -221,6 +221,21 @@ TEST(TaskQuery, StatusIsNamedAsTheBoardShowsIt) {
   EXPECT_FALSE(qc(QStringLiteral("status:in-progress")).matches(review));
 }
 
+TEST(TaskQuery, LocalAndTrackerStatusAreSeparateAndWorkInsideAlternatives) {
+  Task issue = mk(QStringLiteral("J-11"), QStringLiteral("review"));
+  issue.externalProvider = QStringLiteral("jira");
+  issue.externalMeta.status = QStringLiteral("On Hold");
+  EXPECT_TRUE(qc(QStringLiteral("статус:\"Code Review\" AND remote:\"On Hold\"")).matches(issue));
+  EXPECT_FALSE(qc(QStringLiteral("remote:\"In Progress\"")).matches(issue));
+  EXPECT_TRUE(qc(QStringLiteral("status:done или remote:\"On Hold\"")).matches(issue));
+  EXPECT_TRUE(qc(QStringLiteral("status = \"On Hold\" OR status=Closed")).matches(issue));
+  EXPECT_TRUE(qc(QStringLiteral("статус=\"On Hold\"")).matches(issue));
+  EXPECT_FALSE(qc(QStringLiteral("status= \"Code Review\"")).matches(issue));
+  EXPECT_EQ(qc(QStringLiteral("\"status = Open\"")).freeText(), QStringLiteral("status = open"));
+  EXPECT_TRUE(qc(QStringLiteral("status:done or статус:\"Code Review\"")).matches(issue));
+  EXPECT_EQ(qc(QStringLiteral("\"OR\"")).freeText(), QStringLiteral("or"));
+}
+
 TEST(TaskQuery, HashIsALabelButANumberIsAnIssue) {
   Task t = mk(QStringLiteral("A"));
   t.labels = {Label{QStringLiteral("infra"), QString()}};

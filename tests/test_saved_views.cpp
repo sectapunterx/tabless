@@ -78,6 +78,25 @@ TEST(SavedViewData, JsonRoundTripKeepsEveryField) {
   EXPECT_EQ(heap::savedviews::fromJson(heap::savedviews::toJson(v)), v);
 }
 
+TEST(SavedViewData, KeepsTicketFiltersAndBothSortDirections) {
+  for(const auto& mode : {QStringLiteral("id"),
+                          QStringLiteral("due"),
+                          QStringLiteral("priority"),
+                          QStringLiteral("title"),
+                          QStringLiteral("estimate"),
+                          QStringLiteral("updated"),
+                          QStringLiteral("when")}) {
+    for(const auto& sort : {mode, mode + QStringLiteral("-desc")}) {
+      auto view = sample();
+      view.query = QStringLiteral("remote:\"On Hold\" OR status:\"In progress\"");
+      view.sort = sort;
+      EXPECT_EQ(heap::savedviews::fromJson(heap::savedviews::toJson(view)), view);
+    }
+  }
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("manual-desc")), QStringLiteral("manual"));
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("bad-desc")), QStringLiteral("manual"));
+}
+
 TEST(SavedViewData, ReadingNormalizesAndDropsJunk) {
   QJsonArray a;
   a.append(QJsonObject{{"id", "v1"},

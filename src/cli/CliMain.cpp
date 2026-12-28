@@ -221,7 +221,7 @@ int run(int argc, char** argv) {
 
   // "." is the task of the branch checked out here (APP-254): read where the
   // command runs, as for `now`.
-  if(request.taskId == QLatin1String(".")) {
+  if(request.taskId == QLatin1String(".") || request.verb == Verb::Log) {
     request.branch = branchAt(QDir::currentPath());
   }
 

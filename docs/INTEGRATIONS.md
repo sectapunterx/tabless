@@ -17,15 +17,16 @@ See [`docs/DATA.md`](DATA.md) for what does get persisted.
 The app reads from trackers; it writes to one only where the user switched that
 write on. **Every write to an external system sits behind its own switch, per
 tracker, and the switch is off by default** — on a new install and on an
-updated one alike. Today there are two such writes:
+updated one alike. The available permissions are listed below:
 
 | Write | Switch | Default |
 |-------|--------|---------|
 | Change an issue's status when its card moves between columns (GitHub, GitLab, Gitea, Forgejo, Jira) | Settings → Integrations → *tracker* → **Change the status in …** (`integrations.<id>.writeStatus`) | off |
 | Edit a Jira issue's title, description, due date, assignee and Smart Checklist from the task (Jira only) | Settings → Integrations → Jira → **Edit the description, checklist and fields** (`integrations.<id>.writeContent`) | off |
+| Publish a new comment on a Jira, GitHub or GitLab ticket, PR or MR | Settings → Integrations → *tracker* → **Publish comments** (`integrations.<id>.writeComments`) | off |
 | Comments | — never sent, there is no switch | — |
 
-A contributor adding any new write (a comment, a label, a PR/MR action, an
+A contributor adding any new write (a label, a PR/MR action, an
 assignee…) adds a new switch for it, off by default, and an entry in this
 table. Being able to write is not permission to: `writesStatus()` in
 `ProviderRegistry` says a tracker *can* take a status, `AppController::
@@ -85,6 +86,18 @@ left as they were go back exactly as Jira sent them (mentions, panels, files);
 an edit that would turn one of those into plain text is refused with the
 reason, so it can be made in Jira instead. The card shows the new value at
 once and goes back if Jira does not take it. Comments are still never sent.
+
+## Finding a ticket, answering it and tracking changes
+
+In Tasks, type `status:` and select a column or a tracker status. The suggestions distinguish a local column from a remote status with the same name. Try `remote:"On Hold" OR status:"In progress"`. The picker quotes multi-word values for you. Use the arrow keys and Enter or Tab to accept, Escape to close, and Ctrl+Space to reopen. Click a filter to edit it. A quick filter applies to every OR group.
+
+The task search also accepts Jira-style equality, for example `status = "On Hold" OR status = "In Review"`. Equality always refers to the tracker status. It works even when a personal column has the same name. To find a specific GitHub issue across repositories, type `acme/api#42` or `acme/api #42`.
+
+**Publish comments** is separate from changing status and Jira fields. Save a draft locally, choose **Send…**, check the target and confirm **Publish**. The account must have permission to comment. A GitLab token limited to reading the API cannot post. A successful response clears only the submitted draft and reloads the discussion. If confirmation is lost, check the discussion before trying again. Sync never submits a draft. This action adds a new comment, not an inline code review or a thread resolution.
+
+With automatic sync and live updates enabled, Tabless checks Jira, GitLab and GitHub for a recently updated issue every 15 seconds while active and every 30 seconds in the background or tray. These are polling intervals. A change triggers a pull. Coming back online or waking also triggers a catch-up. The regular full sync still catches removals and changes outside the quick probe. Battery saver, server backoff and requests already in progress can delay updates. No webhook receiver or admin privileges are required.
+
+For GitLab, include the appropriate merge request roles in Settings → Integrations and enable CI. Include **Author** for MRs you opened without assigning them to yourself. Tabless also checks one of your open MRs at a time, prioritizing running pipelines. A completed run can trigger a notification even when the issue timestamp stays unchanged. With several runs the wait can exceed a single interval. Pipelines with no tracked MR are outside this check. Focus mode, quiet hours and notification preferences still apply.
 
 ## Connecting a tracker (users)
 

@@ -59,8 +59,8 @@ struct MdSection {
 //
 // A note used to be one search entry holding the whole document, so a hit told
 // the reader only that the word was somewhere in it. Per-heading sections give
-// the palette a place to jump to and a snippet worth showing. Sections are
-// capped so rebuilding the list stays cheap on a large note.
-QVector<MdSection> searchSections(const QString& markdown, int bodyCap = 2000);
+// the palette a place to jump to and a snippet worth showing. Only callers
+// rendering a preview should request a cap. The index needs the entire body.
+QVector<MdSection> searchSections(const QString& markdown, int bodyCap = 0);
 
 }  // namespace heap::md

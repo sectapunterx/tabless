@@ -67,6 +67,39 @@ TestCase {
         return findChild(card, name);
     }
 
+    function test_parent_link_and_optional_step() {
+        const t = ghTicket();
+        t.ticket = { provider: "jira", key: "PAY-484", details: {
+            parent: { key: "PAY-482", summary: "Protect payments", issueType: "Task" }
+        } };
+        t.checklist = { next: "Verify retries", nextId: "c1", total: 4, done: 2 };
+        const card = make(t);
+        card.cursored = false;
+        const link = find(card, "tc-parent-link");
+        verify(link.visible);
+        compare(find(card, "tc-relation").text, "PAY-482 · Protect payments");
+        compare(find(card, "tc-source").name, "jira");
+        compare(find(card, "tc-progress-count").text, "2/4");
+        verify(!find(card, "tc-plan-step").visible);
+        card.showNextStep = true;
+        verify(find(card, "tc-plan-step").visible);
+        waitForRendering(card);
+        verify(find(card, "tc-header").y < find(card, "tc-parent").y);
+        const requests = [];
+        let opened = false;
+        card.clicked.connect(() => { opened = true; });
+        card.parentRequested.connect(open => requests.push(open));
+        mouseClick(link);
+        compare(requests, [false]);
+        mouseDoubleClickSequence(link);
+        compare(requests[requests.length - 1], true);
+        verify(!opened);
+        link.forceActiveFocus();
+        keyClick(Qt.Key_Return);
+        compare(requests[requests.length - 1], true);
+        card.destroy();
+    }
+
     // HEAP-117's headline: a GitHub-synced card shows a GitHub badge and #1234.
     function test_github_card_shows_badge_and_hash_key() {
         const card = make(ghTicket());

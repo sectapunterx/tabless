@@ -7,6 +7,10 @@
 
 namespace heap::search {
 
+static QString folded(const QString& text) {
+  return text.toLower().replace(QChar(0x0451), QChar(0x0435));
+}
+
 FullTextIndex::CachedDoc FullTextIndex::buildDoc(
     const QString& kind, const QString& idKey, const QString& title, const QString& folder, const QString& where, const QString& body) {
   CachedDoc doc;
@@ -29,10 +33,12 @@ FullTextIndex::CachedDoc FullTextIndex::buildDoc(
     }
     const bool isTitle = sec.isEmpty() || sec.compare(title, Qt::CaseInsensitive) == 0;
     const QString label = isTitle ? title : QStringLiteral("%1 › %2").arg(title, sec);
+    const auto head = folded(label) + QLatin1Char(' ');
     doc.sections.append(Section{
         .label = label,
         .body = section.body,
-        .lowerHaystack = (label + QLatin1Char(' ') + section.body).toLower(),
+        .lowerHaystack = head + folded(section.body),
+        .bodyStart = head.size(),
         .line = section.line,
     });
     any = true;
@@ -41,7 +47,8 @@ FullTextIndex::CachedDoc FullTextIndex::buildDoc(
     doc.sections.append(Section{
         .label = title,
         .body = QString(),
-        .lowerHaystack = title.toLower(),
+        .lowerHaystack = folded(title),
+        .bodyStart = folded(title).size(),
         .line = 0,
     });
   }
@@ -133,9 +140,13 @@ QVariantList FullTextIndex::entriesForProfile(const Profile& p, const QString& n
   return out;
 }
 
-QVariantList FullTextIndex::search(
-    const QVector<Profile>& profiles, const QString& query, int limit, const QString& notesLabel, const QString& docsLabel) const {
-  const QStringList terms = query.simplified().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
+                                   const QString& query,
+                                   int limit,
+                                   const QString& notesLabel,
+                                   const QString& docsLabel,
+                                   bool paletteSnapshot) const {
+  const QStringList terms = folded(query.simplified()).split(QLatin1Char(' '), Qt::SkipEmptyParts);
   QVariantList out;
   if(terms.isEmpty()) {
     return out;
@@ -152,10 +163,16 @@ QVariantList FullTextIndex::search(
         const CachedDoc& doc = it.value();
         for(const Section& s : doc.sections) {
           bool all = true;
+          qsizetype first = -1;
+          const qsizetype start = paletteSnapshot ? s.bodyStart : 0;
           for(const QString& t : terms) {
-            if(!s.lowerHaystack.contains(t)) {
+            const auto offset = s.lowerHaystack.indexOf(t, start);
+            if(offset < 0) {
               all = false;
               break;
+            }
+            if(first < 0) {
+              first = offset - start;
             }
           }
           if(!all) {
@@ -165,7 +182,10 @@ QVariantList FullTextIndex::search(
           m.insert(QStringLiteral("kind"), doc.kind);
           m.insert(QStringLiteral("label"), s.label);
           m.insert(QStringLiteral("sub"), doc.whereSub);
-          m.insert(QStringLiteral("body"), s.body);
+          // Headings are ranked separately by the palette. Supply just the
+          // matching text and enough context for the highlighted fragment.
+          m.insert(QStringLiteral("body"),
+                   paletteSnapshot ? s.body.mid(qMax<qsizetype>(0, first - 40), terms.first().size() + 80) : s.body);
           m.insert(QStringLiteral("profileId"), p.id);
           m.insert(doc.idKey, id);
           m.insert(QStringLiteral("line"), s.line);

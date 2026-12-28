@@ -112,6 +112,20 @@ TestCase {
         cmd.close();
     }
 
+    function test_find_a_late_error_in_an_unsectioned_log() {
+        const id = AppController.newNote("service capture");
+        tc.notes.push(id);
+        AppController.setNoteBody(id, "# service capture\n\n" + ("INFO " + "x".repeat(275) + "\n").repeat(514)
+                                  + "ERROR deadlinegarnetxqv расчёт");
+        verify(AppController.searchFullText("deadlinegarnetxqv расчет").some(x => x.noteId === id));
+        const cmd = openWith("deadlinegarnetxqv");
+        tryVerify(function () { return cmd._matches.some(m => m.action === "searchNotes"); }, 1000);
+        compare(cmd._matches[0].action, "searchNotes");
+        const hit = cmd._filterAndScore("deadlinegarnetxqv").find(m => m.noteId === id);
+        verify(hit && hit._snippet.includes("ERROR") && hit._snippet.length < 256);
+        cmd.close();
+    }
+
     // A4-8: a word only in a note's body offers the notes search, not a task.
     function test_a_word_only_in_notes_offers_the_notes_search() {
         const id = AppController.newNote("b4 palette note");

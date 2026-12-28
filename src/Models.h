@@ -239,6 +239,8 @@ struct CalEvent {
 // pulled across projects is ambiguous on its own, so it is qualified with the
 // repo it came from ("web#42"). Empty for locally-created tasks.
 QString externalKeyOf(const Task& t);
+// For UI and search. Preserve externalKeyOf for existing links and IDs.
+QString displayTicketKey(const Task& t);
 
 // A merge request or pull request mirrored from a forge (APP-242): read-only,
 // never written back, its column the request's stage unless the user lets

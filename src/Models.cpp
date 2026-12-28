@@ -59,6 +59,19 @@ static QVariantMap detailsToVariant(const QJsonObject& details) {
   return d.toVariantMap();
 }
 
+QString displayTicketKey(const Task& t) {
+  const auto& project = t.externalMeta.project;
+  if(!project.isEmpty() && (t.externalProvider == QLatin1String("github") || t.externalProvider == QLatin1String("gitlab"))) {
+    if(t.externalId.startsWith(QChar('!'))) {
+      return project + t.externalId;
+    }
+    if(t.externalId.toULongLong() > 0) {
+      return project + QChar('#') + t.externalId;
+    }
+  }
+  return externalKeyOf(t);
+}
+
 QVariantMap ticketToVariant(const Task& t) {
   if(t.externalProvider.isEmpty()) {
     return {};
@@ -66,6 +79,7 @@ QVariantMap ticketToVariant(const Task& t) {
   return {
       {QStringLiteral("provider"), t.externalProvider},
       {QStringLiteral("key"), externalKeyOf(t)},
+      {QStringLiteral("displayKey"), displayTicketKey(t)},
       {QStringLiteral("url"), t.externalUrl},
       {QStringLiteral("assignee"), t.assignee},
       {QStringLiteral("author"), t.externalMeta.author},
@@ -188,6 +202,12 @@ QVariantMap localMarksOf(const Task& t) {
 // ticket is findable by its key, its labels and its owner, not just its title.
 QString TaskModel::searchTextOf(const Task& t) {
   QStringList parts{t.title, t.id, t.desc, externalKeyOf(t), t.assignee, t.externalMeta.project, t.externalMeta.milestone};
+  if(!t.externalMeta.project.isEmpty() &&
+     (t.externalProvider == QLatin1String("github") || t.externalProvider == QLatin1String("gitlab"))) {
+    const auto full = displayTicketKey(t);
+    parts.append(full);
+    parts.append(t.externalMeta.project + QChar(' ') + full.mid(t.externalMeta.project.size()));
+  }
   for(const Label& l : t.labels) {
     parts.append(l.id);
   }

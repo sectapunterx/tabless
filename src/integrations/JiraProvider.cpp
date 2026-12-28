@@ -1581,6 +1581,30 @@ void JiraProvider::notePulledProjects(const QVector<ExternalTask>& tasks) {
       Qt::QueuedConnection);
 }
 
+void JiraProvider::postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) {
+  if(!isConfigured() || externalId.isEmpty() || body.trimmed().isEmpty()) {
+    done(false, QStringLiteral("not configured"));
+    return;
+  }
+  if(m_deployment == JiraDeployment::Unknown) {
+    ensureDeployment([this, externalId, project, body, done]() {
+      postComment(externalId, project, body, done);
+    });
+    return;
+  }
+  const auto text = m_deployment == JiraDeployment::Server ? jiraDescriptionForServer(body, {}) : jiraDescriptionForCloud(body, {});
+  if(!text.ok || text.value.isNull() || text.value.isUndefined()) {
+    done(false, QStringLiteral("format"));
+    return;
+  }
+  const auto path = QStringLiteral("/issue/") + QString::fromLatin1(QUrl::toPercentEncoding(externalId)) + QStringLiteral("/comment");
+  const auto payload = QJsonDocument(QJsonObject{{QStringLiteral("body"), text.value}}).toJson(QJsonDocument::Compact);
+  send("POST", path, payload, [done](const ApiResult& r) {
+    const auto id = QJsonDocument::fromJson(r.body).object().value(QStringLiteral("id"));
+    done(r.ok && r.status == 201 && !id.toVariant().toString().isEmpty(), r.status > 0 ? r.error : QString());
+  });
+}
+
 void JiraProvider::fetchComments(const QString& externalId, const QString& /*project*/) {
   // A Jira key already names its project, so the site is all that is needed.
   if(!isConfigured() || externalId.isEmpty()) {

@@ -11,7 +11,7 @@ TestCase {
     visible: true
     when: windowShown
     width: 1000
-    height: 200
+    height: 520
 
     property var bar: null
 
@@ -56,6 +56,80 @@ TestCase {
     function test_an_or_query_stays_as_typed() {
         tc.bar.searchText = "status:todo OR status:blocked";
         compare(tc.bar.conditions.length, 0);
+    }
+
+    function test_multiword_tracker_status_and_or_by_keyboard() {
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["On Hold", "In Review"] };
+        typeText("status:on h");
+        const popup = findChild(tc.bar, "task-query-offers");
+        tryCompare(popup, "opened", true);
+        const index = tc.bar.proposals.findIndex(p => p.insert === 'remote:"On Hold" ');
+        verify(index >= 0);
+        for (let i = 0; i <= index; ++i) keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        compare(tc.bar.searchText, 'remote:"On Hold"');
+        compare(tc.bar.conditions.length, 1);
+        compare(tc.bar.conditions[0].value, "On Hold");
+        tryCompare(popup, "opened", true);
+        compare(tc.bar.proposals[0].insert, "OR ");
+        keyClick(Qt.Key_Tab);
+        typeText("remote:rev");
+        keyClick(Qt.Key_Tab);
+        compare(tc.bar.searchText.trim(), 'remote:"On Hold" OR remote:"In Review"');
+        compare(tc.bar.conditions.length, 0);
+        compare(tc.bar.searchProblems.length, 0);
+    }
+
+    function test_jira_equality_prefers_the_tracker_even_when_a_local_column_matches() {
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["On Hold", "In Review"] };
+        const field = findChild(tc.bar, "topbar-search");
+        field.text = 'status = "On Hold" OR status="In Review"';
+        compare(tc.bar.searchText, 'remote:"On Hold" OR remote:"In Review"');
+        field.text = '"status = Open"';
+        compare(tc.bar.searchText, '"status = Open"');
+        field.text = "";
+        typeText("status = on");
+        verify(tc.bar.proposals.some(p => p.insert === 'remote:"On Hold" '));
+        keyClick(Qt.Key_Tab);
+        compare(tc.bar.searchText.trim(), 'remote:"On Hold"');
+    }
+
+    function test_typed_status_recognises_only_the_known_phrase() {
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["On Hold"] };
+        typeText("status:on hold crash");
+        compare(tc.bar.searchText, 'status:"On hold" crash');
+        keyClick(Qt.Key_Return);
+        compare(tc.bar.conditions.length, 1);
+        compare(findChild(tc.bar, "topbar-search").text, "crash");
+    }
+
+    function test_alternative_status_from_chip_and_light_dismiss() {
+        tc.bar.searchText = 'remote:"On Hold"';
+        tc.bar.editCondition(0);
+        tc.bar.catalog = { remote: ["In Review", "On Hold"] };
+        const popup = findChild(tc.bar, "task-query-offers");
+        tryCompare(popup, "opened", true);
+        compare(tc.bar.proposals.length, 2);
+        const first = findChild(popup.contentItem, "query-offer-0");
+        verify(first);
+        waitForRendering(first, 200);
+        mouseClick(first);
+        tryCompare(tc.bar, "searchText", 'remote:"In Review"');
+        keyClick(Qt.Key_Escape);
+        tryCompare(popup, "visible", false);
+        compare(tc.bar.searchText, 'remote:"In Review"');
+    }
+
+    function test_offer_in_the_middle_preserves_later_terms() {
+        tc.bar.searchText = "due:today OR stat login";
+        tc.bar.focusEnd();
+        const field = findChild(tc.bar, "topbar-search");
+        field.cursorPosition = field.text.indexOf(" login");
+        tc.bar.useOffer(0);
+        compare(field.text, "due:today OR status: login");
     }
 
     function test_filter_menu_keyboard_preserves_text() {

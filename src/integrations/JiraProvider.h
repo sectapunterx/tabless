@@ -216,6 +216,7 @@ class JiraProvider : public IntegrationProvider {
   void pullTasks() override;
   void pushStatusChange(const QString& externalId, const QString& newStatus, const QString& project) override;
   void fetchComments(const QString& externalId, const QString& project) override;
+  void postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) override;
   // Settings shows the mapping: GET /project/{key}/statuses again for each
   // synced project last read over 5 minutes ago (a pull asks the ones over
   // a day old by itself). Every ask goes through the site's FetchBackoff, so

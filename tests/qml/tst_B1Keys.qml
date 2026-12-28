@@ -206,9 +206,24 @@ TestCase {
         wait(200);
     }
 
+    function test_accepting_search_flushes_the_list_before_the_next_keystroke() {
+        tc.win.showQuery("is:open", "list");
+        tryVerify(function () { const v = tc.win.activeViewItem(); return v && v._taskIds && v._taskIds().length >= 3; }, 3000);
+        const list = tc.win.activeViewItem();
+        const field = byName(tc.win.contentItem, "topbar-search");
+        field.forceActiveFocus();
+        typeText("bk-1");
+        keyClick(Qt.Key_Return);
+        compare(list._taskIds(), ["BK-1"]);
+        keyClick(Qt.Key_Down);
+        compare(list.cursorTaskId, "BK-1");
+    }
+
     // A1-1, A2-9, A5-17: "N без даты — посмотреть и решить" lands on rows.
     function test_the_undated_list_is_not_folded() {
         tc.win.typeAheadHoldMs = 0;
+        const previous = tc.win.listGroupBy;
+        tc.win.listGroupBy = "date";
         tc.win.showQuery("is:undated", "list");
         tryVerify(function () { const v = tc.win.activeViewItem(); return v && v._taskIds && v._taskIds().length >= 3; }, 3000);
         const list = tc.win.activeViewItem();
@@ -227,6 +242,7 @@ TestCase {
         tryVerify(function () { return list._taskIds().indexOf(ids[1]) < 0; }, 2000);
         compare(list.cursorTaskId, ids[2], "the row that took its place");
         AppController.clearTaskDate(ids[1], "scheduled");
+        tc.win.listGroupBy = previous;
         tc.win.typeAheadHoldMs = 250;
     }
 

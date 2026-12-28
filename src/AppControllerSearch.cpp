@@ -28,11 +28,15 @@ QVariantList AppController::fullTextEntries(const Profile& p) const {
   return m_fullTextIndex.entriesForProfile(p, tr_("search.notes"), tr_("search.docs"));
 }
 
-QVariantList AppController::searchFullText(const QString& query, int limit) const {
+QVariantList AppController::searchFullText(const QString& query, int limit, bool paletteSnapshot) const {
   if(query.trimmed().isEmpty()) {
     return {};
   }
-  emit const_cast<AppController*>(this)->flushEditorsRequested();
-  const_cast<AppController*>(this)->snapshotActiveProfile();
-  return m_fullTextIndex.search(m_profiles, query, limit, tr_("search.notes"), tr_("search.docs"));
+  // The palette flushed the editors on open. Do not write to the model for
+  // every keystroke or ship whole log files back to JavaScript.
+  if(!paletteSnapshot) {
+    emit const_cast<AppController*>(this)->flushEditorsRequested();
+    const_cast<AppController*>(this)->snapshotActiveProfile();
+  }
+  return m_fullTextIndex.search(m_profiles, query, limit, tr_("search.notes"), tr_("search.docs"), paletteSnapshot);
 }
