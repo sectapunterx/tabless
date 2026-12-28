@@ -1,4 +1,5 @@
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -246,10 +247,21 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 clip: true
+                QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
 
                 QQC.TextArea {
                     id: area
-                    QQC.ContextMenu.menu: TextEditMenu { editor: area }
+                    QQC.ContextMenu.menu: TextEditMenu {
+                        editor: area
+                        onAboutToShow: attachmentId = DesktopKeys.attachmentAt(area)
+                    }
+                    PointHandler {
+                        acceptedButtons: Qt.RightButton
+                        onActiveChanged: {
+                            if (active && area.selectionStart === area.selectionEnd)
+                                area.cursorPosition = area.positionAt(point.position.x, point.position.y);
+                        }
+                    }
                     objectName: "docpage-text"
                     wrapMode: TextEdit.Wrap
                     selectByMouse: true
@@ -271,6 +283,7 @@ Item {
                         if (mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
                     }
                     Keys.onPressed: (event) => {
+                        if (DesktopKeys.atEdge(area, event)) return;
                         // Nothing left to undo in the text: the key belongs to
                         // the app's undo (a deleted page, a move).
                         if (event.matches(StandardKey.Undo) && !area.canUndo && AppController.hasPendingUndo) {
@@ -336,6 +349,7 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 document: previewDoc
+                scrollCue: true
                 // Checkboxes write through the editor, so a tick is one undo
                 // step there; links follow the same rules as in notes.
                 editorDocument: area.textDocument

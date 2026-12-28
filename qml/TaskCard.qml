@@ -16,6 +16,7 @@ Rectangle {
     property var task         // QVariantMap-like with id,title,desc,priority,status,deadline,branch,archived,blockedStuck
     property string scheduled
     property string taskId: task ? task.id : ""
+    readonly property string returnKey: "task:" + card.taskId
     readonly property bool _isStuck: !!(card.task && card.task.blockedStuck === true)
     readonly property bool _isArchived: !!(card.task && card.task.archived === true)
     // Selection state — re-evaluates via AppController.selectedTaskIdsChanged
@@ -24,6 +25,13 @@ Rectangle {
     // is where the next key acts, a selection is what a bulk action acts on,
     // and a card can be either, both or neither.
     property bool cursored: false
+    // Incremented by KanbanBoard.revealTask to briefly spotlight this card.
+    property int spotlightSeq: 0
+    SpotlightPulse {
+        objectName: "task-card-spotlight"
+        radius: Theme.radiusMd
+        pulseSeq: card.spotlightSeq
+    }
     // On the board, where Return / E act on the card under the cursor: its
     // menu shows those keys (APP-166).
     property bool boardKeys: false
@@ -125,7 +133,9 @@ Rectangle {
     property int _timerTick: 0
     Timer {
         interval: 1000; repeat: true
-        running: !!(card.task && card.task.isTiming === true)
+        running: card.visible && !!(card.task && card.task.isTiming === true)
+                 && AppController.appActive
+                 && (!card.Window.window || (card.Window.window.visible && card.Window.window.visibility !== Window.Minimized))
         onTriggered: card._timerTick++
     }
     function _fmtElapsed(s) {
@@ -152,7 +162,7 @@ Rectangle {
         : (Workspace.surfaceStyle === "minimal" ? "transparent" : Theme.surfaceCard)
     color: _baseSurfaceColor === "transparent" ? "transparent"
          : (Workspace.hasBackground ? Theme.withAlpha(_baseSurfaceColor, 0.88) : _baseSurfaceColor)
-    Behavior on color { enabled: card.hovered && !card._selected; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+    Behavior on color { enabled: !card._selected; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     border.color: card._dragging ? "transparent"
                 : _isStuck ? Theme.danger
                 : markT.conflict ? (Style.urgency ? Theme.danger : Theme.borderStrong)
@@ -734,29 +744,31 @@ Rectangle {
             }
             // A task with only a plan, no deadline, says when it is planned
             // here, or it looked undated (TASKS-12). With a deadline too, the
-            // plan is one of the details.
-            Text {
-                id: schedT
-                objectName: "tc-scheduled"
-                readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
-                // Without the clock when the line is short of room (b-20).
-                readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
-                visible: label.length > 0 && !dueT.visible
-                TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
-                textFormat: Text.PlainText
-                text: schedT.width <= 0 || schedT.width >= schedFull.advanceWidth ? label : bare
-                // Inside the card's padding, as the due line is: "tomorrow
-                // 15:00" ran to the card's edge (EYE-13).
+            // plan is one of the details. Wrapped in its own box like dueT so
+            // switching between label and bare never loops on width.
+            Item {
+                id: schedBox
+                visible: schedT.label.length > 0 && !dueT.visible
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                // Its width from the full label, not from the text it picks
-                // by that width, so the two do not chase each other.
                 Layout.preferredWidth: schedFull.advanceWidth + 1
-                elide: Text.ElideRight
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.features: Theme.tabularNums
-                font.pixelSize: Theme.fsXs
+                implicitHeight: schedT.implicitHeight
+                Text {
+                    id: schedT
+                    objectName: "tc-scheduled"
+                    width: schedBox.width
+                    readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
+                    // Without the clock when the line is short of room (b-20).
+                    readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
+                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
+                    textFormat: Text.PlainText
+                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? label : bare
+                    elide: Text.ElideRight
+                    color: Theme.textDim
+                    font.family: Theme.fontUi
+                    font.features: Theme.tabularNums
+                    font.pixelSize: Theme.fsXs
+                }
             }
             // A running timer is the one live fact, so it stays on the line;
             // time already tracked is a detail. Click to stop.

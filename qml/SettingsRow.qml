@@ -77,6 +77,15 @@ Item {
     // search. SettingsView writes it.
     property int searchMark: 0
     opacity: searchMark < 0 ? 0.45 : 1
+    Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+
+    function pulseArrival() { arrivalSpot.trigger(); }
+    SpotlightPulse {
+        id: arrivalSpot
+        objectName: "settings-row-spotlight"
+        radius: Theme.radiusMd
+        showBar: true
+    }
 
     default property alias content: slot.data
     onControlChanged: if (row.control) row.control.parent = row

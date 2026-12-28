@@ -6,7 +6,7 @@
 # (.github/workflows/flatpak.yml) builds the same manifest from the checkout
 # instead of the tag, runs `tabless --smoke` in it and lints it the way
 # Flathub does. To build it yourself on Linux:
-#   flatpak install flathub org.kde.Platform//6.9 org.kde.Sdk//6.9
+#   flatpak install flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
 #   flatpak-builder --user --install --force-clean build-dir \
 #     packaging/flatpak/io.github.sectapunterx.tabless.yaml
 #   flatpak run io.github.sectapunterx.tabless
@@ -15,7 +15,7 @@
 # (Flathub's rule): updates come from the software centre.
 id: io.github.sectapunterx.tabless
 runtime: org.kde.Platform
-runtime-version: '6.9'
+runtime-version: '6.11'
 sdk: org.kde.Sdk
 command: tabless
 finish-args:
@@ -68,7 +68,7 @@ modules:
       # keep its `url:` line as it is.
       - type: git
         url: https://github.com/sectapunterx/tabless.git
-        tag: v0.10.0
+        tag: v0.13.9
     # install(TARGETS heap RUNTIME DESTINATION bin) puts `tabless` in
     # /app/bin; the desktop file, icon and metainfo go under the app id.
     post-install:

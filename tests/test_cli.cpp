@@ -445,6 +445,59 @@ class CliHeadlessTest : public ::testing::Test {
   }
 };
 
+TEST(CliStdin, OnlyNoteAcceptsAStreamAndTitle) {
+  const auto parsed = parseArgs({"note", "--stdin", "--title", "my_app", "--profile", "work", "--json"});
+  ASSERT_TRUE(parsed.ok);
+  const auto decoded = decodeRequest(encodeRequest(parsed.request));
+  ASSERT_TRUE(decoded.has_value());
+  EXPECT_EQ(decoded->verb, Verb::Note);
+  EXPECT_TRUE(decoded->stdinLog);
+  EXPECT_EQ(decoded->text, QStringLiteral("my_app"));
+  EXPECT_EQ(decoded->profile, QStringLiteral("work"));
+  EXPECT_TRUE(decoded->json);
+  EXPECT_TRUE(parseArgs({"note", "--stdin"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "hello", "--stdin"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "--stdin", "--title", "  "}).ok);
+  EXPECT_FALSE(parseArgs({"note", "hello", "--title", "test"}).ok);
+  EXPECT_FALSE(parseArgs({"add", "--stdin"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "hello"}).request.stdinLog);
+}
+
+TEST_F(CliHeadlessTest, TerminalLogPersistsWithoutTakingOverAnOpenNote) {
+  const QTemporaryDir spool(QDir(heap::paths::dataDir()).filePath(QStringLiteral(".stdin-XXXXXX")));
+  ASSERT_TRUE(spool.isValid());
+  QFile log(spool.filePath(QStringLiteral("terminal.log")));
+  ASSERT_TRUE(log.open(QIODevice::WriteOnly));
+  const QByteArray bytes("INFO start\nERROR refused\n");
+  ASSERT_EQ(log.write(bytes), bytes.size());
+  log.close();
+  Request r = parseArgs({"note", "--stdin", "--title", "my_app", "--json"}).request;
+  const QDateTime now(QDate(2026, 10, 6), QTime(9, 0));
+  QString id;
+  {
+    AppController c;
+    const QString editing = c.newNote(QStringLiteral("Keep"));
+    r.value = QStringLiteral("../not-a-spool");
+    EXPECT_EQ(execute(c, r, now).exitCode, kExitData);
+    r.value = QDir(spool.path()).dirName();
+    const auto response = execute(c, r, now);
+    ASSERT_EQ(response.exitCode, kExitOk) << qPrintable(response.err);
+    const auto json = QJsonDocument::fromJson(response.out.toUtf8()).object();
+    id = json.value("noteId").toString();
+    EXPECT_FALSE(id.isEmpty());
+    EXPECT_EQ(json.value("bytes").toInt(), bytes.size());
+    EXPECT_TRUE(json.value("title").toString().startsWith(QStringLiteral("my_app · ")));
+    EXPECT_FALSE(response.out.contains("refused"));
+    EXPECT_EQ(c.activeNoteId(), editing);
+    EXPECT_TRUE(c.noteBody(id).contains(QStringLiteral("attachments/")));
+    const auto again = execute(c, r, now);
+    EXPECT_EQ(again.exitCode, kExitOk);
+    EXPECT_NE(QJsonDocument::fromJson(again.out.toUtf8()).object().value("noteId").toString(), id);
+  }
+  AppController reopened;
+  EXPECT_TRUE(reopened.noteBody(id).contains(QString::fromUtf8(bytes)));
+}
+
 TEST_F(CliHeadlessTest, AddParsesLikeQuickCaptureAndSaves) {
   const QDateTime now(QDate(2026, 10, 6), QTime(9, 0));
   {

@@ -22,6 +22,11 @@ Item {
 
     function play(from) {
         anim.stop();
+        if (Theme.reducedMotion) {
+            arrival.shift.x = 0;
+            arrival.target.opacity = 1;
+            return;
+        }
         arrival.shift.x = from;
         arrival.target.opacity = 0;
         anim.start();

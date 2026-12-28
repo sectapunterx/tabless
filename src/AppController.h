@@ -7,6 +7,7 @@
 #include "capture/SelfReminder.h"
 #include "git/WaitsCleanup.h"
 #include "history/TaskHistory.h"
+#include "i18n/I18nCatalog.h"
 #include "integrations/CiNotify.h"
 #include "integrations/FetchBackoff.h"
 #include "integrations/IntegrationTypes.h"
@@ -16,6 +17,7 @@
 #include "notify/NotifyPayload.h"
 #include "profile/ProfileMove.h"
 #include "safety/EndOfDay.h"
+#include "search/FullTextIndex.h"
 #include "undo/UndoStack.h"
 #include "update/FeatureBuild.h"
 
@@ -63,7 +65,7 @@ class MrThreadWatch;
 struct ForgeAuth;
 struct ThreadIgnore;
 struct MrWaits;
-}
+}  // namespace heap::git
 
 namespace heap::notify {
 class NotificationCenter;
@@ -172,6 +174,9 @@ class AppController : public QObject {
   Q_PROPERTY(NoteModel* notes READ notes CONSTANT)
   Q_PROPERTY(QString activeNoteId READ activeNoteId WRITE setActiveNoteId NOTIFY activeNoteChanged)
   Q_PROPERTY(QString appSettingsJson READ appSettingsJson WRITE setAppSettingsJson NOTIFY appSettingsJsonChanged)
+  Q_PROPERTY(QVariantMap appSettings READ appSettings NOTIFY appSettingsJsonChanged)
+  Q_PROPERTY(bool appActive READ appActive NOTIFY appActiveChanged)
+  Q_PROPERTY(bool keyboardNavigation READ keyboardNavigation NOTIFY keyboardNavigationChanged)
   // Trackers whose "change the status in …" switch is on (APP-243). Every
   // other tracker only ever gets read.
   Q_PROPERTY(QStringList trackerWriteProviders READ trackerWriteProviders NOTIFY appSettingsJsonChanged)
@@ -528,6 +533,8 @@ class AppController : public QObject {
   // Creating one returns its id so a caller can open it straight away.
   // Without a title or folder it is empty, named later by its first line.
   Q_INVOKABLE QString newNote(const QString& title = QString(), const QString& folder = QString());
+  // A terminal capture is independent of the current editor and quick-note chain.
+  QString saveTerminalLog(const QString& profileId, const QString& title, const QString& body, const QDateTime& now);
   // Whether `id` is the empty new note nobody has written in yet — the one
   // going to Notes opens, dropped again when left (dogfood 2026-10-20).
   Q_INVOKABLE bool isFreshNote(const QString& id) const;
@@ -714,6 +721,7 @@ class AppController : public QObject {
   Q_INVOKABLE QVariantMap attachmentPreview(const QString& id) const;
   // Shows the file in the system file manager.
   Q_INVOKABLE bool revealAttachment(const QString& id);
+  Q_INVOKABLE QString attachmentPath(const QString& id) const;
   // The file:// URL of a stored file, for a preview; empty when missing.
   Q_INVOKABLE QUrl attachmentUrl(const QString& id) const;
   // Paste: an image on the clipboard is saved as a PNG, copied files are
@@ -751,6 +759,14 @@ class AppController : public QObject {
 
   QString appSettingsJson() const {
     return m_appSettingsJson;
+  }
+
+  QVariantMap appSettings() const {
+    return settingsMap();
+  }
+
+  bool appActive() const {
+    return m_appActive;
   }
 
   void setAppSettingsJson(const QString& v);
@@ -796,6 +812,17 @@ class AppController : public QObject {
   Q_INVOKABLE void removeExample();
   Q_INVOKABLE bool hasExample() const;
   Q_INVOKABLE int exampleChanges() const;
+  // Synthetic "Debug" test profile with Light ("light") and Heavy ("heavy")
+  // datasets for exercising UI, animations, search, retrospective heatmaps,
+  // error memory, and large-document performance.
+  Q_PROPERTY(bool hasDebugProfile READ hasDebugProfile NOTIFY profilesChanged)
+  Q_PROPERTY(QString debugProfileScale READ debugProfileScale NOTIFY profilesChanged)
+  bool hasDebugProfile() const;
+  QString debugProfileScale() const;
+  Q_INVOKABLE QString openDebugProfile(const QString& scale = QStringLiteral("light"));
+  Q_INVOKABLE bool seedDebugProfile(const QString& scale);
+  Q_INVOKABLE void removeDebugProfile();
+  static constexpr const char* kDebugProfileId = "tabless-debug";
   // The id named the product until APP-283; an old one is renamed on load,
   // with everything that points at it (migrateExampleProfileId).
   static constexpr const char* kExampleProfileId = "tabless-example";
@@ -1109,6 +1136,7 @@ class AppController : public QObject {
   Q_INVOKABLE QString lastOpenedExternalLinkForTest() const {
     return m_lastOpenedExternalLink;
   }
+
   // False when tokens live in secrets.json in the data folder rather than the
   // OS keychain (portable --data-dir run, or a build without QtKeychain).
   Q_INVOKABLE bool secretsInKeychain() const;
@@ -1637,10 +1665,12 @@ class AppController : public QObject {
 
   // Tests: the gh / glab the git watcher runs.
   void setForgeProgramsForTest(const QString& gh, const QString& glab);
+
   // Tests: the clock the throttled tracker reads (pictures, statuses) go by.
   void setFetchClockForTest(std::function<QDateTime()> now) {
     m_fetchClock = std::move(now);
   }
+
   // Map one of this provider's statuses onto a heap column. An empty or
   // unknown \p column clears the override and restores the built-in guess.
   // Remapping does not rewrite tasks already mirrored; the next sync does.
@@ -1665,6 +1695,7 @@ class AppController : public QObject {
   Q_INVOKABLE void showToast(const QString& message) {
     emit toast(message, QStringLiteral("info"));
   }
+
   // Slide the deadline of \p taskId forward by \p seconds (no-op if the
   // task currently has no deadline). Invoked by the "Snooze 1h" action.
   Q_INVOKABLE void snoozeDeadline(const QString& taskId, int seconds);
@@ -2198,6 +2229,10 @@ class AppController : public QObject {
   Q_INVOKABLE void perfMarkShown(const QString& name, QObject* item) const;
 
   Q_INVOKABLE void copyToClipboard(const QString& text);
+  Q_INVOKABLE QString clipboardText() const;
+  Q_INVOKABLE QString i18nLookup(const QString& lang, const QString& key) const;
+  Q_INVOKABLE bool i18nHas(const QString& lang, const QString& key) const;
+  Q_INVOKABLE QVariantMap i18nDict(const QString& lang) const;
   // A task's key ("APP-123") onto the clipboard, and a toast that says so.
   Q_INVOKABLE void copyTaskKey(const QString& key);
 
@@ -2247,6 +2282,7 @@ class AppController : public QObject {
   Q_INVOKABLE void requestMoveToProfile(const QStringList& ids) {
     emit moveToProfileRequested(ids);
   }
+
   // Whether a profile other than `exceptId` is already called `name`
   // (ignoring case): the editor says so inline (IDIOT-SHELL-12).
   Q_INVOKABLE bool profileNameTaken(const QString& name, const QString& exceptId) const;
@@ -2264,6 +2300,7 @@ class AppController : public QObject {
   Q_INVOKABLE QString nextTaskIdFor(const QString& prefix) const {
     return mintTaskId(prefix.trimmed().toUpper());
   }
+
   // Profile JSON import / export (replaces the older Markdown export).
   Q_INVOKABLE QString exportActiveProfileJson() const;
   Q_INVOKABLE bool exportActiveProfileToFile(const QUrl& fileUrl) const;
@@ -2294,6 +2331,7 @@ class AppController : public QObject {
   QVector<StatusChange> statusLog() const {
     return m_statusLog;
   }
+
   Q_INVOKABLE QString importProfileFromJson(const QString& jsonText, bool activate = true);
   Q_INVOKABLE QString importProfileFromFile(const QUrl& fileUrl, bool activate = true);
   // The import preview (N-Dlg-Log-Import, R3-080): what a profile export holds
@@ -2398,6 +2436,7 @@ class AppController : public QObject {
   Q_INVOKABLE QString builtinShortcutConflict(const QString& id, const QString& sequence) const {
     return builtinShortcutOwner(id, normalizeSequence(sequence));
   }
+
   Q_INVOKABLE bool setShortcut(const QString& id, const QString& sequence);
 
   QString keymapScheme() const {
@@ -2446,9 +2485,14 @@ class AppController : public QObject {
   // Where the last mouse press or touch landed, in global coordinates. The
   // window overlay's pressed() fires for presses inside a dialog too, so a
   // dialog that closes on a press beside it (APP-126) checks the point.
+  bool keyboardNavigation() const {
+    return m_keyboardNavigation;
+  }
+
   Q_INVOKABLE QPointF lastPressGlobalPos() const {
     return m_lastPressGlobal;
   }
+
   // How the capture hotkey reaches heap from other apps (APP-171): "native"
   // (Windows, macOS), "x11", "portal" (Wayland), or "none" — then Settings
   // says to bind `heap --capture` in the desktop's own keyboard settings.
@@ -2582,6 +2626,7 @@ class AppController : public QObject {
   // shown where its width matters: the resize feature calls this to offer
   // "sidebarWidth" (anchored on the sidebar). False when refused.
   Q_INVOKABLE bool offerSidebarWidthHint();
+
   bool showWhoseMove() const {
     return m_showWhoseMove;
   }
@@ -2789,6 +2834,8 @@ class AppController : public QObject {
   void flushEditorsRequested();
   void activeDocPageChanged();
   void appSettingsJsonChanged();
+  void appActiveChanged();
+  void keyboardNavigationChanged();
   void calendarSubscriptionsChanged();
   void statusesChanged();
   void pendingUndoChanged();
@@ -2945,10 +2992,19 @@ class AppController : public QObject {
   void selectedTaskIdsChanged();
   // Raised by the OS-level global hotkeys (Quick-capture from anywhere). QML
   // brings the window forward and opens the matching capture popup.
+  void trayQuitRequested();
+  void updateInstallRequested();
   void quickCaptureRequested();
   void quickCaptureNotesRequested();
   void companionRequested();
+  void devToolsRequested();
+  void retroRequested();
+  void branchTodosReady(const QString& taskId, const QVariantList& todos);
+  void contextBreadcrumbPromptRequested(const QString& taskId);
+  void contextBreadcrumbChanged(const QString& taskId);
   void openNoteRequested(const QString& noteId);
+  void terminalLogSaved(const QString& message, const QString& profileId, const QString& noteId);
+  void openTerminalLogRequested(const QString& profileId, const QString& noteId);
   void deepLinkCaptureRequested(const QString& text);
   void deepLinkShowWindowRequested();
   void gitSyncChanged();
@@ -3224,6 +3280,12 @@ class AppController : public QObject {
   void syncDismissedContacts(const QString& beforeJson, const QString& afterJson);
   // The palette rows for one profile's notes and doc pages (see searchFullText).
   QVariantList fullTextEntries(const Profile& p) const;
+  heap::i18n::Catalog m_i18n;
+  heap::search::FullTextIndex m_fullTextIndex;
+  mutable QString m_retroCacheKey;
+  mutable QVariantMap m_retroCacheValue;
+  bool m_appActive = true;
+  bool m_keyboardNavigation = true;
   QString m_appSettingsJson;
   // The profile's language while HEAP_LANG=pseudo shows English (APP-189).
   QString m_languageUnderPseudo;
@@ -3260,8 +3322,8 @@ class AppController : public QObject {
   void wireSavedViews();
   void dropSavedViewCounts();
   void setSavedViews(const QVector<heap::savedviews::SavedView>& views);
-  bool m_welcomeSeen = false;  // onboarding: welcome dialog shown at least once
-  bool m_demoActive = false;   // onboarding: profile still holds seeded demo
+  bool m_welcomeSeen = false;   // onboarding: welcome dialog shown at least once
+  bool m_demoActive = false;    // onboarding: profile still holds seeded demo
   mutable QString m_installId;  // settings.installId, minted on first use
 
   // Profiles
@@ -3295,7 +3357,7 @@ class AppController : public QObject {
   // Global hotkeys — OS-level Quick-capture triggers (work unfocused). Re-armed
   // from the matching catalog sequences whenever they change. Each combination
   // is registered under one of these ids and routed back in onGlobalHotkey().
-  enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2, HotkeyCompanion = 3 };
+  enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2, HotkeyCompanion = 3, HotkeyDevTools = 4 };
 
   std::unique_ptr<heap::platform::GlobalHotkey> m_globalHotkey;
   void registerGlobalHotkeys();
@@ -3678,10 +3740,10 @@ class AppController : public QObject {
   // ---- Auto-update (HEAP-63) ----
   std::unique_ptr<heap::update::Updater> m_updater;
   heap::update::FeatureBuild* m_featureBuild = nullptr;  // parented to this
-  QString m_updateStatus;  // a tr_() key, "" before the first check
+  QString m_updateStatus;                                // a tr_() key, "" before the first check
   QString m_updateStatusArg;
   QString m_latestReleaseUrl;
-  int m_packageKind = 0;  // a heap::update::PackageKind, read once at startup
+  int m_packageKind = 0;            // a heap::update::PackageKind, read once at startup
   bool m_updatesFromStore = false;  // running in a Flatpak, read once at startup
   QTimer* m_updateTimer = nullptr;  // hourly; the updater's gate decides
   QString m_updatePhase;
@@ -4162,7 +4224,7 @@ class AppController : public QObject {
   // Repos whose branch the watcher has reported since launch (the first
   // report is the launch itself, not a switch).
   QSet<QString> m_gitReposReported;
-  bool m_showWhoseMove = true;        // settings.git.showWhoseMove, cached for the cards
+  bool m_showWhoseMove = true;  // settings.git.showWhoseMove, cached for the cards
   void applyGitSettingsFromMap(const QVariantMap& git);
   // Re-derive the focused branch's task id under the current id-prefix and
   // refresh the banner. Needed because a prefix change (settings/profile) does
@@ -4190,6 +4252,30 @@ class AppController : public QObject {
 
   // settings.safety, for QML: which heads-ups are on.
   Q_PROPERTY(QVariantMap safety READ safetySettings NOTIFY appSettingsJsonChanged)
+  // settings.devTools, for QML: developer utilities & personal workflows.
+  Q_PROPERTY(QVariantMap devTools READ devToolsSettings NOTIFY appSettingsJsonChanged)
+  QVariantMap devToolsSettings() const;
+  Q_INVOKABLE void setDevToolSetting(const QString& key, const QVariant& value);
+  Q_INVOKABLE QVariantList evaluateDevUtils(const QString& input) const;
+  Q_INVOKABLE QVariantMap periodRetrospective(const QString& preset,
+                                              const QString& fromIso = QString(),
+                                              const QString& toIso = QString(),
+                                              bool allProfiles = false) const;
+  Q_INVOKABLE QString saveBragDocumentNote(const QString& title, const QString& markdown);
+  Q_INVOKABLE QVariantList searchErrorMemory(const QString& text, const QString& excludeTaskId = QString(), int limit = 5);
+  Q_INVOKABLE QString savePostMortemNote(const QString& taskId,
+                                         const QString& symptom = QString(),
+                                         const QString& cause = QString(),
+                                         const QString& fix = QString());
+  Q_INVOKABLE bool appendTaskDebugLog(const QString& taskId, const QString& message);
+  Q_INVOKABLE QString taskCycleTimeLabel(const QString& taskId) const;
+  Q_INVOKABLE int effectiveWipLimit(const QString& statusId) const;
+  // Priority 2 (OFF by default in settings.devTools)
+  Q_INVOKABLE QVariantMap contextBreadcrumb(const QString& taskId) const;
+  Q_INVOKABLE void saveContextBreadcrumb(const QString& taskId, const QString& note);
+  Q_INVOKABLE QVariantMap deepWorkSummary(const QDate& date = QDate()) const;
+  Q_INVOKABLE bool protectFocusBlock(const QDate& date, double startHour, double endHour, const QString& taskId = QString());
+  Q_INVOKABLE void scanBranchTodos(const QString& taskId);
   // The lunch break (APP-319) for the calendar's band: {start, end} in hours,
   // empty while it is off. Set under settings.calendar.lunchOn/Start/End.
   Q_PROPERTY(QVariantMap lunch READ lunch NOTIFY appSettingsJsonChanged)

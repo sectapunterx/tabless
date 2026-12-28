@@ -27,44 +27,75 @@ ParallelAnimation {
     // namespaces type-check as different classes.
     required property var popup
     property bool dialog: true
+    property Item origin: null
 
     readonly property Connections _watch: Connections {
         target: arrival.popup
         function onAboutToShow() {
             arrival.stop();
+            arrival.origin = null;
             if (Theme.motion === 0) { arrival._rest(); return; }
+            const anchor = arrival.popup.parent;
+            const win = anchor ? anchor.Window.window : null;
+            if (win && typeof win.markReturn === "function") {
+                // A picker parented to its actual control has a meaningful
+                // origin. Never highlight an entire overlay or page.
+                if (arrival.dialog) arrival.origin = win.dialogOrigin();
+                else if (anchor.width > 0 && anchor.height > 0 && anchor.width < win.width / 2 && anchor.height <= Theme.px(72))
+                    arrival.origin = anchor;
+            }
             arrival._install();
             arrival.popup.opacity = 0;
             arrival.grow = arrival.dialog ? Theme.dialogScaleFrom : 1;
+            arrival.lift = arrival.dialog ? 0 : 1;
             arrival.start();
         }
+        function onOpened() {
+            if (Theme.motion > 0) arrival._install();
+        }
         function onAboutToHide() { arrival.stop(); arrival._rest(); }
+        function onClosed() {
+            const item = arrival.origin;
+            arrival.origin = null;
+            if (!item) return;
+            Qt.callLater(function() {
+                const win = item ? item.Window.window : null;
+                if (win && typeof win.markReturn === "function") win.markReturn(item, "");
+            });
+        }
     }
-    function _rest() { arrival.popup.opacity = 1; arrival.grow = 1; }
+    function _rest() { arrival.popup.opacity = 1; arrival.grow = 1; arrival.lift = 1; }
 
-    // The size the dialog grows through, 1 at rest.
+    // The size and subtle vertical lift the dialog animates through, 1 at rest.
     property real grow: 1
+    property real lift: 1
     readonly property Scale _scale: Scale {
         origin.x: arrival.popup ? arrival.popup.width / 2 : 0
         origin.y: arrival.popup ? arrival.popup.height / 2 : 0
         xScale: arrival.grow
         yScale: arrival.grow
     }
-    // The popup's item is the parent of its content item; the transform
-    // goes on it once, next to any it already carries.
+    readonly property Translate _lift: Translate {
+        y: arrival.dialog ? Math.round(Theme.spSm * (1 - arrival.lift) * Theme.motion) : 0
+    }
+    // The popup's item is the parent of its content item; the transforms
+    // go on it once, next to any it already carries.
     function _install() {
         const content = arrival.popup ? arrival.popup.contentItem : null;
         const item = content ? content.parent : null;
         if (!item)
             return;
         const list = [];
+        let hasScale = false;
+        let hasLift = false;
         for (let i = 0; i < item.transform.length; ++i) {
-            if (item.transform[i] === arrival._scale)
-                return;
+            if (item.transform[i] === arrival._scale) hasScale = true;
+            if (item.transform[i] === arrival._lift) hasLift = true;
             list.push(item.transform[i]);
         }
-        list.push(arrival._scale);
-        item.transform = list;
+        if (!hasScale) list.push(arrival._scale);
+        if (!hasLift) list.push(arrival._lift);
+        if (!hasScale || !hasLift) item.transform = list;
     }
 
     NumberAnimation {
@@ -74,6 +105,11 @@ ParallelAnimation {
     }
     NumberAnimation {
         target: arrival; property: "grow"; to: 1
+        duration: arrival.dialog ? Theme.durMove : Theme.durPop
+        easing.type: Theme.easeEnter
+    }
+    NumberAnimation {
+        target: arrival; property: "lift"; to: 1
         duration: arrival.dialog ? Theme.durMove : Theme.durPop
         easing.type: Theme.easeEnter
     }

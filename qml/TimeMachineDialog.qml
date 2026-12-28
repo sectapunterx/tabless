@@ -40,7 +40,8 @@ Popup {
                                    ? root.snapshots[snapList.currentIndex] : null
 
     readonly property var dataSettings: {
-        try { return (JSON.parse(AppController.appSettingsJson || "{}") || {}).data || {}; } catch (e) { return {}; }
+        const s = AppController.appSettings;
+        return (s && s.data) ? s.data : ({});
     }
     readonly property int keepDays: root.dataSettings.historyDays || 30
     readonly property int capMb: root.dataSettings.historyMaxMb || 200

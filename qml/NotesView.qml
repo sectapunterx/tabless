@@ -2,6 +2,7 @@
 // autocomplete. Mirrors the DocsView layout (header bar + scrollable body)
 // and the docsState round-trip pattern.
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Basic
@@ -26,12 +27,14 @@ Item {
 
     // The note's text without its title: past a "# " heading on the first
     // line and the blank lines under it. {start: 0, end} when there is none.
-    function _bodyRange(t: string): var {
-        const first = t.indexOf("\n");
-        if (first < 0 || !/^#\s+\S/.test(t.substring(0, first))) return { start: 0, end: t.length };
+    function _bodyRange(): var {
+        const total = editor.length;
+        const head = editor.getText(0, Math.min(total, 1024));
+        const first = head.indexOf("\n");
+        if (first < 0 || !/^#\s+\S/.test(head.substring(0, first))) return { start: 0, end: total };
         let at = first + 1;
-        while (at < t.length && t.charAt(at) === "\n") at++;
-        return { start: at, end: t.length };
+        while (at < head.length && head.charAt(at) === "\n") at++;
+        return { start: at, end: total };
     }
 
     function _readViewMode() {
@@ -54,7 +57,10 @@ Item {
         s.notes = Object.assign({}, s.notes || {}, { view: mode });
         AppController.appSettingsJson = JSON.stringify(s);
     }
-    onViewModeChanged: if (_loadedOnce) _writeViewMode(viewMode)
+    onViewModeChanged: {
+        if (_loadedOnce) _writeViewMode(viewMode);
+        if (viewMode === "live" && _loadedOnce) root._wiki = AppController.wikiTargets(editor.text);
+    }
 
     // Set by the command palette when a search hit lands in this note; the
     // caret goes to that line and the property is handed back for clearing.
@@ -69,6 +75,7 @@ Item {
     onRequestedPageChanged: _consumePage()
     function _consumePage() {
         if (requestedPage.length === 0) return;
+        notesList.setFilter("");
         root.openPage(requestedPage);
         Qt.callLater(root.pageConsumed);
     }
@@ -76,17 +83,25 @@ Item {
     // way back (IDIOT-KNOW-7).
     onVisibleChanged: if (!visible && requestedFilter.length === 0) notesList.setFilter("")
     property string requestedFilter: ""
+    property string requestedDocKind: ""
     signal filterConsumed()
     onRequestedFilterChanged: _consumeFilter()
     function _consumeFilter() {
         if (requestedFilter.length === 0) return;
-        if (!root._listShown) root._listPref = "shown";
+        if (root.mode === "docs") {
+            if (root.requestedDocKind) root.selectDocTab(root.requestedDocKind);
+            root._showDocList = true;
+        } else if (!root._listShown) root._listPref = "shown";
         notesList.setFilter(requestedFilter);
         Qt.callLater(root.filterConsumed);
     }
     onJumpToLineChanged: _consumeJump()
+    function _consumeJumpSyncDoc() {
+        if (mdDocument.text !== editor.text) mdDocument.text = editor.text;
+    }
     function _consumeJump() {
         if (jumpToLine < 0) return;
+        root._consumeJumpSyncDoc();
         _jumpToOffset(mdDocument.positionForLine(jumpToLine));
         // Later, not from inside the change handler: the caller clears the
         // line it bound this to, which re-entered the binding while it was
@@ -123,10 +138,11 @@ Item {
     property var  _external: []
     function _externalLinks(text) {
         const out = [], seen = {};
+        const sample = text.length > 262144 ? text.substring(0, 262144) : text;
         // [label](url "title") reads "label · title" in the column.
         const rx = /\[([^\]\n]+)\]\((https?:[^)\s]+)(?:\s+"([^"\n]*)")?\)|(https?:\/\/[^\s)>\]]+)/g;
         let m;
-        while ((m = rx.exec(text)) !== null && out.length < 50) {
+        while ((m = rx.exec(sample)) !== null && out.length < 50) {
             const url = m[2] || m[4];
             if (seen[url]) continue;
             seen[url] = true;
@@ -137,32 +153,38 @@ Item {
     // Something to list beside the note (or under it, when narrow).
     readonly property bool _hasLinks: root._taskRefs.length + root._incoming.length + root._taskLinks.length
                                       + (Style.quiet ? 0 : root._external.length) > 0
-    function _refreshLinks() {
+    function _refreshLinks(snapText) {
         // Beside the note when there is room, under its text when there is
         // not (A4-12): computed whenever a note is on screen.
         if (!root._noteShown) {
             root._incoming = []; root._taskRefs = []; root._taskLinks = []; root._external = [];
             return;
         }
+        const snap = snapText !== undefined ? snapText : editor.text;
         root._incoming = AppController.backlinksToNote(AppController.activeNoteId);
-        root._taskRefs = AppController.noteTaskRefs(editor.text);
+        root._taskRefs = AppController.noteTaskRefs(snap);
         root._taskLinks = AppController.tasksLinkingToNote(AppController.activeNoteId);
-        root._external = root._externalLinks(editor.text);
+        root._external = root._externalLinks(snap);
     }
     // How each [[target]] reads in the drawn note: a task chip, "no such".
     property var _wiki: ({})
     onShowBacklinksChanged: _refreshLinks()
-    Timer { id: linksTimer; interval: 400; onTriggered: root._refreshLinks() }
+    Timer {
+        id: linksTimer
+        interval: editor.length > 100000 ? 1000 : 400
+        onTriggered: root._refreshLinks()
+    }
 
     // The header's counts, on the same pause.
     property var _stats: ({ lines: 0, mentions: 0, tickets: 0 })
     Timer {
         id: statsTimer
-        interval: 300
+        interval: editor.length > 100000 ? 900 : 300
         onTriggered: {
-            root._stats = AppController.noteStats(editor.text);
-            root._wiki = AppController.wikiTargets(editor.text);
-            root._refreshAttachments();
+            const snap = editor.text;
+            root._stats = AppController.noteStats(snap);
+            if (root.viewMode === "live") root._wiki = AppController.wikiTargets(snap);
+            root._refreshAttachments(snap);
         }
     }
 
@@ -170,9 +192,10 @@ Item {
     // A note's files are the ones its text links ("attachments/<id>"), so the
     // chips are read from the text and removing one takes the link out.
     property var _noteAttachments: []
-    function _refreshAttachments() {
-        root._noteAttachments = editor.text.indexOf("attachments/") >= 0
-            ? AppController.markdownAttachments(editor.text) : [];
+    function _refreshAttachments(snapText) {
+        const snap = snapText !== undefined ? snapText : editor.text;
+        root._noteAttachments = snap.indexOf("attachments/") >= 0
+            ? AppController.markdownAttachments(snap) : [];
     }
     // Puts markdown links to stored files at the caret, each in a paragraph of
     // its own so an image renders as an image. One edit: one Ctrl+Z.
@@ -195,11 +218,11 @@ Item {
         // back out (it was a remove and an insert, two).
         const from = editor.selectionStart;
         const to = editor.selectionEnd;
-        const text = editor.text;
+        const total = editor.length;
         let before = "";
-        if (from > 0 && text.charAt(from - 1) !== "\n") before = "\n\n";
-        else if (from > 1 && text.charAt(from - 2) !== "\n") before = "\n";
-        const after = (to < text.length && text.charAt(to) !== "\n") ? "\n\n" : "\n";
+        if (from > 0 && editor.getText(from - 1, from) !== "\n") before = "\n\n";
+        else if (from > 1 && editor.getText(from - 2, from - 1) !== "\n") before = "\n";
+        const after = (to < total && editor.getText(to, to + 1) !== "\n") ? "\n\n" : "\n";
         mdEditor.replaceRange(from, to, before + refs + after);
         root._refreshAttachments();
         return added.length;
@@ -242,10 +265,12 @@ Item {
     // text goes in first and the table replaces it as a second undo step:
     // one Ctrl+Z after a table you did not want leaves the plain paste
     // (review 2026-10-19). Ctrl+Shift+V is "paste as plain text" outright.
-    function pasteTable() {
+    function pasteBlock() {
         if (!root._noteShown || root.viewMode === "live" || editor.readOnly) return false;
+        mdEditor.setSelection(editor.selectionStart, editor.selectionEnd);
+        if (mdEditor.pasteLog(AppController.clipboardPlainText())) return true;
         const md = AppController.clipboardTableMarkdown();
-        if (!md.length) return false;
+        if (!md.length || mdEditor.insideFence()) return false;
         const plain = AppController.clipboardPlainText();
         if (plain.length) {
             const s = editor.selectionStart, e = editor.selectionEnd;
@@ -260,11 +285,11 @@ Item {
     }
     function insertTableMarkdown(md: string) {
         const s = editor.selectionStart, e = editor.selectionEnd;
-        const t = editor.text;
+        const len = editor.length;
         // A blank line above and below unless the text already has one: a
         // table right under a line of text reads as that paragraph's pipes.
-        const lead = s === 0 ? "" : t.charAt(s - 1) !== "\n" ? "\n\n" : s > 1 && t.charAt(s - 2) !== "\n" ? "\n" : "";
-        const tail = e >= t.length ? "\n" : t.charAt(e) !== "\n" ? "\n\n" : e + 1 < t.length && t.charAt(e + 1) !== "\n" ? "\n" : "";
+        const lead = s === 0 ? "" : editor.getText(s - 1, s) !== "\n" ? "\n\n" : s > 1 && editor.getText(s - 2, s - 1) !== "\n" ? "\n" : "";
+        const tail = e >= len ? "\n" : editor.getText(e, e + 1) !== "\n" ? "\n\n" : e + 1 < len && editor.getText(e + 1, e + 2) !== "\n" ? "\n" : "";
         mdEditor.setSelection(s, e);
         mdEditor.paste(lead + md + tail);
         editor.cursorPosition = s + lead.length + md.length;
@@ -280,16 +305,18 @@ Item {
     }
     function caretInTable(): bool {
         return root._noteShown && root.viewMode !== "live" && mdEditor.tableAnchor(editor.cursorPosition) === editor.cursorPosition
-               && editor.text.length > 0;
+               && editor.length > 0;
     }
     // The caret alone in an empty cell of a table: "/" there is the menu.
     function _caretInEmptyCell(): bool {
         if (editor.selectionStart !== editor.selectionEnd) return false;
-        const t = editor.text, at = editor.cursorPosition;
-        const ls = t.lastIndexOf("\n", at - 1) + 1;
-        let le = t.indexOf("\n", at);
-        if (le < 0) le = t.length;
-        const line = t.substring(ls, le), off = at - ls;
+        const at = editor.cursorPosition;
+        const from = Math.max(0, at - 1024), to = Math.min(editor.length, at + 1024);
+        const sub = editor.getText(from, to), rel = at - from;
+        const ls = sub.lastIndexOf("\n", rel - 1) + 1;
+        let le = sub.indexOf("\n", rel);
+        if (le < 0) le = sub.length;
+        const line = sub.substring(ls, le), off = rel - ls;
         if (off <= 0 || !/^\s*\|.*\|\s*$/.test(line)) return false;
         const l = line.lastIndexOf("|", off - 1), r = line.indexOf("|", off);
         return l >= 0 && r >= off && line.substring(l + 1, r).trim().length === 0 && mdEditor.tableAnchor(at) >= 0;
@@ -362,8 +389,8 @@ Item {
     function _caretOnEmptyLine() {
         if (editor.selectionStart !== editor.selectionEnd) return false;
         const at = editor.cursorPosition;
-        const t = editor.text;
-        return (at === 0 || t.charAt(at - 1) === "\n") && (at === t.length || t.charAt(at) === "\n");
+        return (at === 0 || editor.getText(at - 1, at) === "\n")
+            && (at === editor.length || editor.getText(at, at + 1) === "\n");
     }
     // What "/" inserts in the rich editor (a-03); a file is picked and
     // linked where the "/" was.
@@ -399,6 +426,7 @@ Item {
                                             && AppController.activeNoteId.length > 0
     function importTable(what: string) {
         if (what === "clipboard") tableImport.openFor("clipboard", root._canInsertTable);
+        else if (what === "log") importLogDialog.open();
         else if (what === "text") importTextDialog.open();
         else importTableDialog.open();
     }
@@ -423,6 +451,18 @@ Item {
         nameFilters: ["Tables (*.xlsx *.csv *.tsv *.txt *.log)", "All files (*)"]
         onAccepted: tableImport.openFor(selectedFile, root._canInsertTable)
     }
+    function importLog(file: url) {
+        const files = AppController.importAttachments([file], true);
+        if (files.length > 0) root._putImported(files[0].ref, false, files[0].name);
+    }
+    FileDialog {
+        id: importLogDialog
+        objectName: "notes-import-log-file"
+        fileMode: FileDialog.OpenFile
+        title: I18n.t("notes.import.log")
+        nameFilters: ["Log (*.log *.LOG)"]
+        onAccepted: root.importLog(selectedFile)
+    }
     FileDialog {
         id: importTextDialog
         objectName: "notes-import-text-file"
@@ -430,6 +470,10 @@ Item {
         title: I18n.t("notes.import.asText")
         nameFilters: ["Markdown / text (*.md *.markdown *.txt *.log)", "All files (*)"]
         onAccepted: {
+            if (/\.log$/i.test(String(selectedFile))) {
+                root.importLog(selectedFile);
+                return;
+            }
             const md = AppController.tableImportMarkdown(selectedFile, ({ asText: true }));
             const name = String(selectedFile).replace(/^.*[\/]/, "").replace(/\.[^.]*$/, "");
             root._putImported(md, false, decodeURIComponent(name));
@@ -505,16 +549,110 @@ Item {
     property string mode: "notes"
     readonly property bool docs: root.mode === "docs"
     property string _docsPage: ""
+    property string docTab: "page"
+    // Keep an unfinished form when moving between Docs tabs and Notes.
+    property bool _pagePending: false
+    readonly property bool _creatingPage: root.docs && root.docTab === "page" && root._pagePending
+    readonly property bool pageDirty: root._pagePending && pageDraft.dirty
+    // A profile may change outside this view (capture, command palette, hotkeys).
+    // Only the owner sees its forms. Never persist uncommitted text to disk.
+    property string _draftOwner: ""
+    property var _parked: ({})
+    readonly property bool docsDirty: root.pageDirty || notesList.docsDirty || Object.keys(root._parked).length > 0
+    DiscardPrompt { id: pageDiscard; objectName: "docs-page-discard" }
+    function leavePage(next) {
+        if (root.pageDirty) pageDiscard.ask(() => { root._pagePending = false; next(); });
+        else { root._pagePending = false; next(); }
+    }
+    function settleDocs(next) {
+        if (!root.docsDirty) { next(); return; }
+        pageDiscard.ask(() => {
+            root._pagePending = false;
+            root._parked = ({});
+            notesList.resetDrafts();
+            next();
+        });
+    }
+    property bool _showDocList: false
+    readonly property bool _narrowDocs: root.docs && root.width < Theme.px(545)
     onModeChanged: {
         root._flushPending();
         root.shownDoc = null;
+        if (!requestedFilter) notesList.setFilter("");
         // mode, not docs: the binding may not have caught up yet.
         if (root.mode === "docs") {
-            root.pageId = root._docsPage;
+            root.pageId = root.docTab === "page" ? root._docsPage : "";
         } else {
-            root._docsPage = root.pageId;
+            if (root.docTab === "page") root._docsPage = root.pageId;
             root.pageId = "";
         }
+    }
+    Connections {
+        target: AppController
+        function onProfilesChanged() {
+            const saved = Object.assign({}, root._parked);
+            for (const id of Object.keys(saved))
+                if (!AppController.profiles.some(p => p.id === id)) delete saved[id];
+            root._parked = saved;
+        }
+        function onActiveProfileChanged() {
+            const id = AppController.activeProfileId;
+            if (id === root._draftOwner) return; // rename or recolour
+            const saved = Object.assign({}, root._parked);
+            if ((root.pageDirty || notesList.docsDirty) && AppController.profiles.some(p => p.id === root._draftOwner))
+                saved[root._draftOwner] = { page: root.pageDirty ? pageDraft.snapshot() : null,
+                                           forms: notesList.snapshotDrafts(), tab: root.docTab };
+            const returning = saved[id];
+            delete saved[id];
+            root._parked = saved;
+            root._draftOwner = id;
+            pageDiscard.close();
+            root._pagePending = false;
+            root._docsPage = "";
+            root.pageId = "";
+            root.shownDoc = null;
+            notesList.resetDrafts();
+            notesList.collapsedPages = [];
+            if (returning) {
+                root.docTab = returning.tab;
+                if (returning.page) {
+                    notesList.pages = notesList._pageTree();
+                    pageDraft.restore(returning.page);
+                    root._pagePending = true;
+                }
+                notesList.restoreDrafts(returning.forms);
+            }
+        }
+    }
+    function selectDocTab(kind) {
+        if (kind === root.docTab) {
+            root._showDocList = true;
+            return;
+        }
+        root._flushPending();
+        if (root.docTab === "page") root._docsPage = root.pageId;
+        root.shownDoc = null;
+        root.docTab = kind;
+        root.pageId = kind === "page" ? root._docsPage : "";
+        root._showDocList = true;
+    }
+    function startPage(parentId, edit) {
+        if (root.pageDirty) {
+            root.leavePage(() => root.startPage(parentId, edit));
+            return;
+        }
+        root.selectDocTab("page");
+        root._flushPending();
+        notesList.rebuildNow();
+        const page = edit ? notesList.pages.find(p => p.id === root.pageId) : null;
+        if (edit && !page) return;
+        root._pagePending = true;
+        root._showDocList = false;
+        pageDraft.start(page ? page.id : "", page ? page.name : "", parentId);
+    }
+    function startLink() {
+        root.selectDocTab("ref");
+        notesList.newLink();
     }
     // The note on screen: in Notes, while no page is open.
     readonly property bool _noteShown: !root.docs && root.pageId.length === 0
@@ -526,10 +664,21 @@ Item {
     // The keyboard goes with the page: it stayed on the hidden note, and
     // Return then typing wrote into that note (IDIOT-KNOW-2).
     function openPage(id) {
+        if (root.pageDirty) {
+            root.leavePage(() => root.openPage(id));
+            return;
+        }
         root._flushPending();
+        if (root.mode === "docs") root.selectDocTab("page");
+        root._pagePending = false;
+        root._showDocList = false;
         root.shownDoc = null;
         root.pageId = id;
-        Qt.callLater(pageEditor.focusEditor);
+        if (root.mode === "docs") {
+            if (root.pageId) AppController.activeDocPageId = root.pageId;
+            notesList.revealPage(root.pageId);
+            Qt.callLater(root.takeFocus);
+        } else Qt.callLater(pageEditor.focusEditor);
     }
     // ── A snippet, shown in the document (APP-290) ───────────────────
     // Where it sits in the Docs data; what is shown is read from that live,
@@ -548,6 +697,8 @@ Item {
     }
     function showDoc(r) {
         root._flushPending();
+        root.selectDocTab("snippet");
+        root._showDocList = false;
         root.pageId = "";
         root.shownDoc = { kind: "snippet", idx: r.idx };
     }
@@ -583,7 +734,7 @@ Item {
         return I18n.t("know.ago.date").arg(I18n.fmtDate(new Date(t)));
     }
     property date _now: new Date()
-    Timer { interval: 30000; running: root.visible; repeat: true; onTriggered: root._now = new Date() }
+    Timer { interval: 30000; running: root.visible && AppController.appActive; repeat: true; onTriggered: root._now = new Date() }
     readonly property string _metaLine: {
         const page = root.pageId.length > 0;
         if (root.docs && !page) return "";
@@ -613,8 +764,13 @@ Item {
     // with the right panel open it used to be hidden with no way back, which
     // left no way to reach another note at all.
     property string _listPref: "auto"
-    readonly property bool _listShown: _listPref === "auto" ? root.width > 560 : _listPref === "shown"
-    function toggleList() { root._listPref = root._listShown ? "hidden" : "shown"; }
+    readonly property bool _listShown: root.docs
+        ? !root._narrowDocs || root._showDocList || (!root.pageId && !root._creatingPage && !root.shownDocData)
+        : _listPref === "auto" ? root.width > 560 : _listPref === "shown"
+    function toggleList() {
+        if (root.docs) root._showDocList = !root._listShown;
+        else root._listPref = root._listShown ? "hidden" : "shown";
+    }
 
     // Same lookup Main uses, so a rebinding in Settings → Hotkeys applies here.
     function _kbd(id) {
@@ -757,7 +913,7 @@ Item {
     // can be open on either screen.
     function renameShown() {
         if (root.pageId.length > 0) notesList.renamePage(root.pageId);
-        else if (AppController.activeNoteId.length > 0) notesList.renameActive();
+        else if (!root.docs && AppController.activeNoteId.length > 0) notesList.renameActive();
     }
 
     // Ctrl+N: a note in Notes, a page in Docs.
@@ -782,7 +938,10 @@ Item {
                 return;
             }
             editor.forceActiveFocus();
-            const m = /^(#{1,6}\s+)(.*)$/.exec(editor.text.split("\n")[0]);
+            const head = editor.getText(0, Math.min(editor.length, 256));
+            const nl = head.indexOf("\n");
+            const firstLine = nl >= 0 ? head.substring(0, nl) : head;
+            const m = /^(#{1,6}\s+)(.*)$/.exec(firstLine);
             if (m && m[2].length > 0) editor.select(m[1].length, m[1].length + m[2].length);
             else editor.cursorPosition = editor.length;
         });
@@ -790,6 +949,10 @@ Item {
     // The document on screen: an open page, else the note (IDIOT-KNOW-2).
     function _focusEditorAtEnd() {
         Qt.callLater(function () {
+            if (root.docs && (!pageEditor.visible || !root.pageId)) {
+                root.takeFocus();
+                return;
+            }
             if (root.pageId.length > 0) {
                 pageEditor.focusEditor();
                 return;
@@ -847,6 +1010,8 @@ Item {
         if (editor.activeFocus) editor.cursorPosition = editor.length;
     }
     function takeFocus() {
+        if (root.docs && !docColumn.visible) { notesList.focusList(); return; }
+        if (root._creatingPage) { pageDraft.focusTitle(); return; }
         if (notesList.reclaimFocus()) return;
         if (root.pageId.length > 0) pageEditor.focusDocument();
         else if (root.viewMode === "live" && root._noteShown) liveEditor.focusDocument();
@@ -856,6 +1021,7 @@ Item {
     }
     // The drawn editor on screen (a page's or the note's), or null.
     function _shownLive() {
+        if (root.docs && !pageEditor.visible) return null;
         if (root.pageId.length > 0) return pageEditor.liveEditor;
         if (root.viewMode === "live" && root._noteShown) return liveEditor;
         return null;
@@ -917,7 +1083,7 @@ Item {
     function _regionParts() {
         const out = [];
         if (root._listShown) out.push(notesList);
-        out.push(docColumn);
+        if (docColumn.visible) out.push(docColumn);
         if (linksPane.visible && root._firstStop(linksPane)) out.push(linksPane);
         return out;
     }
@@ -946,13 +1112,17 @@ Item {
     function moveCursor(dx, dy) {
         if (dy === 0 || !root._listShown) return;
         notesList.step(dy);
-        notesList.focusList();
+        if (root.docs) notesList.takeFocus();
+        else notesList.focusList();
     }
-    function openCursor() { root._focusEditorAtEnd(); }
+    function openCursor() {
+        if (root.docs && root._listShown) notesList.openSelected();
+        else root._focusEditorAtEnd();
+    }
     // m / the Menu key (the keymap's card menu): the open note's menu in
     // the list — pin, rename, delete from the keyboard.
     function openCursorMenu() {
-        if (root.docs || !root._listShown) return;
+        if (!root._listShown) return;
         notesList.focusList();
         const r = notesList._activeRowItem();
         if (r) r.openMenu();
@@ -962,11 +1132,19 @@ Item {
     // with the keyboard in the note's text it finds in the note (dogfood
     // 2026-10-30).
     function focusSearch() {
+        const blocks = root._shownLive();
+        // While narrowing a list, a second Find continues that filter.
+        if (blocks && (blocks.finding || (!notesList.filter.length
+                && (blocks.editor.activeFocus || (root.docs && blocks.documentFocused))))) {
+            blocks.openFind();
+            return;
+        }
         if (root._noteShown && root.viewMode !== "live" && (editor.activeFocus || findBar.hasKeys)) {
             findBar.open();
             return;
         }
-        if (!root._listShown) root._listPref = "shown";
+        if (root.docs) root._showDocList = true;
+        else if (!root._listShown) root._listPref = "shown";
         notesList.focusFilter();
     }
 
@@ -1079,6 +1257,7 @@ Item {
         // headings of editor.text parsed the whole note on every keystroke
         // typed inside [[ ]], 150 ms a key at 3 MB.
         // Fresh for an ordinary note; a huge one keeps its last parse.
+        if (editor.length < 200000 && mdDocument.text !== editor.text) mdDocument.text = editor.text;
         if (mdDocument.lastParseMs < 30) mdDocument.flush();
         const hs = mdDocument.outline;
         const seen = ({});
@@ -1256,9 +1435,10 @@ Item {
     // and a path, and rewriting them on Enter mangled both.
     function _expandSlashDate() {
         const pos = editor.cursorPosition;
-        const txt = editor.text;
-        const lineStart = txt.lastIndexOf("\n", pos - 1) + 1;
-        const m = txt.substring(lineStart, pos).match(/(^|[\s(\[{])\/([A-Za-zА-Яа-яЁё]+)$/);
+        const from = Math.max(0, pos - 96);
+        const sub = editor.getText(from, pos);
+        const lineStart = sub.lastIndexOf("\n") + 1;
+        const m = sub.substring(lineStart).match(/(^|[\s(\[{])\/([A-Za-zА-Яа-яЁё]+)$/);
         if (!m) return false;
         const word = m[2];
         const parsed = AppController.parseDateTime(word, new Date());
@@ -1309,6 +1489,9 @@ Item {
         const cr = editor.positionToRectangle(off);
         const maxY = Math.max(0, notesScroll.contentHeight - notesScroll.height);
         notesScroll.contentY = Math.max(0, Math.min(cr.y - 40, maxY));
+        lineArrivalFlash.y = editor.y + cr.y - Theme.sp2xs;
+        lineArrivalFlash.height = Math.max(Theme.px(20), cr.height + 2 * Theme.sp2xs);
+        lineSpot.trigger();
     }
     function _jumpToHeading(name) {
         _jumpToOffset(AppController.noteHeadingOffset(editor.text, name));
@@ -1322,8 +1505,23 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Theme.bg }
 
+    DocsHeader {
+        id: docsHeader
+        visible: root.docs
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        tab: root.docTab
+        pageCount: notesList.pages.length
+        linkCount: notesList.linkCount
+        onSelected: kind => root.selectDocTab(kind)
+        onNewPage: root.startPage("", false)
+        onNewLink: root.startLink()
+    }
+
     RowLayout {
         anchors.fill: parent
+        anchors.topMargin: docsHeader.visible ? docsHeader.implicitHeight : 0
         spacing: 0
 
         // ── The list (DG-070) ─────────────────────────────────────
@@ -1334,9 +1532,14 @@ Item {
             id: notesList
             objectName: "notes-list-pane"
             visible: root._listShown
-            Layout.preferredWidth: visible ? Math.min(Theme.px(260), root.width * 0.35) : 0
+            Layout.fillWidth: root.docs && !docColumn.visible
+            Layout.preferredWidth: !visible ? 0 : root.docs
+                ? Math.max(Theme.px(215), Math.min(Theme.px(262), root.width * 0.29))
+                : Math.min(Theme.px(260), root.width * 0.35)
             Layout.fillHeight: true
             mode: root.mode
+            docTab: root.docTab
+            onCreatePageRequested: parentId => root.startPage(parentId, false)
             openPageId: root.pageId
             shownKey: root.shownKey
             stepHints: root._altHeld && root._keysOn && !root.docs
@@ -1372,6 +1575,7 @@ Item {
         ColumnLayout {
             id: docColumn
             objectName: "notes-document"
+            visible: !root.docs || (!notesList.fullList && !(root._narrowDocs && root._listShown))
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
@@ -1379,14 +1583,43 @@ Item {
             // What this is and how fresh, above the title — plus quiet contextual
             // note actions (Scratchpad, Action items -> tasks, Copy deep link).
             RowLayout {
+                visible: !root.docs || root._narrowDocs || (root.pageId.length > 0 && !root._creatingPage)
                 Layout.fillWidth: true
                 Layout.leftMargin: root._docInset + root._mdSide
                 Layout.rightMargin: root._docInset
-                Layout.topMargin: Style.quiet ? Theme.px(40) : Theme.px(26)
-                Layout.bottomMargin: Theme.spXs + Theme.sp2xl
+                Layout.topMargin: root.docs ? Theme.spLg : Style.quiet ? Theme.px(40) : Theme.px(26)
+                Layout.bottomMargin: root.docs ? Theme.spXs : Theme.spXs + Theme.sp2xl
                 spacing: Theme.spLg
                 Text {
+                    objectName: "docs-crumb"
+                    visible: root.docs
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: {
+                        if (root._narrowDocs) return "‹ " + I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages");
+                        const names = notesList.ancestors(root.pageId).map(p => p.name);
+                        return [I18n.t("knowledge.pages")].concat(names).join("  ›  ");
+                    }
+                    color: backToList.hovered ? Theme.text : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    elide: Text.ElideMiddle
+                    ClickArea {
+                        id: backToList
+                        enabled: root._narrowDocs
+                        label: I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "docs.allPages")
+                        onActivated: { root._showDocList = true; notesList.focusList(); }
+                    }
+                }
+                PillButton {
+                    objectName: "docs-page-edit"
+                    visible: root.docs && !!root.pageId && !root._creatingPage
+                    text: I18n.t("knowledge.edit")
+                    onClicked: root.startPage("", true)
+                }
+                Text {
                     objectName: "notes-meta"
+                    visible: !root.docs
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: root._metaLine
@@ -1492,7 +1725,10 @@ Item {
                     contentHeight: editor.implicitHeight + 48
                     flickableDirection: Flickable.VerticalFlick
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ThinScrollBar {}
+                    ScrollBar.vertical: ThinScrollBar {
+                        objectName: "notes-scrollbar"
+                        cue: true
+                    }
 
                     // The wheel is ScrollFeel's, as in every view (it moved
                     // 3x the notch here, dogfood 2026-10-20).
@@ -1503,6 +1739,7 @@ Item {
                     MdLivePreview {
                         id: livePreview
                         editor: editor
+                        flickable: notesScroll
                         rich: root.viewMode === "rich"
                         // The note's text at 1.7, as the drawn note (a-02, R3-083).
                         leading: 1.7
@@ -1525,9 +1762,12 @@ Item {
                             editor: editor
                             interceptPaste: true
                             onPasteRequested: {
-                                if (!root.pasteAttachment() && !root.pasteTable()) editor.paste();
+                                if (!root.pasteAttachment() && !root.pasteBlock()) editor.paste();
                             }
-                            onAboutToShow: noteTextMenu.inTable = root.caretInTable()
+                            onAboutToShow: {
+                                noteTextMenu.inTable = root.caretInTable();
+                                noteTextMenu.attachmentId = DesktopKeys.attachmentAt(editor);
+                            }
                             onTableAction: (op) => root.tableOp(op)
                         }
                         objectName: "notesEditor"
@@ -1552,7 +1792,7 @@ Item {
                             objectName: "notes-starter-bar"
                             visible: root._noteShown && root.viewMode === "rich"
                                      && AppController.isFreshNote(AppController.activeNoteId)
-                                     && editor.text.length === 0
+                                     && editor.length === 0
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top
@@ -1680,6 +1920,7 @@ Item {
                             // Autocomplete navigation (when popup is open) takes
                             // priority over markdown continuation.
                             if (root._acKey(event)) { event.accepted = true; return; }
+                            if (DesktopKeys.atEdge(editor, event)) return;
 
                             // Tab indents here, so it cannot also be the way out
                             // (SHELL-18). Esc steps out to the list of notes;
@@ -1707,7 +1948,7 @@ Item {
                             // (the "# " heading on the first line); pressed again
                             // over that, everything.
                             if (root.viewMode === "rich" && event.matches(StandardKey.SelectAll)) {
-                                const r = root._bodyRange(editor.text);
+                                const r = root._bodyRange();
                                 if (r.start > 0 && !(editor.selectionStart === r.start && editor.selectionEnd === r.end)) {
                                     editor.select(r.start, r.end);
                                     event.accepted = true;
@@ -1725,7 +1966,7 @@ Item {
                                 event.accepted = true;
                                 return;
                             }
-                            if (event.matches(StandardKey.Paste) && (root.pasteAttachment() || root.pasteTable())) {
+                            if (event.matches(StandardKey.Paste) && (root.pasteAttachment() || root.pasteBlock())) {
                                 event.accepted = true;
                                 return;
                             }
@@ -1768,6 +2009,32 @@ Item {
                                     editor.cursorPosition = editor.positionAt(point.position.x, point.position.y);
                             }
                         }
+                    }
+
+                    // Brief horizontal highlight when jumping to a line/heading/search hit.
+                    Item {
+                        id: lineArrivalFlash
+                        objectName: "notes-line-arrival"
+                        z: editor.z + 2
+                        x: editor.x - Theme.spSm
+                        width: editor.width + 2 * Theme.spSm
+                        height: Theme.px(24)
+                        SpotlightPulse {
+                            id: lineSpot
+                            radius: Theme.radiusSm
+                            showBar: true
+                        }
+                    }
+
+                    // Top scroll-edge hairline stuck to the visible top of the viewport.
+                    Rectangle {
+                        z: 10
+                        x: 0
+                        y: notesScroll.contentY
+                        width: notesScroll.width
+                        height: 1
+                        visible: notesScroll.contentY > 2
+                        color: Theme.border
                     }
 
                     // The right edges of the text column and the code column:
@@ -1824,10 +2091,12 @@ Item {
                     // be selected and copied; a double-click puts the caret on
                     // the source line it came from.
                     visible: root.viewMode === "split" && root._noteShown
+                    onVisibleChanged: if (visible && mdDocument.text !== editor.text) mdDocument.text = editor.text
                     Layout.preferredWidth: 1
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     document: mdDocument
+                    scrollCue: true
                     editorDocument: editor.textDocument
                     // The same columns as the source beside it.
                     textColumn: Theme.px(root._dragText >= 0 ? root._dragText : root.textWidthPref)
@@ -1875,9 +2144,9 @@ Item {
                     visible: root.viewMode === "live" && root._noteShown
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    text: editor.text
+                    text: root.viewMode === "live" ? editor.text : ""
                     placeholder: I18n.t("notes.placeholderBody")
-                    wikiTargets: root._wiki
+                    wikiTargets: root.viewMode === "live" ? root._wiki : ({})
                     headingRules: false
                     noteType: true
                     textColumn: Theme.px(root.textWidthPref)
@@ -1887,7 +2156,7 @@ Item {
                     // No room beside the note: its links under the text.
                     tail: !root.showBacklinks && root._hasLinks ? inlineLinks : null
                     onBlockKey: (event) => { if (root._acKey(event)) event.accepted = true; }
-                    onEdited: (t) => root._applyFromLive(t)
+                    onEdited: (t) => { if (root.viewMode === "live") root._applyFromLive(t); }
                     onInternalLinkActivated: (kind, target) => root._followLink(kind, target)
                     onEscaped: if (root._listShown) notesList.focusList()
                 }
@@ -1903,10 +2172,24 @@ Item {
                 // A page from the former Docs catalogue, drawn and edited in
                 // place like a note (DG-070): pages stay where the list shows
                 // them instead of in a second screen.
+                DocsPageDraft {
+                    id: pageDraft
+                    visible: root.docs && root._creatingPage
+                    pages: notesList.pages
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.margins: Theme.sp2xl
+                    onCancelled: root.leavePage(() => root.takeFocus())
+                    onCommitted: id => {
+                        notesList.setFilter("");
+                        if (id === root.pageId) pageEditor.load();
+                        root.openPage(id);
+                    }
+                }
                 // Docs with no page open: what to do, in one line.
                 EmptyState {
                     objectName: "docs-no-page"
-                    visible: root.docs && root.pageId.length === 0 && !root.shownDocData
+                    visible: root.docs && !root._creatingPage && root.pageId.length === 0 && !root.shownDocData
                     // A short block in the middle, not one line to the
                     // window's edge (EYES-8).
                     Layout.fillWidth: true
@@ -1915,8 +2198,8 @@ Item {
                     Layout.rightMargin: Theme.sp2xl
                     Layout.alignment: Qt.AlignTop | Qt.AlignHCenter
                     Layout.topMargin: Theme.px(80)
-                    title: I18n.t("knowledge.docs.noPage")
-                    line: I18n.t("knowledge.docs.noPage.line")
+                    title: I18n.t(root.docTab === "snippet" ? "knowledge.snippets" : "knowledge.docs.noPage")
+                    line: I18n.t(root.docTab === "snippet" ? "docs.pickSnippet" : "docs.pickPage")
                 }
                 // A snippet's code, to read and select; copy and edit beside
                 // the title.
@@ -1968,11 +2251,8 @@ Item {
                         Layout.fillHeight: true
                         clip: true
                         background: FieldFrame {}
-                        TextEdit {
+                        SelectableText {
                             objectName: "docs-item-text"
-                            readOnly: true
-                            selectByMouse: true
-                            selectByKeyboard: true
                             padding: Theme.spMd
                             textFormat: TextEdit.PlainText
                             text: docItemView.d ? docItemView.d.code : ""
@@ -1988,10 +2268,9 @@ Item {
                 MdEditorPane {
                     id: pageEditor
                     objectName: "knowledge-page"
-                    visible: root.pageId.length > 0
+                    visible: root.pageId.length > 0 && !root._creatingPage
                     bare: true
-                    // A doc page as a note: source and drawn page side by side.
-                    mode: root.viewMode === "edit" ? "edit" : root.viewMode === "live" ? "live" : "split"
+                    mode: root.docs ? "live" : root.viewMode === "edit" ? "edit" : root.viewMode === "live" ? "live" : "split"
                     pageId: root.pageId
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -2017,7 +2296,7 @@ Item {
                 clip: true
                 contentHeight: linksCol.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
+                ScrollBar.vertical: ThinScrollBar { cue: true }
                 ColumnLayout {
                     id: linksCol
                     width: parent.width
@@ -2277,7 +2556,8 @@ Item {
     Shortcut {
         sequence: root._kbd("notes.rename")
         context: Qt.WindowShortcut
-        enabled: root._keysOn && sequence.length > 0 && (AppController.activeNoteId.length > 0 || root.pageId.length > 0)
+        enabled: root._keysOn && !root._creatingPage && sequence.length > 0
+                 && ((!root.docs && AppController.activeNoteId.length > 0) || root.pageId.length > 0)
         onActivated: root.renameShown()
     }
     Shortcut {
@@ -2337,7 +2617,8 @@ Item {
         padding: 0
         // Wide enough for full tracker keys like "ra-TEL-258998" next to a
         // readable title (dogfood 2026-10-23 #3).
-        width: Theme.px(440)
+        margins: Theme.spSm
+        width: Theme.popupWidth(Theme.px(440), Overlay.overlay)
         height: Math.min(8, Math.max(1, acMatches.length)) * 38 + 8
 
         // One key column for every task row: as wide as the longest key.
@@ -2606,12 +2887,14 @@ Item {
         // just because another note's images were allowed (KNOW-18).
         if (root._loadedNoteId !== AppController.activeNoteId) mdDocument.allowRemoteImages = false;
         root._loadedNoteId = AppController.activeNoteId;
+        if (preview.visible) mdDocument.text = next;
         _reloading = false;
         root._refreshTitle();
-        root._stats = AppController.noteStats(editor.text);
-        root._wiki = AppController.wikiTargets(editor.text);
-        root._refreshLinks();
-        root._refreshAttachments();
+        root._stats = AppController.noteStats(next);
+        if (root.viewMode === "live") root._wiki = AppController.wikiTargets(next);
+        else root._wiki = ({});
+        root._refreshLinks(next);
+        root._refreshAttachments(next);
     }
     // Markdown editing, in C++ so the rules can be tested directly rather
     // than only by driving the UI.
@@ -2632,7 +2915,6 @@ Item {
     // the rendered rows, the outline, and which row a line belongs to.
     MdDocument {
         id: mdDocument
-        text: editor.text
         allowRemoteImages: false
         // Relative image paths resolve here; absolute local paths work anywhere.
         imageBaseDir: AppController.dataDir + "/attachments"
@@ -2640,6 +2922,12 @@ Item {
         ticketTitles: AppController.taskTitles
         // No preview on screen, no parse per pause; lookups still parse.
         live: preview.visible
+    }
+    Binding {
+        when: preview.visible
+        target: mdDocument
+        property: "text"
+        value: editor.text
     }
 
     // A pending edit is only in the editor until the 250 ms debounce fires.
@@ -2656,6 +2944,7 @@ Item {
     }
 
     Component.onCompleted: {
+        root._draftOwner = AppController.activeProfileId;
         viewMode = _readViewMode();
         _loadFromController();
         _loadedOnce = true;
@@ -2689,7 +2978,8 @@ Item {
         anchors.centerIn: Overlay.overlay
         parent: Overlay.overlay
         padding: Theme.inset
-        width: 400
+        margins: Theme.spSm
+        width: Theme.popupWidth(400, Overlay.overlay)
         title: I18n.t("notes.link.missingTitle")
 
         function openFor(target) {

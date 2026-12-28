@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Controls.Basic as QQC
@@ -15,6 +16,7 @@ Rectangle {
     objectName: "ws-element-inspector"
 
     property string pageId: ""
+    property Component lookPanel: null
     property bool dockRight: !Workspace.sidebarRight
     property int activeTab: 0 // 0=Content, 1=Style & Geometry
 
@@ -28,6 +30,7 @@ Rectangle {
         if (root.targetId.indexOf("sidebar:sec:") === 0) return "sidebarSec";
         if (root.targetId.indexOf("sidebar:page:") === 0) return "sidebarPage";
         if (root.targetId === "sidebar") return "sidebarRoot";
+        if (root.targetId === "look") return "look";
         return "";
     }
     readonly property string targetSubId: {
@@ -67,6 +70,7 @@ Rectangle {
         || (root.targetKind === "sidebarSec" && root.sectionObj !== null)
         || (root.targetKind === "sidebarPage" && root.customPageObj !== null)
         || root.targetKind === "sidebarRoot"
+        || root.targetKind === "look"
     )
 
     readonly property int drawerWidth: Theme.px(338)
@@ -198,6 +202,7 @@ Rectangle {
                 name: {
                     if (root.isWidget) return String(WP.catalogEntry(root.wType).icon || "columns");
                     if (root.targetKind === "today") return "today";
+                    if (root.targetKind === "look") return "sun";
                     if (root.targetKind === "tasks") return "type-task";
                     if (root.targetKind === "sidebarSec" && root.sectionObj) return String(root.sectionObj.icon || "sidebar");
                     if (root.targetKind === "sidebarPage" && root.customPageObj) return String(root.customPageObj.icon || "columns");
@@ -213,6 +218,7 @@ Rectangle {
                 text: {
                     if (root.isWidget) return I18n.t("ws.widget." + root.wType);
                     if (root.targetKind === "today") return I18n.t("ws.today.w." + root.targetSubId);
+                    if (root.targetKind === "look") return I18n.t("ws.bar.lookPresets");
                     if (root.targetKind === "tasks") return I18n.t("ws.insp.tasksSection");
                     if (root.targetKind === "sidebarSec") return I18n.t("ws.sec." + root.targetSubId);
                     if (root.targetKind === "sidebarPage" && root.customPageObj) return String(root.customPageObj.title || "");
@@ -226,6 +232,13 @@ Rectangle {
             }
 
             PillButton {
+                objectName: "ws-look-reset"
+                visible: root.targetKind === "look"
+                small: true
+                text: I18n.t("ws.look.reset")
+                onClicked: Workspace.resetLook()
+            }
+            PillButton {
                 objectName: "ws-insp-dup"
                 visible: root.isWidget
                 small: true
@@ -236,7 +249,7 @@ Rectangle {
                 objectName: "ws-insp-del"
                 visible: root.isWidget
                 small: true
-                text: "×"
+                text: I18n.t("common.delete")
                 onClicked: Workspace.removeWidget(root.pageId, root.wId)
             }
             PillButton {
@@ -276,15 +289,27 @@ Rectangle {
 
         // Body
         QQC.ScrollView {
+            id: inspectorScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
+            Connections {
+                target: root
+                function onTargetKindChanged() { inspectorScroll.contentItem.contentY = 0; }
+            }
 
             ColumnLayout {
                 id: inspBodyCol
                 width: root.drawerWidth - 2 * Theme.spMd - Theme.spXs
                 spacing: Theme.spMd
+
+                Loader {
+                    active: root.targetKind === "look"
+                    visible: active
+                    Layout.fillWidth: true
+                    sourceComponent: root.lookPanel
+                }
 
                 // ═══════ BUILT-IN SECTION INSPECTOR: TODAY BLOCK ═══════
                 ColumnLayout {
@@ -405,7 +430,7 @@ Rectangle {
                     spacing: Theme.spSm
 
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.titlePh"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                    QQC.TextField {
+                    DesktopField {
                         Layout.fillWidth: true; implicitHeight: Theme.px(30)
                         placeholderText: I18n.t("ws.sec.renamePh")
                         text: root.sectionObj ? String(root.sectionObj.label || "") : ""
@@ -448,7 +473,7 @@ Rectangle {
                     spacing: Theme.spSm
 
                     Text { textFormat: Text.PlainText; text: I18n.t("ws.screen.name"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                    QQC.TextField {
+                    DesktopField {
                         Layout.fillWidth: true; implicitHeight: Theme.px(30)
                         text: root.customPageObj ? String(root.customPageObj.title || "") : ""
                         color: Theme.text; font.family: Theme.fontUi; font.pixelSize: Theme.fsSm
@@ -459,7 +484,7 @@ Rectangle {
                         Layout.fillWidth: true; spacing: Theme.spXs
                         PillButton { Layout.fillWidth: true; small: true; primary: true; solid: Style.fills; text: I18n.t("ws.insp.openScreen"); onClicked: root.openPageRequested(root.targetSubId) }
                         PillButton { small: true; text: I18n.t("ws.insp.dupShort"); onClicked: { const dup = Workspace.duplicateCustomPage(root.targetSubId); if (dup.length) root.openPageRequested(dup); } }
-                        PillButton { small: true; text: "×"; onClicked: Workspace.deleteCustomPage(root.targetSubId) }
+                        PillButton { small: true; text: "×"; actionHint: I18n.t("common.delete"); onClicked: Workspace.deleteCustomPage(root.targetSubId) }
                     }
                     RowLayout {
                         Layout.fillWidth: true; spacing: Theme.spXs
@@ -523,7 +548,7 @@ Rectangle {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
                     }
-                    QQC.TextField {
+                    DesktopField {
                         id: customTitleField
                         objectName: "ws-insp-title"
                         Layout.fillWidth: true
@@ -638,7 +663,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spSm
                         Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.query"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             text: String(root.wCfg.query || "")
@@ -808,7 +833,7 @@ Rectangle {
                         ToggleRow { label: I18n.t("ws.insp.clock24"); checked: root.wCfg.hour24 !== false; onToggled: (n) => root._setCfg({ hour24: n }) }
                         ToggleRow { label: I18n.t("ws.insp.clockSec"); checked: !!root.wCfg.showSeconds; onToggled: (n) => root._setCfg({ showSeconds: n }) }
                         ToggleRow { label: I18n.t("ws.insp.clockDate"); checked: root.wCfg.showDate !== false; onToggled: (n) => root._setCfg({ showDate: n }) }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.greetingPh")
@@ -927,7 +952,7 @@ Rectangle {
                         visible: root.wType === "actionButton"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.btnLabelPh")
@@ -961,7 +986,7 @@ Rectangle {
                                 }
                             }
                         }
-                        QQC.TextField {
+                        DesktopField {
                             visible: String(root.wCfg.action || "") === "openUrl" || String(root.wCfg.action || "") === "openView"
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
@@ -980,7 +1005,7 @@ Rectangle {
                         visible: root.wType === "banner"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.widget.banner.headingPh")
@@ -1000,6 +1025,10 @@ Rectangle {
                             border.width: 1
                             border.color: Theme.border
                             QQC.TextArea {
+                                selectByMouse: true
+                                id: inspectorArea
+                                Keys.onPressed: (event) => { DesktopKeys.atEdge(inspectorArea, event); }
+                                QQC.ContextMenu.menu: TextEditMenu { editor: inspectorArea }
                                 anchors.fill: parent
                                 anchors.margins: Theme.spXs
                                 wrapMode: TextEdit.Wrap
@@ -1056,7 +1085,7 @@ Rectangle {
                             }
                         }
                         ToggleRow { label: I18n.t("ws.insp.circleFrame"); checked: !!root.wCfg.circleFrame; onToggled: (n) => root._setCfg({ circleFrame: n }) }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.captionPh")
@@ -1092,7 +1121,7 @@ Rectangle {
                             }
                         }
                         StepperRow { label: I18n.t("ws.insp.thickness"); value: Number(root.wCfg.thickness || 1); minVal: 1; maxVal: 6; onStepped: (n) => root._setCfg({ thickness: n }) }
-                        QQC.TextField {
+                        DesktopField {
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
                             placeholderText: I18n.t("ws.insp.captionPh")
@@ -1278,8 +1307,8 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.sp2xs
                         PillButton { Layout.fillWidth: true; small: true; text: I18n.t("ws.insp.layerBack"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "back") }
-                        PillButton { Layout.fillWidth: true; small: true; text: "↓"; onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "down") }
-                        PillButton { Layout.fillWidth: true; small: true; text: "↑"; onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "up") }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↓"; actionHint: I18n.t("ws.insp.moveDown"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "down") }
+                        PillButton { Layout.fillWidth: true; small: true; text: "↑"; actionHint: I18n.t("ws.insp.moveUp"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "up") }
                         PillButton { Layout.fillWidth: true; small: true; text: I18n.t("ws.insp.layerFront"); onClicked: Workspace.setWidgetLayer(root.pageId, root.wId, "front") }
                     }
 

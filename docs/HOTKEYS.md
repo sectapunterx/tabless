@@ -68,6 +68,7 @@ changes the key everywhere at once.
 | Block longer / shorter | `Ctrl+Shift+Down` / `Ctrl+Shift+Up` |
 | Back / forward | `Alt+Left` / `Alt+Right` |
 | Week recap | `Alt+R` |
+| Period retrospective & Brag Doc | `Alt+Y` |
 | Command line on its commands | `F1` |
 | Redo | `Ctrl+Y` or `Ctrl+Shift+Z` |
 
@@ -120,6 +121,7 @@ Keys go to the innermost thing that holds the keyboard:
 | Quick-capture task (from any app) | `Ctrl+Shift+Space` |
 | Quick-capture note | `Ctrl+Shift+N` |
 | Mini-panel (from any app) | `Ctrl+Alt+Space` |
+| Dev utilities (from any app) | `Ctrl+Alt+U` |
 | Undo | `U` or `Ctrl+Z` (not while a dialog is open; in a text field `Ctrl+Z` undoes the typing) |
 | Redo | `Ctrl+R` or `Ctrl+Shift+Z` |
 | Cheat sheet | `?` or `Ctrl+/` |
@@ -128,6 +130,22 @@ Keys go to the innermost thing that holds the keyboard:
 | Workspace Studio (customize layout) | `Ctrl+Alt+C` |
 | New contact | `Ctrl+Shift+U` |
 | Event log | `Ctrl+Shift+L` |
+
+## Editing screens
+
+Use the pencil beside **Screens** or press `Ctrl+Alt+C` to edit the workspace. The **+** button starts a blank screen. You can save it empty or add widgets from the catalog. Each copy of a widget has its own settings.
+
+To change one of the five built-in screens, open it in edit mode and choose **Use widgets**. **Restore original** switches back and keeps the widget layout for later. **Open original** outside edit mode shows the built-in view temporarily. Select the screen in the sidebar to return.
+
+| With a widget selected on the canvas | Key |
+|---|---|
+| Move | Arrow keys |
+| Resize | `Shift` + arrow keys |
+| Duplicate | `Ctrl+D` |
+| Remove | `Delete` or `Backspace` |
+| Drag without snapping | Hold `Alt` |
+
+**Save** applies the changes. **Cancel** discards the workspace draft.
 
 ## Go to — g
 
@@ -141,6 +159,7 @@ Keys go to the innermost thing that holds the keyboard:
 | Calendar (on the zoom left last) | `Ctrl+4` or `G, C` |
 | Docs | `Ctrl+5` or `G, D` |
 | The week's summary | `G, W` |
+| Period retrospective & Brag Doc | `G, Y` |
 | My view 1 … 9 | `G, 1` `G, 2` `G, 3` `G, 4` `G, 5` `G, 6` `G, 7` `G, 8` `G, 9`; also `Ctrl+6` `Ctrl+7` `Ctrl+8` `Ctrl+9` for the first four |
 | Open the task in its tracker | `G, X` |
 | Back / forward through where you have been | `Ctrl+O` / `Ctrl+I` |

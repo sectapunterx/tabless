@@ -19,7 +19,15 @@ MenuItem {
     // The row opens a list of its own (the card's Status ›, Priority ›)
     // rather than acting: drawn with the submenu arrow, and Right opens it as
     // Enter does, the way a cascading submenu opens (PERA-2).
-    property bool opensList: false
+    // Only list providers participate in hover. Commands must never run
+    // from a pointer move. Click, touch and Right keep their existing paths.
+    property var listProvider: null
+    property bool opensList: item.listProvider !== null
+    hoverEnabled: true
+    onHoveredChanged: {
+        const owner = item.menu as AppMenu;
+        if (owner && item.hovered) owner.hoverRow(item);
+    }
     // The catalog action this row also has a key for. The key is shown at
     // the end of the row, dim, as a desktop menu shows its accelerators, so
     // a single-key action can be learnt from the menu (PERA-3).

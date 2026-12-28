@@ -36,7 +36,8 @@ ColumnLayout {
 
     // One sentence for a paused feature: what, who answers how, since when.
     function pausedFact(p) {
-        const name = I18n.t("pause.name." + p.feature).arg(p.nameArg || "");
+        const pattern = I18n.t("pause.name." + p.feature);
+        const name = pattern.includes("%1") ? pattern.arg(p.nameArg || "") : pattern;
         const times = I18n.count(p.count || 0, "pause.times");
         const host = p.host && p.host.length > 0 ? p.host : I18n.t("pause.server");
         if (p.kind === "noAccess")

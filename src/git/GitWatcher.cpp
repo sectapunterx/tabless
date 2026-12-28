@@ -44,6 +44,7 @@ GitWatcher::GitWatcher(QObject* parent) :
   connect(m_debounce, &QTimer::timeout, this, &GitWatcher::onDebounceFired);
   connect(m_fsw, &QFileSystemWatcher::fileChanged, this, &GitWatcher::onFsPathChanged);
   connect(m_fsw, &QFileSystemWatcher::directoryChanged, this, &GitWatcher::onFsPathChanged);
+  m_remotePoll->setTimerType(Qt::VeryCoarseTimer);
   m_remotePoll->setInterval(kRemotePollDefaultMs);
   connect(m_remotePoll, &QTimer::timeout, this, [this]() {
     for(auto it = m_runners.constBegin(); it != m_runners.constEnd(); ++it) {

@@ -26,6 +26,11 @@ struct LogSpan {
 
 bool isLogLanguage(const QString& language);
 
+// Inspect only a bounded sample on paste. Files named .log skip detection.
+bool looksLikeLog(const QString& text);
+// Empty for unsafe input (binary data or nested Markdown fences).
+QString logMarkdown(QString text);
+
 // The spans of one line, left to right, not overlapping.
 QList<LogSpan> logSpans(const QString& line);
 

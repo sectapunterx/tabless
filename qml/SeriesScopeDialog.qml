@@ -33,7 +33,8 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     padding: 0
-    width: 400
+    margins: Theme.spSm
+    width: Theme.popupWidth(400, Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     // "save" | "delete" | "move" — the title and the main button.

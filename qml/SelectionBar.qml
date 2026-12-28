@@ -207,7 +207,8 @@ Rectangle {
         y: -height - Theme.spSm
         padding: Theme.spMd
         focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        margins: Theme.spSm
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: PopupSurface {}
         onOpened: { labelField.text = ""; labelField.forceActiveFocus(); }
         function apply(present) {

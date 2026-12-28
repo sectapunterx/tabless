@@ -97,12 +97,33 @@ TestCase {
         verify(!notes.parent.visible, "a view that is not current must be hidden");
     }
 
-    // The cheap views are still rebuilt, which is what keeps three live views
-    // from becoming eight.
-    function test_a_cheap_view_is_rebuilt() {
-        const first = show("list");
+    // Today, List and Calendar are also kept alive (their reactive updates
+    // frozen while hidden) so switching tabs never tears down or rebuilds them.
+    function test_all_workspace_views_survive_a_round_trip() {
+        const listFirst = show("list");
+        const todayFirst = show("today");
+        const weekFirst = show("week");
+        const monthFirst = show("month");
         show("board");
-        const second = show("list");
-        verify(second !== first, "the list is cheap to rebuild and is not kept alive");
+        compare(show("list"), listFirst, "the list view stays alive across tab switches");
+        compare(show("today"), todayFirst, "today stays alive across tab switches");
+        compare(show("week"), weekFirst, "the week grid stays alive across tab switches and zoom toggles");
+        compare(show("month"), monthFirst, "the month grid stays alive across tab switches and zoom toggles");
+    }
+
+    function test_rapid_round_trip_across_kept_views_stays_fast() {
+        const views = ["today", "board", "list", "week", "month", "notes", "today"];
+        for (let i = 0; i < views.length; i++) show(views[i]);
+
+        const t0 = Date.now();
+        for (let r = 0; r < 3; r++) {
+            for (let i = 0; i < views.length; i++) {
+                AppController.currentView = views[i];
+                verify(tc.win.activeViewItem() !== null);
+            }
+        }
+        wait(0);
+        const elapsedMs = Date.now() - t0;
+        verify(elapsedMs < 2000, "3 full 7-step tab round-trips took " + elapsedMs + " ms");
     }
 }

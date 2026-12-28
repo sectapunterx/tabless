@@ -56,9 +56,7 @@ TestCase {
     function plusDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
 
     function editor() {
-        const ps = popups();
-        for (let i = 0; i < ps.length; i++) if (String(ps[i]).indexOf("TaskEditor") === 0) return ps[i];
-        return null;
+        return tc.win.ensureTaskEditor();
     }
     function within(item, root) {
         for (let p = item; p; p = p.parent) if (p === root) return true;

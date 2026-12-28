@@ -63,7 +63,7 @@ SettingsRow {
         font.pixelSize: Theme.fsSm
         font.capitalization: textRow.upperCase ? Font.AllUppercase : Font.MixedCase
         echoMode: (textRow.alwaysMasked || (textRow.secret && !activeFocus)) ? TextInput.Password : TextInput.Normal
-        background: FieldFrame { border.color: textRow.invalid ? Theme.danger : (textRowField.activeFocus ? Theme.focusRing : Theme.fieldBorder) }
+        background: FieldFrame { border.color: textRow.invalid ? Theme.danger : (textRowField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.fieldBorder) }
         selectByMouse: true
         text: textRow.value
         // A long value (a JQL query) reads from its start, not its end.

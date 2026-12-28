@@ -136,6 +136,7 @@ TestCase {
 
     // The caret on a picture's line of a read text: Enter opens it.
     function test_enter_on_a_picture_opens_it() {
+        failOnWarning(/Binding loop detected/);
         const small = stored(tc.smallFile);
         const ed = richReadOnly("First line\n\n![shot](attachments/" + small + ")\n\nlast\n");
         const field = findChild(ed, "md-block-field");
@@ -173,6 +174,7 @@ TestCase {
         compare(v.attId, small);
         const flick = findChild(v.contentItem, "file-viewer-flick");
         tryCompare(findChild(v.contentItem, "file-viewer-image"), "status", Image.Ready);
+        waitForRendering(flick);
         mouseWheel(flick, flick.width / 2, flick.height / 2, 0, -120);
         compare(v.imageIndex, 0, "the wheel did not go on to the next picture");
         mouseWheel(flick, flick.width / 2, flick.height / 2, 0, 120);

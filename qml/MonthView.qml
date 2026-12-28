@@ -22,6 +22,7 @@ Item {
     id: root
 
     // Wired by Main.qml (mirrors WeekView).
+    property bool activeView: true
     property string searchText: ""
     property var prioritiesFilter: ({})
     property bool showArchived: false
@@ -84,8 +85,8 @@ Item {
     }
 
     // A burst of model changes (a tracker sync) rebuilds once, not per row (APP-203).
-    ChangeTick { id: taskTick }
-    ChangeTick { id: eventTick }
+    ChangeTick { id: taskTick; active: root.activeView }
+    ChangeTick { id: eventTick; active: root.activeView }
     readonly property int taskRev: taskTick.rev
     readonly property int eventRev: eventTick.rev
     Connections {
@@ -442,6 +443,16 @@ Item {
     function _reconcile() {
         if (!root.cursorVisible || root._cursorIndex() >= 0) return;
         root._placeIdx(root._cursorIdx);
+    }
+    function revealEvent(id) {
+        if (!root._placeEvent(id)) Qt.callLater(root._placeEvent, id);
+    }
+    function _placeEvent(id) {
+        if (!root.activeView) return false;
+        const idx = root._cellItems(root._selCell).findIndex(it => it.kind === "event" && it.id === id);
+        if (idx < 0) return false;
+        root._placeIdx(idx);
+        return true;
     }
     onCellsChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     Connections {
@@ -813,6 +824,7 @@ Item {
                             model: dayCell._tasksShown
                             delegate: Rectangle {
                                 id: taskChip
+                                readonly property string returnKey: "task:" + taskChip.task.id
                                 required property int index
                                 FocusRing {
                                     objectName: "month-cursor"
@@ -950,6 +962,7 @@ Item {
                             model: dayCell._eventsShown
                             delegate: Rectangle {
                                 id: eventChip
+                                readonly property string returnKey: "event:" + dayCell.cell.events[eventChip.index].id
                                 required property int index
                                 FocusRing {
                                     objectName: "month-cursor"

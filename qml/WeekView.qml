@@ -14,6 +14,7 @@ import "TaskDates.js" as TaskDates
 Item {
     id: root
 
+    property bool activeView: true
     property string searchText: ""
     property var prioritiesFilter: ({})
     property bool showArchived: false
@@ -90,7 +91,7 @@ Item {
             objectName: "week-block-menu-length"
             text: I18n.t("calmenu.length")
             keyText: "Ctrl Shift J / K"
-            opensList: true
+            listProvider: () => blockLengthMenu
             onTriggered: Qt.callLater(() => blockLengthMenu.popup())
         }
         AppMenuSeparator {}
@@ -233,7 +234,7 @@ Item {
             text: I18n.t("calmenu.length")
             enabled: !root._menuReadOnly
             keyText: "Ctrl Shift J / K"
-            opensList: true
+            listProvider: () => lengthMenu
             onTriggered: Qt.callLater(() => lengthMenu.popup())
         }
         AppMenuItem {
@@ -326,7 +327,7 @@ Item {
             objectName: "week-slot-menu-undated"
             text: I18n.t("calmenu.fromUndated")
             enabled: root._undated.length > 0
-            opensList: true
+            listProvider: () => undatedMenu
             onTriggered: Qt.callLater(() => undatedMenu.popup())
         }
         AppMenuSeparator {}
@@ -445,18 +446,32 @@ Item {
     // the scroll used to land on a zero-height grid and the week opened on
     // 00:00–09:00, empty. Try again each frame until there is something to
     // scroll, for at most a second.
+    property bool _workdayScrolledOnce: false
     Timer {
         id: workdayScroll
+        objectName: "week-workday-scroll"
         interval: 16
         repeat: true
+        running: root.activeView && root.visible && !root._workdayScrolledOnce && tries <= 60
         property int tries: 0
-        onTriggered: if (root.scrollToWorkday() || ++tries > 60) stop()
+        onTriggered: {
+            if (root.scrollToWorkday()) {
+                root._workdayScrolledOnce = true;
+            } else {
+                ++tries;
+            }
+        }
+    }
+    onActiveViewChanged: {
+        if (root.activeView && !root._workdayScrolledOnce) {
+            workdayScroll.tries = 0;
+        }
     }
 
     // The "Needs a slot" rail, when the window has room for it. The header
     // button hides it for good on a window that has room but no need.
     property bool railWanted: true
-    Timer { interval: 60000; repeat: true; running: true; onTriggered: root.now = new Date() }
+    Timer { interval: 60000; repeat: true; running: root.activeView && root.visible && AppController.appActive; onTriggered: root.now = new Date() }
     readonly property int hourH: Theme.px(50)
     // A block's gap to its column edge: the day stands its blocks 8px
     // in from both sides (N-Oth-DayMonth, R4-048), the week 2px.
@@ -525,8 +540,8 @@ Item {
     }
 
     // A burst of model changes (a tracker sync) rebuilds once, not per row (APP-203).
-    ChangeTick { id: taskTick }
-    ChangeTick { id: eventTick }
+    ChangeTick { id: taskTick; active: root.activeView }
+    ChangeTick { id: eventTick; active: root.activeView }
     readonly property int taskRev: taskTick.rev
     readonly property int eventRev: eventTick.rev
     Connections {
@@ -1104,6 +1119,19 @@ Item {
         }
         root._place(root.cursorDay, root._cursorIdx);
     }
+    // A burst of changes can defer the updated event list by one tick.
+    // Never leave a pending jump to a filtered or hidden day.
+    function revealEvent(id) {
+        if (!root._placeEvent(id)) Qt.callLater(root._placeEvent, id);
+    }
+    function _placeEvent(id) {
+        if (!root.activeView) return false;
+        const d = root._startDay();
+        const idx = root._dayItems(d).findIndex(it => it.kind === "event" && it.id === id);
+        if (idx < 0) return false;
+        root._place(d, idx);
+        return true;
+    }
     onDaysChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     function _actionCardId() {
         const it = root._cursorItem();
@@ -1606,6 +1634,7 @@ Item {
                                     model: headCol.modelData.tasks.slice(0, root.dayZoom ? 3 : gridHost.dueMaxLines)
                                     delegate: Rectangle {
                                         id: dueChip
+                                        readonly property string returnKey: "task:" + dueChip.modelData.id
                                         required property var modelData
                                         // A repeat ahead (A2-25): faint, read-only.
                                         readonly property bool ghost: !!modelData.ghost
@@ -1895,7 +1924,6 @@ Item {
                 objectName: "week-hour-scroll"
                 // Open on the working day (or the current hour, if that is
                 // earlier), not on midnight.
-                Component.onCompleted: workdayScroll.start()
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.rightMargin: gridHost.railW
                 anchors.top: weekStrip.bottom; anchors.bottom: parent.bottom
@@ -2205,6 +2233,7 @@ Item {
                         model: root.flatEvents
                         delegate: Rectangle {
                             id: weEv
+                            readonly property string returnKey: "event:" + weEv.modelData.id
                             required property var modelData
 
                             property real dragDx: 0
@@ -2583,6 +2612,7 @@ Item {
                         model: root.flatBlocks
                         delegate: Rectangle {
                             id: wkBlock
+                            readonly property string returnKey: "task:" + wkBlock.modelData.id
                             required property var modelData
                             objectName: "week-taskblock-" + wkBlock.modelData.id
                             // Moved and stretched like an event (APP-249): the

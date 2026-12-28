@@ -12,19 +12,25 @@ QQC.Popup {
 
     property string activeCategory: "all"
     property string searchQuery: ""
+    property int currentCard: 0
     property real dropX: -1
     property real dropY: -1
 
     signal elementPicked(string elementType, real dropX, real dropY)
 
-    width: Math.min(Theme.px(780), parent ? parent.width - Theme.px(32) : Theme.px(780))
-    height: Math.min(Theme.px(560), parent ? parent.height - Theme.px(64) : Theme.px(560))
+    focus: true
+    margins: Theme.spSm
+    width: Math.min(Theme.px(780), QQC.Overlay.overlay ? QQC.Overlay.overlay.width - Theme.px(32) : Theme.px(780))
+    height: Math.min(Theme.px(560), QQC.Overlay.overlay ? QQC.Overlay.overlay.height - Theme.px(80) : Theme.px(560))
     padding: Theme.spLg
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutsideParent
 
     PopupArrival { popup: root; dialog: false }
 
     onOpened: {
+        root.activeCategory = "all";
+        root.currentCard = 0;
+        catFlick.contentY = 0;
         root.searchQuery = "";
         searchInput.text = "";
         searchInput.forceActiveFocus();
@@ -35,6 +41,11 @@ QQC.Popup {
         color: Theme.panel
         border.width: 1
         border.color: Theme.borderStrong
+    }
+
+    onFilteredCatalogChanged: {
+        root.currentCard = 0;
+        if (catFlick) catFlick.contentY = 0;
     }
 
     readonly property var filteredCatalog: {
@@ -55,6 +66,22 @@ QQC.Popup {
         return out;
     }
 
+    function pick(index: int) : void {
+        if (!root.opened || index < 0 || index >= root.filteredCatalog.length) return;
+        const item = root.filteredCatalog[index];
+        const dx = root.dropX, dy = root.dropY;
+        root.dropX = -1;
+        root.dropY = -1;
+        root.close();
+        root.elementPicked(String(item.type), dx, dy);
+    }
+
+    function focusCard(index: int) : void {
+        if (index < 0) { searchInput.forceActiveFocus(Qt.BacktabFocusReason); return; }
+        const card = cards.itemAt(index) as WidgetCard;
+        if (card) card.takeFocus();
+    }
+
     contentItem: ColumnLayout {
         objectName: "ws-elements-popover-content"
         spacing: Theme.spMd
@@ -63,7 +90,7 @@ QQC.Popup {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.spSm
-            Icon { name: "bolt"; size: Theme.iconSize; color: Theme.accentStrong }
+            Icon { name: "layout"; size: Theme.iconSize; color: Theme.accentStrong }
             Text {
                 textFormat: Text.PlainText
                 text: I18n.t("ws.elements.title")
@@ -73,7 +100,7 @@ QQC.Popup {
                 font.weight: Theme.fwHeading
             }
             Item { Layout.fillWidth: true }
-            QQC.TextField {
+            DesktopField {
                 id: searchInput
                 objectName: "ws-elements-search"
                 Layout.preferredWidth: Theme.px(220)
@@ -85,6 +112,14 @@ QQC.Popup {
                 font.pixelSize: Theme.fsSm
                 background: FieldFrame {}
                 onTextChanged: root.searchQuery = text
+                Keys.onPressed: (e) => {
+                    const enter = e.key === Qt.Key_Enter || e.key === Qt.Key_Return;
+                    if (!enter && e.key !== Qt.Key_Down) return;
+                    e.accepted = true;
+                    if (e.isAutoRepeat || !root.filteredCatalog.length) return;
+                    if (enter && root.searchQuery.trim().length) root.pick(0);
+                    else root.focusCard(0);
+                }
             }
         }
 
@@ -128,11 +163,17 @@ QQC.Popup {
                 rowSpacing: Theme.spSm
 
                 Repeater {
+                    id: cards
                     model: root.filteredCatalog
-                    delegate: Rectangle {
+                    delegate: WidgetCard {}
+                    component WidgetCard: Rectangle {
                         id: card
+                        required property int index
+                        function takeFocus() { cardCA.forceActiveFocus(Qt.TabFocusReason); }
                         required property var modelData
                         objectName: "ws-add-" + String(card.modelData.type)
+                        // Software-rendered vector icons can bleed outside a clipped Flickable.
+                        readonly property bool inViewport: y >= catFlick.contentY && y + height <= catFlick.contentY + catFlick.height
                         Layout.preferredWidth: Math.floor((catGrid.width - (catGrid.columns - 1) * catGrid.columnSpacing) / catGrid.columns)
                         Layout.maximumWidth: Layout.preferredWidth
                         implicitHeight: cardCol.implicitHeight + 2 * Theme.spSm
@@ -156,6 +197,7 @@ QQC.Popup {
                                 Layout.fillWidth: true
                                 spacing: Theme.spXs
                                 Icon {
+                                    opacity: card.inViewport ? 1 : 0
                                     name: String(card.modelData.icon || "columns")
                                     size: Theme.iconSize
                                     color: Theme.accentStrong
@@ -203,15 +245,21 @@ QQC.Popup {
 
                         ClickArea {
                             id: cardCA
+                            // One Tab stop for the grid, arrows move that stop.
+                            activeFocusOnTab: activeFocus || card.index === root.currentCard
                             label: I18n.t(String(card.modelData.titleKey))
-                            onActivated: {
-                                const dx = root.dropX;
-                                const dy = root.dropY;
-                                root.dropX = -1;
-                                root.dropY = -1;
-                                root.elementPicked(String(card.modelData.type), dx, dy);
-                                root.close();
+                            onActivated: root.pick(card.index)
+                            onActiveFocusChanged: {
+                                if (!activeFocus) return;
+                                root.currentCard = card.index;
+                                if (card.y < catFlick.contentY) catFlick.contentY = card.y;
+                                else if (card.y + card.height > catFlick.contentY + catFlick.height)
+                                    catFlick.contentY = card.y + card.height - catFlick.height;
                             }
+                            Keys.onLeftPressed: root.focusCard(Math.max(0, card.index - 1))
+                            Keys.onRightPressed: root.focusCard(card.index + 1)
+                            Keys.onUpPressed: root.focusCard(card.index - catGrid.columns)
+                            Keys.onDownPressed: root.focusCard(card.index + catGrid.columns)
                         }
                     }
                 }

@@ -10,8 +10,13 @@ import "WorkspacePresets.js" as WP
 QtObject {
     id: ws
 
+    // Session only. Scrolling should never serialize a layout or mark it dirty.
+    readonly property var screenOffsets: ({})
     property bool editMode: false
     property var _draft: null
+    // Theme choices belong to appearance, outside the exported workspace.
+    // Keep only the pending choice here so Cancel never writes either setting.
+    property var themePreview: null
     property int _rev: 0
     property string selectedTarget: ""
     readonly property string selectedWidgetId: ws.selectedTarget.indexOf("widget:") === 0
@@ -31,7 +36,7 @@ QtObject {
 
     readonly property var active: (ws.editMode && ws._draft !== null) ? ws._draft : ws._persisted
     readonly property bool dirty: ws.editMode && ws._draft !== null
-                                  && JSON.stringify(ws._draft) !== JSON.stringify(ws._persisted)
+                                  && (ws.themePreview !== null || JSON.stringify(ws._draft) !== JSON.stringify(ws._persisted))
 
     readonly property var shell: ws.active.shell
     readonly property bool sidebarRight: ws.shell.sidebarPosition === "right"
@@ -95,15 +100,45 @@ QtObject {
         return 99;
     }
 
+    function builtinKey(view: string) : string {
+        return WP.canvasKey(WP.sectionForView(view));
+    }
+
+    function canvasForView(view: string) : string {
+        const section = WP.sectionForView(view);
+        const screen = ws.active.screens[section];
+        const enabled = section === "today" ? ws.todayCanvasMode : !!(screen && screen.enabled);
+        return enabled ? WP.canvasKey(section) : "";
+    }
+
+    function setBuiltinCanvas(key: string, enabled: bool) : void {
+        const id = WP.sectionForCanvas(key);
+        if (!id.length) return;
+        const d = ws._ensureDraft();
+        if (id === "today") d.today.canvasMode = enabled;
+        else {
+            if (!d.screens[id]) d.screens[id] = { widgets: [] };
+            d.screens[id].enabled = enabled;
+        }
+        ws.clearSelection();
+        ws._commitDraftObject(d);
+    }
+
     function customPageById(pageId: string) : var {
-        if (pageId === "__today__") {
+        const id = WP.sectionForCanvas(pageId);
+        if (id.length) {
+            const section = ws.sidebarSections.find(s => s.id === id);
+            const icons = { today: "today", tasks: "list", calendar: "calendar", notes: "pen", docs: "doc" };
+            const prefix = id === "notes" || id === "docs" ? "siderail." : "sidebar.";
+            const screen = ws.active.screens[id];
             return {
-                id: "__today__",
-                title: I18n.t("sidebar.today"),
-                icon: "today",
+                id: pageId,
+                title: (section && section.label) || I18n.t(prefix + id),
+                icon: (section && section.icon) || icons[id],
                 gridCols: 24,
-                isBuiltinToday: true,
-                widgets: ws.todayCanvasWidgets
+                builtin: true,
+                isBuiltinToday: id === "today",
+                widgets: id === "today" ? ws.todayCanvasWidgets : (screen ? screen.widgets : [])
             };
         }
         const pages = ws.customPages || [];
@@ -140,12 +175,51 @@ QtObject {
     function _ensureDraft() : var {
         if (!ws.editMode) ws.editMode = true;
         if (ws._draft === null) ws._draft = WP.cloneObj(ws._persisted);
-        return ws._draft;
+        // Mutators edit a fresh copy. The previous revision stays immutable.
+        return WP.cloneObj(ws._draft);
     }
 
-    function _commitDraftObject(next) {
-        ws._draft = WP.normalize(next);
-        ws._rev++;
+    // Only keep the current editing session. Dragging commits on release.
+    property var _undoLayouts: []
+    property var _redoLayouts: []
+    readonly property bool canUndo: ws.editMode && ws._undoLayouts.length > 0
+    readonly property bool canRedo: ws.editMode && ws._redoLayouts.length > 0
+    onEditModeChanged: if (!ws.editMode) {
+        ws._undoLayouts = [];
+        ws._redoLayouts = [];
+    }
+    function _snapshot() {
+        return { layout: ws._draft || ws._persisted, preview: ws.themePreview };
+    }
+    function _remember() : void {
+        ws._undoLayouts = ws._undoLayouts.slice(-23).concat([ws._snapshot()]);
+        ws._redoLayouts = [];
+    }
+    function _restore(state) {
+        ws.clearSelection();
+        ws._draft = state.layout;
+        ws.themePreview = state.preview;
+    }
+    function undoLayout() : void {
+        if (!ws.canUndo) return;
+        ws._redoLayouts = ws._redoLayouts.concat([ws._snapshot()]);
+        const prev = ws._undoLayouts[ws._undoLayouts.length - 1];
+        ws._undoLayouts = ws._undoLayouts.slice(0, -1);
+        ws._restore(prev);
+    }
+    function redoLayout() : void {
+        if (!ws.canRedo) return;
+        ws._undoLayouts = ws._undoLayouts.concat([ws._snapshot()]);
+        const next = ws._redoLayouts[ws._redoLayouts.length - 1];
+        ws._redoLayouts = ws._redoLayouts.slice(0, -1);
+        ws._restore(next);
+    }
+    function _commitDraftObject(next, preview = ws.themePreview) {
+        const layout = WP.normalize(next);
+        if (ws._draft && preview === ws.themePreview && JSON.stringify(layout) === JSON.stringify(ws._draft)) return;
+        ws._remember();
+        ws._draft = layout;
+        ws.themePreview = preview;
     }
 
     function _writePersisted(cfg) {
@@ -157,11 +231,20 @@ QtObject {
             s = {};
         }
         s.workspace = WP.normalize(cfg);
+        const preview = ws.themePreview;
+        if (preview) {
+            const appearance = Object.assign({}, s.appearance || {});
+            appearance[preview.base === "light" ? "lightPreset" : "darkPreset"] = preview.id;
+            s.appearance = appearance;
+        }
         AppController.appSettingsJson = JSON.stringify(s);
+        if (preview && AppController.theme !== preview.base) AppController.theme = preview.base;
         ws._rev++;
     }
 
     function enterEdit() : void {
+        if (ws.editMode) return;
+        ws.themePreview = null;
         ws._draft = WP.cloneObj(ws._persisted);
         ws.selectedTarget = "";
         ws.editMode = true;
@@ -175,7 +258,11 @@ QtObject {
             return;
         }
         const saved = WP.normalize(ws._draft);
+        for (const page of saved.customPages) {
+            if (!page.title.trim()) page.title = I18n.t("ws.tab.screen");
+        }
         ws._writePersisted(saved);
+        ws.themePreview = null;
         if (!saved.shell.bgImage) {
             AppController.clearWorkspaceBackground();
         }
@@ -185,6 +272,7 @@ QtObject {
     }
 
     function cancelDraft() : void {
+        ws.themePreview = null;
         ws.selectedTarget = "";
         ws._draft = null;
         ws.editMode = false;
@@ -192,6 +280,7 @@ QtObject {
     }
 
     function resetToDefault(commitNow: bool) : void {
+        if (commitNow) ws.themePreview = null;
         ws.selectedTarget = "";
         const def = WP.defaultConfig();
         if (commitNow) {
@@ -201,7 +290,7 @@ QtObject {
             ws.editMode = false;
         } else {
             ws.editMode = true;
-            ws._commitDraftObject(def);
+            ws._commitDraftObject(def, null);
         }
     }
 
@@ -235,6 +324,25 @@ QtObject {
     }
 
     // ── Shell mutators ───────────────────────────────────────────────
+    function previewTheme(id: string, base: string) : void {
+        if (!ws.editMode || !id.length) return;
+        const next = id === Theme.savedPresetId && base === Theme.savedSlot
+            ? null : { id: id, base: base === "light" ? "light" : "dark" };
+        if (JSON.stringify(next) === JSON.stringify(ws.themePreview)) return;
+        ws._remember();
+        ws.themePreview = next;
+    }
+
+    // Reset only the style drawer. Keep navigation, pages and their widgets.
+    function resetLook() : void {
+        const d = ws._ensureDraft();
+        const defaults = WP.defaultConfig().shell;
+        for (const key of ["cornerStyle", "surfaceStyle", "bgImage", "bgBlurImage", "bgRev", "bgBlur", "bgOpacity", "bgDim"])
+            d.shell[key] = defaults[key];
+        ws._commitDraftObject(d, Theme.savedPresetId === "heap-ink" && Theme.savedSlot === "dark"
+                                ? null : { id: "heap-ink", base: "dark" });
+    }
+
     function setShell(key: string, value) : void {
         const d = ws._ensureDraft();
         d.shell[key] = value;
@@ -402,6 +510,8 @@ QtObject {
             if (!Array.isArray(d.today.canvasWidgets)) d.today.canvasWidgets = [];
             return d.today.canvasWidgets;
         }
+        const id = WP.sectionForCanvas(pageId);
+        if (id) return d.screens[id] ? d.screens[id].widgets : null;
         for (let i = 0; i < d.customPages.length; i++) {
             if (d.customPages[i].id === pageId) {
                 if (!Array.isArray(d.customPages[i].widgets)) d.customPages[i].widgets = [];
@@ -414,6 +524,11 @@ QtObject {
     function _setPageWidgetList(d, pageId: string, arr) : void {
         if (pageId === "__today__") {
             d.today.canvasWidgets = arr;
+            return;
+        }
+        const id = WP.sectionForCanvas(pageId);
+        if (id) {
+            d.screens[id] = { enabled: true, widgets: arr };
             return;
         }
         for (let i = 0; i < d.customPages.length; i++) {
@@ -529,20 +644,20 @@ QtObject {
         const list = ws._pageWidgetList(d, pageId);
         if (!list) return "";
         const cat = WP.catalogEntry(type);
-        let maxY = 0;
+
         let maxZ = 0;
         for (let j = 0; j < list.length; j++) {
-            maxY = Math.max(maxY, Number(list[j].y || 0) + Number(list[j].h || 160));
             maxZ = Math.max(maxZ, Number(list[j].z || j + 1));
         }
         const defW = WP.defaultWidgetFrac(cat);
         const defH = WP.defaultWidgetPxH(cat);
+        const slot = WP.freeSlot(list, defW, defH);
         const startX = (dropX !== undefined && dropX !== null && Number(dropX) >= 0)
                        ? WP._round4(Math.max(0, Math.min(1.0 - defW, Number(dropX))))
-                       : 0;
+                       : slot.x;
         const startY = (dropY !== undefined && dropY !== null && Number(dropY) >= 0)
                        ? Math.round(Math.max(0, Number(dropY)))
-                       : (maxY > 0 ? Math.round(maxY + 14) : 0);
+                       : slot.y;
         const wid = "w_" + type + "_" + Date.now() + "_" + (list.length + 1);
         const cfg = Object.assign({}, cat.defaultConfig || {}, extraConfig || {});
         list.push({
@@ -601,8 +716,9 @@ QtObject {
         if (!src) return "";
         const clone = WP.cloneObj(src);
         clone.id = "w_" + clone.type + "_" + Date.now() + "_" + (list.length + 1);
-        clone.x = WP._round4(Math.min(Math.max(0, 1.0 - Number(clone.w || 0.33)), Number(src.x || 0) + 0.025));
-        clone.y = Math.round(Number(src.y || 0) + 28);
+        const slot = WP.freeSlot(list, clone.w, clone.h);
+        clone.x = slot.x;
+        clone.y = slot.y;
         clone.z = maxZ + 1;
         if (clone.style) clone.style.locked = false;
         list.push(clone);

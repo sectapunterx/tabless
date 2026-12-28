@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Controls
 import QtQuick.Layouts
 import TodoCpp
@@ -29,7 +30,8 @@ Popup {
     // We own all key handling (the discard-confirm flow needs to intercept
     // Esc), so the popup must NOT auto-close on Escape.
     closePolicy: Popup.NoAutoClose
-    width: Theme.px(600)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(600), Overlay.overlay)
     // Standalone: hosted by CaptureWindow — see QuickCapturePopup.
     property bool standalone: false
     anchors.centerIn: root.standalone ? undefined : Overlay.overlay
@@ -302,8 +304,10 @@ Popup {
                         }
                     }
 
+                    if (DesktopKeys.atEdge(editor, e)) return;
                     if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
                         e.accepted = true;
+                        if (e.isAutoRepeat && (e.modifiers & Qt.ControlModifier)) return;
                         // Ctrl+Enter → save the note (APP-209).
                         if (e.modifiers & Qt.ControlModifier) {
                             at.dismiss();

@@ -17,6 +17,7 @@ AppMenu {
     required property var editor
     // What the field is, for the context line; none when empty.
     property string context: ""
+    property string attachmentId: ""
     // The field reads "[[" as the start of a link to a task or a note.
     property bool taskLink: false
     // Paste goes to the host as pasteRequested() (a note pastes a file as a
@@ -40,7 +41,28 @@ AppMenu {
         text: menu.context
     }
     AppMenuItem {
+        objectName: "text-edit-reveal"
+        visible: menu.attachmentId.length > 0
+        height: visible ? implicitHeight : 0
+        text: I18n.t(Qt.platform.os === "windows" ? "att.explorer" : Qt.platform.os === "osx" ? "att.finder" : "att.chip.reveal")
+        onTriggered: AppController.revealAttachment(menu.attachmentId)
+    }
+    AppMenuItem {
+        objectName: "text-edit-copy-path"
+        visible: menu.attachmentId.length > 0
+        height: visible ? implicitHeight : 0
+        text: I18n.t("att.copyPath")
+        onTriggered: {
+            const path = AppController.attachmentPath(menu.attachmentId);
+            if (!path) return;
+            AppController.copyToClipboard(path);
+            AppController.showToast(I18n.t("settings.theme.copied"));
+        }
+    }
+    AppMenuItem {
         objectName: "text-edit-undo"
+        visible: menu._editable
+        height: visible ? implicitHeight : 0
         text: I18n.t("textmenu.undo")
         keyText: AppController.keyText("Ctrl+Z")
         enabled: menu._editable && !!menu.editor.canUndo
@@ -48,14 +70,18 @@ AppMenu {
     }
     AppMenuItem {
         objectName: "text-edit-redo"
+        visible: menu._editable
+        height: visible ? implicitHeight : 0
         text: I18n.t("textmenu.redo")
         keyText: AppController.keyText("Ctrl+Shift+Z")
         enabled: menu._editable && !!menu.editor.canRedo
         onTriggered: menu.editor.redo()
     }
-    AppMenuSeparator {}
+    AppMenuSeparator { visible: menu._editable; height: visible ? implicitHeight : 0 }
     AppMenuItem {
         objectName: "text-edit-cut"
+        visible: menu._editable
+        height: visible ? implicitHeight : 0
         text: I18n.t("textmenu.cut")
         keyText: AppController.keyText("Ctrl+X")
         enabled: menu._editable && menu._hasSelection && !menu._secret
@@ -66,10 +92,26 @@ AppMenu {
         text: I18n.t("textmenu.copy")
         keyText: AppController.keyText("Ctrl+C")
         enabled: menu._hasSelection && !menu._secret
-        onTriggered: menu.editor.copy()
+        onTriggered: {
+            menu.editor.copy();
+            AppController.showToast(I18n.t("settings.theme.copied"));
+        }
+    }
+    AppMenuItem {
+        objectName: "text-edit-copy-all"
+        text: I18n.t("textmenu.copyAll")
+        visible: !menu._editable && !menu._secret
+        height: visible ? implicitHeight : 0
+        enabled: visible && !!menu.editor && menu.editor.length > 0
+        onTriggered: {
+            AppController.copyToClipboard(menu.editor.getText(0, menu.editor.length));
+            AppController.showToast(I18n.t("settings.theme.copied"));
+        }
     }
     AppMenuItem {
         objectName: "text-edit-paste"
+        visible: menu._editable
+        height: visible ? implicitHeight : 0
         text: I18n.t("textmenu.paste")
         keyText: AppController.keyText("Ctrl+V")
         enabled: menu._editable && !!menu.editor.canPaste
@@ -82,6 +124,8 @@ AppMenu {
     // formatting in; the row says so where a rich editor would differ.
     AppMenuItem {
         objectName: "text-edit-paste-plain"
+        visible: menu._editable
+        height: visible ? implicitHeight : 0
         text: I18n.t("textmenu.pastePlain")
         keyText: AppController.keyText("Ctrl+Shift+V")
         enabled: menu._editable && !!menu.editor.canPaste

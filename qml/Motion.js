@@ -3,6 +3,31 @@
 // Pure helpers for the small motions (APP-167), so the rules are testable
 // without a clock: callers pass `now`.
 
+// Use the user's sidebar order. A hidden section or a change of mode in
+// the same section has no direction, so the view only fades.
+function viewDirection(from, to, sections) {
+    function index(view) {
+        if (view === "settings") return sections.length;
+        const key = view === "board" || view === "list" ? "tasks"
+            : ["day", "week", "month"].indexOf(view) >= 0 ? "calendar" : view;
+        return sections.findIndex(s => s.visible && s.id === key);
+    }
+    const a = index(from), b = index(to);
+    return a < 0 || b < 0 ? 0 : Math.sign(b - a);
+}
+
+// Only inspect the active view on return. A tagged row is a leaf: don't
+// visit every button, label and icon inside every visible card.
+function findOrigin(item, key) {
+    if (!item || !item.visible || !key) return null;
+    if (item.returnKey !== undefined) return item.returnKey === key ? item : null;
+    for (const child of item.children) {
+        const hit = findOrigin(child, key);
+        if (hit) return hit;
+    }
+    return null;
+}
+
 // Whether closing a task plays the done moment (APP-176): one card
 // (`moved`), going into Done from another column, with motion on. A bulk
 // move and "Reduce motion" just move.

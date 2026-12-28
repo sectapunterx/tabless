@@ -22,7 +22,8 @@ Rectangle {
     opacity: _live ? (_on ? 1 : 0) : 0.45
     property bool _on: true
     Timer {
-        running: caret._live
+        running: caret._live && AppController.appActive
+                 && (!caret.Window.window || (caret.Window.window.visible && caret.Window.window.visibility !== Window.Minimized))
         repeat: true
         interval: 530
         onTriggered: caret._on = !caret._on

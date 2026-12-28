@@ -5,20 +5,19 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "KeyRules.js" as KeyRules
+import "TaskDates.js" as TaskDates
 
 // The day's summary (APP-190, X-Dlg-Recap "Итог дня"), from the end-of-day
 // check in Settings → Safety net, or from the palette at any time:
 //
 //   Итог дня · чт, 8 окт
-//   Закрыто 2 · в таймере 4 ч 10 мин · переходит 2
-//   Переходит на завтра — решите сами, или оставьте
+//   Закрыто 2 · в таймере 4 ч 10 мин · осталось разобрать 2
 //   Оформление заказа: таймаут 10 с · ждёт платёжки
-//   [→ завтра] [→ ближайшее окно] [→ когда-нибудь] [снять дату]
+//   [Завтра] [Ближайшее окно] [Когда-нибудь] [Снять с плана]
 //   Таймер «…» ещё идёт — остановить?
 //
 // Only facts. Nothing is moved, rescheduled or stopped on its own: a
-// leftover has its buttons (APP-248) for the person to press or ignore, a
-// running timer a link. A leftover's title opens it.
+// selected row has its four choices, a reviewed row its own Undo.
 Popup {
     PopupArrival { popup: root }
     id: root
@@ -30,7 +29,7 @@ Popup {
     parent: Overlay.overlay
     padding: 0
     // Wide enough for a row's four answers on one line (A2-30).
-    width: Math.min(Theme.px(540), (parent ? parent.width : Theme.px(540)) - 2 * Theme.sp3xl)
+    width: Math.min(Theme.px(610), (parent ? parent.width : Theme.px(610)) - 2 * Theme.spLg)
     // Never taller than the window (A1-10, A2-30, A3-4): the leftovers
     // scroll between the facts and the timer line.
     height: Math.min(implicitHeight, (parent ? parent.height : implicitHeight) - 2 * Theme.sp3xl)
@@ -39,7 +38,11 @@ Popup {
     property var summary: ({ closed: [], carryOver: [], timers: [] })
     // Seconds on the timer today; read with the summary.
     property int trackedSeconds: 0
-    readonly property var carryRows: root.summary.carryOver || []
+    // Keep the original order while the review is open. A plan moved to
+    // tomorrow drops out of the live summary unless its deadline is still due.
+    property var _sessionRows: null
+    readonly property var carryRows: root._sessionRows || root.summary.carryOver || []
+    readonly property int remaining: root.carryRows.filter(r => !root.carried[r.id]).length
     readonly property var timerRows: root.summary.timers || []
     readonly property int closedCount: (root.summary.closed || []).length
     readonly property bool empty: root.closedCount === 0 && root.carryRows.length === 0
@@ -50,31 +53,56 @@ Popup {
     // The leftover under the keyboard (A2-31): j / k walk them, t / w / s / c
     // carry it, Enter opens it.
     property int cursor: 0
-    // What was done to a leftover here, by id (A1-10): a task still due
-    // today or earlier stays on the list after "-> tomorrow" (its deadline
-    // is not moved), so its row says what was done to it.
+    // Keep a separate serial per action. Passing zero to undoEntry would
+    // reverse whatever happened last, even if it belongs to a different task.
     property var carried: ({})
+    property var _serials: ({})
 
     function _read() {
         root.summary = AppController.endOfDaySummary();
         root.trackedSeconds = AppController.trackedSecondsOn(root.summary.date || new Date());
     }
-    // A leftover carried on by hand; the list is read again, so it leaves
-    // once it has a new day.
     function carry(id, mode) {
-        if (AppController.carryTasks([id], mode) > 0) {
-            const c = Object.assign({}, root.carried);
-            c[id] = mode;
-            root.carried = c;
-        }
+        if (root.carried[id]) return;
+        const before = AppController.undoSerialForToast();
+        if (AppController.carryTasks([id], mode) <= 0) return;
+        const serial = AppController.undoSerialForToast();
+        const c = Object.assign({}, root.carried);
+        c[id] = mode;
+        root.carried = c;
+        const serials = Object.assign({}, root._serials);
+        serials[id] = serial !== before ? serial : 0;
+        root._serials = serials;
         root._read();
-        root.cursor = Math.max(0, Math.min(root.cursor, root.carryRows.length - 1));
+        const next = root.carryRows.findIndex((r, i) => i > root.cursor && !root.carried[r.id]);
+        root.selectRow(next >= 0 ? next : root.carryRows.findIndex(r => !root.carried[r.id]));
+    }
+    function undoCarry(id) {
+        const serial = root._serials[id];
+        if (!serial || !AppController.undoEntry(serial)) return;
+        const c = Object.assign({}, root.carried);
+        delete c[id];
+        root.carried = c;
+        root._read();
+        root.selectRow(root.carryRows.findIndex(r => r.id === id));
     }
     function showNow() {
         root.carried = {};
+        root._serials = {};
         root.cursor = 0;
         root._read();
+        root._sessionRows = root.summary.carryOver || [];
+        carryFlick.contentY = 0;
         root.open();
+    }
+    function selectRow(index) {
+        root.cursor = index;
+        root.contentItem.forceActiveFocus();
+        root.revealCurrent();
+        Qt.callLater(root.revealCurrent);
+    }
+    function revealCurrent() {
+        if (root.cursor >= 0) root.reveal(carryRep.itemAt(root.cursor));
     }
     // Keeps `item` (inside the list) on the screen.
     function reveal(item) {
@@ -85,9 +113,11 @@ Popup {
             carryFlick.contentY = Math.min(p.y + item.height - carryFlick.height, Math.max(0, carryFlick.contentHeight - carryFlick.height));
     }
     function moveCursor(d) {
-        if (root.carryRows.length === 0) return;
-        root.cursor = Math.max(0, Math.min(root.carryRows.length - 1, root.cursor + d));
-        root.reveal(carryRep.itemAt(root.cursor));
+        for (let i = root.cursor + d; i >= 0 && i < root.carryRows.length; i += d) {
+            if (root.carried[root.carryRows[i].id]) continue;
+            root.selectRow(i);
+            return;
+        }
     }
     readonly property var _keyModes: ({ "t": "tomorrow", "w": "window", "s": "someday", "c": "clear" })
     function _keyOf(e) {
@@ -99,21 +129,23 @@ Popup {
         return k.length === 1 && (root._keyModes[k] !== undefined || k === "j" || k === "k");
     }
 
-    // "Закрыто 2 · в таймере 4 ч 10 мин · переходит 2"
     function factsLine() {
         const parts = [I18n.t("eod.fact.closed").arg(root.closedCount)];
         if (root.trackedSeconds >= 60)
             parts.push(I18n.t("eod.fact.timer").arg(I18n.fmtMinutes(Math.round(root.trackedSeconds / 60))));
-        parts.push(I18n.t("eod.fact.carry").arg(root.carryRows.length));
+        parts.push(I18n.t("eod.remaining").arg(root.remaining));
         return parts.join(" · ");
     }
-    function _statusOf(id) {
-        const t = AppController.taskById(id);
+    function _statusOf(t) {
         if (!t || !t.id) return "";
         const sts = AppController.statuses;
         for (let i = 0; i < sts.length; i++)
-            if (sts[i].id === t.status) return String(sts[i].name).toLowerCase();
+            if (sts[i].id === t.status) return String(sts[i].name);
         return "";
+    }
+    function openTask(id) {
+        root.close();
+        root.taskActivated(id);
     }
 
     background: ModalSurface {}
@@ -128,11 +160,10 @@ Popup {
             if (e.key === Qt.Key_Down || AppController.keyMatches("board.cursorDown", e.key, e.modifiers, e.text, e.nativeScanCode)) { root.moveCursor(1); e.accepted = true; return; }
             if (e.key === Qt.Key_Up || AppController.keyMatches("board.cursorUp", e.key, e.modifiers, e.text, e.nativeScanCode)) { root.moveCursor(-1); e.accepted = true; return; }
             const row = root.carryRows[root.cursor];
-            if (!row) return;
+            if (!row || root.carried[row.id]) return;
             if (k.length === 1 && root._keyModes[k] !== undefined) { root.carry(row.id, root._keyModes[k]); e.accepted = true; return; }
             if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
-                root.close();
-                root.taskActivated(row.id);
+                root.openTask(row.id);
                 e.accepted = true;
             }
         }
@@ -153,7 +184,6 @@ Popup {
             objectName: "end-of-day-facts"
             Layout.topMargin: Theme.spXs
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.bottomMargin: root.carryRows.length === 0 && root.timerRows.length === 0 ? Theme.inset : 0
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: root.empty ? I18n.t("eod.empty") : root.factsLine()
@@ -163,23 +193,11 @@ Popup {
             wrapMode: Text.Wrap
         }
 
-        Text {
-            visible: root.carryRows.length > 0
-            Layout.topMargin: Theme.spLg
-            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.fillWidth: true
-            Layout.bottomMargin: Theme.spSm
-            textFormat: Text.PlainText
-            text: I18n.t("eod.carryHint")
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsXs
-            wrapMode: Text.WordWrap
-        }
         Flickable {
             id: carryFlick
             objectName: "end-of-day-scroll"
             visible: root.carryRows.length > 0
+            Layout.topMargin: Theme.spLg
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: carryCol.implicitHeight
@@ -189,80 +207,173 @@ Popup {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ThinScrollBar {}
-        ColumnLayout {
-            id: carryCol
-            objectName: "end-of-day-carryOver"
-            x: Theme.inset
-            width: carryFlick.width - 2 * Theme.inset
-            spacing: 0
-            Repeater {
-                id: carryRep
-                model: root.carryRows
-                delegate: ColumnLayout {
-                    id: taskRow
-                    required property var modelData
-                    required property int index
-                    objectName: "end-of-day-task-" + modelData.id
-                    Layout.fillWidth: true
-                    spacing: Theme.spSm
-                    readonly property bool current: root.cursor === taskRow.index
-                    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
-                    Text {
-                        id: titleText
-                        Layout.fillWidth: true
-                        readonly property string st: root._statusOf(taskRow.modelData.id)
+            Column {
+                id: carryCol
+                objectName: "end-of-day-carryOver"
+                x: Theme.inset
+                width: carryFlick.width - 2 * Theme.inset
+                spacing: Theme.spXs
+                Repeater {
+                    id: carryRep
+                    model: root.carryRows
+                    delegate: Rectangle {
+                        id: taskRow
+                        required property var modelData
+                        required property int index
+                        readonly property var task: AppController.taskById(taskRow.modelData.id)
                         readonly property string mode: root.carried[taskRow.modelData.id] || ""
-                        readonly property string did: mode.length > 0 ? " · " + I18n.t("carry.btn." + mode) + " \u2713" : ""
-                        text: (taskRow.current ? "\u203a " : "") + taskRow.modelData.title + (titleText.st.length > 0 ? " · " + titleText.st : "") + titleText.did
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.underline: taskMA.hovered
-                        elide: Text.ElideRight
-                        ClickArea {
-                            id: taskMA
-                            objectName: "end-of-day-task-area-" + taskRow.modelData.id
-                            label: taskRow.modelData.id + " " + taskRow.modelData.title
-                            showTip: false
-                            onActivated: {
-                                root.close();
-                                root.taskActivated(taskRow.modelData.id);
-                            }
+                        readonly property bool reviewed: taskRow.mode.length > 0
+                        readonly property bool current: !taskRow.reviewed && root.cursor === taskRow.index
+                        readonly property string due: TaskDates.cardText(taskRow.task.dueAt, taskRow.task.dueHasTime, AppController.today)
+                        readonly property string result: taskRow.reviewed
+                            ? I18n.t("eod.result." + taskRow.mode) + (taskRow.due ? " · " + I18n.t("eod.dueUnchanged") : "")
+                            : ""
+                        readonly property string detail: {
+                            const status = root._statusOf(taskRow.task);
+                            if (!taskRow.due) return status;
+                            const dueLabel = TaskDates.daysFrom(taskRow.task.dueAt, AppController.today) < 0
+                                           ? taskRow.due : I18n.t("list.due").arg(taskRow.due);
+                            return status ? status + " · " + dueLabel : dueLabel;
                         }
-                    }
-                    // What to do with a leftover is the person's call
-                    // (APP-248): each acts on this task only, with an undo
-                    // toast; leaving it is fine too.
-                    Flow {
-                        objectName: "end-of-day-carry-" + taskRow.modelData.id
-                        Layout.fillWidth: true
-                        Layout.bottomMargin: Theme.spMd
-                        spacing: Theme.spXs
-                        Repeater {
-                            model: ["tomorrow", "window", "someday", "clear"]
-                            delegate: PillButton {
-                                required property string modelData
-                                objectName: "end-of-day-carry-" + modelData
-                                text: I18n.t("carry.btn." + modelData)
-                                onClicked: root.carry(taskRow.modelData.id, modelData)
-                                // Enter on a pill Tab reached is that pill (a Button
-                                // takes only Space): "→ tomorrow" carried, not the
-                                // cursor row's task opened.
-                                Keys.onReturnPressed: clicked()
-                                Keys.onEnterPressed: clicked()
-                                // Tab into a row off the screen scrolls to it.
-                                onActiveFocusChanged: if (activeFocus) root.reveal(this)
+                        objectName: "end-of-day-task-" + modelData.id
+                        width: carryCol.width
+                        implicitHeight: rowBody.implicitHeight + 2 * Theme.spMd
+                        color: taskRow.current ? Theme.accentSoft : selectArea.hovered ? Theme.panel2 : "transparent"
+                        radius: Theme.radiusMd
+
+                        ColumnLayout {
+                            id: rowBody
+                            x: Theme.spLg
+                            y: Theme.spMd
+                            width: taskRow.width - 2 * Theme.spLg
+                            spacing: Theme.spMd
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spSm
+                                Item {
+                                    Layout.fillWidth: true
+                                    implicitHeight: taskLabel.implicitHeight
+                                    RowLayout {
+                                        id: taskLabel
+                                        width: parent.width
+                                        spacing: Theme.spMd
+                                        StatusRing {
+                                            visible: !taskRow.reviewed
+                                            category: AppController.statusCategory(taskRow.task.status || "")
+                                        }
+                                        Icon {
+                                            visible: taskRow.reviewed
+                                            name: "check"
+                                            color: Theme.success
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: Theme.spXs
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: taskRow.modelData.title
+                                                textFormat: Text.PlainText
+                                                color: Theme.text
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsMd
+                                                font.weight: taskRow.current ? Theme.fwHeading : Theme.fwBody
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: taskRow.detail
+                                                textFormat: Text.PlainText
+                                                color: Theme.textMuted
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsSm
+                                                wrapMode: Text.Wrap
+                                            }
+                                            Text {
+                                                objectName: "end-of-day-status-" + taskRow.modelData.id
+                                                visible: taskRow.reviewed
+                                                Layout.fillWidth: true
+                                                text: taskRow.result
+                                                textFormat: Text.PlainText
+                                                color: Theme.checkDoneText
+                                                font.family: Theme.fontUi
+                                                font.pixelSize: Theme.fsSm
+                                                wrapMode: Text.Wrap
+                                            }
+                                        }
+                                    }
+                                    ClickArea {
+                                        id: selectArea
+                                        objectName: "end-of-day-select-" + taskRow.modelData.id
+                                        label: taskRow.modelData.title + " · " + taskRow.detail
+                                             + (taskRow.reviewed ? " · " + taskRow.result : "")
+                                        showTip: false
+                                        checkable: !taskRow.reviewed
+                                        checked: taskRow.current
+                                        onActivated: {
+                                            if (taskRow.reviewed) root.openTask(taskRow.modelData.id);
+                                            else root.selectRow(taskRow.index);
+                                        }
+                                        onActiveFocusChanged: if (activeFocus) root.reveal(taskRow)
+                                    }
+                                }
+                                PillButton {
+                                    visible: taskRow.reviewed && !!root._serials[taskRow.modelData.id]
+                                    objectName: "end-of-day-undo-" + taskRow.modelData.id
+                                    small: true
+                                    text: I18n.t("undo.action")
+                                    Accessible.name: text + " · " + taskRow.modelData.title
+                                    onClicked: root.undoCarry(taskRow.modelData.id)
+                                    onActiveFocusChanged: if (activeFocus) root.reveal(taskRow)
+                                }
+                                Item {
+                                    visible: !taskRow.reviewed
+                                    implicitWidth: Theme.chipH
+                                    implicitHeight: Theme.chipH
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: "chevron-right"
+                                        color: openArea.hovered ? Theme.text : Theme.textMuted
+                                    }
+                                    ClickArea {
+                                        id: openArea
+                                        objectName: "end-of-day-task-area-" + taskRow.modelData.id
+                                        label: I18n.t("taskmenu.open") + " · " + taskRow.modelData.title
+                                        onActivated: root.openTask(taskRow.modelData.id)
+                                        onActiveFocusChanged: if (activeFocus) root.reveal(taskRow)
+                                    }
+                                }
+                            }
+                            Flow {
+                                objectName: "end-of-day-carry-" + taskRow.modelData.id
+                                visible: taskRow.current
+                                Layout.fillWidth: true
+                                spacing: Theme.spSm
+                                Repeater {
+                                    model: taskRow.current ? ["tomorrow", "window", "someday", "clear"] : []
+                                    delegate: PillButton {
+                                        required property string modelData
+                                        required property int index
+                                        objectName: "end-of-day-carry-" + modelData
+                                        small: true
+                                        solid: modelData === "tomorrow"
+                                        text: I18n.t(({ tomorrow: "common.tomorrow", window: "eod.window",
+                                                        someday: "editor.someday", clear: "eod.clear" })[modelData])
+                                        ToolTip.visible: hovered
+                                        ToolTip.delay: 500
+                                        ToolTip.text: text + "  " + ["T", "W", "S", "C"][index]
+                                        onClicked: root.carry(taskRow.modelData.id, modelData)
+                                        onActiveFocusChanged: if (activeFocus) root.reveal(this)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        }
         Text {
             objectName: "end-of-day-keys"
-            visible: root.carryRows.length > 0
+            visible: root.remaining > 0
             Layout.topMargin: Theme.spSm
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
@@ -280,7 +391,6 @@ Popup {
             visible: root.timerRows.length > 0
             Layout.topMargin: Theme.spMd
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-            Layout.bottomMargin: Theme.inset
             Layout.fillWidth: true
             spacing: Theme.spXs
             Repeater {
@@ -307,9 +417,24 @@ Popup {
                 }
             }
         }
-        Item {
-            visible: root.carryRows.length > 0 && root.timerRows.length === 0
-            Layout.preferredHeight: Theme.inset - Theme.spMd
+        RowLayout {
+            Layout.margins: Theme.inset
+            Layout.fillWidth: true
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                text: root.carryRows.length > 0 ? I18n.t("eod.planOnly") : ""
+                textFormat: Text.PlainText
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.WordWrap
+            }
+            PillButton {
+                objectName: "end-of-day-close"
+                text: I18n.t("common.close")
+                onClicked: root.close()
+            }
         }
     }
 }

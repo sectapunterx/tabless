@@ -39,7 +39,14 @@ TestCase {
         compare(qc.closePolicy, Popup.NoAutoClose,
                 "must not auto-close on Escape/outside-click");
         compare(qc.padding, Theme.sp2xl, "the card's own padding (R4-075)");
-        compare(qc.width, Theme.px(600), "fixed 600px width");
+        const overlay = host.Overlay.overlay;
+        verify(overlay && overlay.width > 0);
+        compare(qc.width, Math.min(Theme.px(600), overlay.width - 2 * Theme.spSm),
+                "prefer 600px but keep both window margins on narrow hosts");
+        qc.open();
+        tryCompare(qc, "opened", true);
+        verify(qc.x >= Theme.spSm && qc.x + qc.width <= overlay.width - Theme.spSm);
+        qc.close();
     }
 
     // _submit() on an empty editor is a silent no-op: it hits the

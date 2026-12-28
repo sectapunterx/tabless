@@ -52,7 +52,8 @@ Popup {
     closePolicy: Popup.NoAutoClose
     parent: Overlay.overlay
     visible: _suggestions.length > 0
-    width: Theme.px(260)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(260), Overlay.overlay)
     height: Math.min(Math.max(_suggestions.length, 1), maxRows + 1) * Theme.px(30) + 2 * Theme.spXs
 
     function _text() {

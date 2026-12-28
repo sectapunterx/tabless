@@ -26,7 +26,8 @@ Popup {
     modal: false
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    width: 252
+    margins: Theme.spSm
+    width: Theme.popupWidth(252, Overlay.overlay)
 
     background: PopupSurface {}
 

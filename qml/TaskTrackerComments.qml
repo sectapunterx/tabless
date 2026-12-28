@@ -541,7 +541,7 @@ ColumnLayout {
                                         fillMode: Image.PreserveAspectFit
                                         horizontalAlignment: Image.AlignLeft
                                         asynchronous: true
-                                        sourceSize.width: Math.min(pic.implicitWidth > 0 ? pic.implicitWidth : part.width, Math.max(1, part.width))
+                                        sourceSize.width: Math.max(1, Math.ceil(part.width))
                                     }
                                     Text {
                                         anchors.fill: parent

@@ -517,6 +517,7 @@ heap_add_appcontroller_test(heap_reschedule_tests test_reschedule.cpp)
 
 # ─── Safety net (APP-157…) as AppController runs it ───
 heap_add_appcontroller_test(heap_safety_net_tests test_safety_appcontroller.cpp)
+heap_add_appcontroller_test(heap_devtools_tests test_devtools.cpp)
 
 # ─── Meeting reminders ───
 heap_add_appcontroller_test(heap_meeting_reminders_tests test_meeting_reminders.cpp)

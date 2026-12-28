@@ -107,6 +107,7 @@ TestCase {
         mouseClick(it);
     }
     function railRow(i) {
+        if (!byName("sidebar-views-list")) clickLaidOut("sidebar-views-head");
         const list = byName("sidebar-views-list");
         verify(list !== null, "no saved view list in the rail");
         // A row added a moment ago is laid out on the next polish.
@@ -114,7 +115,9 @@ TestCase {
             const r = list.itemAtIndex(i);
             return r !== null && list.height >= r.y + r.height;
         }, 1000, "saved view row " + i + " is not laid out");
-        return list.itemAtIndex(i);
+        const row = list.itemAtIndex(i);
+        waitForRendering(row, 100);
+        return row;
     }
     function mkView(name, query, view) {
         return AppController.saveView(name, { query: query, priorities: [], sort: "manual",
@@ -415,23 +418,13 @@ TestCase {
         verify(t !== null && t.text === "1");
     }
 
-    // heap 2 (APP-258): nothing saved is one grey line, not a button.
-    // EYES-3: a sentence with a subject, and not on the first run next to
-    // the hero.
-    function test_empty_list_says_where_views_come_from() {
-        const line = find(tc.win.contentItem, function (it) { return it.objectName === "sidebar-views-empty"; });
-        verify(line !== null);
-        compare(line.visible, AppController.welcomeSeen, "shown only once the first run is over");
-        // The "My views" head goes with it: no bare heading on the first run.
-        const head = find(tc.win.contentItem, function (it) { return it.objectName === "sidebar-views-head"; });
-        verify(head !== null);
-        compare(head.visible, AppController.welcomeSeen, "a bare head over nothing on the first run");
-        // Past the first run (as tst_TodayView does): the line is there.
+    function test_empty_list_takes_no_space_until_the_first_save() {
         AppController.markWelcomeSeen();
-        tryVerify(function () { return line.visible; }, 1000, "no empty line");
-        verify(head.visible, "the head is back past the first run");
-        compare(line.text, I18n.t("sidebar.myViews.empty"));
-        compare(I18n.dict.en["sidebar.myViews.empty"], "Saved views appear here");
+        verify(!byName("sidebar-views-head") && !byName("sidebar-views-list"));
+        const id = mkView("First", "svprobe");
+        tryVerify(() => !!byName("sidebar-views-head"));
+        AppController.deleteSavedView(id);
+        tryVerify(() => !byName("sidebar-views-head") && !byName("sidebar-views-list"));
     }
 
     function test_profile_switch_leaves_the_view() {

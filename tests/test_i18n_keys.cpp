@@ -40,13 +40,12 @@ struct Dictionaries {
 };
 
 Dictionaries loadDictionaries() {
-  const QString src = readFile(QStringLiteral(HEAP_QML_DIR "/I18n.qml"));
-  const qsizetype en = src.indexOf(QStringLiteral("\n        en: {"));
-  const qsizetype ru = src.indexOf(QStringLiteral("\n        ru: {"));
-  if(en < 0 || ru < 0) {
+  const QString enSrc = readFile(QStringLiteral(HEAP_QML_DIR "/../resources/i18n/en.json"));
+  const QString ruSrc = readFile(QStringLiteral(HEAP_QML_DIR "/../resources/i18n/ru.json"));
+  if(enSrc.isEmpty() || ruSrc.isEmpty()) {
     return {};
   }
-  return {keysIn(src.mid(en, ru - en)), keysIn(src.mid(ru))};
+  return {keysIn(enSrc), keysIn(ruSrc)};
 }
 
 }  // namespace
@@ -87,13 +86,12 @@ TEST(I18n, Dict_EnglishAndRussian_HaveTheSameKeys) {
 // literal, so saving a task with no title said "Give the event a title."
 // (SHELL-5).
 TEST(I18n, Dict_NoKeyIsWrittenTwice) {
-  const QString src = readFile(QStringLiteral(HEAP_QML_DIR "/I18n.qml"));
-  const qsizetype en = src.indexOf(QStringLiteral("\n        en: {"));
-  const qsizetype ru = src.indexOf(QStringLiteral("\n        ru: {"));
-  ASSERT_GE(en, 0);
-  ASSERT_GT(ru, en);
+  const QString enSrc = readFile(QStringLiteral(HEAP_QML_DIR "/../resources/i18n/en.json"));
+  const QString ruSrc = readFile(QStringLiteral(HEAP_QML_DIR "/../resources/i18n/ru.json"));
+  ASSERT_FALSE(enSrc.isEmpty());
+  ASSERT_FALSE(ruSrc.isEmpty());
   static const QRegularExpression rx(QStringLiteral(R"re(^\s*"([^"]+)"\s*:)re"), QRegularExpression::MultilineOption);
-  for(const QString& block : {src.mid(en, ru - en), src.mid(ru)}) {
+  for(const QString& block : {enSrc, ruSrc}) {
     QSet<QString> seen;
     QStringList twice;
     auto it = rx.globalMatch(block);

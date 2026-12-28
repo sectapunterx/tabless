@@ -496,6 +496,8 @@ TestCase {
         for (let i = 0; i < sv.searchIndex.length; i++) {
             const e = sv.searchIndex[i];
             if (e.kind !== "row" || seen[e.section] || !sv.openSection(e.section)) continue;
+            // Controls mirrored in General have a single result there.
+            if (sv.searchIndex.findIndex(r => r.key === e.key) < i) continue;
             seen[e.section] = true;
             sv.searchText = e.title;
             const sec = sv.sections.filter((s) => s.id === e.section)[0];
@@ -558,10 +560,10 @@ TestCase {
         sv.searchText = hitText;
         tryCompare(_row(appBlock, hitText), "searchMark", 1);
         tryCompare(_row(appBlock, other), "searchMark", -1);
-        verify(_row(appBlock, other).opacity < 1);
+        tryVerify(() => _row(appBlock, other).opacity < 1, 1000);
         sv.searchText = "";
         tryCompare(_row(appBlock, other), "searchMark", 0);
-        compare(_row(appBlock, other).opacity, 1);
+        tryCompare(_row(appBlock, other), "opacity", 1);
     }
 
     // People search in English in a Russian UI: an English title still finds
@@ -581,7 +583,7 @@ TestCase {
         verify(ruTitle !== "Animations", "the UI was not in Russian");
     }
 
-    // Nothing matches: the nav says so; Esc clears and every section is back.
+    // Nothing matches: the empty state says so; Esc restores every section.
     function test_nothing_found_then_escape_clears() {
         const sv = make();
         const field = findChild(sv, "settings-search");
@@ -937,8 +939,9 @@ TestCase {
             compare(sub.text, I18n.t("build.stable").arg(AppController.appVersion));
         }
         verify(findChild(sv, "settings-about-channel") !== null);
-        compare(sv.updatesHint("", true), I18n.t(Brand.channelBuild ? "settings.about.updates.hint.channel"
-                                                                    : "settings.about.updates.hint").arg(Brand.channel));
+        compare(sv.updatesHint("", true), Brand.channelBuild
+                ? I18n.t("settings.about.updates.hint.channel").arg(Brand.channel)
+                : I18n.t("settings.about.updates.hint"));
     }
 
     // Dogfood 2026-10-20 #12: the guide opens on a part, Esc clears its

@@ -394,6 +394,42 @@ TestCase {
         AppController.deleteTask(made.id);
     }
 
+    function test_explicit_deadline_only_and_separate_plan_survive_editing() {
+        const te = make('import TodoCpp; TaskEditor { }');
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Plan independently";
+        te.showFor(draft);
+        const link = findChild(te, "te-link-dates");
+        const plan = findChild(te, "te-scheduled");
+        tryVerify(() => te.opened && link.visible && plan.visible);
+        verify(!te.detailsOpen);
+        findChild(te, "te-deadline").text = "tomorrow 15:00";
+        verify(link.checked);
+        link.checked = false;
+        verify(te._save());
+        try {
+            let t = AppController.taskById(draft.id);
+            compare(t.dueAt.getHours(), 15);
+            verify(!t.scheduledAt || isNaN(t.scheduledAt.getTime()));
+            te.showFor(t);
+            verify(!link.checked);
+            plan.text = "today 10:00";
+            verify(te._save());
+            t = AppController.taskById(draft.id);
+            compare(t.dueAt.getHours(), 15);
+            compare(t.scheduledAt.getHours(), 10);
+            te.showFor(t);
+            te._setPlan("");
+            verify(te._save());
+            t = AppController.taskById(draft.id);
+            verify(!t.scheduledAt || isNaN(t.scheduledAt.getTime()));
+            compare(t.dueAt.getHours(), 15);
+        } finally {
+            AppController.deleteTask(draft.id);
+            te.close();
+        }
+    }
+
     // An existing task's title is a name: Enter does not save it and dates stay.
     function test_an_existing_title_is_not_read() {
         const d = AppController.newTaskDraft("todo");

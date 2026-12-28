@@ -313,7 +313,7 @@ ColumnLayout {
                         onDoubleTapped: root.startEdit(row.srcIndex)
                     }
                 }
-                QQC.TextField {
+                DesktopField {
                     id: itemField
                     objectName: "smart-cl-edit-" + row.index
                     visible: row.editing
@@ -415,7 +415,7 @@ ColumnLayout {
                 onActivated: root.startAdd()
             }
         }
-        QQC.TextField {
+        DesktopField {
             id: addField
             objectName: "smart-cl-add-field"
             visible: root.adding

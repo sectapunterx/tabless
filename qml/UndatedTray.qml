@@ -26,7 +26,8 @@ Rectangle {
     color: Theme.bg
     implicitWidth: Theme.px(260)
 
-    ChangeTick { id: taskTick }
+    property bool hostVisible: true
+    ChangeTick { id: taskTick; active: root.hostVisible }
     Connections {
         target: AppController.tasks
         function onDataChanged() { taskTick.bump() }
@@ -126,7 +127,7 @@ Rectangle {
             font.pixelSize: Theme.fsXs
             wrapMode: Text.Wrap
         }
-        TextField {
+        DesktopField {
             id: findField
             objectName: "undated-tray-find"
             visible: root.findable

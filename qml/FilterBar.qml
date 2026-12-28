@@ -154,7 +154,7 @@ Rectangle {
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             implicitWidth: clrT.implicitWidth + 16
             implicitHeight: 24
-            activeFocusOnTab: visible
+            activeFocusOnTab: activeFocus || visible
             Accessible.role: Accessible.Button
             Accessible.name: clrT.text
             Keys.onSpacePressed: root.clearPriorities()

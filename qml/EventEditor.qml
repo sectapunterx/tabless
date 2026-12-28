@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
@@ -127,11 +128,9 @@ FocusScope {
         root._save("text");
     }
     readonly property int defaultLead: {
-        try {
-            const s = JSON.parse(AppController.appSettingsJson || "{}");
-            const n = s.notifications && s.notifications.meetingLead;
-            return (n === undefined || n === null) ? 5 : Number(n);
-        } catch (e) { return 5; }
+        const s = AppController.appSettings;
+        const n = s.notifications && s.notifications.meetingLead;
+        return (n === undefined || n === null) ? 5 : Number(n);
     }
 
     property bool _loading: false
@@ -797,7 +796,8 @@ FocusScope {
                         property int sel: 0
                         readonly property bool isOpen: attSuggest.visible && attSuggest.items.length > 0
                         y: attField.height + 2
-                        width: Math.max(attField.width, 240)
+                        margins: Theme.spSm
+                        width: Theme.popupWidth(Math.max(attField.width, 240), Overlay.overlay)
                         height: Math.min(attSuggest.items.length, 6) * Theme.rowH + 4
                         padding: Theme.sp2xs
                         focus: false
@@ -1033,6 +1033,7 @@ FocusScope {
             // The agenda: links, what to bring up. The meeting's notes.
             TextArea {
                 id: agenda
+                Keys.onPressed: (event) => { DesktopKeys.atEdge(agenda, event); }
                 objectName: "event-agenda"
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spLg
@@ -1063,11 +1064,11 @@ FocusScope {
                 PillButton {
                     objectName: "event-meeting-note"
                     visible: String(root.eventId || "").length > 0
-                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.date).length > 0
+                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate).length > 0
                     text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
                     onClicked: {
                         const eid = root.eventId;
-                        const dt = root.date;
+                        const dt = root.pickedDate;
                         root.close();
                         AppController.openOrCreateMeetingNote(eid, dt);
                     }

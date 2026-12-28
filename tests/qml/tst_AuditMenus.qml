@@ -77,6 +77,36 @@ TestCase {
     }
 
     // ── PERA-2: Status › and Priority › open from the keyboard ──
+    function test_hover_between_priority_and_status_only_opens_lists() {
+        const id = addTask(AppController.statuses[0].id, "hover");
+        const b = makeBoard();
+        const m = openCardMenu(b, id);
+        const initial = AppController.taskById(id);
+        const priority = m.menu.itemAt(indexOfItem(m.menu, "tc-menu-priority"));
+        const status = m.menu.itemAt(indexOfItem(m.menu, "tc-menu-status"));
+        // Zero-duration popups can report opened before the list has
+        // positioned its delegates on the first frame.
+        waitForPolish(m.menu.contentItem);
+        tryVerify(() => priority.visible && priority.width > 20 && priority.y > 0);
+        mouseMove(tc, tc.width - 1, tc.height - 1);
+        mouseMove(priority, 20, priority.height / 2);
+        tryCompare(priority, "hovered", true);
+        tryVerify(() => !!m.menu._branch && m.menu._branch.opened);
+        compare(m.menu._branch.objectName, "tc-priority-menu");
+        mouseMove(status, 20, status.height / 2);
+        tryVerify(() => !!m.menu._branch && m.menu._branch.objectName === "tc-status-menu" && m.menu._branch.opened);
+        compare(AppController.taskById(id).priority, initial.priority);
+        compare(AppController.taskById(id).status, initial.status);
+        const pick = m.menu._branch.itemAt(2);
+        waitForPolish(m.menu._branch.contentItem);
+        const target = pick.modelData.id;
+        mouseMove(pick, 20, pick.height / 2);
+        mouseClick(pick, 20, pick.height / 2);
+        tryVerify(() => AppController.taskById(id).status === target);
+        tryVerify(() => !b.cardMenuOpen);
+        mouseMove(tc, tc.width - 1, tc.height - 1);
+    }
+
     function test_right_opens_the_status_list_and_left_goes_back() {
         const id = addTask(AppController.statuses[0].id, "submenu");
         const b = makeBoard();
@@ -237,7 +267,7 @@ TestCase {
         verify(!ring.visible, "selection drew the cursor ring");
         compare(card.border.width, 1);
         verify(Qt.colorEqual(card.border.color, Theme.cardBorder), "selection drew a border");
-        verify(!Qt.colorEqual(card.color, Theme.surfaceCard), "a selected card has no fill");
+        tryVerify(() => !Qt.colorEqual(card.color, Theme.surfaceCard), 1000, "a selected card has no fill");
         compare(mark.width, mark.height);
         compare(mark.radius, mark.width / 2);
 

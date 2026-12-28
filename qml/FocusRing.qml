@@ -26,7 +26,7 @@ Rectangle {
     color: "transparent"
     border.color: Theme.focusRing
     border.width: 2
-    visible: !!target && target.activeFocus
+    visible: !!target && target.activeFocus && AppController.keyboardNavigation
     z: 100
 
     Rectangle {

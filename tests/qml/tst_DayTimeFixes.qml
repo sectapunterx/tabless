@@ -298,6 +298,8 @@ TestCase {
         const other = d.carryRows.findIndex((r, i) => i > 0 && ids.indexOf(r.id) >= 0 && d.carried[r.id] === undefined);
         verify(other > 0);
         const otherId = d.carryRows[other].id;
+        findChild(d.contentItem, "end-of-day-select-" + otherId).activated();
+        compare(d.cursor, other);
         const pills = [];
         const walk = (it) => {
             if (!it) return;
@@ -305,6 +307,7 @@ TestCase {
             for (let i = 0; i < (it.children || []).length; i++) walk(it.children[i]);
         };
         walk(d.contentItem);
+        compare(pills.filter(p => p.visible).length, 1, "only the selected row offers actions");
         const pill = pills.filter(p => p.parent && p.parent.objectName === "end-of-day-carry-" + otherId)[0];
         verify(pill, pills.length + " pills");
         pill.forceActiveFocus();
@@ -379,6 +382,7 @@ TestCase {
                 AppController.appSettingsJson = JSON.stringify(o);
                 const holder = createTemporaryQmlObject('import QtQuick; Item { width: ' + c[1] + '; height: 700 }', host);
                 const cv = createTemporaryQmlObject('import TodoCpp; CalendarView { anchors.fill: parent; zoom: "week" }', holder);
+                cv.setTrayOpen(true);
                 tryVerify(() => cv.calendarView && cv.calendarView.days.length === 7, 2000);
                 const wv = cv.calendarView;
                 wait(50);
@@ -394,9 +398,9 @@ TestCase {
                 // at these ordinary sizes (the first cut hid it under 180px).
                 const trayItem = findChild(cv, "undated-tray");
                 verify(trayItem, tag + "tray");
-                compare(trayItem.visible, cv.trayW >= Theme.px(90), tag + "tray shown while 90px are left, " + cv.trayW);
-                if (c[2]) verify(trayItem.visible, tag + "tray stays, " + cv.trayW);
-                compare(trayItem.compact, cv.trayW < Theme.px(180), tag + "compact under 180px");
+                verify(trayItem.visible, tag + "the tray is accessible even on a narrow grid");
+                if (c[2]) verify(!cv.trayBelow, tag + "tray stays beside the grid, " + cv.trayW);
+                compare(trayItem.compact, cv.trayBelow || cv.trayW < Theme.px(180), tag + "compact under 180px");
                 // Every title drawn shows at least six letters' room.
                 const titles = [];
                 (function walk(it) {

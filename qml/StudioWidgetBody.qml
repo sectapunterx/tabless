@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Shapes
 import QtQuick.Controls.Basic as QQC
@@ -32,12 +33,48 @@ Item {
         return Math.max(10, Math.round(basePx * root.fontScale));
     }
 
+    // Instantiate just the selected body. Hidden widgets must not subscribe
+    // to model changes, populate repeaters or perform their own queries.
+    Loader {
+        objectName: "ws-body-loader"
+        anchors.fill: parent
+        sourceComponent: {
+            if (root._isTaskList) return root.taskListBody;
+            switch (root.wType) {
+            case "miniBoard": return root.miniBoardBody;
+            case "pinnedTask": return root.pinnedTaskBody;
+            case "quickAdd": return root.quickAddBody;
+            case "dayPlan": return root.dayPlanBody;
+            case "clock": return root.clockBody;
+            case "focusTimer": return root.focusTimerBody;
+            case "miniCalendar": return root.miniCalendarBody;
+            case "pulse": return root.pulseBody;
+            case "progressRing": return root.progressRingBody;
+            case "gitStatus": return root.gitStatusBody;
+            case "scratchpad": return root.scratchpadBody;
+            case "note": return root.noteBody;
+            case "waits": return root.waitsBody;
+            case "people": return root.peopleBody;
+            case "actionButton": return root.actionButtonBody;
+            case "quickLinks": return root.quickLinksBody;
+            case "banner": return root.bannerBody;
+            case "imageWidget": return root.imageWidgetBody;
+            case "divider": return root.dividerBody;
+            default: return null;
+            }
+        }
+    }
+
+    function statusTasks(id: string, limit: int) : var {
+        const query = 'status:"' + id.replace(/"/g, "") + '"';
+        return AppController.queryTasksForWidget(query, limit).filter(t => t.status === id);
+    }
+
     // ── 1. Task lists: statusColumn, queryList, inProgress, deadlines ──
     readonly property bool _isTaskList: wType === "statusColumn" || wType === "queryList"
                                      || wType === "inProgress" || wType === "deadlines"
-    QQC.ScrollView {
+    readonly property Component taskListBody: QQC.ScrollView {
         anchors.fill: parent
-        visible: root._isTaskList
         clip: true
         QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
 
@@ -51,10 +88,7 @@ Item {
                 let rows = [];
                 if (root.wType === "statusColumn") {
                     const stId = String(root.wCfg.statusId || "prog");
-                    const all = AppController.queryTasksForWidget("is:open", 100);
-                    for (let i = 0; i < all.length; i++) {
-                        if (String(all[i].status) === stId) rows.push(all[i]);
-                    }
+                    rows = root.statusTasks(stId, 100);
                     const sb = String(root.wCfg.sortBy || "manual");
                     if (sb === "priority") {
                         const rank = { "P0": 0, "P1": 1, "P2": 2, "P3": 3 };
@@ -158,9 +192,8 @@ Item {
     }
 
     // ── 2. miniBoard ──
-    RowLayout {
+    readonly property Component miniBoardBody: RowLayout {
         anchors.fill: parent
-        visible: root.wType === "miniBoard"
         spacing: Theme.spSm
         readonly property var boardCols: Array.isArray(root.wCfg.statuses) ? root.wCfg.statuses : ["todo", "prog", "rev"]
 
@@ -179,16 +212,8 @@ Item {
 
                 readonly property var colTasks: {
                     void(root.rev);
-                    const all = AppController.queryTasksForWidget("is:open", 100);
-                    const out = [];
                     const cap = Math.max(2, Number(root.wCfg.maxPerCol || 6));
-                    for (let i = 0; i < all.length; i++) {
-                        if (String(all[i].status) === mbCol.modelData) {
-                            out.push(all[i]);
-                            if (out.length >= cap) break;
-                        }
-                    }
-                    return out;
+                    return root.statusTasks(String(mbCol.modelData), cap);
                 }
 
                 ColumnLayout {
@@ -235,10 +260,9 @@ Item {
     }
 
     // ── 3. pinnedTask ──
-    ColumnLayout {
+    readonly property Component pinnedTaskBody: ColumnLayout {
         id: ptCol
         anchors.fill: parent
-        visible: root.wType === "pinnedTask"
         spacing: Theme.spSm
         readonly property var pt: {
             void(root.rev);
@@ -297,11 +321,10 @@ Item {
     }
 
     // ── 4. quickAdd ──
-    RowLayout {
+    readonly property Component quickAddBody: RowLayout {
         anchors.fill: parent
-        visible: root.wType === "quickAdd"
         spacing: Theme.spSm
-        QQC.TextField {
+        DesktopField {
             id: qaField
             Layout.fillWidth: true
             implicitHeight: Theme.px(34)
@@ -330,9 +353,8 @@ Item {
     }
 
     // ── 5. dayPlan ──
-    QQC.ScrollView {
+    readonly property Component dayPlanBody: QQC.ScrollView {
         anchors.fill: parent
-        visible: root.wType === "dayPlan"
         clip: true
         QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
         ColumnLayout {
@@ -349,7 +371,7 @@ Item {
                     for (let i = 0; i < evs.length; i++) {
                         const e = evs[i];
                         if (e.allDay) continue;
-                        out.push({ kind: "event", id: e.id, occ: e.occurrence || null, start: Number(e.start || 0), title: e.title || "", url: AppController.meetingJoinUrl(e.id) });
+                        out.push({ kind: "event", id: e.id, occ: e.occurrenceDate || null, start: Number(e.start || 0), title: e.title || "", url: AppController.meetingJoinUrl(e.id) });
                     }
                 }
                 if (root.wCfg.showTasks !== false) {
@@ -389,12 +411,11 @@ Item {
     }
 
     // ── 6. clock ──
-    Item {
+    readonly property Component clockBody: Item {
         id: clockRoot
         anchors.fill: parent
-        visible: root.wType === "clock"
         property date nowDt: new Date()
-        Timer { interval: root.wCfg.showSeconds ? 1000 : 15000; repeat: true; running: clockRoot.visible; onTriggered: clockRoot.nowDt = new Date() }
+        Timer { interval: root.wCfg.showSeconds ? 1000 : 15000; repeat: true; running: clockRoot.visible && AppController.appActive; onTriggered: clockRoot.nowDt = new Date() }
         ColumnLayout {
             anchors.centerIn: parent
             width: parent.width
@@ -444,13 +465,22 @@ Item {
     }
 
     // ── 7. focusTimer ──
-    ColumnLayout {
+    readonly property Component focusTimerBody: ColumnLayout {
         id: ftCol
         anchors.fill: parent
-        visible: root.wType === "focusTimer"
         spacing: Theme.spSm
         property int tick: 0
-        Timer { interval: 1000; repeat: true; running: ftCol.visible; onTriggered: ftCol.tick++ }
+        Timer {
+            interval: 1000
+            repeat: true
+            running: ftCol.visible && ftCol.active && AppController.appActive
+            onTriggered: ftCol.tick++
+        }
+        Connections {
+            target: AppController.tasks
+            function onDataChanged() { ftCol.tick++; }
+            function onModelReset() { ftCol.tick++; }
+        }
         readonly property var rt: { void(ftCol.tick); void(root.rev); return AppController.runningTimer() || ({}); }
         readonly property bool active: !!rt.id
 
@@ -498,9 +528,8 @@ Item {
     }
 
     // ── 8. miniCalendar (7-day strip) ──
-    RowLayout {
+    readonly property Component miniCalendarBody: RowLayout {
         anchors.fill: parent
-        visible: root.wType === "miniCalendar"
         spacing: Theme.spXs
         readonly property var weekLoads: {
             void(root.rev);
@@ -545,10 +574,9 @@ Item {
     }
 
     // ── 9. pulse ──
-    GridLayout {
+    readonly property Component pulseBody: GridLayout {
         id: pulseGrid
         anchors.fill: parent
-        visible: root.wType === "pulse"
         columns: String(root.wCfg.layoutMode || "grid") === "row" ? 4 : 2
         columnSpacing: Theme.spSm; rowSpacing: Theme.spSm
         readonly property var summary: {
@@ -573,10 +601,9 @@ Item {
     }
 
     // ── 10. progressRing ──
-    Item {
+    readonly property Component progressRingBody: Item {
         id: ringItem
         anchors.fill: parent
-        visible: root.wType === "progressRing"
         readonly property int currentVal: {
             void(root.rev);
             const metric = String(root.wCfg.metric || "doneToday");
@@ -628,10 +655,9 @@ Item {
     }
 
     // ── 11. gitStatus ──
-    ColumnLayout {
+    readonly property Component gitStatusBody: ColumnLayout {
         id: gsCol
         anchors.fill: parent
-        visible: root.wType === "gitStatus"
         spacing: Theme.spSm
         readonly property var st: { void(root.rev); return AppController.gitSyncStatus() || ({}); }
         readonly property int branchTasks: { void(root.rev); return AppController.queryTasksForWidget("is:open has:branch", 100).length; }
@@ -656,20 +682,26 @@ Item {
     }
 
     // ── 12. scratchpad ──
-    ColumnLayout {
+    readonly property Component scratchpadBody: ColumnLayout {
         anchors.fill: parent
-        visible: root.wType === "scratchpad"
         spacing: Theme.spXs
         QQC.ScrollView {
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
             QQC.TextArea {
                 id: wScratch
+                Keys.onPressed: (event) => { DesktopKeys.atEdge(wScratch, event); }
+                QQC.ContextMenu.menu: TextEditMenu { editor: wScratch }
                 background: Rectangle { radius: Theme.radiusMd; color: Theme.bg2; border.width: 1; border.color: Theme.border }
                 color: Theme.text; placeholderText: I18n.t("companion.scratchpad.hint"); placeholderTextColor: Theme.textDim
                 font.family: root.wCfg.monoFont !== false ? Theme.fontMono : Theme.fontUi
                 font.pixelSize: root.fs(Theme.fsXs); wrapMode: TextEdit.Wrap; selectByMouse: true
-                Component.onCompleted: wScratch.text = AppController.scratchpadText()
-                onTextChanged: wScratchSave.restart()
+                property bool ready: false
+                Component.onCompleted: {
+                    wScratch.text = AppController.scratchpadText();
+                    wScratch.ready = true;
+                }
+                onTextChanged: if (wScratch.ready) wScratchSave.restart()
+                Component.onDestruction: if (wScratchSave.running) AppController.setScratchpadText(wScratch.text)
                 Timer { id: wScratchSave; interval: 450; onTriggered: AppController.setScratchpadText(wScratch.text) }
             }
         }
@@ -686,10 +718,9 @@ Item {
     }
 
     // ── 13. note ──
-    ColumnLayout {
+    readonly property Component noteBody: ColumnLayout {
         id: noteWidgetCol
         anchors.fill: parent
-        visible: root.wType === "note"
         spacing: Theme.spXs
         readonly property string chosenNoteId: {
             void(root.rev);
@@ -710,9 +741,8 @@ Item {
     }
 
     // ── 14. waits ──
-    QQC.ScrollView {
+    readonly property Component waitsBody: QQC.ScrollView {
         anchors.fill: parent
-        visible: root.wType === "waits"
         clip: true
         QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
         ColumnLayout {
@@ -737,9 +767,8 @@ Item {
     }
 
     // ── 15. people ──
-    QQC.ScrollView {
+    readonly property Component peopleBody: QQC.ScrollView {
         anchors.fill: parent
-        visible: root.wType === "people"
         clip: true
         QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
         ColumnLayout {
@@ -777,9 +806,8 @@ Item {
     }
 
     // ── 16. actionButton ──
-    Item {
+    readonly property Component actionButtonBody: Item {
         anchors.fill: parent
-        visible: root.wType === "actionButton"
         PillButton {
             anchors.centerIn: parent
             width: Math.min(parent.width, Math.max(Theme.px(110), implicitWidth))
@@ -801,16 +829,15 @@ Item {
                 } else if (a === "sync.git") AppController.runPersonalGitSync();
                 else if (a === "theme.toggle") root.runCommandRequested("theme.toggle");
                 else if (a === "openUrl" && String(root.wCfg.target || "").length > 0) AppController.openExternalLink(String(root.wCfg.target));
-                else if (a === "openView" && String(root.wCfg.target || "").length > 0) AppController.currentView = String(root.wCfg.target);
+                else if (a === "openView" && String(root.wCfg.target || "").length > 0) root.runCommandRequested("view." + String(root.wCfg.target));
                 else root.newTaskInStatusRequested("todo");
             }
         }
     }
 
     // ── 17. quickLinks ──
-    Flow {
+    readonly property Component quickLinksBody: Flow {
         anchors.fill: parent
-        visible: root.wType === "quickLinks"
         spacing: Theme.spXs
         Repeater {
             model: Array.isArray(root.wCfg.items) ? root.wCfg.items : []
@@ -820,7 +847,7 @@ Item {
                 text: String(qlBtn.modelData.label || "Link")
                 onClicked: {
                     const tgt = String(qlBtn.modelData.target || "");
-                    if (tgt.indexOf("view:") === 0) AppController.currentView = tgt.slice(5);
+                    if (tgt.indexOf("view:") === 0) root.runCommandRequested("view." + tgt.slice(5));
                     else if (tgt.indexOf("page:") === 0) root.openCustomPageRequested(tgt.slice(5));
                     else if (tgt.length > 0) AppController.openExternalLink(tgt);
                 }
@@ -829,10 +856,11 @@ Item {
     }
 
     // ── 18. banner ──
-    QQC.TextArea {
+    readonly property Component bannerBody: QQC.TextArea {
         id: bannerBodyField
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(bannerBodyField, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: bannerBodyField }
         anchors.fill: parent
-        visible: root.wType === "banner"
         readOnly: !Workspace.editMode
         text: String(root.wCfg.body || "")
         placeholderText: Workspace.editMode ? I18n.t("ws.widget.banner.bodyPh") : ""
@@ -846,9 +874,8 @@ Item {
     }
 
     // ── 19. imageWidget ──
-    Item {
+    readonly property Component imageWidgetBody: Item {
         anchors.fill: parent
-        visible: root.wType === "imageWidget"
         Rectangle {
             anchors.fill: parent
             radius: root.wCfg.circleFrame ? Math.min(width, height) / 2 : Theme.radiusMd
@@ -878,9 +905,8 @@ Item {
     }
 
     // ── 20. divider ──
-    Item {
+    readonly property Component dividerBody: Item {
         anchors.fill: parent
-        visible: root.wType === "divider"
         readonly property bool vert: String(root.wCfg.orientation || "horizontal") === "vertical"
         Rectangle {
             anchors.centerIn: parent

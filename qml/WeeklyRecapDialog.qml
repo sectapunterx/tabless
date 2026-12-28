@@ -31,7 +31,8 @@ Popup {
     // As wide as its buttons need: in Russian the third one stuck out past
     // the right edge of a fixed 428 (F3-EYES-4). 560 holds a ticket's chain
     // of columns on one line (dogfood 2026-10-30).
-    width: Math.max(Theme.px(560), footer.implicitWidth + 2 * Theme.inset)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Math.max(Theme.px(560), footer.implicitWidth + 2 * Theme.inset), Overlay.overlay)
     // The body's height before it scrolls: the window less the title and
     // the buttons.
     readonly property real bodyMax: Math.max(Theme.px(200), (root.parent ? root.parent.height : Theme.px(700)) - Theme.px(220))
@@ -48,6 +49,7 @@ Popup {
     signal taskActivated(string id)
     // "Standup draft" in the footer (APP-170), when that is switched on.
     signal standupDraftRequested()
+    signal retroRequested()
 
     // The Monday of the week `d` falls in, as "yyyy-MM-dd": the key a week is
     // remembered by.
@@ -59,7 +61,7 @@ Popup {
     }
 
     function _settings() {
-        try { return JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { return {}; }
+        return AppController.appSettings;
     }
 
     // The week whose recap was last seen, and whether the recap opens by
@@ -105,7 +107,8 @@ Popup {
 
     function _markSeen(today) {
         const key = root.weekKey(today);
-        const s = root._settings();
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         const n = Object.assign({}, s.notifications || {});
         if (n.recapSeenWeek === key) return;
         n.recapSeenWeek = key;
@@ -757,6 +760,15 @@ Popup {
                 // the calendar, mostly on this very week (dogfood 2026-10-16).
                 enabled: !root._isCurrentWeek
                 onClicked: root.stepWeek(1)
+            }
+            PillButton {
+                objectName: "weekly-recap-retro"
+                visible: AppController.devTools.retrospective !== false
+                text: I18n.t("recap.openRetro")
+                onClicked: {
+                    root.close();
+                    root.retroRequested();
+                }
             }
             Item { Layout.fillWidth: true }
         }

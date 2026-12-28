@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # C is enabled for the vendored md4c parser (third_party/md4c), the only C in
 # the tree.
-project(heap VERSION 0.12.4 LANGUAGES C CXX)
+project(heap VERSION 0.13.9 LANGUAGES C CXX)
 
 # Windows resource compiler (windres on mingw / rc.exe on MSVC). Required so
 # design/brand-export/tabless/tabless-icon.rc is actually compiled into tabless.exe —
@@ -221,6 +221,7 @@ qt_add_library(heap_core STATIC
     src/TaskFilterProxy.cpp
     src/RecoveryLog.cpp
     src/SampleData.cpp
+    src/DebugSeedData.cpp
     src/SampleDataLegacy.cpp
     src/StateSerializer.cpp
     # The task's local layer (ADR 0001, APP-244).
@@ -313,6 +314,13 @@ qt_add_library(heap_core STATIC
     src/AppControllerProfiles.cpp
     src/AppControllerSavedViews.cpp
     src/AppControllerSafety.cpp
+    src/AppControllerDevTools.cpp
+    src/AppControllerSearch.cpp
+    src/i18n/I18nCatalog.cpp
+    src/search/FullTextIndex.cpp
+    src/devtools/DevUtils.cpp
+    src/recap/PeriodRetro.cpp
+    src/git/BranchTodoScanner.cpp
     src/AppControllerCodeOwners.cpp
     src/AppControllerMr.cpp
     src/AppControllerThreads.cpp
@@ -500,6 +508,9 @@ qt_add_qml_module(heap_core
         qml/CalendarSubscriptionsCard.qml
         qml/SprintMarker.qml
         qml/WeeklyRecapDialog.qml
+        qml/RetroDialog.qml
+        qml/DevToolsWindow.qml
+        qml/ContextBreadcrumbPopup.qml
         qml/EventLogDialog.qml
         qml/TimeMachineDialog.qml
         qml/EndOfDayDialog.qml
@@ -540,9 +551,12 @@ qt_add_qml_module(heap_core
         # ── audit-perf: end ──
         qml/I18n.qml
         qml/TopBar.qml
+        qml/ChoicePopup.qml
         qml/GitWorkingLine.qml
         qml/Sidebar.qml
         qml/ProfileSwitcher.qml
+        qml/ToolsPopover.qml
+        qml/SpotlightPulse.qml
         qml/TodayView.qml
         qml/FirstRunHero.qml
         qml/AppSwitch.qml
@@ -601,6 +615,11 @@ qt_add_qml_module(heap_core
         qml/AppMenuHeader.qml
         qml/AppMenuSeparator.qml
         qml/AppComboBox.qml
+        qml/DesktopField.qml
+        qml/SelectableText.qml
+        qml/DiscardPrompt.qml
+        qml/DesktopKeys.js
+        qml/AttachmentMenu.qml
         qml/TextEditMenu.qml
         qml/ThemeSettings.qml
         qml/ColorPickerPopup.qml
@@ -611,6 +630,8 @@ qt_add_qml_module(heap_core
         qml/KeyCheatSheet.qml
         qml/KeyPendingBar.qml
         qml/NotesView.qml
+        qml/DocsHeader.qml
+        qml/DocsPageDraft.qml
         qml/NoteSwitcher.qml
         qml/NoteFindBar.qml
         qml/MdView.qml
@@ -1060,6 +1081,15 @@ qt_add_resources(heap_core "brand"
         design/brand-export/surfaces/heap-readme-banner.svg
         design/brand-export/surfaces/heap-marketing-hero.svg
         design/brand-export/surfaces/heap-og-card.svg
+)
+
+# ── Runtime I18n JSON tables loaded lazily into C++ QHash ──
+qt_add_resources(heap_core "i18n"
+    PREFIX "/i18n"
+    BASE "resources/i18n"
+    FILES
+        resources/i18n/en.json
+        resources/i18n/ru.json
 )
 
 # ── macOS .app bundle metadata (HEAP-68) ──

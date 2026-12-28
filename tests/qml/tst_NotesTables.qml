@@ -78,6 +78,49 @@ TestCase {
 
     // ── Paste ────────────────────────────────────────────────────────
 
+    function test_log_pastes_as_a_single_undoable_block() {
+        const nv = make("Before");
+        const ed = editorOf(nv);
+        const log = "[INFO] starting\n[WARN] retry\n[ERROR] src/net.cpp:42";
+        copyText(log);
+        ed.forceActiveFocus();
+        ed.cursorPosition = ed.length;
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        compare(ed.text, "Before\n\n```log\n" + log + "\n```\n");
+        ed.undo();
+        compare(ed.text, "Before");
+        ed.cursorPosition = ed.length;
+        keyClick(Qt.Key_V, Qt.ControlModifier | Qt.ShiftModifier);
+        compare(ed.text, "Before" + log);
+    }
+
+    function test_log_inside_code_is_not_wrapped_again() {
+        const nv = make("```sh\n\n```");
+        const ed = editorOf(nv);
+        const log = "INFO start\nERROR stop";
+        copyText(log);
+        ed.forceActiveFocus();
+        ed.cursorPosition = 6;
+        keyClick(Qt.Key_V, Qt.ControlModifier);
+        compare(ed.text, "```sh\n" + log + "\n```");
+    }
+
+    function test_log_file_creates_a_named_note_with_the_original_attached() {
+        const nv = make("Keep");
+        const before = AppController.activeNoteId;
+        nv.importLog(Qt.resolvedUrl("data/run.log"));
+        const id = AppController.activeNoteId;
+        verify(id !== before);
+        tc.made.push(id);
+        tryCompare(nv, "_activeTitle", "run.log");
+        const ed = editorOf(nv);
+        tryVerify(() => ed.text.startsWith("```log\n2026-10-14"));
+        verify(ed.text.includes("ERROR src/a.cc:12"));
+        verify(ed.text.includes("\n```\n\n[run.log](attachments/"));
+        AppController.activeNoteId = before;
+        tryCompare(ed, "text", "Keep");
+    }
+
     function test_paste_of_tab_separated_rows_makes_a_table() {
         const nv = make("Before");
         const ed = editorOf(nv);
@@ -262,8 +305,8 @@ TestCase {
         tryCompare(ed, "text", "| A | B |\n| --- | --- |\n|  | 2 |\n|  |  |");
         menu.close();
         tryVerify(function () { return !menu.visible; });
-        // Closed, the menu is its six rows again.
-        tryCompare(menu, "count", 6);
+        // Closed, the menu is its eight rows again.
+        tryCompare(menu, "count", 8);
         // In a cell with text "/" is typed.
         ed.cursorPosition = ed.text.indexOf("2") + 1;
         verify(!nv._caretInEmptyCell());

@@ -7,6 +7,40 @@
 //
 // line: "0.8" for 0.8.0, 0.8.1, …
 var notes = {
+    "0.13": {
+        sections: [
+            { title: { en: "Desktop shortcuts (0.13.9)", ru: "Удобнее с мышью и клавиатурой (0.13.9)" },
+              body: { en: "Right-click an attachment to show it in its folder or copy its path. Search text files and logs with Ctrl+F (⌘F on Mac). Click outside the widget picker to close it. Leaving a changed layout offers to save your work.",
+                      ru: "Правый клик по вложению позволяет показать файл в папке или скопировать путь. В текстовых файлах и логах работает поиск по Ctrl+F (⌘F на Mac). Каталог виджетов закрывается кликом снаружи. При выходе из редактора можно сохранить изменения экрана." } },
+            { title: { en: "Your screens (0.13.8)", ru: "Свои экраны (0.13.8)" },
+              body: { en: "Use + next to Screens to start with a blank screen and add any combination of widgets. The pencil lets you replace any default screen, rearrange widgets and restore the original layout.",
+                      ru: "Нажмите + рядом с «Экранами», чтобы начать с пустого экрана и собрать любой набор виджетов. Карандаш позволяет заменить любой стандартный экран, переместить виджеты и вернуть исходный вид." } },
+            { title: { en: "Terminal logs in Notes (0.13.7)", ru: "Логи из терминала в заметках (0.13.7)" },
+              body: { en: "Run my_app 2>&1 | tabless note --stdin --title my_app to save a highlighted log and the original file. You can also import .log files or paste logs directly into Notes.",
+                      ru: "Команда my_app 2>&1 | tabless note --stdin --title my_app сохранит лог с подсветкой и исходный файл. В «Заметках» можно импортировать .log или вставить текст лога из буфера обмена." } },
+            { title: { en: "Retrospective & Brag Doc", ru: "Ретроспектива и Brag Doc" },
+              body: { en: "quarter, half-year, year and all-time stats with a 365-day activity heatmap, focus vs meetings, estimate calibration, cycle time and 1-click Markdown Brag Document export (G, Y / Alt+Y)",
+                      ru: "статистика за квартал, полгода, год и всё время с картой активности за 365 дней, кодом против встреч, точностью оценок, cycle time и экспортом Markdown Brag Document в один клик (G, Y / Alt+Y)" } },
+            { title: { en: "Instant Dev Utilities", ru: "Офлайн-утилиты разработчика" },
+              body: { en: "Unix timestamps, JWT with expiry check, Base64, hex/dec/bin, URL encode/decode, byte sizes, date diffs, math and UUID right inside Ctrl+K or over any app via Ctrl+Alt+U",
+                      ru: "Unix-время, JWT с проверкой срока, Base64, hex/dec/bin, URL encode/decode, размеры в байтах, разница дат, математика и UUID прямо в Ctrl+K или поверх любого приложения по Ctrl+Alt+U" } },
+            { title: { en: "Error Memory & Post-Mortems", ru: "Память граблей и постмортемы" },
+              body: { en: "paste an error or stacktrace into Ctrl+K (or run tabless seen) to match past fixes, and save any solved task as a Post-Mortem note in one click",
+                      ru: "вставьте ошибку или стектрейс в Ctrl+K (или выполните tabless seen), чтобы найти прошлые решения, и сохраняйте любую задачу как Post-Mortem-заметку в один клик" } },
+            { title: { en: "Terminal Debug Log & Hypotheses", ru: "Лог отладки и гипотезы" },
+              body: { en: "append timestamped entries to your active task from any terminal with tabless log \"<msg>\", plus /hyp and /log blocks in Notes",
+                      ru: "добавляйте записи со временем в активную задачу из терминала командой tabless log \"<текст>\", а также блоки /hyp и /log в Заметках" } },
+            { title: { en: "Soft WIP Limit & Cycle Time", ru: "Мягкий WIP-лимит и Cycle Time" },
+              body: { en: "gentle active-task warning (default 3) on the board and cycle time on tasks, recaps and retrospectives",
+                      ru: "мягкое предупреждение об активных задачах (по умолчанию 3) на доске и cycle time в задачах, итогах и ретроспективе" } },
+            { title: { en: "Optional Tools (Settings → Safety)", ru: "Дополнительно (Настройки → Подстраховка)" },
+              body: { en: "opt-in Context Breadcrumb when pausing a timer, Deep Work budget slots on Today, and Git diff TODO/FIXME scanner on tasks (all off by default)",
+                      ru: "опциональные «хлебные крошки» контекста при остановке таймера, окна Deep Work на Сегодня и TODO/FIXME-сканер git diff в задачах (выключены по умолчанию)" } },
+            { title: { en: "0.13.1 Speed, Power & Thermals", ru: "Скорость, батарея и охлаждение (0.13.1)" },
+              body: { en: "lazy C++ I18n JSON catalog, cached full-text & error-memory search (59x faster), lazy-loaded dialogs, zero JSON.parse settings fan-out, compact state.json saves, Canvas heatmap & dashed rules, clipboard auto-prefill in Dev Utilities, branch-wide TODO scan, and macOS idle power fixes (no idle 1s timers, no 120 FPS spotlight FrameAnimation, background caret pause, Qt::VeryCoarseTimer coalescing)",
+                      ru: "ленивый C++ каталог переводов (JSON), кэшированный поиск и память граблей (в 59 раз быстрее), ленивая загрузка диалогов, убран шторм JSON.parse настроек, компактный state.json, Canvas-карта активности и разделители, автоподстановка буфера в окне утилит, TODO-сканер по ветке и снижение нагрева/расхода батареи на macOS (убраны холостые 1-секундные таймеры, 120 FPS FrameAnimation, фоновое мигание курсора и включена коалесценция таймеров)" } }
+        ]
+    },
     "0.12": {
         sections: [
             { title: { en: "Daily flow", ru: "Ритм дня" },
@@ -25,8 +59,11 @@ var notes = {
               body: { en: "built-in top Studio bar with categorized elements catalog, free 24-column layered canvas, click-to-select Element Inspector (surface, opacity, accent, size, layers), and background wallpaper with blur — with instant Save/Cancel preview and zero-lockout recovery",
                       ru: "встроенная верхняя панель конструктора с каталогом всех элементов по категориям, свободный холст 24 колонок со слоями, инспектор характеристик по клику (поверхность, прозрачность, акцент, размер, слой) и фон с размытием — с живым предпросмотром, кнопкой «Сохранить» и защитой от пустого экрана" } },
             { title: { en: "Themes & Motion", ru: "Темы и анимации" },
-              body: { en: "curated deep-dark and neutral themes (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) and smooth motion across tabs, switches, cards and settings",
-                      ru: "коллекция глубоких тёмных и нейтральных тем (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) и плавные анимации вкладок, переключателей, карточек и настроек" } }
+              body: { en: "curated deep-dark and neutral themes (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) and smooth motion across switches, cards and settings",
+                      ru: "коллекция глубоких тёмных и нейтральных тем (OLED Pitch, Obsidian Amber, Carbon Emerald, Noir Rose, Alabaster Mono) и плавные анимации переключателей, карточек и настроек" } },
+            { title: { en: "Instant speed", ru: "Мгновенный отклик" },
+              body: { en: "viewport-virtualized Live Preview for large notes without paste or caret lag, instant zero-rebuild tab switching across kept-alive views, and fast Ctrl K filtering",
+                      ru: "оконная виртуализация Live Preview для больших заметок без подвисаний при вставке и навигации, мгновенное переключение вкладок без пересборки экранов и быстрый поиск в Ctrl K" } }
         ]
     },
     "0.11": {

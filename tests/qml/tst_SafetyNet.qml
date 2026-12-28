@@ -174,7 +174,8 @@ TestCase {
         d.showNow();
         tryVerify(() => d.opened);
         const field = findChild(d.contentItem, "standup-draft-text");
-        compare(field.text.split("\n").length, 3, field.text);
+        compare(field.text.split("\n\n").length, 3, field.text);
+        compare(field.cursorPosition, 0);
         field.text = "edited";
         compare(field.text, "edited");
         d.close();

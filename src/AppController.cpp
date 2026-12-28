@@ -1,4 +1,5 @@
 #include "AppController.h"
+#include "DebugSeedData.h"
 #include "Logger.h"
 #include "RecoveryLog.h"
 #include "SampleData.h"
@@ -115,6 +116,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLocale>
 #include <QNetworkAccessManager>
@@ -1056,8 +1058,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.tweaks.open.label", {"Appearance settings", "Настройки внешнего вида"}},
       {"shortcut.tweaks.open.desc", {"Settings, scrolled to Appearance.", "Настройки на разделе «Внешний вид»."}},
       {"shortcut.workspace.customize.label", {"Workspace Studio", "Конструктор интерфейса"}},
-      {"shortcut.workspace.customize.desc",
-       {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
+      {"shortcut.workspace.customize.desc", {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
       {"shortcut.hotkeys.open.label", {"Keyboard cheat sheet", "Шпаргалка клавиш"}},
       {"shortcut.hotkeys.open.desc", {"Every key by area, with a search.", "Все клавиши по разделам, с поиском."}},
       {"shortcut.hotkeys.edit.label", {"Change shortcuts…", "Изменить сочетания…"}},
@@ -1082,6 +1083,14 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.companion.open.desc",
        {"Open the compact companion panel over any app (active task, next meeting, waiting on me).",
         "Открыть компактную мини-панель поверх любого приложения (текущая задача, встреча, ждут меня)."}},
+      {"shortcut.devtools.open.label", {"Dev utilities", "Dev-утилиты"}},
+      {"shortcut.devtools.open.desc",
+       {"Open instant offline converter (timestamp, JWT, base64, hex, diff, bytes, UUID) over any app.",
+        "Открыть быстрый офлайн-конвертер (timestamp, JWT, base64, hex, diff, байты, UUID) поверх любого окна."}},
+      {"shortcut.retro.open.label", {"Year / Quarter Retro", "Ретроспектива и Brag Doc"}},
+      {"shortcut.retro.open.desc",
+       {"Review shipped tasks, heatmap, focus vs meetings, cycle time and export a Brag Document.",
+        "Итоги за период: закрытые задачи, heatmap, баланс фокуса и встреч, Cycle Time и Brag Document."}},
       {"tray.companion", {"Mini-panel", "Мини-панель"}},
       {"shortcut.view.archive.label", {"Go to Archive", "Перейти к архиву"}},
       {"shortcut.view.archive.desc", {"The list with \"is:archived\", by month.", "Список с условием «в архиве», по месяцам."}},
@@ -1175,22 +1184,33 @@ namespace {
 // it (see AppController::lastPressGlobalPos).
 class PressTracker : public QObject {
  public:
-  PressTracker(QPointF* out, QObject* parent) : QObject(parent), m_out(out) {
+  PressTracker(QPointF* out, QObject* parent, std::function<void(bool)> navigation) :
+      QObject(parent), m_out(out), m_navigation(std::move(navigation)) {
   }
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if(event->type() == QEvent::MouseButtonPress || event->type() == QEvent::TouchBegin) {
+      m_navigation(false);
       auto* pointer = static_cast<QPointerEvent*>(event);
       if(pointer->pointCount() > 0) {
         *m_out = pointer->point(0).globalPosition();
       }
+    } else if(event->type() == QEvent::KeyPress && watched->isWindowType()) {
+      // Typing into a clicked field shouldn't suddenly turn on keyboard rings.
+      const auto* key = static_cast<QKeyEvent*>(event);
+      if(!key->text().isEmpty() && key->text().front().isPrint() && key->key() != Qt::Key_Space &&
+         !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+        return false;
+      }
+      m_navigation(true);
     }
     return QObject::eventFilter(watched, event);
   }
 
  private:
   QPointF* m_out;
+  std::function<void(bool)> m_navigation;
 };
 }  // namespace
 
@@ -1202,7 +1222,12 @@ AppController::AppController(QObject* parent) :
     m_saveTimer(new QTimer(this)),
     m_chrono(std::make_unique<heap::chrono::ChronoParser>(QLocale())) {
   if(QCoreApplication* const app = QCoreApplication::instance()) {
-    app->installEventFilter(new PressTracker(&m_lastPressGlobal, this));
+    app->installEventFilter(new PressTracker(&m_lastPressGlobal, this, [this](bool keyboard) {
+      if(m_keyboardNavigation != keyboard) {
+        m_keyboardNavigation = keyboard;
+        emit keyboardNavigationChanged();
+      }
+    }));
   }
   m_saveTimer->setSingleShot(true);
   m_saveTimer->setInterval(300);
@@ -1280,6 +1305,7 @@ AppController::AppController(QObject* parent) :
     logEvent(QStringLiteral("info"), message, {}, QStringLiteral("settings:integrations"));
   });
 
+  m_automationTimer->setTimerType(Qt::VeryCoarseTimer);
   m_automationTimer->setInterval(60 * 1000);
   connect(m_automationTimer, &QTimer::timeout, this, &AppController::runAutomation);
 
@@ -1295,7 +1321,12 @@ AppController::AppController(QObject* parent) :
   // qApp would cast to QApplication, which the QML tests' app is not.
   if(auto* gui = qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
     connect(gui, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-      if(state == Qt::ApplicationActive) {
+      const bool active = (state == Qt::ApplicationActive);
+      if(m_appActive != active) {
+        m_appActive = active;
+        emit appActiveChanged();
+      }
+      if(active) {
         refreshToday();
         armMidnightTimer();
       }
@@ -1304,12 +1335,26 @@ AppController::AppController(QObject* parent) :
       const QDateTime now = QDateTime::currentDateTime();
       if(state == Qt::ApplicationActive) {
         m_livePresence = heap::integrations::live::Presence::Active;
+        if(m_liveTimer && m_liveTimer->isActive()) {
+          m_liveTimer->setInterval(heap::integrations::live::kTickSecs * 1000);
+        }
+        if(m_gitWatcher) {
+          m_gitWatcher->setRemotePollMs(60 * 1000);
+        }
         if(!QStandardPaths::isTestModeEnabled() && heap::integrations::live::returnedAfterAway(m_liveLeftAt, now)) {
           liveCatchUpAt(now);
         }
         m_liveLeftAt = QDateTime();
-      } else if(!m_liveLeftAt.isValid()) {
-        m_liveLeftAt = now;
+      } else {
+        if(m_liveTimer && m_liveTimer->isActive()) {
+          m_liveTimer->setInterval(60 * 1000);
+        }
+        if(m_gitWatcher) {
+          m_gitWatcher->setRemotePollMs(5 * 60 * 1000);
+        }
+        if(!m_liveLeftAt.isValid()) {
+          m_liveLeftAt = now;
+        }
       }
     });
   }
@@ -1331,9 +1376,7 @@ AppController::AppController(QObject* parent) :
     // window, and "Quit" exits for real. Forwarded to QML / the event loop.
     connect(m_notifier.get(), &heap::notify::NotificationCenter::showWindowRequested, this, &AppController::showWindowRequested);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::companionRequested, this, &AppController::companionRequested);
-    connect(m_notifier.get(), &heap::notify::NotificationCenter::quitRequested, this, []() {
-      QCoreApplication::quit();
-    });
+    connect(m_notifier.get(), &heap::notify::NotificationCenter::quitRequested, this, &AppController::trayQuitRequested);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::trayMenuAboutToShow, this, &AppController::refreshTray);
     connect(m_notifier.get(), &heap::notify::NotificationCenter::trayItemTriggered, this, &AppController::onTrayItem);
     connect(this, &AppController::languageChanged, this, &AppController::refreshTray);
@@ -1508,6 +1551,7 @@ AppController::AppController(QObject* parent) :
   // Periodic background personal Git sync (every 10 minutes) when enabled;
   // skipped in headless CLI and automated tests.
   m_gitAutoSyncTimer = new QTimer(this);
+  m_gitAutoSyncTimer->setTimerType(Qt::VeryCoarseTimer);
   m_gitAutoSyncTimer->setInterval(10 * 60 * 1000);
   connect(m_gitAutoSyncTimer, &QTimer::timeout, this, [this]() {
     if(m_gitSyncRunning) {
@@ -1704,6 +1748,7 @@ AppController::AppController(QObject* parent) :
     // A window left open for days still hears of a release: hourly ticks,
     // of which the updater's gate lets one a day through.
     m_updateTimer = new QTimer(this);
+    m_updateTimer->setTimerType(Qt::VeryCoarseTimer);
     m_updateTimer->setInterval(60 * 60 * 1000);
     connect(m_updateTimer, &QTimer::timeout, this, &AppController::autoCheckForUpdates);
     m_updateTimer->start();
@@ -1785,6 +1830,7 @@ AppController::AppController(QObject* parent) :
     });
     // Calendar subscriptions (APP-118): a minute tick fetches whichever is due.
     m_calTimer = new QTimer(this);
+    m_calTimer->setTimerType(Qt::VeryCoarseTimer);
     m_calTimer->setInterval(60 * 1000);
     connect(m_calTimer, &QTimer::timeout, this, &AppController::applyCalendarSubscriptions);
     m_calTimer->start();
@@ -1812,6 +1858,7 @@ AppController::AppController(QObject* parent) :
     // whether a tracker is asked "what changed?", and its own lateness says
     // the machine slept.
     m_liveTimer = new QTimer(this);
+    m_liveTimer->setTimerType(Qt::VeryCoarseTimer);
     m_liveTimer->setInterval(heap::integrations::live::kTickSecs * 1000);
     connect(m_liveTimer, &QTimer::timeout, this, [this]() {
       namespace live = heap::integrations::live;
@@ -2195,21 +2242,20 @@ QString titleFromBody(const QString& body) {
   // list said "/" (dogfood 2026-10-20).
   static const QRegularExpression kSlashQuery(QStringLiteral(R"(^/[\p{L}\p{N}_-]*$)"));
   bool inFence = false;
-  for(const QString& raw : body.split(QLatin1Char('\n'))) {
-    QString line = raw.trimmed();
-    if(line.startsWith(QStringLiteral("```")) || line.startsWith(QStringLiteral("~~~"))) {
+  for(qsizetype pos = 0; pos < body.size();) {
+    const qsizetype nl = body.indexOf(QLatin1Char('\n'), pos);
+    const QStringView s = QStringView(body).mid(pos, nl < 0 ? body.size() - pos : nl - pos).trimmed();
+    pos = nl < 0 ? body.size() : nl + 1;
+    if(s.startsWith(QLatin1String("```")) || s.startsWith(QLatin1String("~~~"))) {
       inFence = !inFence;
       continue;
     }
-    if(inFence || line.startsWith(QLatin1Char('|')) || kRule.match(line).hasMatch()) {
+    if(s.isEmpty() || inFence || s.startsWith(QLatin1Char('|')) || kRule.matchView(s).hasMatch()) {
       continue;
     }
-    line.remove(kMarkers);
-    line = withoutInlineMarks(line);
-    if(kSlashQuery.match(line).hasMatch()) {
-      continue;
-    }
-    if(!line.isEmpty()) {
+    QString line = s.toString();
+    line = withoutInlineMarks(line.remove(kMarkers));
+    if(!line.isEmpty() && !kSlashQuery.match(line).hasMatch()) {
       return line.left(60).trimmed();
     }
   }
@@ -2636,6 +2682,7 @@ bool AppController::renameNote(const QString& id, const QString& title) {
   scheduleSave();
   return true;
 }
+
 void AppController::deleteNote(const QString& id) {
   if(m_notes.indexOfId(id) < 0) {
     return;
@@ -2840,6 +2887,7 @@ int AppController::removeNoteFolder(const QString& folder) {
   const qsizetype slash = from.lastIndexOf(QLatin1Char('/'));
   return renameNoteFolder(from, slash > 0 ? from.left(slash) : QString());
 }
+
 QStringList AppController::noteFolders() const {
   QStringList out;
   for(const Note& n : m_notes.items()) {
@@ -3116,7 +3164,7 @@ QString stageGlyph(const QString& category) {
 QVariantList AppController::noteTaskRefs(const QString& markdown) const {
   QVariantList out;
   static const QRegularExpression key(QStringLiteral("(?<![\\w-])([A-Z][A-Z0-9]*-\\d+)(?![\\w-])"));
-  QStringList seen;
+  QSet<QString> seen;
   auto it = key.globalMatch(markdown);
   while(it.hasNext()) {
     const QString id = it.next().captured(1);
@@ -3469,9 +3517,9 @@ void AppController::syncNoteChecklistsForTask(const QString& taskId, bool done) 
   for(const QString& tok : tokens) {
     escapedTokens << QRegularExpression::escape(tok);
   }
-  const QRegularExpression lineRe(
-      QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*(?:\[\[(?:%1)\]\]|\((?:%1)\)).*)$)").arg(escapedTokens.join(QLatin1Char('|'))),
-      QRegularExpression::CaseInsensitiveOption);
+  const QRegularExpression lineRe(QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*(?:\[\[(?:%1)\]\]|\((?:%1)\)).*)$)")
+                                      .arg(escapedTokens.join(QLatin1Char('|'))),
+                                  QRegularExpression::CaseInsensitiveOption);
 
   const QString targetMark = done ? QStringLiteral("x") : QStringLiteral(" ");
   const QVector<Note> notes = m_notes.items();
@@ -4093,40 +4141,40 @@ void AppController::fetchTrackerImage(
         }
         // One connection per fetch, dropped once it answers.
         auto* guard = new QObject(this);
-        connect(live,
-                &heap::integrations::IntegrationProvider::attachmentFetched,
-                guard,
-                [this, guard, attachmentId, name, mime, key, fail, maxBytes](
-                    const QString& id, const QByteArray& bytes, const QString& error) {
-                  if(id != attachmentId) {
-                    return;
-                  }
-                  guard->deleteLater();
-                  if(!error.isEmpty() || bytes.isEmpty()) {
-                    fail(providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
-                    return;
-                  }
-                  const heap::attachments::AddResult r = heap::attachments::Store(attachmentsDir()).addBytes(bytes, name, mime, maxBytes);
-                  if(!r.ok()) {
-                    fail(r.error == heap::attachments::AddResult::TooLarge ? QStringLiteral("tooBig") : QStringLiteral("failed"));
-                    return;
-                  }
-                  m_trackerImageBackoff.succeeded(key, fetchNow());
-                  heap::net::FeatureGate::instance().report(heap::net::features::trackerImages(), 200);
-                  m_trackerImageIds.insert(key, r.attachment.id);
-                  QJsonObject files;
-                  for(auto it = m_trackerImageIds.constBegin(); it != m_trackerImageIds.constEnd(); ++it) {
-                    files.insert(it.key(), it.value());
-                  }
-                  QDir().mkpath(dataDir());
-                  QSaveFile f(dataDir() + QStringLiteral("/tracker-images.json"));
-                  if(f.open(QIODevice::WriteOnly)) {
-                    f.write(QJsonDocument(QJsonObject{{QStringLiteral("version"), 1}, {QStringLiteral("files"), files}})
-                                .toJson(QJsonDocument::Compact));
-                    static_cast<void>(f.commit());
-                  }
-                  emit trackerImagesChanged();
-                });
+        connect(
+            live,
+            &heap::integrations::IntegrationProvider::attachmentFetched,
+            guard,
+            [this, guard, attachmentId, name, mime, key, fail, maxBytes](const QString& id, const QByteArray& bytes, const QString& error) {
+              if(id != attachmentId) {
+                return;
+              }
+              guard->deleteLater();
+              if(!error.isEmpty() || bytes.isEmpty()) {
+                fail(providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
+                return;
+              }
+              const heap::attachments::AddResult r = heap::attachments::Store(attachmentsDir()).addBytes(bytes, name, mime, maxBytes);
+              if(!r.ok()) {
+                fail(r.error == heap::attachments::AddResult::TooLarge ? QStringLiteral("tooBig") : QStringLiteral("failed"));
+                return;
+              }
+              m_trackerImageBackoff.succeeded(key, fetchNow());
+              heap::net::FeatureGate::instance().report(heap::net::features::trackerImages(), 200);
+              m_trackerImageIds.insert(key, r.attachment.id);
+              QJsonObject files;
+              for(auto it = m_trackerImageIds.constBegin(); it != m_trackerImageIds.constEnd(); ++it) {
+                files.insert(it.key(), it.value());
+              }
+              QDir().mkpath(dataDir());
+              QSaveFile f(dataDir() + QStringLiteral("/tracker-images.json"));
+              if(f.open(QIODevice::WriteOnly)) {
+                f.write(QJsonDocument(QJsonObject{{QStringLiteral("version"), 1}, {QStringLiteral("files"), files}})
+                            .toJson(QJsonDocument::Compact));
+                static_cast<void>(f.commit());
+              }
+              emit trackerImagesChanged();
+            });
         if(avatar) {
           live->fetchAvatar(attachmentId);
         } else {
@@ -7569,6 +7617,13 @@ bool AppController::refuseSubscriptionEdit(const QString& id, const QString& mas
 void AppController::applyCalendarSubscriptions() {
   const heap::frame::Span span("applyCalendarSubscriptions");
   const QVariantList list = calendarSubscriptionSettings();
+  if(m_calTimer) {
+    if(list.isEmpty()) {
+      m_calTimer->stop();
+    } else if(!m_calTimer->isActive()) {
+      m_calTimer->start();
+    }
+  }
   // My addresses or "hide declined" changed: every calendar is read again,
   // not at its next turn.
   const QString readKey = calendarSelfAddresses().join(QLatin1Char(',')) + (hideDeclinedMeetings() ? QStringLiteral("|h") : QString());
@@ -11168,6 +11223,9 @@ void AppController::stopTaskTimer(const QString& id) {
   m_tasks.stopTiming(id);
   scheduleSave();
   refreshTray();
+  if(devToolsSettings().value(QStringLiteral("contextBreadcrumb"), false).toBool()) {
+    emit contextBreadcrumbPromptRequested(id);
+  }
 }
 
 int AppController::elapsedSecondsFor(const QString& id) const {
@@ -11413,6 +11471,109 @@ void AppController::removeExample() {
     const CalEvent& e = m_events.items().at(r);
     if(e.profileId == id && isSampleEvent(e)) {
       m_events.removeById(e.id);
+    }
+  }
+  deleteProfile(id);
+}
+
+bool AppController::hasDebugProfile() const {
+  return profileIndexOf(QString::fromLatin1(kDebugProfileId)) >= 0;
+}
+
+QString AppController::debugProfileScale() const {
+  const int i = profileIndexOf(QString::fromLatin1(kDebugProfileId));
+  if(i < 0) {
+    return {};
+  }
+  const Profile& p = m_profiles[i];
+  const int count = (p.id == m_activeProfileId) ? m_tasks.rowCount() : p.tasks.size();
+  return count >= 50 ? QStringLiteral("heavy") : QStringLiteral("light");
+}
+
+QString AppController::openDebugProfile(const QString& scale) {
+  const QString id = QString::fromLatin1(kDebugProfileId);
+  if(!hasDebugProfile()) {
+    seedDebugProfile(scale);
+    return id;
+  }
+  if(m_activeProfileId != id) {
+    setActiveProfileId(id);
+  }
+  return id;
+}
+
+bool AppController::seedDebugProfile(const QString& scale) {
+  const QString id = QString::fromLatin1(kDebugProfileId);
+  const bool heavy = (scale.trimmed().toLower() == QLatin1String("heavy"));
+  const DebugSeedData::Scale targetScale = heavy ? DebugSeedData::Scale::Heavy : DebugSeedData::Scale::Light;
+  const DebugSeedData::Lang seedLang = (m_language == QLatin1String("ru")) ? DebugSeedData::Lang::Ru : DebugSeedData::Lang::En;
+
+  snapshotActiveProfile();
+  parkWorkspaceUndo(m_activeProfileId);
+  clearPendingUndo();
+
+  // Drop old synthetic events belonging to the Debug profile.
+  for(int r = m_events.rowCount() - 1; r >= 0; --r) {
+    if(m_events.items().at(r).profileId == id) {
+      m_events.removeById(m_events.items().at(r).id);
+    }
+  }
+
+  DebugSeedData::Payload payload = DebugSeedData::build(targetScale, m_today, seedLang);
+
+  Profile p;
+  p.id = id;
+  p.name = QStringLiteral("Debug");
+  p.color = QStringLiteral("#a855f7");
+  p.createdAt = QDateTime::currentDateTime();
+  p.tasks = std::move(payload.tasks);
+  p.people = std::move(payload.people);
+  QVariantList st;
+  for(const auto& m : payload.statuses) {
+    st.push_back(m);
+  }
+  p.statuses = st;
+  p.docsState = std::move(payload.docsState);
+  p.notes = std::move(payload.notes);
+  p.activeNoteId = p.notes.isEmpty() ? QString() : p.notes.constFirst().id;
+  p.notesState = p.notes.isEmpty() ? QString() : p.notes.constFirst().body;
+  p.savedViews = std::move(payload.savedViews);
+  p.waitingOn = std::move(payload.waitingOn);
+
+  for(CalEvent& e : payload.events) {
+    e.profileId = id;
+    m_events.upsert(e);
+  }
+
+  const int existingIdx = profileIndexOf(id);
+  if(existingIdx >= 0) {
+    m_profiles[existingIdx] = p;
+  } else {
+    m_profiles.push_back(p);
+  }
+  m_activeProfileId = id;
+  applyProfileToModels(p);
+  emit profilesChanged();
+  emit activeProfileChanged();
+  scheduleSave();
+  return true;
+}
+
+void AppController::removeDebugProfile() {
+  const QString id = QString::fromLatin1(kDebugProfileId);
+  if(!hasDebugProfile()) {
+    return;
+  }
+  if(m_profiles.size() <= 1) {
+    snapshotActiveProfile();
+    Profile own = makeStartingProfile(tr_("profile.personal"), QString());
+    own.id = makeProfileId(own.name);
+    own.docsState = QStringLiteral(R"({"sections":[],"snippets":[],"contacts":[]})");
+    m_profiles.push_back(own);
+  }
+  for(int r = m_events.rowCount() - 1; r >= 0; --r) {
+    if(m_events.items().at(r).profileId == id) {
+      m_events.removeById(m_events.items().at(r).id);
     }
   }
   deleteProfile(id);
@@ -14005,49 +14166,48 @@ void AppController::applyIntegrationSettings() {
             });
     // A failed pull used to arrive as an empty task list, so a bad token read
     // as "Synced 0 issue(s)" — say what the tracker actually answered.
-    connect(
-        provider,
-        &heap::integrations::IntegrationProvider::pullFailed,
-        this,
-        [this, provider, providerId, label](int status, const QString& error) {
-          setSyncInFlight(providerId, false);
-          // The live updates wait out a failure, a 429's Retry-After first,
-          // instead of pulling again at the next minute.
-          heap::integrations::live::pullFailed(
-              m_liveProbe[providerId], status, provider->lastRetryAfterSecs(), QDateTime::currentDateTime());
-          // A failed follow-up pull is not news: the pull before it answered.
-          // It still counts toward the tracker's health (FeatureGate).
-          if(m_settlePulls.remove(providerId)) {
-            heap::net::FeatureGate::instance().report(
-                heap::net::features::sync(providerId), status, featureHostOf(providerId), provider->lastRetryAfterSecs());
-            return;
-          }
-          // A session connected before expiry tracking existed has no
-          // tokenExpiresAt, so its first warning is the 401 itself: refresh once
-          // and retry rather than making the user sign in again. Only worth it
-          // when there is actually a refresh token to spend — otherwise the
-          // failure has to reach the user.
-          const QVariantMap cfg = integrationConfig(providerId);
-          if(status == 401 && !m_retriedAfter401.contains(providerId) &&
-             cfg.value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth") &&
-             !cfg.value(QStringLiteral("refreshToken")).toString().isEmpty()) {
-            m_retriedAfter401.insert(providerId);
-            refreshOAuthToken(providerId, [this, providerId, label, error, status](bool ok) {
-              if(ok) {
-                syncProviderNow(providerId);
-              } else {
-                recordSyncHealth(providerId, false, -1, status, error);
-                emit integrationActionFinished(
-                    providerId, QStringLiteral("sync"), false, tr_("sync.failed").arg(label, providerReason(error)));
+    connect(provider,
+            &heap::integrations::IntegrationProvider::pullFailed,
+            this,
+            [this, provider, providerId, label](int status, const QString& error) {
+              setSyncInFlight(providerId, false);
+              // The live updates wait out a failure, a 429's Retry-After first,
+              // instead of pulling again at the next minute.
+              heap::integrations::live::pullFailed(
+                  m_liveProbe[providerId], status, provider->lastRetryAfterSecs(), QDateTime::currentDateTime());
+              // A failed follow-up pull is not news: the pull before it answered.
+              // It still counts toward the tracker's health (FeatureGate).
+              if(m_settlePulls.remove(providerId)) {
+                heap::net::FeatureGate::instance().report(
+                    heap::net::features::sync(providerId), status, featureHostOf(providerId), provider->lastRetryAfterSecs());
+                return;
               }
+              // A session connected before expiry tracking existed has no
+              // tokenExpiresAt, so its first warning is the 401 itself: refresh once
+              // and retry rather than making the user sign in again. Only worth it
+              // when there is actually a refresh token to spend — otherwise the
+              // failure has to reach the user.
+              const QVariantMap cfg = integrationConfig(providerId);
+              if(status == 401 && !m_retriedAfter401.contains(providerId) &&
+                 cfg.value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth") &&
+                 !cfg.value(QStringLiteral("refreshToken")).toString().isEmpty()) {
+                m_retriedAfter401.insert(providerId);
+                refreshOAuthToken(providerId, [this, providerId, label, error, status](bool ok) {
+                  if(ok) {
+                    syncProviderNow(providerId);
+                  } else {
+                    recordSyncHealth(providerId, false, -1, status, error);
+                    emit integrationActionFinished(
+                        providerId, QStringLiteral("sync"), false, tr_("sync.failed").arg(label, providerReason(error)));
+                  }
+                });
+                return;
+              }
+              recordSyncHealth(providerId, false, -1, status, error);
+              const QString message = tr_("sync.failed").arg(label, providerReason(error));
+              toastAndLog(message, QStringLiteral("error"), {}, QStringLiteral("settings:integrations"));
+              emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
             });
-            return;
-          }
-          recordSyncHealth(providerId, false, -1, status, error);
-          const QString message = tr_("sync.failed").arg(label, providerReason(error));
-          toastAndLog(message, QStringLiteral("error"), {}, QStringLiteral("settings:integrations"));
-          emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
-        });
     connect(
         provider,
         &heap::integrations::IntegrationProvider::taskPushed,
@@ -16547,7 +16707,7 @@ bool AppController::saveStateCopyTo(const QUrl& fileUrl) {
     root["taskHistory"] = m_history.toJson();
   }
   QString error;
-  const bool ok = heap::storage::writeAtomically(path, QJsonDocument(root).toJson(QJsonDocument::Indented), &error);
+  const bool ok = heap::storage::writeAtomically(path, QJsonDocument(root).toJson(QJsonDocument::Compact), &error);
   emit toast(ok ? tr_("storage.copySaved").arg(QDir::toNativeSeparators(path)) : tr_("storage.copyFailed").arg(error));
   return ok;
 }
@@ -16605,7 +16765,7 @@ void AppController::saveStateNow() {
     }
 
     heap::storage::SaveOutcome outcome;
-    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
     outcome.bytes = bytes.size();
     QString error;
     outcome.ok = writer ? writer(path, bytes) : defaultStateWriter(path, bytes, &error);
@@ -17793,97 +17953,8 @@ bool AppController::replaceStateFile(const QByteArray& bytes) {
 }
 
 // ───────────────────────────────────────────── Command palette source ──
-
-QVariantList AppController::fullTextEntries(const Profile& p) const {
-  QVariantList out;
-  // One entry per heading rather than one per document: a section gives the
-  // reader a place to land and a snippet worth showing.
-  const auto sectionsOf =
-      [&out, &p](
-          const QString& kind, const QString& idKey, const QString& id, const QString& title, const QString& where, const QString& body) {
-        bool any = false;
-        for(const heap::md::MdSection& section : heap::md::searchSections(body)) {
-          if(section.body.trimmed().isEmpty() && section.title.trimmed().isEmpty()) {
-            continue;
-          }
-          // The note's own H1 is its title; repeating it as "Standup › Standup"
-          // says nothing.
-          QString sec = section.title;
-          if(sec.startsWith(title + QStringLiteral(" · "), Qt::CaseInsensitive)) {
-            sec = sec.mid(title.size() + 3);
-          }
-          const bool isTitle = sec.isEmpty() || sec.compare(title, Qt::CaseInsensitive) == 0;
-          QVariantMap m;
-          m["kind"] = kind;
-          m["label"] = isTitle ? title : QStringLiteral("%1 › %2").arg(title, sec);
-          m["sub"] = where;
-          m["body"] = section.body;
-          m["profileId"] = p.id;
-          m[idKey] = id;
-          m["line"] = section.line;
-          out.append(m);
-          any = true;
-        }
-        if(!any) {
-          // An empty note is still somewhere to go by its title.
-          QVariantMap m;
-          m["kind"] = kind;
-          m["label"] = title;
-          m["sub"] = where;
-          m["body"] = QString();
-          m["profileId"] = p.id;
-          m[idKey] = id;
-          m["line"] = 0;
-          out.append(m);
-        }
-      };
-  for(const Note& n : p.notes) {
-    const QString where = n.folder.isEmpty() ? QStringLiteral("%1 · %2").arg(p.name, tr_("search.notes"))
-                                             : QStringLiteral("%1 · %2 / %3").arg(p.name, tr_("search.notes"), n.folder);
-    sectionsOf(QStringLiteral("note"), QStringLiteral("noteId"), n.id, n.title, where, n.body);
-  }
-  for(const DocPage& d : p.docPages) {
-    sectionsOf(QStringLiteral("docPage"),
-               QStringLiteral("pageId"),
-               d.id,
-               d.title,
-               QStringLiteral("%1 · %2").arg(p.name, tr_("search.docs")),
-               d.body);
-  }
-  return out;
-}
-
-QVariantList AppController::searchFullText(const QString& query, int limit) const {
-  const QStringList terms = query.simplified().toLower().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-  QVariantList out;
-  if(terms.isEmpty()) {
-    return out;
-  }
-  emit const_cast<AppController*>(this)->flushEditorsRequested();
-  const_cast<AppController*>(this)->snapshotActiveProfile();
-  for(const Profile& p : m_profiles) {
-    for(const QVariant& v : fullTextEntries(p)) {
-      QVariantMap m = v.toMap();
-      const QString hay = (m.value("label").toString() + QLatin1Char(' ') + m.value("body").toString()).toLower();
-      bool all = true;
-      for(const QString& t : terms) {
-        if(!hay.contains(t)) {
-          all = false;
-          break;
-        }
-      }
-      if(!all) {
-        continue;
-      }
-      m["color"] = p.color;
-      out.append(m);
-      if(limit > 0 && out.size() >= limit) {
-        return out;
-      }
-    }
-  }
-  return out;
-}
+// fullTextEntries() and searchFullText() live in src/AppControllerSearch.cpp
+// backed by heap::search::FullTextIndex.
 
 namespace {
 // The same keys in the other keyboard layout, ЙЦУКЕН ↔ QWERTY: "cjpdjy" is
@@ -18666,6 +18737,7 @@ void AppController::seedShortcutCatalog() {
   add("quick-capture", "Ctrl+Shift+Space", "Ctrl+Shift+Space");
   add("quick-capture-notes", "Ctrl+Shift+N", "Ctrl+Shift+N");
   add("companion.open", "Ctrl+Alt+Space", "Ctrl+Alt+Space");
+  add("devtools.open", "Ctrl+Alt+U", "Ctrl+Alt+U");
   add("theme.toggle", "Ctrl+Shift+T", "Ctrl+Shift+T");
   add("workspace.customize", "Ctrl+Alt+C", "Ctrl+Alt+C");
   // The legacy right panel is gone (DG-002); its people have a dialog.
@@ -18823,6 +18895,7 @@ void AppController::seedShortcutCatalog() {
   // The week's summary had no key and was found only on the last working day
   // (dogfood 2026-10-16): "g w", beside "g t" / "g n".
   add("recap.open", "G, W", "Alt+R");
+  add("retro.open", "G, Y", "Alt+Y");
   add("endOfDay.open", "", "");
   add("welcome.replay", "", "");
   // The example profile from anywhere (PERSONA-1): the first-run link was the
@@ -18877,6 +18950,11 @@ void AppController::registerGlobalHotkeys() {
   arm(HotkeyQuickCapture, QStringLiteral("quick-capture"));
   arm(HotkeyQuickCaptureNotes, QStringLiteral("quick-capture-notes"));
   arm(HotkeyCompanion, QStringLiteral("companion.open"));
+  if(devToolsSettings().value(QStringLiteral("devUtils"), true).toBool()) {
+    arm(HotkeyDevTools, QStringLiteral("devtools.open"));
+  } else {
+    m_globalHotkey->unregister(HotkeyDevTools);
+  }
 }
 
 void AppController::onGlobalHotkey(int id) {
@@ -18892,6 +18970,10 @@ void AppController::onGlobalHotkey(int id) {
     case HotkeyCompanion:
       heap::perf::begin(QStringLiteral("companion"));
       emit companionRequested();
+      break;
+    case HotkeyDevTools:
+      heap::perf::begin(QStringLiteral("devtools"));
+      emit devToolsRequested();
       break;
     default:
       break;

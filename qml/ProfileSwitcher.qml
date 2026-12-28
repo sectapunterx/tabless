@@ -152,6 +152,7 @@ Item {
                              : root.syncState === "error" ? Theme.danger : Theme.success
                     }
                     Icon {
+                        id: syncIcon
                         objectName: "sidebar-sync-mark-icon"
                         visible: !syncDot.filledMark
                         anchors.centerIn: parent
@@ -162,7 +163,7 @@ Item {
                              : root.syncState === "error" ? Theme.danger
                              : Theme.warning
                         RotationAnimator on rotation {
-                            running: root.syncState === "syncing" && !Theme.reducedMotion
+                            running: root.syncState === "syncing" && syncIcon.visible && AppController.appActive && !Theme.reducedMotion
                             from: 0; to: 360; duration: Theme.durSpin
                             loops: Animation.Infinite
                         }
@@ -229,7 +230,8 @@ Item {
         id: picker
         objectName: "sidebar-profile-picker"
         padding: Theme.spXs
-        width: Theme.px(272)
+        margins: Theme.spSm
+        width: Theme.popupWidth(Theme.px(272), QQC.Overlay.overlay)
         height: Math.min(Theme.px(480), pickCol.implicitHeight + 2 * Theme.spXs)
         property string syncNote: ""
         background: PopupSurface {}
@@ -260,7 +262,7 @@ Item {
             id: pickCol
             anchors.fill: parent
             spacing: Theme.spXs
-            TextField {
+            DesktopField {
                 id: search
                 objectName: "sidebar-profile-search"
                 Layout.fillWidth: true
@@ -270,7 +272,7 @@ Item {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
                 leftPadding: Theme.spMd
-                background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus ? Theme.focusRing : Theme.border; border.width: 1 }
+                background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border; border.width: 1 }
                 onTextChanged: { picker.filter = text; pickList.currentIndex = 0; }
                 Keys.onDownPressed: pickList.currentIndex = Math.min(pickList.count - 1, pickList.currentIndex + 1)
                 Keys.onUpPressed: pickList.currentIndex = Math.max(0, pickList.currentIndex - 1)
@@ -337,6 +339,12 @@ Item {
                 onTriggered: { picker.close(); root.renameProfileRequested(); }
             }
             AppMenuItem {
+                objectName: "sidebar-profile-debug"
+                Layout.fillWidth: true
+                text: AppController.hasDebugProfile ? I18n.t("debug.menu.open") : I18n.t("debug.menu.create")
+                onTriggered: { picker.close(); AppController.openDebugProfile("light"); }
+            }
+            AppMenuItem {
                 objectName: "sidebar-profile-remove-example"
                 Layout.fillWidth: true
                 visible: AppController.activeProfileId === "tabless-example"
@@ -345,9 +353,17 @@ Item {
                 onTriggered: { picker.close(); root.removeExampleRequested(); }
             }
             AppMenuItem {
+                objectName: "sidebar-profile-remove-debug"
+                Layout.fillWidth: true
+                visible: AppController.activeProfileId === "tabless-debug"
+                text: I18n.t("debug.remove")
+                danger: true
+                onTriggered: { picker.close(); AppController.removeDebugProfile(); }
+            }
+            AppMenuItem {
                 objectName: "sidebar-profile-delete"
                 Layout.fillWidth: true
-                visible: AppController.activeProfileId !== "tabless-example"
+                visible: AppController.activeProfileId !== "tabless-example" && AppController.activeProfileId !== "tabless-debug"
                 text: I18n.t("sidebar.profile.delete")
                 danger: true
                 enabled: AppController.profiles.length > 1

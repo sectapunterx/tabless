@@ -197,29 +197,25 @@ TestCase {
     function test_narrow_drops_row_keys_and_shortens_the_blocks() {
         const wide = bar(true, 260);
         verify(!wide.narrow);
-        const navKeys = function (sb) {
-            const out = [];
-            const walk = function (it) {
-                if (!it) return;
-                // The footer's "Ctrl K" stays: it is not a row's key.
-                if (String(it).indexOf("KeyHint") === 0 && it.visible && it.objectName !== "sidebar-palette-key") out.push(it);
-                const kids = it.children || [];
-                for (let i = 0; i < kids.length; i++) walk(kids[i]);
-            };
-            walk(sb);
-            return out;
-        };
         if (!Style.keyHints) skip("key hints are off in this style");
-        verify(navKeys(wide).length > 0, "no key hints on a wide sidebar");
-        compare(findChild(wide, "sidebar-pings").narrow, false);
+        const today = findChild(wide, "sidebar-section-today");
+        const key = findChild(today, "sidebar-key");
+        mouseMove(host, 500, 300);
+        tryCompare(key, "visible", false);
+        mouseMove(today, 15, 15);
+        tryCompare(key, "visible", true);
+        mouseMove(host, 500, 300);
+        tryCompare(key, "visible", false);
+        compare(findChild(wide, "sidebar-pings-button").label, I18n.t("today.people"));
 
         const narrow = bar(true, 160);
         verify(narrow.narrow);
-        compare(navKeys(narrow).length, 0, "the rows keep their keys at 160");
-        verify(findChild(narrow, "sidebar-waits").narrow);
-        const pings = findChild(narrow, "sidebar-pings");
-        verify(pings.narrow);
-        compare(findChild(pings, "sidebar-pings-title").text, I18n.t("today.people.short"));
+        const row = findChild(narrow, "sidebar-section-today");
+        mouseMove(row, 15, 15);
+        verify(!findChild(row, "sidebar-key").visible);
+        compare(findChild(narrow, "sidebar-pings-button").label, I18n.t("today.people.short"));
+        const settings = findChild(narrow, "sidebar-section-settings");
+        verify(!findChild(settings, "sidebar-label").truncated, "Settings must fit next to More");
     }
 
     function test_the_rail_is_never_narrow() {

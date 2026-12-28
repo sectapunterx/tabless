@@ -495,9 +495,16 @@ TestCase {
         verify(before.length > 0);
     }
 
+    function openTray() {
+        AppController.currentView = "week";
+        tryVerify(() => byName(tc.win.contentItem, "calendar-tray-toggle") !== null);
+        const toggle = byName(tc.win.contentItem, "calendar-tray-toggle");
+        if (!toggle.selected) toggle.click();
+    }
+
     // A1-18: in the calendar lens the undated tray is a region of its own.
     function test_f6_reaches_the_calendar_tray() {
-        AppController.currentView = "week";
+        openTray();
         tryVerify(function () { return tc.win._trayItem() !== null; }, 3000, "the tray is found beside the grid");
         verify(tc.win._regions().indexOf("tray") >= 0, String(tc.win._regions()));
         tc.win.focusActiveView();
@@ -515,7 +522,7 @@ TestCase {
     // F2-NEW-1, F2-NEW-3: Down / j walk the tray's key stops (S on any of
     // them asks when), and the "when" field opens under the row.
     function test_tray_rows_walk_by_keys_and_s_asks_when() {
-        AppController.currentView = "week";
+        openTray();
         tryVerify(function () { return tc.win._trayItem() !== null; }, 3000);
         const tray = tc.win._trayItem();
         tryVerify(function () { return tray.count >= 3; }, 2000);

@@ -59,7 +59,42 @@ TEST(TableTextTest, AnEscapedPipeStaysOneCell) {
   EXPECT_EQ(markdownTable(again), md);
 }
 
+TEST(LogSyntaxTest, RecognizesRecordsButLeavesNotesAndFencesAlone) {
+  EXPECT_TRUE(looksLikeLog(QStringLiteral("2026-03-02T09:10:00Z INFO ready\n2026-03-02T09:10:01Z WARN retry")));
+  EXPECT_TRUE(looksLikeLog(QStringLiteral("[INFO] start\n[WARN] retry\n[ERROR] giving up")));
+  EXPECT_TRUE(looksLikeLog(QStringLiteral("ERROR disconnected\n  at net.open(a.js:5)\n  at main(a.js:1)")));
+  EXPECT_TRUE(looksLikeLog(QStringLiteral("12:01:02 info start\n12:01:03 error stop")));
+  EXPECT_TRUE(looksLikeLog(QStringLiteral("Jan  8 07:51:12 host sshd[51]: start\nJan  8 07:51:14 host sshd[51]: stop")));
+  EXPECT_FALSE(looksLikeLog(QStringLiteral("ERROR once\nMaybe retry tomorrow")));
+  EXPECT_FALSE(looksLikeLog(QStringLiteral("Discuss ERROR handling\nRead the WARN documentation")));
+  EXPECT_FALSE(looksLikeLog(QStringLiteral("09:00:00 Meeting\n10:30:00 Review")));
+  EXPECT_FALSE(looksLikeLog(QStringLiteral("Name\tLevel\nserver\tERROR\nworker\tWARN")));
+  EXPECT_EQ(logMarkdown(QStringLiteral("INFO hi\r\n  a\tb\r\n")), QStringLiteral("```log\nINFO hi\n  a\tb\n```"));
+  EXPECT_TRUE(logMarkdown(QStringLiteral("```log\nINFO hi\n```")).isEmpty());
+  EXPECT_TRUE(logMarkdown(QStringLiteral("WARN\n  ~~~\n# header")).isEmpty());
+}
+
+TEST(LogSyntaxTest, JsonRecordsDistinguishTheLevelFromAQuotedMessage) {
+  const QString line = QStringLiteral(R"({"level":"error","msg":"ignored WARN"})");
+  EXPECT_TRUE(looksLikeLog(line + QLatin1Char('\n') + line));
+  int errors = 0;
+  for(const LogSpan& s : logSpans(line)) {
+    EXPECT_NE(s.kind, LogKind::Warn);
+    if(s.kind == LogKind::Error) {
+      EXPECT_EQ(line.mid(s.start, s.length), QStringLiteral("error"));
+      ++errors;
+    }
+  }
+  EXPECT_EQ(errors, 1);
+}
+
 TEST(LogSyntaxTest, ReadsLevelsTimesAndPaths) {
+  const auto quiet = logSpans(QStringLiteral("INFO no error, request failed elsewhere"));
+  ASSERT_EQ(quiet.size(), 1);
+  EXPECT_EQ(quiet.front().kind, LogKind::Quiet);
+  const auto android = logSpans(QStringLiteral("E/MyApp: stopped"));
+  ASSERT_FALSE(android.isEmpty());
+  EXPECT_EQ(android.front().kind, LogKind::Error);
   const QString line = QStringLiteral("2026-10-14 21:05:03.123 ERROR src/lte/model.cc:754 \"not found\" WARN +0.10s INFO");
   QList<LogKind> kinds;
   QStringList texts;

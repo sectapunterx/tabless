@@ -103,6 +103,7 @@ class MarkdownEditorController : public QObject {
   Q_INVOKABLE void indent();
   Q_INVOKABLE void outdent();
   Q_INVOKABLE void paste(const QString& text);
+  Q_INVOKABLE bool pasteLog(const QString& text);
 
   // Enter, with markdown continuation. Returns true when it did something, so
   // the QML handler knows whether to let the key through: an unhandled Enter

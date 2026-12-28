@@ -184,6 +184,7 @@ function defaultConfig() {
                 date: true
             }
         },
+        screens: {},
         customPages: []
     };
 }
@@ -265,7 +266,7 @@ function normalizeWidget(raw, idx, gridCols) {
     if (raw && raw.x !== undefined && raw.y !== undefined) {
         w = _round4(_num(raw.w, defW, 0.08, 1.0));
         x = _round4(_num(raw.x, 0, 0, Math.max(0, 1.0 - w)));
-        y = Math.round(_num(raw.y, 0, 0, 6000));
+        y = Math.round(_num(raw.y, 0, 0, 16777215));
         h = Math.round(_num(raw.h, defH, minH, 1800));
     } else {
         // Auto-migrate legacy 12/24 column grid coordinates to free normalized canvas.
@@ -339,6 +340,18 @@ function normalize(raw) {
         for (const k in def.sidebar.blocks) {
             def.sidebar.blocks[k] = _bool(sb.blocks[k], def.sidebar.blocks[k]);
         }
+    }
+
+    // A missing screen uses the original view. Keep the saved widgets when
+    // switching back to it. Today retains its pre-0.13.8 storage keys.
+    for (const id of DEFAULT_SECTION_IDS) {
+        const screen = raw.screens && raw.screens[id];
+        if (id === "today" || !screen || !Array.isArray(screen.widgets)) continue;
+        def.screens[id] = {
+            enabled: _bool(screen.enabled, false),
+            widgets: screen.widgets.filter(w => w && typeof w === "object")
+                           .map((w, index) => normalizeWidget(w, index + 1, 24))
+        };
     }
 
     const td = raw.today || ({});
@@ -422,6 +435,39 @@ function normalize(raw) {
     }
 
     return def;
+}
+
+function sectionForView(view) {
+    if (view === "list" || view === "board") return "tasks";
+    if (view === "day" || view === "week" || view === "month") return "calendar";
+    return DEFAULT_SECTION_IDS.indexOf(view) >= 0 ? view : "";
+}
+
+function canvasKey(section) {
+    if (section === "today") return "__today__";
+    return DEFAULT_SECTION_IDS.indexOf(section) >= 0 ? "builtin:" + section : "";
+}
+
+function sectionForCanvas(key) {
+    if (key === "__today__") return "today";
+    return key.indexOf("builtin:") === 0 && DEFAULT_SECTION_IDS.indexOf(key.slice(8)) >= 0
+        ? key.slice(8) : "";
+}
+
+// Try the free space next to existing cards before growing the page.
+function freeSlot(list, width, height) {
+    const sorted = list.slice().sort((a, b) => a.x - b.x);
+    const ys = [0].concat(list.map(w => w.y + w.h + 14)).sort((a, b) => a - b);
+    for (const y of ys) {
+        let x = 0;
+        for (const w of sorted) {
+            if (y >= w.y + w.h || y + height <= w.y) continue;
+            if (x + width <= w.x) break;
+            x = Math.max(x, _round4(w.x + w.w + 0.016));
+        }
+        if (x + width <= 1) return { x: x, y: y };
+    }
+    return { x: 0, y: ys[ys.length - 1] };
 }
 
 function dashboardStarterWidgets(ru) {

@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QSet>
 #include <QTime>
 
 #include <algorithm>
@@ -68,7 +69,7 @@ QJsonArray labelsToJson(const QVector<Label>& labels) {
 // legacy ones included; anything else comes back on the next save. A key added
 // to a toJson must be listed too, or a stale copy of it would return from
 // `extra` whenever the new code omits it at its default.
-QJsonObject unknownKeys(const QJsonObject& o, const QStringList& known) {
+QJsonObject unknownKeys(const QJsonObject& o, const QSet<QString>& known) {
   QJsonObject out;
   for(auto it = o.constBegin(); it != o.constEnd(); ++it) {
     if(!known.contains(it.key())) {
@@ -339,84 +340,109 @@ QJsonObject taskToJson(const Task& t) {
 
 Task taskFromJson(const QJsonObject& o) {
   Task t;
-  t.id = o["id"].toString();
-  t.title = o["title"].toString();
-  t.desc = o["desc"].toString();
-  t.priority = o["priority"].toString();
-  t.status = o["status"].toString();
-  t.branch = o["branch"].toString();
+  const auto strOf = [&o](QLatin1StringView k) -> QString {
+    if(const QJsonValue v = o.value(k); v.isString()) {
+      return v.toString();
+    }
+    return {};
+  };
+  const auto dtOf = [&o](QLatin1StringView k) -> QDateTime {
+    if(const QJsonValue v = o.value(k); v.isString()) {
+      return dtFromStr(v.toString());
+    }
+    return {};
+  };
+  t.id = strOf(QLatin1StringView("id"));
+  t.title = strOf(QLatin1StringView("title"));
+  t.desc = strOf(QLatin1StringView("desc"));
+  t.priority = strOf(QLatin1StringView("priority"));
+  t.status = strOf(QLatin1StringView("status"));
+  t.branch = strOf(QLatin1StringView("branch"));
   // Missing stays missing: stamping the load time made every such task
   // "closed today" in the week recap after each restart, and the first save
   // made the guess permanent (dogfood 2026-10-19). A tracker card gets the
   // real time from the tracker on its next sync.
-  t.statusChangedAt = dtFromStr(o["statusChangedAt"].toString());
-  t.archived = o["archived"].toBool(false);
-  t.scheduledAt = dtFromStr(o["scheduledAt"].toString());
-  t.dueAt = dtFromStr(o["dueAt"].toString());
-  if(o.contains("dueHasTime") || o.contains("scheduledHasTime")) {
-    t.scheduledHasTime = t.scheduledAt.isValid() && o["scheduledHasTime"].toBool(false);
-    t.dueHasTime = t.dueAt.isValid() && o["dueHasTime"].toBool(false);
+  t.statusChangedAt = dtOf(QLatin1StringView("statusChangedAt"));
+  t.archived = o.value(QLatin1StringView("archived")).toBool(false);
+  t.scheduledAt = dtOf(QLatin1StringView("scheduledAt"));
+  t.dueAt = dtOf(QLatin1StringView("dueAt"));
+  if(o.contains(QLatin1StringView("dueHasTime")) || o.contains(QLatin1StringView("scheduledHasTime"))) {
+    t.scheduledHasTime = t.scheduledAt.isValid() && o.value(QLatin1StringView("scheduledHasTime")).toBool(false);
+    t.dueHasTime = t.dueAt.isValid() && o.value(QLatin1StringView("dueHasTime")).toBool(false);
   } else {
     // A profile exported by a schema ≤ 9 build: imports carry no ladder.
-    applyLegacyHasTime(t, o["hasTime"].toBool(false));
+    applyLegacyHasTime(t, o.value(QLatin1StringView("hasTime")).toBool(false));
   }
   // Legacy bare-date deadline (schema ≤ 3, and any profile exported by an older
   // build). state.json itself is migrated by migrateState() before it reaches
   // here; this covers imports, which carry no schema ladder.
   if(!t.scheduledAt.isValid() && !t.dueAt.isValid()) {
-    const QDate legacy = QDate::fromString(o["deadline"].toString(), Qt::ISODate);
-    if(legacy.isValid()) {
-      t.scheduledAt = QDateTime(legacy, QTime(0, 0));
-      t.dueAt = t.scheduledAt;
-      t.scheduledHasTime = false;
-      t.dueHasTime = false;
+    const QString dl = strOf(QLatin1StringView("deadline"));
+    if(!dl.isEmpty()) {
+      const QDate legacy = QDate::fromString(dl, Qt::ISODate);
+      if(legacy.isValid()) {
+        t.scheduledAt = QDateTime(legacy, QTime(0, 0));
+        t.dueAt = t.scheduledAt;
+        t.scheduledHasTime = false;
+        t.dueHasTime = false;
+      }
     }
   }
-  t.trackedSeconds = o["trackedSeconds"].toInt(0);
-  t.timerStartedAt = dtFromStr(o["timerStartedAt"].toString());
-  t.recurrence = o["recurrence"].toString();
-  t.externalId = o["externalId"].toString();
-  t.externalUrl = o["externalUrl"].toString();
-  t.externalProvider = o["externalProvider"].toString();
-  t.labels = labelsFromJson(o["labels"].toArray());
-  t.estimateMinutes = o["estimateMinutes"].toInt(0);
-  t.someday = o["someday"].toBool(false);
-  t.assignee = o["assignee"].toString();
-  t.externalMeta = externalMetaFromJson(o["externalMeta"].toObject());
-  t.rank = o["rank"].toDouble(0.0);
-  t.links = linksFromJson(o["links"].toArray());
-  t.attachments = attachmentsFromJson(o["attachments"].toArray());
-  t.local = heap::local::fromJson(o["local"].toObject());
-  static const QStringList kKnown = {QStringLiteral("id"),
-                                     QStringLiteral("title"),
-                                     QStringLiteral("desc"),
-                                     QStringLiteral("priority"),
-                                     QStringLiteral("status"),
-                                     QStringLiteral("branch"),
-                                     QStringLiteral("statusChangedAt"),
-                                     QStringLiteral("archived"),
-                                     QStringLiteral("scheduledAt"),
-                                     QStringLiteral("dueAt"),
-                                     QStringLiteral("scheduledHasTime"),
-                                     QStringLiteral("dueHasTime"),
-                                     QStringLiteral("trackedSeconds"),
-                                     QStringLiteral("timerStartedAt"),
-                                     QStringLiteral("recurrence"),
-                                     QStringLiteral("externalId"),
-                                     QStringLiteral("externalUrl"),
-                                     QStringLiteral("externalProvider"),
-                                     QStringLiteral("labels"),
-                                     QStringLiteral("estimateMinutes"),
-                                     QStringLiteral("someday"),
-                                     QStringLiteral("assignee"),
-                                     QStringLiteral("externalMeta"),
-                                     QStringLiteral("rank"),
-                                     QStringLiteral("links"),
-                                     QStringLiteral("attachments"),
-                                     QStringLiteral("local"),
-                                     // Read, never written: schema ≤ 3 and ≤ 9.
-                                     QStringLiteral("deadline"),
-                                     QStringLiteral("hasTime")};
+  t.trackedSeconds = o.value(QLatin1StringView("trackedSeconds")).toInt(0);
+  t.timerStartedAt = dtOf(QLatin1StringView("timerStartedAt"));
+  t.recurrence = strOf(QLatin1StringView("recurrence"));
+  t.externalId = strOf(QLatin1StringView("externalId"));
+  t.externalUrl = strOf(QLatin1StringView("externalUrl"));
+  t.externalProvider = strOf(QLatin1StringView("externalProvider"));
+  if(const QJsonValue v = o.value(QLatin1StringView("labels")); v.isArray()) {
+    t.labels = labelsFromJson(v.toArray());
+  }
+  t.estimateMinutes = o.value(QLatin1StringView("estimateMinutes")).toInt(0);
+  t.someday = o.value(QLatin1StringView("someday")).toBool(false);
+  t.assignee = strOf(QLatin1StringView("assignee"));
+  if(const QJsonValue v = o.value(QLatin1StringView("externalMeta")); v.isObject()) {
+    t.externalMeta = externalMetaFromJson(v.toObject());
+  }
+  t.rank = o.value(QLatin1StringView("rank")).toDouble(0.0);
+  if(const QJsonValue v = o.value(QLatin1StringView("links")); v.isArray()) {
+    t.links = linksFromJson(v.toArray());
+  }
+  if(const QJsonValue v = o.value(QLatin1StringView("attachments")); v.isArray()) {
+    t.attachments = attachmentsFromJson(v.toArray());
+  }
+  if(const QJsonValue v = o.value(QLatin1StringView("local")); v.isObject()) {
+    t.local = heap::local::fromJson(v.toObject());
+  }
+  static const QSet<QString> kKnown = {QStringLiteral("id"),
+                                       QStringLiteral("title"),
+                                       QStringLiteral("desc"),
+                                       QStringLiteral("priority"),
+                                       QStringLiteral("status"),
+                                       QStringLiteral("branch"),
+                                       QStringLiteral("statusChangedAt"),
+                                       QStringLiteral("archived"),
+                                       QStringLiteral("scheduledAt"),
+                                       QStringLiteral("dueAt"),
+                                       QStringLiteral("scheduledHasTime"),
+                                       QStringLiteral("dueHasTime"),
+                                       QStringLiteral("trackedSeconds"),
+                                       QStringLiteral("timerStartedAt"),
+                                       QStringLiteral("recurrence"),
+                                       QStringLiteral("externalId"),
+                                       QStringLiteral("externalUrl"),
+                                       QStringLiteral("externalProvider"),
+                                       QStringLiteral("labels"),
+                                       QStringLiteral("estimateMinutes"),
+                                       QStringLiteral("someday"),
+                                       QStringLiteral("assignee"),
+                                       QStringLiteral("externalMeta"),
+                                       QStringLiteral("rank"),
+                                       QStringLiteral("links"),
+                                       QStringLiteral("attachments"),
+                                       QStringLiteral("local"),
+                                       // Read, never written: schema ≤ 3 and ≤ 9.
+                                       QStringLiteral("deadline"),
+                                       QStringLiteral("hasTime")};
   t.extra = unknownKeys(o, kKnown);
   return t;
 }
@@ -521,14 +547,14 @@ CalEvent eventFromJson(const QJsonObject& o, const QString& fallbackProfileId) {
   e.url = o["url"].toString();
   e.reminderMinutes = o["reminderMinutes"].toInt(CalEvent::kReminderDefault);
   e.response = o["response"].toString();
-  static const QStringList kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
-                                     QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
-                                     QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
-                                     QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
-                                     QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
-                                     QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
-                                     QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
-                                     QStringLiteral("response")};
+  static const QSet<QString> kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
+                                       QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
+                                       QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
+                                       QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
+                                       QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
+                                       QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
+                                       QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
+                                       QStringLiteral("response")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }
@@ -690,15 +716,15 @@ QVector<Person> peopleFromJson(const QJsonArray& a) {
     p.stateAt = QDateTime::fromString(o["stateAt"].toString(), Qt::ISODateWithMs);
     p.remindAt = QDateTime::fromString(o["remindAt"].toString(), Qt::ISODate);
     p.remindHasTime = p.remindAt.isValid() && o["remindHasTime"].toBool();
-    static const QStringList kKnown = {QStringLiteral("id"),
-                                       QStringLiteral("name"),
-                                       QStringLiteral("role"),
-                                       QStringLiteral("question"),
-                                       QStringLiteral("state"),
-                                       QStringLiteral("color"),
-                                       QStringLiteral("stateAt"),
-                                       QStringLiteral("remindAt"),
-                                       QStringLiteral("remindHasTime")};
+    static const QSet<QString> kKnown = {QStringLiteral("id"),
+                                         QStringLiteral("name"),
+                                         QStringLiteral("role"),
+                                         QStringLiteral("question"),
+                                         QStringLiteral("state"),
+                                         QStringLiteral("color"),
+                                         QStringLiteral("stateAt"),
+                                         QStringLiteral("remindAt"),
+                                         QStringLiteral("remindHasTime")};
     p.extra = unknownKeys(o, kKnown);
     v.append(p);
   }
@@ -763,13 +789,13 @@ QVariantList statusesFromJson(const QJsonArray& a) {
       m["category"] = heap::board::defaultCategoryFor(id);
       m["categoryGuessed"] = !heap::board::isColumnCategory(id);
     }
-    static const QStringList kKnown = {QStringLiteral("id"),
-                                       QStringLiteral("name"),
-                                       QStringLiteral("color"),
-                                       QStringLiteral("wip"),
-                                       QStringLiteral("archiveDays"),
-                                       QStringLiteral("category"),
-                                       QStringLiteral("categoryGuessed")};
+    static const QSet<QString> kKnown = {QStringLiteral("id"),
+                                         QStringLiteral("name"),
+                                         QStringLiteral("color"),
+                                         QStringLiteral("wip"),
+                                         QStringLiteral("archiveDays"),
+                                         QStringLiteral("category"),
+                                         QStringLiteral("categoryGuessed")};
     const QJsonObject extra = unknownKeys(o, kKnown);
     if(!extra.isEmpty()) {
       m[QLatin1String(kStatusExtraKey)] = extra.toVariantMap();
@@ -895,22 +921,22 @@ Profile profileFromJson(const QJsonObject& o, QVector<CalEvent>* outLegacyEvents
   // Whatever else the object carries passes through a save (PLAT-26). A key
   // added to profileToJson must be listed here too, or a stale copy of it
   // would come back from `extra` when the new code omits it.
-  static const QStringList kKnown = {QStringLiteral("id"),
-                                     QStringLiteral("name"),
-                                     QStringLiteral("color"),
-                                     QStringLiteral("createdAt"),
-                                     QStringLiteral("tasks"),
-                                     QStringLiteral("people"),
-                                     QStringLiteral("statuses"),
-                                     QStringLiteral("docs"),
-                                     QStringLiteral("notes"),
-                                     QStringLiteral("activeNoteId"),
-                                     QStringLiteral("docPages"),
-                                     QStringLiteral("activeDocPageId"),
-                                     QStringLiteral("savedViews"),
-                                     QStringLiteral("statusLog"),
-                                     QStringLiteral("waitingOn"),
-                                     QStringLiteral("events")};
+  static const QSet<QString> kKnown = {QStringLiteral("id"),
+                                       QStringLiteral("name"),
+                                       QStringLiteral("color"),
+                                       QStringLiteral("createdAt"),
+                                       QStringLiteral("tasks"),
+                                       QStringLiteral("people"),
+                                       QStringLiteral("statuses"),
+                                       QStringLiteral("docs"),
+                                       QStringLiteral("notes"),
+                                       QStringLiteral("activeNoteId"),
+                                       QStringLiteral("docPages"),
+                                       QStringLiteral("activeDocPageId"),
+                                       QStringLiteral("savedViews"),
+                                       QStringLiteral("statusLog"),
+                                       QStringLiteral("waitingOn"),
+                                       QStringLiteral("events")};
   for(auto it = o.constBegin(); it != o.constEnd(); ++it) {
     if(!kKnown.contains(it.key())) {
       p.extra.insert(it.key(), it.value());

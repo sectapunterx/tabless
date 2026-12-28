@@ -47,6 +47,9 @@ TestCase {
     }
 
     function test_a_log_opens_as_a_log() {
+        const ref = AppController.importAttachments([tc.logFile], true)[0].ref;
+        verify(ref.startsWith("```log\n2026-10-14"));
+        verify(ref.includes("\n```\n\n[run.log](attachments/"));
         const id = AppController.importAttachments([tc.logFile], false)[0].id;
         compare(AppController.openAttachment(id, false), "view");
         const p = AppController.attachmentPreview(id);

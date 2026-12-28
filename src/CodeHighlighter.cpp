@@ -597,7 +597,7 @@ void CodeHighlighter::highlightBlock(const QString& text) {
           f = fmt("comment");
           break;
         case heap::md::LogKind::Time:
-          f = fmt("number");
+          f = fmt("comment");
           break;
         case heap::md::LogKind::Path:
           f = fmt("type");

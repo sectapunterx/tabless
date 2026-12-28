@@ -32,8 +32,8 @@ Item {
         icon: s.icon,
         title: I18n.t("settings.section." + s.id + ".title"),
         sub: I18n.t("settings.section." + s.id + ".sub"),
-        titleEn: I18n.dict.en["settings.section." + s.id + ".title"] || "",
-        subEn: I18n.dict.en["settings.section." + s.id + ".sub"] || ""
+        titleEn: I18n.tLang("en", "settings.section." + s.id + ".title"),
+        subEn: I18n.tLang("en", "settings.section." + s.id + ".sub")
     }))
     readonly property var sections: allSections
     // Help and About sit as two quiet links under the list (mockup 5A); the
@@ -116,15 +116,16 @@ Item {
     property bool _indexWanted: false
     readonly property var searchIndex: _indexWanted || searching
         ? Idx.build(I18n, I18n.lang, AppController.integrationCatalog(), AppController.shortcuts) : []
-    readonly property var searchMatches: Idx.search(searchIndex, searchText)
+    readonly property var searchMatches: Idx.groupedSearch(searchIndex, searchText, sections)
     readonly property var searchCounts: Idx.counts(searchMatches)
     readonly property bool searching: Idx.norm(searchText).length > 0
-    readonly property bool searchEmpty: {
-        if (!searching) return false;
-        for (let i = 0; i < sections.length; i++)
-            if (_sectionMatches(sections[i])) return false;
-        return true;
-    }
+    property string resultScope: ""
+    property bool searchDetail: false
+    readonly property bool showResults: searching && !searchDetail
+    readonly property var resultRows: resultScope.length && searchCounts[resultScope]
+        ? searchMatches.filter(hit => hit.section === resultScope) : searchMatches
+    readonly property bool searchEmpty: searching && !resultRows.length
+    readonly property string navSelection: showResults ? resultScope : activeSection
 
     // ── Settings state — single source of truth, persisted via JSON blob ──
     property var settings: ({})
@@ -388,8 +389,13 @@ Item {
     }
     // Esc that nothing inside took: an open search goes first, then Settings.
     function escapeOut() {
+        if (root.searchDetail) {
+            root.backToResults();
+            return;
+        }
         if (root.searchText.length > 0) {
             root.searchText = "";
+            settingsSearch.forceActiveFocus();
             return;
         }
         root.leaveRequested();
@@ -482,7 +488,7 @@ Item {
                     Layout.topMargin: Theme.spLg
                     radius: Theme.radiusMd
                     color: Theme.panel2
-                    border.color: settingsSearch.activeFocus ? Theme.focusRing : Theme.borderStrong
+                    border.color: settingsSearch.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
                     border.width: settingsSearch.activeFocus ? 2 : 1
                     Icon {
                         id: searchGlyph
@@ -500,7 +506,8 @@ Item {
                         objectName: "settings-search"
                         anchors.fill: parent
                         leftPadding: searchGlyph.x + searchGlyph.width + Theme.spSm
-                        rightPadding: Theme.spMd + (slashCap.visible ? slashCap.width + Theme.spSm : 0)
+                        rightPadding: Theme.spMd + (clearSearchBtn.visible ? clearSearchBtn.width + Theme.spSm : 0)
+                                      + (slashCap.visible ? slashCap.width + Theme.spSm : 0)
                         verticalAlignment: TextInput.AlignVCenter
                         placeholderText: I18n.t(root.quiet ? "settings.searchShort" : "settings.search")
                         color: Theme.text
@@ -509,18 +516,48 @@ Item {
                         font.pixelSize: Theme.fsSm
                         text: root.searchText
                         onTextChanged: root.searchText = text
-                        // Enter opens the first section that matches; Down
-                        // moves into the list.
+                        // Enter goes straight to the first result.
                         onAccepted: root._openFirstMatch()
-                        Keys.onDownPressed: root._focusNav(0)
+                        Keys.onDownPressed: root._focusNav(root.searching ? -1 : 0)
                         // Esc clears the search; on an empty box it goes on
                         // to whatever Esc does around it.
                         Keys.onEscapePressed: (event) => {
                             if (text.length > 0) {
-                                root.searchText = "";
+                                root.escapeOut();
                                 event.accepted = true;
                             } else {
                                 event.accepted = false;
+                            }
+                        }
+                    }
+                    Item {
+                        id: clearSearchBtn
+                        objectName: "settings-search-clear"
+                        visible: root.searchText.length > 0
+                        width: Theme.px(20)
+                        height: Theme.px(20)
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spSm
+                        anchors.verticalCenter: parent.verticalCenter
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Theme.radiusSm
+                            color: clearSearchCA.hovered ? Theme.panel3 : "transparent"
+                            Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                        }
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "close"
+                            size: Theme.px(11)
+                            color: clearSearchCA.hovered ? Theme.text : Theme.textDim
+                        }
+                        ClickArea {
+                            id: clearSearchCA
+                            label: I18n.t("settings.search.clear")
+                            showTip: false
+                            onActivated: {
+                                root.searchText = "";
+                                settingsSearch.forceActiveFocus();
                             }
                         }
                     }
@@ -554,12 +591,57 @@ Item {
                         id: navCol
                         width: navScroll.width
                         spacing: Theme.sp2xs
+                        Rectangle {
+                            id: allResults
+                            objectName: "settings-nav-all"
+                            visible: root.searching
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Theme.px(32)
+                            radius: Theme.radiusMd
+                            color: allAction.checked ? Theme.panel3 : allAction.hovered ? Theme.panel2 : "transparent"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spMd
+                                anchors.rightMargin: Theme.spMd
+                                Text {
+                                    id: allTitle
+                                    Layout.fillWidth: true
+                                    text: I18n.t("settings.search.all")
+                                    font.pixelSize: Theme.fsMd
+                                    font.weight: allAction.checked ? Theme.fwTitle : Theme.fwBody
+                                    color: allAction.checked || allAction.hovered ? Theme.text : Theme.textMuted
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    objectName: "settings-search-count"
+                                    text: String(root.searchMatches.length)
+                                    color: Theme.textDim
+                                    font.features: Theme.tabularNums
+                                    font.pixelSize: Theme.fsXs
+                                }
+                            }
+                            ClickArea {
+                                id: allAction
+                                objectName: "settings-nav-all-click"
+                                label: allTitle.text
+                                showTip: false
+                                role: Accessible.PageTab
+                                checkable: true
+                                checked: root.navSelection === ""
+                                activeFocusOnTab: activeFocus || checked
+                                Keys.onDownPressed: root._focusNav(0)
+                                Keys.onUpPressed: settingsSearch.forceActiveFocus()
+                                Keys.onRightPressed: root._selectSection("", true)
+                                onActiveFocusChanged: if (activeFocus) root._selectSection("", false)
+                                onActivated: root._selectSection("", activeFocus)
+                            }
+                        }
                         Repeater {
                             id: navRep
                             model: root.navSections
                             // One tab stop for the list (SHELL-11).
                             onItemAdded: (idx, item) => {
-                                item.activeFocusOnTab = Qt.binding(() => item.activeFocus || idx === root._navTabIndex);
+                                item.activeFocusOnTab = Qt.binding(() => item.activeFocus || (!allAction.checked && idx === root._navTabIndex));
                                 item.searchCount = Qt.binding(() => root.searching ? (root.searchCounts[item.modelData.id] || 0) : 0);
                             }
                             delegate: Rectangle {
@@ -569,7 +651,7 @@ Item {
                                 objectName: "settings-nav-" + modelData.id
                                 visible: root._sectionMatches(modelData)
                                 property int searchCount: 0
-                                readonly property bool current: root.activeSection === navRow.modelData.id
+                                readonly property bool current: root.navSelection === navRow.modelData.id
                                 readonly property string groupHeading: {
                                     const sid = String(navRow.modelData.id || "");
                                     if (sid === "general") return I18n.t("settings.group.workspace");
@@ -600,11 +682,11 @@ Item {
                                 Keys.onUpPressed: root._focusNav(index - 1, -1)
                                 Keys.onDownPressed: root._focusNav(index + 1, 1)
                                 // Into the page on screen: Enter, Space or →.
-                                Keys.onSpacePressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                Keys.onReturnPressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                Keys.onEnterPressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                Keys.onRightPressed: { root.activeSection = modelData.id; root.enterPage(); }
-                                onActiveFocusChanged: if (activeFocus) root.activeSection = modelData.id
+                                Keys.onSpacePressed: root._selectSection(modelData.id, true)
+                                Keys.onReturnPressed: root._selectSection(modelData.id, true)
+                                Keys.onEnterPressed: root._selectSection(modelData.id, true)
+                                Keys.onRightPressed: root._selectSection(modelData.id, true)
+                                onActiveFocusChanged: if (activeFocus) root._selectSection(modelData.id, false)
                                 FocusRing {}
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Theme.px(32)
@@ -659,19 +741,9 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.activeSection = navRow.modelData.id
+                                    onClicked: root._selectSection(navRow.modelData.id, false)
                                 }
                             }
-                        }
-                        // A search that leaves no section (APP-207).
-                        EmptyState {
-                            objectName: "settings-search-empty"
-                            visible: root.searchEmpty
-                            Layout.fillWidth: true
-                            Layout.topMargin: Theme.sp2xl
-                            compact: true
-                            title: I18n.t("settings.search.empty")
-                            line: I18n.t("settings.search.emptyLine")
                         }
                     }
                 }
@@ -694,15 +766,204 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
+            ColumnLayout {
+                objectName: "settings-search-results"
+                visible: root.showResults
+                anchors.fill: parent
+                anchors.leftMargin: bodyCol.x
+                anchors.topMargin: root.pageTop
+                spacing: Theme.spMd
+                RowLayout {
+                    Layout.preferredWidth: bodyCol.width
+                    spacing: Theme.spMd
+                    Text {
+                        Layout.maximumWidth: Math.max(0, bodyCol.width - countText.implicitWidth - Theme.spMd)
+                        text: I18n.t("settings.search.heading")
+                        color: Theme.text
+                        font.family: Theme.fontDisplay
+                        font.pixelSize: Theme.fsScreenTitle
+                        font.weight: Theme.fwHeading
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        id: countText
+                        text: String(root.resultRows.length)
+                        color: Theme.textDim
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsMd
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                EmptyState {
+                    objectName: "settings-search-empty"
+                    visible: root.searchEmpty
+                    Layout.preferredWidth: bodyCol.width
+                    Layout.topMargin: Theme.sp2xl
+                    compact: true
+                    title: I18n.t("settings.search.empty")
+                    line: I18n.t("settings.search.emptyLine")
+                }
+                ListView {
+                    id: resultsList
+                    objectName: "settings-result-list"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: root.resultRows
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ThinScrollBar { cue: true }
+                    activeFocusOnTab: activeFocus || count > 0
+                    Accessible.name: I18n.t("settings.search.heading")
+                    Keys.onReturnPressed: root._openResult(currentIndex)
+                    Keys.onEnterPressed: root._openResult(currentIndex)
+                    Keys.onSpacePressed: root._openResult(currentIndex)
+                    Keys.onLeftPressed: root._focusNav(root.resultScope ? root._navTabIndex : -1)
+                    delegate: Column {
+                        id: hit
+                        required property var modelData
+                        required property int index
+                        width: bodyCol.width
+                        readonly property bool firstInGroup: index === 0 || !root.resultRows[index - 1]
+                            || root.resultRows[index - 1].section !== modelData.section
+                        readonly property bool current: ListView.isCurrentItem && resultsList.activeFocus
+                        Text {
+                            visible: hit.firstInGroup
+                            width: parent.width
+                            topPadding: hit.index ? Theme.spXl : Theme.spSm
+                            bottomPadding: Theme.spSm
+                            text: (root._sectionMeta(hit.modelData.section) || {}).title || ""
+                            textFormat: Text.PlainText
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                            elide: Text.ElideRight
+                        }
+                        Rectangle {
+                            objectName: "settings-result-" + hit.modelData.id
+                            width: parent.width
+                            height: hitContent.implicitHeight + 2 * Theme.spMd
+                            radius: Theme.radiusMd
+                            color: hitAction.hovered || hit.current ? Theme.panel2 : Theme.panel
+                            border.color: hit.current ? Theme.accent : Theme.border
+                            RowLayout {
+                                id: hitContent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.margins: Theme.spMd
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: Theme.spMd
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.sp2xs
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: hit.modelData.title
+                                        textFormat: Text.PlainText
+                                        color: Theme.text
+                                        font.pixelSize: Theme.fsMd
+                                        font.weight: Theme.fwTitle
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        visible: text.length > 0
+                                        text: hit.modelData.hint || ""
+                                        textFormat: Text.PlainText
+                                        color: Theme.textDim
+                                        font.pixelSize: Theme.fsSm
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                                KeyHint {
+                                    visible: hit.modelData.kind === "key" && keys.length > 0
+                                    always: true
+                                    keys: hit.modelData.keys && hit.modelData.keys.length
+                                        ? AppController.keyText(String(hit.modelData.keys[0])) : ""
+                                }
+                                Text {
+                                    Layout.maximumWidth: hit.width * 0.3
+                                    visible: text.length > 0
+                                    text: root._resultValue(hit.modelData)
+                                    textFormat: Text.PlainText
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fsSm
+                                    elide: Text.ElideRight
+                                }
+                                Icon { name: "chevron-right"; size: Theme.iconSize - 2; color: Theme.textDim }
+                            }
+                            ClickArea {
+                                id: hitAction
+                                label: hit.modelData.title
+                                activeFocusOnTab: false
+                                showTip: false
+                                onActivated: root._openResult(hit.index)
+                            }
+                        }
+                        Item { width: 1; height: Theme.spXs }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: resultsBack
+                objectName: "settings-back-to-results"
+                visible: root.searching && root.searchDetail
+                x: bodyCol.x
+                y: Theme.spMd
+                width: backLabel.implicitWidth + 2 * Theme.spSm
+                height: Theme.px(32)
+                radius: Theme.radiusMd
+                color: backAction.hovered ? Theme.panel2 : "transparent"
+                RowLayout {
+                    id: backLabel
+                    anchors.centerIn: parent
+                    spacing: Theme.spSm
+                    Icon { name: "arrow-left"; size: Theme.iconSize - 2; color: Theme.textMuted }
+                    Text {
+                        text: I18n.t("settings.search.back")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsSm
+                    }
+                }
+                ClickArea {
+                    id: backAction
+                    label: I18n.t("settings.search.back")
+                    showTip: false
+                    onActivated: root.backToResults()
+                }
+            }
+
             Flickable {
                 id: bodyScroll
                 objectName: "settings-body-scroll"
+                visible: !root.showResults
                 anchors.fill: parent
+                anchors.topMargin: resultsBack.visible ? resultsBack.y + resultsBack.height : 0
                 clip: true
                 contentWidth: width
                 contentHeight: bodyCol.implicitHeight + root.pageTop + root.pageBottom
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
+                ScrollBar.vertical: ThinScrollBar { cue: true }
+
+                Item {
+                    id: bodySpotlight
+                    objectName: "settings-body-spotlight"
+                    z: 50
+                    SpotlightPulse {
+                        id: bodySpot
+                        radius: Theme.radiusMd
+                        showBar: true
+                    }
+                }
+                Rectangle {
+                    z: 40
+                    x: 0
+                    y: bodyScroll.contentY
+                    width: bodyScroll.width
+                    height: 1
+                    visible: bodyScroll.contentY > 2
+                    color: Theme.border
+                }
 
                 NumberAnimation {
                     id: scrollAnim
@@ -722,6 +983,8 @@ Item {
                     y: root.pageTop + (root.quiet ? Theme.spSm : 0)
                     width: Math.max(0, Math.min(bodyScroll.width - x - Theme.sp3xl, root.pageWidth))
                     spacing: 0
+
+                    // Results occupy a separate view above this page in the item tree.
 
                     // Every section, one on screen at a time (the picked
                     // one), in the order of SettingsIndex.SECTIONS
@@ -821,16 +1084,29 @@ Item {
         settingsSearch.forceActiveFocus();
         return true;
     }
-    // A search keeps a page on screen that has something to show: when the
-    // one in view has no hit, the first section that does comes up.
-    function _followSearch() {
-        if (!searching || _sectionMatches(_sectionMeta(activeSection) || {})) return;
-        for (let i = 0; i < sections.length; i++) {
-            if (_sectionMatches(sections[i])) {
-                activeSection = sections[i].id;
-                return;
-            }
+    function _selectSection(id, enter) {
+        if (searching) {
+            _cancelReveal();
+            resultScope = id;
+            searchDetail = false;
+            if (enter && resultRows.length) resultsList.forceActiveFocus(Qt.TabFocusReason);
+        } else {
+            activeSection = id;
+            if (enter) enterPage();
         }
+    }
+
+    function backToResults() {
+        _cancelReveal();
+        searchDetail = false;
+        if (resultRows.length) resultsList.forceActiveFocus(Qt.TabFocusReason);
+        else settingsSearch.forceActiveFocus();
+    }
+
+    function _cancelReveal() {
+        _reveal = null;
+        revealSettle.stop();
+        scrollAnim.stop();
     }
 
     // The meeting chimes' moments (APP-178): up to three whole minutes from 1
@@ -857,37 +1133,46 @@ Item {
 
     // ── Settings search + keyboard nav ─────────────────────────────────
     function _sectionMatches(sec) {
-        const q = Idx.norm(root.searchText);
-        if (q.length === 0) return true;
-        return Idx.textMatches(q, sec.title, sec.titleEn) || Idx.textMatches(q, sec.sub, sec.subEn)
-            || (root.searchCounts[sec.id] || 0) > 0;
+        return !searching || (searchCounts[sec.id] || 0) > 0;
     }
     function _openFirstMatch() {
-        const q = Idx.norm(root.searchText);
-        for (let i = 0; q.length > 0 && i < sections.length; i++) {
-            if (Idx.textMatches(q, sections[i].title, sections[i].titleEn)) {
-                activeSection = sections[i].id;
-                return true;
-            }
+        return searching ? _openResult(0) : enterPage();
+    }
+    function _openResult(index) {
+        if (!resultRows[index]) return false;
+        resultsList.currentIndex = index;
+        return revealItem(resultRows[index]);
+    }
+    // Only show values from switches, pickers and sliders. Text fields
+    // (including credentials and personal information) stay on their page.
+    function _resultValue(entry) {
+        if (entry.kind !== "row") return "";
+        if (entry.key === "settings.cal.workHours")
+            return AppController.eventHourLabel(AppController.workdayStart) + " – "
+                 + AppController.eventHourLabel(AppController.workdayEnd);
+        const row = _findSettingItem(entry, true);
+        if (!row || !_isRow(row)) return "";
+        if (row.options) {
+            const opt = row.options.find(o => String(o.value) === String(row.value));
+            return opt ? opt.label : "";
         }
-        for (let i = 0; i < sections.length; i++) {
-            if (!_sectionMatches(sections[i])) continue;
-            const id = sections[i].id;
-            for (let m = 0; m < searchMatches.length; m++) {
-                if (searchMatches[m].section === id && revealItem(searchMatches[m]))
-                    return true;
-            }
-            activeSection = id;
-            return true;
-        }
-        return false;
+        if (typeof row.checked === "boolean") return I18n.t(row.checked ? "settings.on" : "settings.off");
+        if (typeof row.unit === "string") return Math.round(row.value) + row.unit;
+        return "";
     }
 
     function revealItem(item) {
         if (!item) return false;
         _indexWanted = true;
         if (!openSection(item.section)) return false;
-        _reveal = { entry: _indexEntry(item), lastY: -1, steady: 0, ticks: 0 };
+        if (item.kind === "section") {
+            enterPage();
+            return true;
+        }
+        const entry = _indexEntry(item);
+        if (entry.objectName && entry.objectName.startsWith("int-card-"))
+            pickedTracker = entry.objectName.slice("int-card-".length);
+        _reveal = { entry: entry, lastY: -1, steady: 0, ticks: 0 };
         revealSettle.restart();
         return true;
     }
@@ -934,7 +1219,7 @@ Item {
     }
     // The page item that shows `entry`: a SettingsRow by its label, a
     // SettingsGroup by its title, a card by its objectName or title text.
-    function _findSettingItem(entry) {
+    function _findSettingItem(entry, rowsOnly = false) {
         const scope = _blockFor(entry.section) || bodyCol;
         if (entry.objectName && entry.objectName.length > 0)
             return _findChildByName(scope, entry.objectName);
@@ -948,7 +1233,9 @@ Item {
                 if (!k) continue;
                 if (_isRow(k) && k.label === text) return k;
                 if (_isGroup(k) && k.title === text) return k;
-                if (!textHit && k.text === text && k.visible) textHit = k;
+                // Reading the search result's own text while resolving its
+                // value can re-enter this binding during a section change.
+                if (!rowsOnly && !textHit && k.text === text && k.visible) textHit = k;
                 const sub = walk(k);
                 if (sub) return sub;
             }
@@ -977,6 +1264,16 @@ Item {
         if (f && _isRow(target) && f !== target && !_isInside(f, target)) f = null;
         if (f) f.forceActiveFocus(Qt.TabFocusReason);
         _applySearchMarks();
+        if (typeof target.pulseArrival === "function") {
+            target.pulseArrival();
+        } else {
+            const p = target.mapToItem(bodyScroll.contentItem, 0, 0);
+            bodySpotlight.x = p.x;
+            bodySpotlight.y = p.y;
+            bodySpotlight.width = target.width;
+            bodySpotlight.height = target.height;
+            bodySpot.trigger();
+        }
     }
     function _isInside(item, ancestor) {
         for (let p = item; p; p = p.parent)
@@ -1016,8 +1313,10 @@ Item {
         }
     }
     onSearchTextChanged: {
+        _cancelReveal();
+        searchDetail = false;
+        resultScope = "";
         Qt.callLater(root._applySearchMarks);
-        Qt.callLater(root._followSearch);
     }
     // A search reads every section's rows: the ones not built yet are built
     // now, at once.
@@ -1028,7 +1327,7 @@ Item {
         // (the same order, so a row's index is its section's).
         for (let i = 0; i < sections.length; i++) {
             if (!_sectionMatches(sections[i])) continue;
-            if (sections[i].id === activeSection) return i;
+            if (sections[i].id === navSelection) return i;
             if (first < 0) first = i;
         }
         return first;
@@ -1036,7 +1335,7 @@ Item {
     function _revealNavActive() {
         for (let i = 0; i < navRep.count; i++) {
             const it = navRep.itemAt(i);
-            if (!it || it.objectName !== "settings-nav-" + root.activeSection) continue;
+            if (!it || it.objectName !== "settings-nav-" + root.navSelection) continue;
             const y = it.mapToItem(navCol, 0, 0).y;
             if (y < navScroll.contentY)
                 navScroll.contentY = Math.max(0, y - Theme.spMd);
@@ -1058,6 +1357,10 @@ Item {
                 it.forceActiveFocus(Qt.TabFocusReason);
                 return;
             }
+        }
+        if (root.searching && (step < 0 || from === -1)) {
+            navScroll.contentY = 0;
+            allAction.forceActiveFocus(Qt.TabFocusReason);
         }
     }
     function _navLinkClick(name) { return _findChildByName(navFooter, name); }
@@ -1099,6 +1402,7 @@ Item {
         if (id === "profile") id = "appearance";
         for (let i = 0; i < sections.length; i++) {
             if (sections[i].id === id) {
+                if (searching) searchDetail = true;
                 if (activeSection === id) _scrollToSection(id);
                 else activeSection = id;
                 return true;
@@ -1149,7 +1453,7 @@ Item {
         // from the nav ("Слежение за Git"), or adds to it (the profile).
         readonly property string heading: {
             const key = "settings.section." + block.sectionId + ".heading";
-            if (I18n.dict.en[key] === undefined) return block.meta.title;
+            if (I18n.tLang("en", key) === key) return block.meta.title;
             const ps = AppController.profiles || [];
             let name = "";
             for (let i = 0; i < ps.length; i++) if (ps[i].id === AppController.activeProfileId) name = ps[i].name || "";
@@ -1185,7 +1489,8 @@ Item {
             if (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier) event.accepted = true;
         }
         Keys.onEscapePressed: (event) => {
-            root.focusNavActive();
+            if (root.searchDetail) root.backToResults();
+            else root.focusNavActive();
             event.accepted = true;
         }
 
@@ -1363,6 +1668,7 @@ Item {
         }
         function _labelAt(i) {
             const o = vm.options[i];
+            if (o === undefined || o === null) return "";
             return root.opt(typeof o === "string" ? o : o.label, typeof o !== "string" && o.keepCase === true);
         }
         readonly property int current: {
@@ -1602,7 +1908,7 @@ Item {
                 y: sliderCtl.topPadding + sliderCtl.availableHeight / 2 - height / 2
                 width: 14; height: 14; radius: 7
                 color: Theme.knob
-                border.color: sliderCtl.activeFocus ? Theme.focusRing : Theme.border
+                border.color: sliderCtl.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                 border.width: sliderCtl.activeFocus ? 2 : 1
             }
         }
@@ -1621,9 +1927,7 @@ Item {
     // What is changed rarely (DG-090): the last card of a section,
     // "Тонкая настройка", folded to one line that says what is inside and
     // how much ("Отложить, мелодии, сводки — 7 настроек", dogfood
-    // 2026-10-21). Open or folded is remembered per section; a search opens
-    // every fold, a reveal (Ctrl K → a setting) the one it needs, so a
-    // setting inside can still be found and shown.
+    // 2026-10-21). Revealing a result opens just its enclosing fold.
     //
     // The card is drawn behind the head and the rows by the head itself, so
     // the head and the rows stay the fold's own children (tests and the
@@ -1633,7 +1937,7 @@ Item {
         property bool userOpen: false
         // Opened for a reveal, until the user folds it again.
         property bool forced: false
-        readonly property bool open: more.userOpen || more.forced || root.searching
+        readonly property bool open: more.userOpen || more.forced
         // How many settings it holds that can be on screen now.
         property int foldCount: 0
         // The section it belongs to (the remembered state's key).
@@ -1642,7 +1946,7 @@ Item {
         // "settings.more.sum.<section>".
         property string summary: {
             const key = "settings.more.sum." + more.foldId;
-            return more.foldId.length > 0 && I18n.dict.en[key] !== undefined ? I18n.t(key) : "";
+            return more.foldId.length > 0 && I18n.tLang("en", key) !== key ? I18n.t(key) : "";
         }
         // A group inside draws no second card.
         readonly property bool _settingsCard: true
@@ -2676,7 +2980,7 @@ Item {
                                     elide: Text.ElideRight
                                     MouseArea { anchors.fill: parent; onDoubleClicked: colRow.renaming = true }
                                 }
-                                TextField {
+                                DesktopField {
                                     Accessible.name: I18n.t("kanban.rename")
                                     id: renameField
                                     visible: colRow.renaming
@@ -2718,7 +3022,7 @@ Item {
                                         onActivated: colRow.editingWip = true
                                     }
                                 }
-                                TextField {
+                                DesktopField {
                                     Accessible.name: I18n.t("settings.cols.wip")
                                     visible: colRow.editingWip
                                     anchors.verticalCenter: parent.verticalCenter
@@ -2788,7 +3092,7 @@ Item {
                         font.pixelSize: Theme.fsMd
                         ClickArea { id: addColMA; label: parent.text; showTip: false; onActivated: addColField.visible = true }
                     }
-                    TextField {
+                    DesktopField {
                         Accessible.name: I18n.t("settings.cols.addPh")
                         id: addColField
                         visible: false
@@ -3261,7 +3565,7 @@ Item {
                         RowLayout {
                             spacing: Theme.spMd
                             Text { text: I18n.t("common.from"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
-                            TextField {
+                            DesktopField {
                                 Accessible.name: I18n.t("common.from")
                                 objectName: "settings-quiet-from"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
@@ -3272,7 +3576,7 @@ Item {
                                 onEditingFinished: if (acceptableInput) root.set("notifications", "quietFrom", root._hhmm(text))
                             }
                             Text { text: I18n.t("common.to"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
-                            TextField {
+                            DesktopField {
                                 Accessible.name: I18n.t("common.to")
                                 objectName: "settings-quiet-to"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
@@ -3493,6 +3797,82 @@ Item {
                     onToggled: (checked) => AppController.setSafetySetting("standupDraft", checked)
                 }
             }
+            SettingsGroup {
+                objectName: "settings-devtools-group"
+                title: I18n.t("settings.dev.group")
+                SwitchRow {
+                    objectName: "settings-dev-retro"
+                    label: I18n.t("settings.dev.retro")
+                    hint: I18n.t("settings.dev.retro.hint")
+                    checked: AppController.devTools.retrospective !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("retrospective", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-utils"
+                    label: I18n.t("settings.dev.utils")
+                    hint: I18n.t("settings.dev.utils.hint").arg(AppController.shortcutText("devtools.open"))
+                    checked: AppController.devTools.devUtils !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("devUtils", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-errorMemory"
+                    label: I18n.t("settings.dev.errorMemory")
+                    hint: I18n.t("settings.dev.errorMemory.hint")
+                    checked: AppController.devTools.errorMemory !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("errorMemory", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-debugLog"
+                    label: I18n.t("settings.dev.debugLog")
+                    hint: I18n.t("settings.dev.debugLog.hint")
+                    checked: AppController.devTools.debugLog !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("debugLog", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-wipCycleTime"
+                    label: I18n.t("settings.dev.wipCycleTime")
+                    hint: I18n.t("settings.dev.wipCycleTime.hint")
+                    checked: AppController.devTools.wipCycleTime !== false
+                    onToggled: (checked) => AppController.setDevToolSetting("wipCycleTime", checked)
+                }
+                SegRow {
+                    objectName: "settings-dev-softWipDefault"
+                    visible: AppController.devTools.wipCycleTime !== false
+                    label: I18n.t("settings.dev.softWipDefault")
+                    value: String(root._num(AppController.devTools.softWipDefault, 3))
+                    options: [
+                        ({ value: "0", label: I18n.t("settings.dev.softWip.off") }),
+                        ({ value: "2", label: "2", keepCase: true }),
+                        ({ value: "3", label: "3", keepCase: true }),
+                        ({ value: "4", label: "4", keepCase: true }),
+                        ({ value: "5", label: "5", keepCase: true })
+                    ]
+                    onSelected: (value) => AppController.setDevToolSetting("softWipDefault", parseInt(value))
+                }
+            }
+            MoreBlock {
+                SwitchRow {
+                    objectName: "settings-dev-breadcrumb"
+                    label: I18n.t("settings.dev.breadcrumb")
+                    hint: I18n.t("settings.dev.breadcrumb.hint")
+                    checked: AppController.devTools.contextBreadcrumb === true
+                    onToggled: (checked) => AppController.setDevToolSetting("contextBreadcrumb", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-deepWork"
+                    label: I18n.t("settings.dev.deepWork")
+                    hint: I18n.t("settings.dev.deepWork.hint")
+                    checked: AppController.devTools.deepWorkBudget === true
+                    onToggled: (checked) => AppController.setDevToolSetting("deepWorkBudget", checked)
+                }
+                SwitchRow {
+                    objectName: "settings-dev-branchTodos"
+                    label: I18n.t("settings.dev.branchTodos")
+                    hint: I18n.t("settings.dev.branchTodos.hint")
+                    checked: AppController.devTools.branchTodoScan === true
+                    onToggled: (checked) => AppController.setDevToolSetting("branchTodoScan", checked)
+                }
+            }
         }
     }
 
@@ -3661,7 +4041,7 @@ Item {
                     Layout.bottomMargin: Theme.spSm
                     radius: Theme.radiusMd
                     color: "transparent"
-                    border.color: keysSearch.activeFocus ? Theme.focusRing : Theme.border
+                    border.color: keysSearch.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                     border.width: keysSearch.activeFocus ? 2 : 1
                     TextField {
                         Accessible.name: I18n.t("settings.keys.search")
@@ -3719,7 +4099,7 @@ Item {
                                 readonly property bool unbound: !keyRow.rec && String(keyRow.modelData.sequence).length === 0
                                 color: keyRow.changed && !keyRow.rec && !root.quiet ? Theme.borderStrong : "transparent"
                                 border.width: keyCap.unbound && !capFocus.activeFocus ? 0 : 1
-                                border.color: keyRow.rec ? Theme.text : (capFocus.activeFocus ? Theme.focusRing : Theme.borderStrong)
+                                border.color: keyRow.rec ? Theme.text : (capFocus.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong)
                                 DashedRect {
                                     anchors.fill: parent
                                     visible: keyCap.unbound && !capFocus.activeFocus
@@ -3927,7 +4307,7 @@ Item {
             // The health of the connected ones (APP-164), by id; re-read each
             // minute so "2 мин назад" moves.
             property int _tick: 0
-            Timer { interval: 60000; running: true; repeat: true; onTriggered: intSection._tick++ }
+            Timer { interval: 60000; running: intSection.visible && AppController.appActive; repeat: true; onTriggered: intSection._tick++ }
             readonly property var health: {
                 const out = {};
                 const rows = (intSection._tick, intSection.secretsRev, AppController.integrationHealth());
@@ -4270,9 +4650,8 @@ Item {
                                             color: Theme.textMuted; font.pixelSize: Theme.fsSm
                                             Layout.fillWidth: true; wrapMode: Text.WordWrap
                                         }
-                                        TextEdit {
+                                        SelectableText {
                                             text: intSection.dcCode
-                                            readOnly: true; selectByMouse: true
                                             color: Theme.text; font.family: Theme.fontMono
                                             font.pixelSize: Theme.fsXl; font.weight: Theme.fwTitle
                                         }
@@ -5523,6 +5902,36 @@ Item {
                         }
                     }
                 }
+                SettingsRow {
+                    objectName: "settings-debug-profile"
+                    label: I18n.t("settings.data.debugProfile")
+                    hint: I18n.t("settings.data.debugProfile.hint")
+                    Row {
+                        spacing: Theme.spXs
+                        PillButton {
+                            objectName: "settings-debug-light"
+                            small: true
+                            text: I18n.t("debug.scale.light")
+                            selected: AppController.debugProfileScale === "light"
+                            onClicked: AppController.seedDebugProfile("light")
+                        }
+                        PillButton {
+                            objectName: "settings-debug-heavy"
+                            small: true
+                            text: I18n.t("debug.scale.heavy")
+                            selected: AppController.debugProfileScale === "heavy"
+                            onClicked: AppController.seedDebugProfile("heavy")
+                        }
+                        PillButton {
+                            objectName: "settings-debug-remove"
+                            visible: AppController.hasDebugProfile
+                            small: true
+                            danger: true
+                            text: I18n.t("debug.scale.remove")
+                            onClicked: AppController.removeDebugProfile()
+                        }
+                    }
+                }
             }
         }
     }
@@ -5939,7 +6348,7 @@ Item {
                         objectName: "settings-restart-update"
                         visible: AppController.updatePhase === "ready"
                         text: I18n.t("settings.about.restartToUpdate")
-                        onActivated: AppController.installUpdate()
+                        onActivated: AppController.updateInstallRequested()
                     }
                     Rectangle {
                         objectName: "settings-update-progress"
@@ -6088,7 +6497,7 @@ Item {
         id: navLink
         property string sectionId: ""
         readonly property var meta: root._sectionMeta(navLink.sectionId) || ({ title: "" })
-        readonly property bool current: root.activeSection === navLink.sectionId
+        readonly property bool current: root.navSelection === navLink.sectionId
         visible: root._sectionMatches(navLink.meta)
         spacing: Theme.spXs
         Text {
@@ -6107,17 +6516,14 @@ Item {
                 checkable: true
                 checked: navLink.current
                 // Part of the list's one Tab stop: ↑/↓ walk on from its end.
-                activeFocusOnTab: linkClick.activeFocus || (root._navTabIndex >= 0
+                activeFocusOnTab: linkClick.activeFocus || (!allAction.checked && root._navTabIndex >= 0
                                   && root.sections[root._navTabIndex].id === navLink.sectionId)
                 Keys.onUpPressed: root._focusNav(navLink.sectionId === "about" ? -2 : navRep.count - 1, -1)
                 Keys.onLeftPressed: root._focusNav(navLink.sectionId === "about" ? -2 : navRep.count - 1, -1)
                 Keys.onDownPressed: root._focusNav(navLink.sectionId === "help" ? navRep.count + 1 : navRep.count + 2, 1)
                 Keys.onRightPressed: root._focusNav(navLink.sectionId === "help" ? navRep.count + 1 : navRep.count + 2, 1)
                 // Enter opens the page and goes into it, as on the list.
-                onActivated: {
-                    root.openSection(navLink.sectionId);
-                    if (linkClick.activeFocus) root.enterPage();
-                }
+                onActivated: root._selectSection(navLink.sectionId, linkClick.activeFocus)
             }
         }
         Text {

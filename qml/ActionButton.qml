@@ -52,9 +52,9 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: btn.shownText
     Accessible.onPressAction: btn.press()
-    Keys.onReturnPressed: btn.press()
-    Keys.onEnterPressed: btn.press()
-    Keys.onSpacePressed: btn.press()
+    Keys.onReturnPressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
+    Keys.onEnterPressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
+    Keys.onSpacePressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
 
     Text {
         id: label
@@ -72,7 +72,7 @@ Rectangle {
         }
         // A slow pulse says "working" without a spinner asset.
         SequentialAnimation on opacity {
-            running: btn.busy && !Theme.reducedMotion
+            running: btn.busy && btn.visible && AppController.appActive && !Theme.reducedMotion
             loops: Animation.Infinite
             onRunningChanged: if (!running) label.opacity = 1
             NumberAnimation { to: 0.45; duration: Theme.durPulse; easing.type: Theme.easePulse }
@@ -83,7 +83,7 @@ Rectangle {
         id: ma
         anchors.fill: parent
         hoverEnabled: true
-        cursorShape: btn.available ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: btn.busy ? Qt.BusyCursor : btn.available ? Qt.PointingHandCursor : Qt.ForbiddenCursor
         onClicked: btn.press()
     }
     FocusRing {}

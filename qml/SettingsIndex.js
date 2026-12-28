@@ -147,6 +147,16 @@ var ITEMS = [
     ["safety", "row", "settings.safety.waitingDays"],
     ["safety", "row", "settings.safety.seen"],
     ["safety", "row", "settings.safety.standup"],
+    ["safety", "group", "settings.dev.group"],
+    ["safety", "row", "settings.dev.retro"],
+    ["safety", "row", "settings.dev.utils"],
+    ["safety", "row", "settings.dev.errorMemory"],
+    ["safety", "row", "settings.dev.debugLog"],
+    ["safety", "row", "settings.dev.wipCycleTime"],
+    ["safety", "row", "settings.dev.softWipDefault"],
+    ["safety", "row", "settings.dev.breadcrumb"],
+    ["safety", "row", "settings.dev.deepWork"],
+    ["safety", "row", "settings.dev.branchTodos"],
     ["shortcuts", "group", "settings.keys.group.scheme"],
     ["shortcuts", "group", "settings.shortcuts.group.all"],
     ["shortcuts", "row", "settings.keys.scheme"],
@@ -196,6 +206,7 @@ var ITEMS = [
     ["data", "row", "att.cleanup.title"],
     ["data", "row", "settings.data.reset"],
     ["data", "row", "settings.data.wipe"],
+    ["data", "row", "settings.data.debugProfile"],
     ["network", "group", "settings.net.group.proxy"],
     ["network", "row", "settings.net.proxyMode"],
     ["network", "row", "settings.net.proxyType"],
@@ -236,12 +247,29 @@ var ITEMS = [
 // still types it, and the guide used to say it.
 var SYNONYMS = {
     "settings.data.backups": ["бэкап", "backup"],
-    "settings.data.autoBackup": ["бэкап", "backup"]
+    "settings.data.autoBackup": ["бэкап", "backup"],
+    "settings.appearance.reducedMotion": ["анимация", "анимации", "плавность", "animation", "animations", "motion", "transition"],
+    "settings.appearance.theme": ["тёмная", "темная", "светлая", "dark", "light", "palette"],
+    "settings.appearance.font": ["шрифт", "шрифты", "font", "mono"],
+    "settings.appearance.scale": ["масштаб", "размер", "zoom", "dpi"],
+    "settings.system.closeToTray": ["трей", "свернуть", "tray", "background"],
+    "settings.system.startAtLogin": ["автозапуск", "старт", "autostart", "boot"],
+    "settings.dev.retro": ["ретро", "ретроспектива", "год", "brag", "статистика", "retro", "year", "heatmap"],
+    "settings.dev.utils": ["утилиты", "jwt", "base64", "unix", "uuid", "hex", "калькулятор", "devtools"],
+    "settings.dev.errorMemory": ["ошибки", "стектрейс", "память", "грабли", "postmortem", "error", "stacktrace"],
+    "settings.dev.debugLog": ["лог", "отладка", "гипотезы", "терминал", "debug", "log", "hyp"],
+    "settings.dev.wipCycleTime": ["wip", "лимит", "cycle", "время"],
+    "settings.dev.breadcrumb": ["контекст", "крошки", "пауза", "breadcrumb"],
+    "settings.dev.deepWork": ["deep work", "фокус", "бюджет", "слоты"],
+    "settings.dev.branchTodos": ["todo", "fixme", "diff", "ветка", "git"],
+    "settings.keys.scheme": ["горячие клавиши", "шорткаты", "vim", "classic", "keymap", "hotkeys"],
+    "settings.net.proxyMode": ["прокси", "proxy", "http", "socks", "vpn"],
+    "settings.data.debugProfile": ["debug", "дебаг", "тест", "тестовый", "профиль", "данные", "много", "мало", "seed"]
 };
 
 function _en(i18n, key) {
-    const v = i18n.dict.en[key];
-    return v === undefined ? "" : String(v);
+    if (!i18n.hasLang("en", key)) return "";
+    return String(i18n.tLang("en", key));
 }
 
 // One entry per row of Settings → Keys (dogfood 2026-10-19): found by the
@@ -283,7 +311,7 @@ function build(i18n, lang, catalog, shortcuts) {
     for (let i = 0; i < ITEMS.length; i++) {
         const it = ITEMS[i];
         const key = it[2];
-        const hasHint = i18n.dict.en[key + ".hint"] !== undefined;
+        const hasHint = i18n.hasLang("en", key + ".hint");
         // A title with a "%1" gets the word named by the entry's 4th field.
         const argKey = it.length > 3 ? it[3] : "";
         const fill = (s, lang) => argKey === "" ? s : s.replace("%1", lang === "en" ? _en(i18n, argKey) : i18n.t(argKey));
@@ -364,6 +392,45 @@ function search(items, query) {
         else if (textMatches(q, it.hint, it.hintEn)) byHint.push(it);
     }
     return byTitle.concat(byHint);
+}
+
+// The General page repeats controls from other sections. Show a setting
+// once, but keep distinct provider fields and shortcut actions by ID.
+// Keep the ranking from search() inside each group. A section title is
+// still searchable, including sections without any indexed settings.
+function groupedSearch(items, query, sections) {
+    const q = norm(query);
+    if (!q) return [];
+    const groups = {};
+    const seen = {};
+    const order = [];
+    for (const hit of search(items, query)) {
+        const key = hit.key || hit.id;
+        if (seen[key]) continue;
+        seen[key] = true;
+        if (!groups[hit.section]) {
+            groups[hit.section] = [];
+            order.push(hit.section);
+        }
+        groups[hit.section].push(hit);
+    }
+    for (const sec of sections) {
+        const exact = norm(sec.title) === q || norm(sec.titleEn) === q;
+        if (!groups[sec.id] && (textMatches(q, sec.title, sec.titleEn) || textMatches(q, sec.sub, sec.subEn))) {
+            groups[sec.id] = [{ id: "section:" + sec.id, section: sec.id, kind: "section",
+                                title: sec.title, hint: sec.sub }];
+            order.push(sec.id);
+        }
+        if (exact) {
+            order.splice(order.indexOf(sec.id), 1);
+            order.unshift(sec.id);
+        }
+    }
+    const out = [];
+    for (const id of order) {
+        for (const hit of groups[id]) out.push(hit);
+    }
+    return out;
 }
 
 // section id → number of matched items.

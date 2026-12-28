@@ -16,6 +16,7 @@ TestCase {
     height: 700
 
     Item { id: host; anchors.fill: parent }
+    TextEdit { id: clip; visible: false }
 
     readonly property string sample: "# Title\n\nFirst paragraph with **bold** words.\n\n"
                                      + "| Name | Count |\n|---|---|\n| alpha | 1 |\n| beta | 22 |\n\n"
@@ -27,6 +28,21 @@ TestCase {
         wait(50);
         return ed;
     }
+    function test_find_in_virtual_rows_returns_to_the_matching_block() {
+        const ed = make();
+        ed.editLine(2, false);
+        ed.openFind();
+        const bar = findChild(ed, "block-find-bar");
+        tryCompare(bar, "hasKeys", true);
+        findChild(bar, "note-find-field").text = "paragraph";
+        tryVerify(() => bar.matches.length === 2);
+        keyClick(Qt.Key_Return);
+        keyClick(Qt.Key_Escape);
+        tryCompare(ed.editor, "activeFocus", true);
+        compare(ed.editor.selectedText, "paragraph");
+        compare(ed.source.text, tc.sample);
+    }
+
     function find(root, name) {
         if (!root) return null;
         if (root.objectName === name) return root;
@@ -36,6 +52,22 @@ TestCase {
             if (f) return f;
         }
         return null;
+    }
+
+    function test_log_replaces_only_the_selected_text_in_an_open_block() {
+        const ed = make();
+        ed.attachOnPaste = true;
+        ed.editLine(2, false);
+        tryVerify(() => ed.editing);
+        const original = ed.editor.text;
+        clip.text = "[INFO] opening\n[ERROR] refused";
+        clip.selectAll();
+        clip.copy();
+        ed.editor.selectAll();
+        keySequence(StandardKey.Paste);
+        compare(ed.editor.text, "```log\n" + clip.text + "\n```\n");
+        ed.editor.undo();
+        compare(ed.editor.text, original);
     }
 
     // Bug 1: the table's Flickable took the press; nothing opened.

@@ -13,7 +13,8 @@ Popup {
     id: root
     objectName: "sync-popover"
     padding: Theme.spSm
-    width: Theme.px(380)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(380), Overlay.overlay)
     background: PopupSurface {}
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -24,8 +25,16 @@ Popup {
 
     function openAt(anchor) {
         root.parent = anchor;
+        const win = anchor.Window.window;
         root.x = 0;
         root.y = anchor.height + Theme.spXs;
+        if (win) {
+            const pt = anchor.mapToItem(win.contentItem, 0, 0);
+            root.x = Math.min(0, win.width - pt.x - root.width - root.margins);
+            const above = -root.height - Theme.spXs;
+            if (pt.y + root.y + root.height + root.margins > win.height && pt.y + above >= root.margins)
+                root.y = above;
+        }
         root.open();
     }
     function ago(iso) {
@@ -83,112 +92,130 @@ Popup {
         return out;
     }
 
-    contentItem: ColumnLayout {
-        spacing: 0
-        Repeater {
-            model: root.rows
-            delegate: Item {
-                id: src
-                required property var modelData
-                required property int index
-                objectName: "sync-popover-row-" + src.index
-                Layout.fillWidth: true
-                implicitHeight: Math.max(Theme.chipH + Theme.spXs, srcRow.implicitHeight + Theme.spMd)
-                RowLayout {
-                    id: srcRow
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spMd
-                    anchors.rightMargin: Theme.spMd
-                    spacing: Theme.spMd
-                    Item {
-                        implicitWidth: Theme.spLg
-                        implicitHeight: Theme.spLg
-                        Layout.alignment: Qt.AlignVCenter
-                        id: srcMark
-                        // Bold colours a dot (ok / error / running); quiet
-                        // keeps a dot for ok and shapes for the rest.
-                        readonly property bool filled: src.modelData.state === "ok"
-                            || (Style.urgency && (src.modelData.state === "error" || src.modelData.state === "syncing"))
-                        Rectangle {
-                            visible: srcMark.filled
-                            anchors.centerIn: parent
-                            width: Theme.spSm; height: width; radius: width / 2
-                            color: !Style.urgency ? Theme.textMuted
-                                 : src.modelData.state === "error" ? Theme.danger
-                                 : src.modelData.state === "syncing" ? Theme.warning : Theme.success
+    focus: true
+    height: Theme.popupHeight(sourceList.implicitHeight + 2 * padding, Overlay.overlay)
+    onOpened: {
+        syncScroll.contentY = 0;
+        if (AppController.keyboardNavigation && sourceList.implicitHeight <= syncScroll.height)
+            allSources.forceActiveFocus(Qt.TabFocusReason);
+    }
+    contentItem: Flickable {
+        id: syncScroll
+        clip: true
+        contentWidth: width
+        contentHeight: sourceList.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ThinScrollBar {}
+    ColumnLayout {
+            id: sourceList
+            width: syncScroll.width
+            spacing: 0
+            Repeater {
+                model: root.rows
+                delegate: Item {
+                    id: src
+                    required property var modelData
+                    required property int index
+                    objectName: "sync-popover-row-" + src.index
+                    Layout.fillWidth: true
+                    implicitHeight: Math.max(Theme.chipH + Theme.spXs, srcRow.implicitHeight + Theme.spMd)
+                    RowLayout {
+                        id: srcRow
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spMd
+                        anchors.rightMargin: Theme.spMd
+                        spacing: Theme.spMd
+                        Item {
+                            implicitWidth: Theme.spLg
+                            implicitHeight: Theme.spLg
+                            Layout.alignment: Qt.AlignVCenter
+                            id: srcMark
+                            // Bold colours a dot (ok / error / running); quiet
+                            // keeps a dot for ok and shapes for the rest.
+                            readonly property bool filled: src.modelData.state === "ok"
+                                || (Style.urgency && (src.modelData.state === "error" || src.modelData.state === "syncing"))
+                            Rectangle {
+                                visible: srcMark.filled
+                                anchors.centerIn: parent
+                                width: Theme.spSm; height: width; radius: width / 2
+                                color: !Style.urgency ? Theme.textMuted
+                                     : src.modelData.state === "error" ? Theme.danger
+                                     : src.modelData.state === "syncing" ? Theme.warning : Theme.success
+                            }
+                            Icon {
+                                visible: !srcMark.filled
+                                anchors.centerIn: parent
+                                size: Theme.px(10)
+                                name: src.modelData.state === "offline" ? "pending"
+                                    : src.modelData.state === "syncing" ? "progress" : "ring"
+                                color: !Style.urgency ? Theme.textMuted
+                                     : src.modelData.state === "error" ? Theme.danger
+                                     : src.modelData.state === "never" ? Theme.textMuted : Theme.warning
+                            }
                         }
-                        Icon {
-                            visible: !srcMark.filled
-                            anchors.centerIn: parent
-                            size: Theme.px(10)
-                            name: src.modelData.state === "offline" ? "pending"
-                                : src.modelData.state === "syncing" ? "progress" : "ring"
-                            color: !Style.urgency ? Theme.textMuted
-                                 : src.modelData.state === "error" ? Theme.danger
-                                 : src.modelData.state === "never" ? Theme.textMuted : Theme.warning
+                        Text {
+                            Layout.preferredWidth: Theme.px(80)
+                            Layout.alignment: Qt.AlignVCenter
+                            text: src.modelData.name
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            font.weight: Theme.fwTitle
+                            elide: Text.ElideRight
                         }
-                    }
-                    Text {
-                        Layout.preferredWidth: Theme.px(80)
-                        Layout.alignment: Qt.AlignVCenter
-                        text: src.modelData.name
-                        textFormat: Text.PlainText
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.weight: Theme.fwTitle
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        objectName: "sync-popover-detail"
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        text: src.modelData.detail
-                        textFormat: Text.PlainText
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        id: signInT
-                        visible: src.modelData.action.length > 0
-                        Layout.alignment: Qt.AlignVCenter
-                        textFormat: Text.PlainText
-                        text: src.modelData.action === "signIn" ? I18n.t("sync.src.signIn") : I18n.t("sync.src.retry")
-                        color: Theme.text
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsMd
-                        font.weight: Theme.fwTitle
-                        font.underline: true
-                        ClickArea {
-                            anchors.margins: -Theme.spXs
-                            label: signInT.text
-                            showTip: false
-                            onActivated: {
-                                root.close();
-                                if (src.modelData.action === "signIn") root.signInRequested(src.modelData.id);
-                                else AppController.syncProvider(src.modelData.id);
+                        Text {
+                            objectName: "sync-popover-detail"
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            text: src.modelData.detail
+                            textFormat: Text.PlainText
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            id: signInT
+                            visible: src.modelData.action.length > 0
+                            Layout.alignment: Qt.AlignVCenter
+                            textFormat: Text.PlainText
+                            text: src.modelData.action === "signIn" ? I18n.t("sync.src.signIn") : I18n.t("sync.src.retry")
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsMd
+                            font.weight: Theme.fwTitle
+                            font.underline: true
+                            ClickArea {
+                                anchors.margins: -Theme.spXs
+                                label: signInT.text
+                                showTip: false
+                                onActivated: {
+                                    root.close();
+                                    if (src.modelData.action === "signIn") root.signInRequested(src.modelData.id);
+                                    else AppController.syncProvider(src.modelData.id);
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spXs
-            implicitHeight: 1
-            color: Theme.border
-        }
-        AppMenuItem {
-            objectName: "sync-popover-all"
-            Layout.fillWidth: true
-            text: I18n.t("sync.all")
-            shortcutId: "sync.all"
-            onTriggered: { root.close(); AppController.syncNow(); }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.spXs
+                implicitHeight: 1
+                color: Theme.border
+            }
+            AppMenuItem {
+                id: allSources
+                objectName: "sync-popover-all"
+                Layout.fillWidth: true
+                text: I18n.t("sync.all")
+                shortcutId: "sync.all"
+                onTriggered: { root.close(); AppController.syncNow(); }
+            }
         }
     }
 }

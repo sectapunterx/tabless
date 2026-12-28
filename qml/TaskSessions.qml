@@ -101,7 +101,7 @@ ColumnLayout {
                     onActivated: root._editId = ses.modelData.id
                 }
             }
-            QQC.TextField {
+            DesktopField {
                 visible: root._editId === ses.modelData.id
                 Layout.fillWidth: true
                 text: ses.modelData.undated ? "" : I18n.fmtDate(ses.modelData.start, "dayMonth") + " " + root._hm(ses.modelData.start) + "-" + root._hm(ses.modelData.end)
@@ -147,7 +147,7 @@ ColumnLayout {
         font.pixelSize: Theme.fsXs
         ClickArea { id: addCA; label: parent.text; onActivated: root._editId = "new" }
     }
-    QQC.TextField {
+    DesktopField {
         id: newField
         objectName: "task-doc-session-new"
         visible: root._editId === "new"

@@ -18,6 +18,7 @@ Item {
     id: root
     objectName: "task-list-view"
 
+    property bool activeView: true
     property string searchText: ""
     property var prioritiesFilter: ({})
     // H2-List insets rows 8px, Q-List 10px (R3-034).
@@ -66,10 +67,12 @@ Item {
     // Folded groups by groupId; "No date" is folded until opened. Kept in
     // the UI settings, so a group stays the way it was left.
     property var _folds: ({})
+    function _asObject(v) {
+        return (v && typeof v === "object") ? v : ({});
+    }
     function _loadFolds() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
-        root._folds = (s.listFolds && typeof s.listFolds === "object") ? s.listFolds : ({});
+        const s = AppController.appSettings;
+        root._folds = root._asObject(s.listFolds);
     }
     // "решить" on a row's tracker mark: the same here-vs-tracker dialog the
     // card opens (R3-144). Made on first use.
@@ -142,8 +145,21 @@ Item {
             else root.cursorTaskId = ids[Math.min(oldAt, ids.length - 1)];
         }
     }
+    property bool _dirtyWhileHidden: false
     Timer { id: refreshSoon; interval: 0; onTriggered: root.refresh() }
-    function _refreshSoon() { refreshSoon.restart(); }
+    function _refreshSoon() {
+        if (!root.activeView) {
+            root._dirtyWhileHidden = true;
+            return;
+        }
+        refreshSoon.restart();
+    }
+    onActiveViewChanged: {
+        if (root.activeView && root._dirtyWhileHidden) {
+            root._dirtyWhileHidden = false;
+            root.refresh();
+        }
+    }
     onSearchTextChanged: _refreshSoon()
     onActivePrioritiesChanged: _refreshSoon()
     onShowArchivedChanged: _refreshSoon()
@@ -182,6 +198,15 @@ Item {
         for (let i = 0; i < root._rows.length; i++)
             if (root._rows[i].kind === "task" && root._rows[i].id === id) return i;
         return -1;
+    }
+    property string _spotlightTaskId: ""
+    property int _spotlightSeq: 0
+    function revealTask(taskId) {
+        const i = root._indexOfTask(taskId);
+        if (i < 0) return;
+        list.positionViewAtIndex(i, ListView.Center);
+        root._spotlightTaskId = taskId;
+        root._spotlightSeq++;
     }
     function clearCursor() {
         root.cursorTaskId = "";
@@ -324,6 +349,7 @@ Item {
                 required property int index
                 readonly property bool isGroup: row.modelData.kind === "group"
                 readonly property string taskId: row.isGroup ? "" : row.modelData.id
+                readonly property string returnKey: "task:" + row.taskId
                 // A tracker task's sync facts, for its mark (R3-144); only a
                 // own row (this profile) can be one.
                 readonly property var _task: !row.isGroup && row.modelData.own !== false
@@ -414,6 +440,12 @@ Item {
                         height: 1
                         color: Theme.border
                         visible: Style.chipFill && !taskRow.cursored && !taskRow.selected
+                    }
+                    SpotlightPulse {
+                        objectName: "list-row-spotlight"
+                        radius: Theme.radiusMd
+                        showBar: true
+                        pulseSeq: !row.isGroup && root._spotlightTaskId === row.taskId ? root._spotlightSeq : 0
                     }
                     HoverHandler {
                         id: rowHover

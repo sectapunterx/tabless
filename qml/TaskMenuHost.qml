@@ -212,7 +212,8 @@ Item {
             objectName: host._isTicket ? "tc-menu-priority" : "tc-menu-priority-ticket"
             visible: host._isTicket
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.myPriority"); opensList: true
+            text: I18n.t("taskmenu.myPriority")
+            listProvider: () => host.priorityMenu()
             onTriggered: taskMenu._openNext = "priority"
         }
         AppMenuItem {
@@ -261,7 +262,8 @@ Item {
             objectName: host._isTicket ? "tc-menu-priority-own" : "tc-menu-priority"
             visible: !host._isTicket
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.priority"); opensList: true
+            text: I18n.t("taskmenu.priority")
+            listProvider: () => host.priorityMenu()
             onTriggered: taskMenu._openNext = "priority"
         }
         // A tracker's column follows the tracker; its sheet has no move or
@@ -270,7 +272,8 @@ Item {
             objectName: "tc-menu-status"
             visible: !host._isTicket
             height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.move"); opensList: true
+            text: I18n.t("taskmenu.move")
+            listProvider: () => host.statusMenu()
             onTriggered: taskMenu._openNext = "status"
         }
         AppMenuItem {
@@ -292,7 +295,7 @@ Item {
             height: visible ? implicitHeight : 0
             shortcutId: "task.copyLink"
             text: I18n.t("taskcard.copyLink")
-            onTriggered: AppController.copyToClipboard(String(host._ticket.url || ""))
+            onTriggered: { AppController.copyToClipboard(String(host._ticket.url || "")); AppController.showToast(I18n.t("md.link.copied")); }
         }
         // "Обновить из GitHub": the tracker's copy now, not at the next sync.
         AppMenuItem {
@@ -351,7 +354,7 @@ Item {
             text: I18n.t("taskcard.copyBranch")
             enabled: _has
             note: _has ? "" : I18n.t("taskmenu.why.noBranch")
-            onTriggered: if (_has) AppController.copyToClipboard(host._t.branch)
+            onTriggered: if (_has) { AppController.copyToClipboard(host._t.branch); AppController.showToast(I18n.t("settings.theme.copied")); }
         }
         AppMenuSeparator {}
         // To another profile (A5-14). A tracker card stays in the profile
@@ -445,7 +448,7 @@ Item {
                 const fd = statusMenu._firstDone;
                 if (fd >= 0 && index >= fd) {
                     if (index === fd) {
-                        if (!statusMenu._sep) statusMenu._sep = statusSepComponent.createObject(statusMenu);
+                        if (!statusMenu._sep) statusMenu._sep = statusSepComponent.createObject(statusMenu.contentItem);
                         statusMenu.insertItem(index + 1, statusMenu._sep);
                     }
                     statusMenu.insertItem(index + 2, object);

@@ -81,9 +81,9 @@ Item {
     // its width to the others. Remembered per column in the UI settings.
     property var collapsed: ({})
     function _loadCollapsed() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
-        const ids = Array.isArray(s.boardCollapsed) ? s.boardCollapsed : [];
+        const s = AppController.appSettings;
+        const raw = s.boardCollapsed;
+        const ids = (raw && raw.length !== undefined) ? raw : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
         root.collapsed = out;
@@ -92,9 +92,9 @@ Item {
     // it (APP-262); which done-stage columns are open is remembered.
     property var doneShown: ({})
     function _loadDoneShown() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
-        const ids = Array.isArray(s.boardDoneShown) ? s.boardDoneShown : [];
+        const s = AppController.appSettings;
+        const raw = s.boardDoneShown;
+        const ids = (raw && raw.length !== undefined) ? raw : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
         root.doneShown = out;
@@ -123,9 +123,9 @@ Item {
     // not (boardEmptyOpen).
     property var emptyOpen: ({})
     function _loadEmptyOpen() {
-        let s = {};
-        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
-        const ids = Array.isArray(s.boardEmptyOpen) ? s.boardEmptyOpen : [];
+        const s = AppController.appSettings;
+        const raw = s.boardEmptyOpen;
+        const ids = (raw && raw.length !== undefined) ? raw : [];
         const out = {};
         for (let i = 0; i < ids.length; i++) out[ids[i]] = true;
         root.emptyOpen = out;
@@ -389,6 +389,27 @@ Item {
     // ── Column focus (sidebar Blocked / Code Review buttons) ──────────
     // Scroll the target status column into view and briefly highlight it.
     property string _focusPulseStatus: ""
+    property string _spotlightTaskId: ""
+    property int _spotlightSeq: 0
+    function revealTask(taskId) {
+        if (!taskId || taskId.length === 0) return;
+        for (let c = 0; c < colRepeater.count; c++) {
+            const col = colRepeater.itemAt(c);
+            const taskList = col ? col["taskList"] : null;
+            const taskFilter = col ? col["taskFilter"] : null;
+            if (!col || !taskList || !taskFilter) continue;
+            const ids = taskFilter.ids();
+            const row = ids.indexOf(taskId);
+            if (row < 0) continue;
+            const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
+            colScrollAnim.to = Math.max(0, Math.min(col.x, maxX));
+            colScrollAnim.restart();
+            taskList.positionViewAtIndex(row, ListView.Center);
+            root._spotlightTaskId = taskId;
+            root._spotlightSeq++;
+            return;
+        }
+    }
     NumberAnimation {
         id: colScrollAnim
         target: hscroll; property: "contentX"
@@ -1065,7 +1086,7 @@ Item {
                     // limit the badge turns, and that is all it does: a hard
                     // cap would make a drag silently do nothing, which reads
                     // as a bug rather than as a rule.
-                    readonly property int wipLimit: col.swip
+                    readonly property int wipLimit: col.swip > 0 ? col.swip : AppController.effectiveWipLimit(col.statusId)
                     // The column's real load, not what a filter leaves on
                     // screen (IDIOT-TASKS-12).
                     readonly property int loadCount: Number(AppController.statusCounts[col.statusId] || 0)
@@ -1712,7 +1733,7 @@ Item {
                                 AppMenuItem {
                                     objectName: "col-menu-stage"
                                     text: I18n.t("colmenu.stage")
-                                    opensList: true
+                                    listProvider: () => stageMenu
                                     note: I18n.t("status.stage." + col.category).toLowerCase()
                                     onTriggered: colHeaderMenu._openStage = true
                                 }
@@ -1956,6 +1977,7 @@ Item {
                                             }
                                             task: taskData
                                             cursored: root.cursorVisible && root.cursorTaskId === tc.id
+                                            spotlightSeq: root._spotlightTaskId === tc.id ? root._spotlightSeq : 0
                                             dragLayer: boardDragLayer
                                             // Moved aside for the slot a
                                             // dragged card opens above it, or
@@ -2182,7 +2204,7 @@ Item {
                         // The folded Done is how the board keeps done work out
                         // of sight: "не готово" leaves its count and its cards
                         // to it (H2-Board shows "Готово 2").
-                        searchText: col.isDone && col.board ? col.board._searchKeepDone : root.searchText
+                        searchText: col.isDone && col.board ? col.board._searchKeepDone : (root ? root.searchText : "")
                         strictQuery: col.isDone && col.board ? col.board._strictKeepDone : AppController.strictQuery
                         priorities: root.activePriorities
                         sortMode: root.sortMode
@@ -2228,6 +2250,7 @@ Item {
     Popup {
         PopupArrival { popup: colorPopup; dialog: false }
         id: colorPopup
+        margins: Theme.spSm
         modal: false
         focus: true
         // Parented to the swatch it was opened from (see openFor), so "outside

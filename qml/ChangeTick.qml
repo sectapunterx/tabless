@@ -13,21 +13,38 @@ QtObject {
     id: tick
 
     property int rev: 0
+    property bool active: true
 
     property bool _pending: false
+    property bool _dirtyWhileInactive: false
+
+    onActiveChanged: {
+        if (tick.active && tick._dirtyWhileInactive) {
+            tick._dirtyWhileInactive = false;
+            tick.bump();
+        }
+    }
 
     readonly property Timer _settle: Timer {
         interval: 0
         onTriggered: {
             if (tick._pending) {
                 tick._pending = false;
-                tick.rev++;
-                tick._settle.restart();
+                if (tick.active) {
+                    tick.rev++;
+                    tick._settle.restart();
+                } else {
+                    tick._dirtyWhileInactive = true;
+                }
             }
         }
     }
 
     function bump() {
+        if (!tick.active) {
+            tick._dirtyWhileInactive = true;
+            return;
+        }
         if (tick._settle.running) {
             tick._pending = true;
             return;

@@ -40,9 +40,9 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: label
     Accessible.onPressAction: btn.activated()
-    Keys.onReturnPressed: btn.activated()
-    Keys.onEnterPressed: btn.activated()
-    Keys.onSpacePressed: btn.activated()
+    Keys.onReturnPressed: (e) => { if (!e.isAutoRepeat) btn.activated(); }
+    Keys.onEnterPressed: (e) => { if (!e.isAutoRepeat) btn.activated(); }
+    Keys.onSpacePressed: (e) => { if (!e.isAutoRepeat) btn.activated(); }
 
     Text {
         anchors.centerIn: parent
@@ -59,7 +59,7 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         onClicked: btn.activated()
     }
-    ToolTip.visible: (ma.containsMouse || btn.activeFocus) && btn.label.length > 0
+    ToolTip.visible: btn.visible && (ma.containsMouse || (btn.activeFocus && AppController.keyboardNavigation)) && btn.label.length > 0
     ToolTip.delay: 500
     ToolTip.text: btn.label
     FocusRing {}

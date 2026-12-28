@@ -16,7 +16,8 @@ TestCase {
         tc.savedSettings = AppController.appSettingsJson || "";
         Workspace.resetToDefault(true);
         const comp = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/Main.qml");
-        tryCompare(comp, "status", Component.Ready, 5000);
+        tryVerify(() => comp.status !== Component.Loading, 5000);
+        compare(comp.status, Component.Ready, comp.errorString());
         tc.win = comp.createObject(null);
         verify(tc.win !== null);
         wait(900);
@@ -104,6 +105,68 @@ TestCase {
         compare(Workspace.customPages.length, 0);
     }
 
+    function test_02a_dismiss_only_the_top_layer_and_keep_the_draft() {
+        Workspace.enterEdit();
+        Workspace.toggleCardField("key");
+        try {
+            for (const kind of ["elements", "screen", "sidebar"]) {
+                const content = kind === "elements" ? "ws-elements-popover-content" : "ws-" + kind + "-content";
+                const btn = byName("ws-btn-" + kind);
+                waitForRendering(btn);
+                mouseClick(btn);
+                tryVerify(() => !!byName(content) && byName(content).visible, 2000, kind);
+                mouseClick(tc.win.contentItem, tc.win.width - 16, tc.win.height - 18);
+                tryVerify(() => !byName(content) || !byName(content).visible, 2000, kind);
+                verify(Workspace.editMode && Workspace.dirty);
+            }
+            mouseClick(byName("ws-btn-elements"));
+            tryVerify(() => !!byName("ws-elements-search") && byName("ws-elements-search").activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => !byName("ws-elements-search").activeFocus);
+            const first = tc.win.activeFocusItem;
+            verify(first.activeFocusOnTab);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => tc.win.activeFocusItem !== first && tc.win.activeFocusItem.activeFocusOnTab);
+            verify(!first.activeFocusOnTab);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !byName("ws-elements-search") || !byName("ws-elements-search").visible);
+            verify(Workspace.editMode && Workspace.dirty);
+            verify(!byName("layout-keep") || !byName("layout-keep").visible);
+            mouseClick(byName("ws-banner-cancel"));
+            tryVerify(() => !!byName("layout-keep") && byName("layout-keep").visible);
+            mouseClick(byName("layout-keep"));
+            tryVerify(() => !byName("layout-keep") || !byName("layout-keep").visible);
+            verify(Workspace.editMode && Workspace.dirty);
+            mouseClick(byName("ws-banner-cancel"));
+            tryVerify(() => !!byName("layout-discard") && byName("layout-discard").visible);
+            waitForRendering(byName("layout-discard"));
+            mouseClick(byName("layout-discard"));
+            tryCompare(Workspace, "editMode", false);
+            verify(!Workspace.dirty);
+        } finally {
+            if (Workspace.editMode) Workspace.cancelDraft();
+        }
+    }
+
+    function test_02b_exit_guard_can_cancel_and_save() {
+        Workspace.enterEdit();
+        const before = Workspace.cardField("key");
+        Workspace.toggleCardField("key");
+        let exited = false;
+        tc.win.finishLayout(() => { exited = true; });
+        tryVerify(() => !!byName("layout-keep") && byName("layout-keep").activeFocus);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !byName("layout-keep") || !byName("layout-keep").visible);
+        verify(!exited && Workspace.dirty && Workspace.editMode);
+        tc.win.finishLayout(() => { exited = true; });
+        tryVerify(() => !!byName("layout-keep") && byName("layout-keep").activeFocus);
+        mouseClick(byName("layout-save"));
+        tryVerify(() => exited);
+        verify(!Workspace.dirty && !Workspace.editMode);
+        compare(Workspace.cardField("key"), !before);
+        Workspace.resetToDefault(true);
+    }
+
     function test_03_free_canvas_visual_previews_and_legacy_migration() {
         // Legacy 24-col widget migrates seamlessly into normalized x,y,w,h
         const migrated = WP.normalizeWidget({ id: "leg1", type: "clock", col: 12, row: 2, w: 6, h: 4 }, 0, 24);
@@ -116,10 +179,11 @@ TestCase {
         compare(WP.WIDGET_CATALOG.length, 23);
         Workspace.enterEdit();
         const elemBtn = byName("ws-btn-elements");
+        tryVerify(() => elemBtn.visible && elemBtn.width > 0 && elemBtn.height > 0);
+        waitForRendering(elemBtn);
         mouseClick(elemBtn);
-        wait(100);
+        tryVerify(() => !!byName("ws-elements-popover-content") && byName("ws-elements-popover-content").visible, 2000);
         const popContent = byName("ws-elements-popover-content");
-        verify(popContent !== null && popContent.visible);
         for (let i = 0; i < WP.WIDGET_CATALOG.length; i++) {
             const t = WP.WIDGET_CATALOG[i].type;
             const pv = find(popContent, function (it) {
@@ -218,13 +282,216 @@ TestCase {
         wait(100);
         Workspace.clearPageWidgets("__today__");
         Workspace.saveDraft();
-        tryVerify(function () {
-            const rec = byName("custom-page-empty-recovery");
-            return rec !== null && rec.visible;
-        }, 2000);
-        verify(byName("ws-recovery-add").visible);
-        verify(byName("ws-recovery-default").visible);
-        verify(byName("sidebar-customize").visible);
+        tryVerify(() => byName("custom-page-customize").visible);
+        verify(!byName("custom-page-empty-recovery").visible);
+        mouseClick(byName("custom-page-customize"));
+        tryVerify(() => byName("ws-recovery-add").visible);
+        verify(byName("ws-screen-mode").visible);
+        Workspace.cancelDraft();
+        verify(byName("sidebar-more").visible);
+        mouseClick(byName("sidebar-more"));
+        tryVerify(() => !!byName("sidebar-customize") && byName("sidebar-customize").visible);
+        keyClick(Qt.Key_Escape);
+    }
+
+    function test_04b_replace_each_section_and_restore_without_losing_widgets() {
+        Workspace.resetToDefault(true);
+        const views = ["today", "board", "notes", "week", "docs"];
+        for (const view of views) {
+            AppController.currentView = view;
+            compare(tc.win._activeCanvasPageId, "");
+            Workspace.enterEdit();
+            const key = Workspace.builtinKey(view);
+            verify(key.length > 0);
+            const mode = byName("ws-screen-mode");
+            tryVerify(() => mode.visible && mode.width > 0);
+            waitForRendering(mode);
+            mouseClick(mode);
+            tryCompare(tc.win, "_activeCanvasPageId", key);
+            compare(Workspace.customPageById(key).widgets.length, 0);
+            byName("ws-studio-bar").elementPicked("clock", -1, -1);
+            Workspace.saveDraft();
+            compare(Workspace.customPages.length, 0);
+            compare(Workspace.customPageById(key).widgets.length, 1);
+            tryVerify(() => byName("ws-widget-clock") !== null);
+        }
+        compare(Workspace.canvasForView("list"), Workspace.builtinKey("board"));
+        compare(Workspace.canvasForView("month"), Workspace.builtinKey("day"));
+        compare(Workspace.canvasForView("settings"), "");
+        tc.win.showOriginal("notes");
+        compare(tc.win._activeCanvasPageId, "");
+        tc.win.runCommand("view.notes");
+        compare(tc.win._activeCanvasPageId, Workspace.builtinKey("notes"));
+        Workspace.enterEdit();
+        for (const view of views) {
+            const key = Workspace.builtinKey(view);
+            Workspace.setBuiltinCanvas(key, false);
+            compare(Workspace.canvasForView(view), "");
+            Workspace.setBuiltinCanvas(key, true);
+            compare(Workspace.customPageById(key).widgets[0].type, "clock");
+            Workspace.clearPageWidgets(key);
+        }
+        Workspace.cancelDraft();
+        for (const view of views)
+            compare(Workspace.customPageById(Workspace.builtinKey(view)).widgets.length, 1);
+    }
+
+    function pickWidget(button, type) {
+        mouseClick(byName(button));
+        tryVerify(() => !!byName("ws-elements-search") && byName("ws-elements-search").activeFocus);
+        const search = byName("ws-elements-search");
+        search.text = type;
+        tryVerify(() => !!byName("ws-add-" + type) && byName("ws-add-" + type).visible);
+        const card = byName("ws-add-" + type);
+        waitForRendering(card);
+        mouseClick(card);
+        tryVerify(() => !!byName("ws-widget-" + type));
+        tryVerify(() => !byName("ws-elements-popover-content") || !byName("ws-elements-popover-content").visible);
+    }
+
+    function test_04c_empty_screen_and_independent_instances() {
+        Workspace.resetToDefault(true);
+        AppController.currentView = "today";
+        const add = byName("sidebar-add-screen");
+        tryVerify(() => add.visible);
+        waitForRendering(add);
+        mouseClick(add);
+        tryVerify(() => Workspace.editMode && tc.win.activeCustomPageId.length > 0);
+        const pid = tc.win.activeCustomPageId;
+        compare(Workspace.customPageById(pid).widgets.length, 0);
+        tryVerify(() => !!byName("ws-recovery-add") && byName("ws-recovery-add").visible);
+        const title = byName("ws-screen-title");
+        title.forceActiveFocus();
+        title.selectAll();
+        keyClick(Qt.Key_A);
+        keyClick(Qt.Key_B);
+        Workspace.saveDraft();
+        compare(Workspace.customPageById(pid).title.toLowerCase(), "ab");
+        compare(Workspace.customPageById(pid).widgets.length, 0);
+        verify(!byName("custom-page-empty-recovery").visible);
+        mouseClick(byName("sidebar-edit-screens"));
+        tryVerify(() => Workspace.editMode);
+        pickWidget("ws-recovery-add", "statusColumn");
+        pickWidget("ws-btn-elements", "dayPlan");
+        pickWidget("ws-btn-elements", "statusColumn");
+        const list = Workspace.customPageById(pid).widgets;
+        compare(list.length, 3);
+        verify(list[0].x + list[0].w <= list[1].x);
+        verify(list[0].id !== list[2].id);
+        Workspace.updateWidget(pid, list[2].id, { config: { statusId: "todo" } });
+        for (const id of WP.DEFAULT_SECTION_IDS) Workspace.toggleSection(id);
+        Workspace.saveDraft();
+        const saved = Workspace.customPageById(pid);
+        compare(saved.widgets[0].config.statusId, "prog");
+        compare(saved.widgets[2].config.statusId, "todo");
+        verify(byName("sidebar-edit-screens").visible);
+        Workspace.enterEdit();
+        Workspace.clearPageWidgets(pid);
+        Workspace.saveDraft();
+        compare(Workspace.customPageById(pid).widgets.length, 0);
+        verify(byName("custom-page-customize").visible);
+        Workspace.resetToDefault(true);
+    }
+
+    function test_04d_every_catalog_type_loads() {
+        const c = Qt.createComponent("qrc:/qt/qml/TodoCpp/qml/StudioWidgetBody.qml");
+        compare(c.status, Component.Ready, c.errorString());
+        for (const item of WP.WIDGET_CATALOG) {
+            const body = c.createObject(tc.win.contentItem, { width: 360, height: 330,
+                                        widget: WP.normalizeWidget({ type: item.type }, 1, 24) });
+            verify(!!body);
+            const loader = find(body, it => it.objectName === "ws-body-loader");
+            verify(!!loader && !!loader.item, item.type);
+            body.destroy();
+        }
+    }
+
+    function test_04e_drag_and_resize_keep_layout() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        const pid = Workspace.addCustomPage("Anywhere", "clock", "");
+        tc.win.activeCustomPageId = pid;
+        Workspace.addWidget(pid, "clock", {}, 0, 0);
+        Workspace.clearSelection();
+        tryVerify(() => !!byName("ws-card-select-clock"));
+        const surface = byName("ws-card-select-clock");
+        waitForRendering(surface);
+        mouseDrag(surface, 40, 40, 80, 90);
+        tryVerify(() => Workspace.customPageById(pid).widgets[0].y > 40);
+        compare(Workspace.selectedWidgetId, "");
+        const card = byName("ws-widget-clock");
+        mouseClick(card);
+        const inspector = byName("ws-element-inspector");
+        tryVerify(() => inspector.width === inspector.drawerWidth);
+        const handle = find(card, it => it.edge === "se");
+        verify(!!handle && handle.visible);
+        const before = WP.cloneObj(Workspace.customPageById(pid).widgets[0]);
+        mouseDrag(handle, handle.width / 2, handle.height / 2, 60, 60);
+        const after = Workspace.customPageById(pid).widgets[0];
+        verify(after.w > before.w && after.h > before.h);
+        Workspace.saveDraft();
+        compare(Workspace.customPageById(pid).widgets[0].h, after.h);
+        Workspace.resetToDefault(true);
+    }
+
+    function test_04f_growing_screen() {
+        const list = [];
+        for (let i = 0; i < 32; ++i) {
+            const slot = WP.freeSlot(list, 1, 420);
+            const w = WP.normalizeWidget({ type: "clock", x: slot.x, y: slot.y, w: 1, h: 420 }, i, 24);
+            if (i) verify(w.y >= list[i - 1].y + 420);
+            list.push(w);
+        }
+    }
+
+    function test_04g_scroll_stays_with_its_screen() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        const a = Workspace.addCustomPage("Tall A", "bolt", "");
+        const b = Workspace.addCustomPage("Tall B", "bolt", "");
+        for (const id of [a, b]) Workspace.addWidget(id, "clock", {}, 0, 1700);
+        Workspace.saveDraft();
+        tc.win.activeCustomPageId = a;
+        tryVerify(() => !!byName("ws-grid-scroll") && byName("ws-grid-scroll").visible);
+        const scroll = byName("ws-grid-scroll").viewport;
+        tryVerify(() => scroll.contentHeight > scroll.height + 350);
+        waitForRendering(scroll);
+        scroll.contentY = 320;
+        scroll.movementEnded();
+        tc.win.activeCustomPageId = b;
+        tryVerify(() => byName("ws-grid-scroll").viewport.contentY === 0);
+        tc.win.activeCustomPageId = a;
+        tryVerify(() => byName("ws-grid-scroll").viewport.contentY === 320);
+        verify(!Workspace.dirty);
+        tc.win.activeCustomPageId = "";
+    }
+
+    function test_04h_layout_undo_is_local_and_preserves_earlier_edits() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        const page = Workspace.addCustomPage("Temp", "bolt", "");
+        const widget = Workspace.addWidget(page, "clock", {}, 0, 0);
+        tc.win.activeCustomPageId = page;
+        tryVerify(() => !!byName("ws-widget-clock"));
+        Workspace.removeWidget(page, widget);
+        compare(Workspace.customPageById(page).widgets.length, 0);
+        byName("custom-dashboard-view").forceActiveFocus();
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        tryVerify(() => Workspace.customPageById(page).widgets.length === 1);
+        compare(Workspace.customPageById(page).widgets[0].id, widget);
+        verify(Workspace.canRedo);
+        mouseClick(byName("ws-history-redo"));
+        tryVerify(() => Workspace.customPageById(page).widgets.length === 0);
+        Workspace.undoLayout();
+        Workspace.deleteCustomPage(page);
+        verify(!Workspace.customPageById(page));
+        Workspace.undoLayout();
+        compare(Workspace.customPageById(page).widgets[0].id, widget);
+        Workspace.toggleCardField("key");
+        verify(!Workspace.canRedo);
+        Workspace.cancelDraft();
+        verify(!Workspace.canUndo && !Workspace.canRedo);
+        tc.win.activeCustomPageId = "";
     }
 
     function test_05_card_fields_and_json_roundtrip() {
@@ -245,5 +512,88 @@ TestCase {
         compare(Workspace.cardField("key"), false);
         compare(Workspace.listCol("date"), false);
         Workspace.resetToDefault(true);
+    }
+
+    function test_06_style_dock_previews_and_cancels_without_writes() {
+        const before = AppController.appSettingsJson;
+        const mode = AppController.theme;
+        const initial = Theme.activePresetId;
+        Workspace.enterEdit();
+        const btn = byName("ws-btn-look");
+        tryVerify(() => btn.visible && btn.width > 0);
+        waitForRendering(btn);
+        mouseClick(btn);
+        const inspector = byName("ws-element-inspector");
+        tryVerify(() => inspector.width === inspector.drawerWidth && byName("ws-look-panel") !== null);
+        verify(!byName("ws-look-other").expanded);
+        verify(!byName("ws-look-transfer").expanded);
+        const next = initial === "paper-warm" ? "tokyo-night" : "paper-warm";
+        const tile = byName("ws-theme-" + next);
+        tryVerify(() => tile.visible && tile.width > 0);
+        mouseClick(tile);
+        compare(Theme.activePresetId, next);
+        verify(Workspace.dirty, "a theme-only change must be saveable");
+        compare(AppController.theme, mode);
+        compare(AppController.appSettingsJson, before);
+        Workspace.setShell("cornerStyle", "soft");
+        Workspace.setShell("surfaceStyle", "outlined");
+        Workspace.clearSelection();
+        compare(Theme.activePresetId, next, "closing the panel lost the preview");
+        Workspace.cancelDraft();
+        compare(Theme.activePresetId, initial);
+        compare(AppController.theme, mode);
+        compare(AppController.appSettingsJson, before);
+        compare(Workspace.cornerStyle, "normal");
+        compare(Workspace.surfaceStyle, "filled");
+    }
+
+    function test_compact_bar_keeps_style_and_save_in_the_window() {
+        const w = tc.win.width;
+        Workspace.enterEdit();
+        try {
+            tc.win.width = 480;
+            const bar = byName("ws-studio-bar");
+            const save = byName("ws-banner-save");
+            const look = byName("ws-btn-look");
+            tryVerify(() => look.iconOnly && save.iconOnly);
+            tryVerify(() => save.mapToItem(tc.win.contentItem, save.width, 0).x <= tc.win.width);
+            verify(look.visible && byName("ws-banner-cancel").visible && bar.visible);
+        } finally {
+            tc.win.width = w;
+            Workspace.cancelDraft();
+        }
+    }
+
+    function test_07_style_saves_only_the_last_choice_and_keeps_other_settings() {
+        const before = AppController.appSettingsJson;
+        const mode = AppController.theme;
+        try {
+            AppController.theme = "system";
+            Workspace.enterEdit();
+            Workspace.setShell("sidebarPosition", "right");
+            Workspace.setShell("cornerStyle", "soft");
+            Workspace.resetLook();
+            compare(Workspace.cornerStyle, "normal");
+            verify(Workspace.sidebarRight);
+            Workspace.previewTheme("tokyo-night", "dark");
+            Workspace.previewTheme("paper-warm", "light");
+            const existing = JSON.parse(before);
+            const originalDark = (existing.appearance || {}).darkPreset;
+            const extra = Object.assign({}, existing, { unrelated: 42 });
+            AppController.appSettingsJson = JSON.stringify(extra);
+            Workspace.saveDraft();
+            const saved = JSON.parse(AppController.appSettingsJson);
+            compare(saved.appearance.lightPreset, "paper-warm");
+            compare(saved.appearance.darkPreset, originalDark);
+            compare(saved.unrelated, 42);
+            compare(AppController.theme, "light");
+            compare(Theme.activePresetId, "paper-warm");
+            compare(Workspace.themePreview, null);
+            verify(!Workspace.dirty);
+        } finally {
+            Workspace.cancelDraft();
+            AppController.appSettingsJson = before;
+            AppController.theme = mode;
+        }
     }
 }
