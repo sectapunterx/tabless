@@ -472,6 +472,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notes.vault.conflict", {"%1 changed both here and on disk — kept both", "%1 изменён и здесь, и на диске — сохранены обе версии"}},
       {"notes.vault.conflictSuffix", {" (from disk)", " (с диска)"}},
       {"notes.vault.undo", {"Notes import undone", "Импорт заметок отменён"}},
+      {"notes.export.missingAttachments", {"%1 attachment(s) could not be copied", "Не удалось скопировать вложений: %1"}},
       {"docs.pageDeleted", {"Page deleted: %1", "Страница удалена: %1"}},
       {"docs.pagesDeleted", {"Page deleted: %1 and %2 subpage(s)", "Удалена страница %1 и подстраниц: %2"}},
       {"search.notes", {"Notes", "Заметки"}},
@@ -1229,6 +1230,10 @@ AppController::AppController(QObject* parent) :
       }
     }));
   }
+  connect(this, &AppController::activeProfileChanged, this, [this]() {
+    updateLiveVaultWatcher();
+    emit liveVaultChanged();
+  });
   m_saveTimer->setSingleShot(true);
   m_saveTimer->setInterval(300);
   connect(m_saveTimer, &QTimer::timeout, this, &AppController::saveStateNow);
@@ -2796,6 +2801,7 @@ void AppController::setNoteBody(const QString& id, const QString& body) {
     m_notesState = body;
     emit notesStateChanged();
   }
+  scheduleLiveVaultWrite(id);
   scheduleSave();
 }
 
@@ -2963,7 +2969,7 @@ QVariantList AppController::noteTagCounts() const {
   QStringList order;
   for(const Note& n : m_notes.items()) {
     const bool open = n.id == m_activeNoteId;
-    for(const QString& t : heap::notes::noteTags(open ? m_notesState : n.body)) {
+    for(const QString& t : heap::notes::noteTags(open ? m_notesState : n.body, n.frontmatter)) {
       if(!count.contains(t)) {
         order << t;
       }
@@ -8102,6 +8108,12 @@ QVariantMap AppController::planNotesImport(const QUrl& folderUrl, QVector<heap::
   sources.reserve(relatives.size());
   int attachmentCount = 0;
   for(const QString& rel : relatives) {
+    // Keep exported Knowledge docPages (`_docs/`) and user templates (`templates/`)
+    // separate from regular Notes when scanning a vault folder.
+    if(rel.startsWith(QStringLiteral("_docs/"), Qt::CaseInsensitive) ||
+       rel.startsWith(QStringLiteral("templates/"), Qt::CaseInsensitive)) {
+      continue;
+    }
     QFile f(root.filePath(rel));
     if(f.size() > heap::notes::kMaxVaultFileBytes) {
       skipped++;
@@ -8273,16 +8285,57 @@ bool AppController::exportNoteToFile(const QString& id, const QUrl& fileUrl) {
   if(row < 0 || path.isEmpty()) {
     return false;
   }
+  const Note& note = m_notes.items().at(row);
   // The same file a folder export writes for this note (title, front matter).
-  const QVector<heap::notes::VaultFile> files = heap::notes::exportVault({m_notes.items().at(row)});
+  const QVector<heap::notes::VaultFile> files = heap::notes::exportVault({note});
   if(files.isEmpty()) {
     return false;
+  }
+  QString contents = files.first().contents;
+  // Bundle/copy referenced attachments into a sibling `<stem>-attachments/` folder
+  // and rewrite `attachments/<id>` links so the exported .md stays portable.
+  const QStringList attIds = heap::attachments::refsIn(note.body);
+  if(!attIds.isEmpty()) {
+    const QFileInfo fi(path);
+    const QString bundleName = fi.completeBaseName() + QStringLiteral("-attachments");
+    const QDir parent = fi.absoluteDir();
+    const heap::attachments::Store store(attachmentsDir());
+    int copied = 0;
+    int missing = 0;
+    QStringList copiedIds;
+    for(const QString& attId : attIds) {
+      if(copiedIds.contains(attId)) {
+        continue;
+      }
+      if(!store.contains(attId)) {
+        ++missing;
+        continue;
+      }
+      if(!parent.mkpath(bundleName)) {
+        ++missing;
+        continue;
+      }
+      const QString dest = parent.filePath(bundleName + QLatin1Char('/') + attId);
+      if(QFile::exists(dest) || QFile::copy(store.pathFor(attId), dest)) {
+        QFile::setPermissions(dest, QFile::permissions(dest) | QFile::WriteOwner);
+        copiedIds << attId;
+        ++copied;
+      } else {
+        ++missing;
+      }
+    }
+    if(copied > 0) {
+      contents.replace(QStringLiteral("attachments/"), bundleName + QLatin1Char('/'));
+    }
+    if(missing > 0) {
+      emit toast(tr_("notes.export.missingAttachments").arg(missing), QStringLiteral("warning"));
+    }
   }
   QSaveFile f(path);
   if(!f.open(QIODevice::WriteOnly)) {
     return false;
   }
-  f.write(files.first().contents.toUtf8());
+  f.write(contents.toUtf8());
   return f.commit();
 }
 
@@ -8403,11 +8456,471 @@ QVariantMap AppController::exportNotesFolder(const QUrl& folderUrl, const QStrin
     }
   }
 
+  // Include Knowledge docPages under `_docs/` so the exported vault carries
+  // the full knowledge base alongside notes.
+  int docPagesWritten = 0;
+  for(const heap::notes::VaultFile& file : heap::notes::exportDocPages(m_docPages.items())) {
+    const QString full = root.filePath(file.path);
+    QDir().mkpath(QFileInfo(full).absolutePath());
+    if(QFileInfo::exists(full)) {
+      skipped++;
+      continue;
+    }
+    QSaveFile f(full);
+    if(!f.open(QIODevice::WriteOnly)) {
+      skipped++;
+      continue;
+    }
+    const QString up = QStringLiteral("../").repeated(static_cast<int>(file.path.count(QLatin1Char('/'))));
+    f.write(heap::attachments::prefixRefLinks(file.contents, up).toUtf8());
+    if(f.commit()) {
+      docPagesWritten++;
+    } else {
+      skipped++;
+    }
+  }
+
   out["written"] = written;
+  out["docPages"] = docPagesWritten;
   out["skipped"] = skipped;
   out["attachments"] = files;
   out["folder"] = QDir::toNativeSeparators(root.absolutePath());
   return out;
+}
+
+QVariantMap AppController::previewExportNotesFolder(const QUrl& folderUrl) {
+  emit aboutToChangeActiveNote();
+  adoptOrphanNotesState();
+  syncActiveNoteBody();
+  QVariantMap out = planNotesImport(folderUrl, nullptr);
+  if(out.contains("error")) {
+    return out;
+  }
+  int toWrite = 0;
+  const QString path = folderUrl.isLocalFile() ? folderUrl.toLocalFile() : folderUrl.toString();
+  const QDir root(path);
+  for(const heap::notes::VaultFile& file : heap::notes::exportVault(m_notes.items())) {
+    const QString full = root.filePath(file.path);
+    if(!QFileInfo::exists(full)) {
+      ++toWrite;
+    }
+  }
+  out["toWrite"] = toWrite;
+  out["docPages"] = m_docPages.rowCount();
+  out["folder"] = QDir::toNativeSeparators(root.absolutePath());
+  return out;
+}
+
+QVariantMap AppController::exportNotesFolderIntoExisting(const QUrl& folderUrl) {
+  QVariantMap out;
+  out["written"] = 0;
+  out["updated"] = 0;
+  out["conflicts"] = 0;
+  out["skipped"] = 0;
+  out["docPages"] = 0;
+
+  emit aboutToChangeActiveNote();
+  adoptOrphanNotesState();
+  syncActiveNoteBody();
+
+  const QString path = folderUrl.isLocalFile() ? folderUrl.toLocalFile() : folderUrl.toString();
+  const QDir root(path);
+  if(path.isEmpty() || !root.exists()) {
+    out["error"] = tr_("notes.vault.badFolder");
+    return out;
+  }
+
+  // First run 3-way planImport so external edits and conflicts are handled safely
+  // and never silently overwritten.
+  QVector<heap::notes::VaultPlanItem> plan;
+  QVariantMap importSummary = planNotesImport(folderUrl, &plan);
+  if(importSummary.contains("error")) {
+    return importSummary;
+  }
+
+  QHash<QString, heap::notes::VaultAction> actionByNoteId;
+  QHash<QString, QString> pathByNoteId;
+  int conflicts = 0;
+  int updatedFromDisk = 0;
+  {
+    const UndoScope scope(this, tr_("notes.vault.undo"));
+    for(const heap::notes::VaultPlanItem& it : plan) {
+      actionByNoteId.insert(it.note.id, it.action);
+      pathByNoteId.insert(it.note.id, it.path);
+      if(it.action == heap::notes::VaultAction::Update) {
+        m_notes.upsert(it.note);
+        ++updatedFromDisk;
+      } else if(it.action == heap::notes::VaultAction::Create) {
+        m_notes.upsert(it.note);
+      } else if(it.action == heap::notes::VaultAction::Conflict) {
+        // Keep both: update bookkeeping on local note, add conflict copy.
+        m_notes.upsert(it.note);
+        m_notes.upsert(it.copy);
+        ++conflicts;
+      } else if(it.action == heap::notes::VaultAction::Unchanged) {
+        m_notes.upsert(it.note);
+      }
+    }
+  }
+
+  int written = 0;
+  int skipped = 0;
+  const QVector<heap::notes::VaultFile> exported = heap::notes::exportVault(m_notes.items());
+  QHash<QString, QString> writtenPaths;
+  for(const heap::notes::VaultFile& file : exported) {
+    const auto actIt = actionByNoteId.constFind(file.noteId);
+    // Only write notes that are new on disk or changed locally (KeepLocal).
+    // Never overwrite a file that changed on disk or had a conflict!
+    if(actIt != actionByNoteId.constEnd()) {
+      const auto act = actIt.value();
+      if(act == heap::notes::VaultAction::Unchanged || act == heap::notes::VaultAction::Update ||
+         act == heap::notes::VaultAction::Conflict) {
+        continue;
+      }
+    }
+    const QString relPath = pathByNoteId.contains(file.noteId) ? pathByNoteId.value(file.noteId) : file.path;
+    const QString full = root.filePath(relPath);
+    QDir().mkpath(QFileInfo(full).absolutePath());
+    QSaveFile f(full);
+    if(!f.open(QIODevice::WriteOnly)) {
+      ++skipped;
+      continue;
+    }
+    const QString up = QStringLiteral("../").repeated(static_cast<int>(relPath.count(QLatin1Char('/'))));
+    f.write(heap::attachments::prefixRefLinks(file.contents, up).toUtf8());
+    if(f.commit()) {
+      ++written;
+      writtenPaths.insert(file.noteId, relPath);
+    } else {
+      ++skipped;
+    }
+  }
+
+  for(const Note& n : QVector<Note>(m_notes.items())) {
+    const auto it = writtenPaths.constFind(n.id);
+    if(it == writtenPaths.constEnd()) {
+      continue;
+    }
+    const QString hash = heap::notes::contentHash(n);
+    if(n.vaultPath != it.value() || n.vaultHash != hash) {
+      Note next = n;
+      next.vaultPath = it.value();
+      next.vaultHash = hash;
+      m_notes.upsert(next);
+    }
+  }
+
+  // Export docPages under `_docs/` (safe write-through).
+  int docPagesWritten = 0;
+  for(const heap::notes::VaultFile& file : heap::notes::exportDocPages(m_docPages.items())) {
+    const QString full = root.filePath(file.path);
+    QDir().mkpath(QFileInfo(full).absolutePath());
+    QSaveFile f(full);
+    if(!f.open(QIODevice::WriteOnly)) {
+      ++skipped;
+      continue;
+    }
+    const QString up = QStringLiteral("../").repeated(static_cast<int>(file.path.count(QLatin1Char('/'))));
+    f.write(heap::attachments::prefixRefLinks(file.contents, up).toUtf8());
+    if(f.commit()) {
+      ++docPagesWritten;
+    } else {
+      ++skipped;
+    }
+  }
+
+  // Copy referenced attachments into `<root>/attachments/`.
+  int files = 0;
+  {
+    const heap::attachments::Store store(attachmentsDir());
+    QStringList ids;
+    for(const Note& n : m_notes.items()) {
+      for(const QString& id : heap::attachments::refsIn(n.body)) {
+        if(!ids.contains(id)) {
+          ids << id;
+        }
+      }
+    }
+    for(const DocPage& dp : m_docPages.items()) {
+      for(const QString& id : heap::attachments::refsIn(dp.body)) {
+        if(!ids.contains(id)) {
+          ids << id;
+        }
+      }
+    }
+    if(!ids.isEmpty() && root.mkpath(QStringLiteral("attachments"))) {
+      for(const QString& id : ids) {
+        const QString dest = root.filePath(QStringLiteral("attachments/") + id);
+        if(!QFile::exists(dest) && store.contains(id) && QFile::copy(store.pathFor(id), dest)) {
+          QFile::setPermissions(dest, QFile::permissions(dest) | QFile::WriteOwner);
+          ++files;
+        }
+      }
+    }
+  }
+
+  // Refresh open note body if disk sync updated it.
+  {
+    const int activeRow = m_notes.indexOfId(m_activeNoteId);
+    if(activeRow >= 0 && m_notes.items().at(activeRow).body != m_notesState) {
+      m_notesState = m_notes.items().at(activeRow).body;
+      emit notesStateChanged();
+    }
+  }
+  scheduleSave();
+  out["written"] = written;
+  out["updated"] = updatedFromDisk;
+  out["conflicts"] = conflicts;
+  out["docPages"] = docPagesWritten;
+  out["attachments"] = files;
+  out["skipped"] = skipped;
+  out["folder"] = QDir::toNativeSeparators(root.absolutePath());
+  return out;
+}
+
+QString AppController::liveVaultPath() const {
+  const QVariantMap s = appSettings();
+  const QVariantMap vaults = s.value(QStringLiteral("notes")).toMap().value(QStringLiteral("liveVaults")).toMap();
+  return vaults.value(m_activeProfileId).toString();
+}
+
+void AppController::updateLiveVaultWatcher() {
+  const QString path = liveVaultPath();
+  if(!m_liveVaultWatcher) {
+    m_liveVaultWatcher = new QFileSystemWatcher(this);
+    connect(m_liveVaultWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString&) {
+      if(m_liveVaultSelfWrite) {
+        return;
+      }
+      if(!m_liveVaultSyncTimer) {
+        m_liveVaultSyncTimer = new QTimer(this);
+        m_liveVaultSyncTimer->setSingleShot(true);
+        m_liveVaultSyncTimer->setInterval(600);
+        connect(m_liveVaultSyncTimer, &QTimer::timeout, this, [this]() {
+          syncLiveVaultNow();
+        });
+      }
+      m_liveVaultSyncTimer->start();
+    });
+    connect(m_liveVaultWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString&) {
+      if(m_liveVaultSelfWrite) {
+        return;
+      }
+      if(m_liveVaultSyncTimer) {
+        m_liveVaultSyncTimer->start();
+      }
+    });
+  }
+  const QStringList oldDirs = m_liveVaultWatcher->directories();
+  if(!oldDirs.isEmpty()) {
+    m_liveVaultWatcher->removePaths(oldDirs);
+  }
+  const QStringList oldFiles = m_liveVaultWatcher->files();
+  if(!oldFiles.isEmpty()) {
+    m_liveVaultWatcher->removePaths(oldFiles);
+  }
+  m_liveVaultWatchedPath.clear();
+  if(path.isEmpty() || !QDir(path).exists()) {
+    return;
+  }
+  m_liveVaultWatchedPath = path;
+  m_liveVaultWatcher->addPath(path);
+}
+
+QVariantMap AppController::enableLiveVault(const QUrl& folderUrl) {
+  const QString path = folderUrl.isLocalFile() ? folderUrl.toLocalFile() : folderUrl.toString();
+  QDir dir(path);
+  if(path.isEmpty() || (!dir.exists() && !dir.mkpath(QStringLiteral(".")))) {
+    return QVariantMap{{QStringLiteral("error"), tr_("notes.vault.badFolder")}};
+  }
+  QJsonObject root = QJsonDocument::fromJson(m_appSettingsJson.toUtf8()).object();
+  QJsonObject notesObj = root.value(QStringLiteral("notes")).toObject();
+  QJsonObject vaults = notesObj.value(QStringLiteral("liveVaults")).toObject();
+  vaults.insert(m_activeProfileId, dir.absolutePath());
+  notesObj.insert(QStringLiteral("liveVaults"), vaults);
+  root.insert(QStringLiteral("notes"), notesObj);
+  setAppSettingsJson(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+  updateLiveVaultWatcher();
+  emit liveVaultChanged();
+  return syncLiveVaultNow();
+}
+
+void AppController::disableLiveVault() {
+  QJsonObject root = QJsonDocument::fromJson(m_appSettingsJson.toUtf8()).object();
+  QJsonObject notesObj = root.value(QStringLiteral("notes")).toObject();
+  QJsonObject vaults = notesObj.value(QStringLiteral("liveVaults")).toObject();
+  vaults.remove(m_activeProfileId);
+  notesObj.insert(QStringLiteral("liveVaults"), vaults);
+  root.insert(QStringLiteral("notes"), notesObj);
+  setAppSettingsJson(QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)));
+  updateLiveVaultWatcher();
+  emit liveVaultChanged();
+}
+
+QVariantMap AppController::syncLiveVaultNow() {
+  const QString path = liveVaultPath();
+  if(path.isEmpty() || !QDir(path).exists()) {
+    return QVariantMap{{QStringLiteral("error"), tr_("notes.vault.badFolder")}};
+  }
+  m_liveVaultSelfWrite = true;
+  const QVariantMap res = exportNotesFolderIntoExisting(QUrl::fromLocalFile(path));
+  QTimer::singleShot(150, this, [this]() {
+    m_liveVaultSelfWrite = false;
+  });
+  return res;
+}
+
+void AppController::scheduleLiveVaultWrite(const QString& noteId) {
+  const QString path = liveVaultPath();
+  if(path.isEmpty() || noteId.isEmpty() || !QDir(path).exists()) {
+    return;
+  }
+  if(!m_liveVaultWriteTimer) {
+    m_liveVaultWriteTimer = new QTimer(this);
+    m_liveVaultWriteTimer->setSingleShot(true);
+    m_liveVaultWriteTimer->setInterval(800);
+  }
+  m_liveVaultWriteTimer->disconnect();
+  connect(m_liveVaultWriteTimer, &QTimer::timeout, this, [this, noteId]() {
+    writeNoteToLiveVault(noteId);
+  });
+  m_liveVaultWriteTimer->start();
+}
+
+void AppController::writeNoteToLiveVault(const QString& noteId) {
+  const QString path = liveVaultPath();
+  if(path.isEmpty() || !QDir(path).exists()) {
+    return;
+  }
+  const int row = m_notes.indexOfId(noteId);
+  if(row < 0) {
+    return;
+  }
+  const Note& n = m_notes.items().at(row);
+  const QVector<heap::notes::VaultFile> files = heap::notes::exportVault({n});
+  if(files.isEmpty()) {
+    return;
+  }
+  const QDir root(path);
+  const QString relPath = n.vaultPath.isEmpty() ? files.first().path : n.vaultPath;
+  const QString full = root.filePath(relPath);
+  QDir().mkpath(QFileInfo(full).absolutePath());
+  m_liveVaultSelfWrite = true;
+  QSaveFile f(full);
+  if(f.open(QIODevice::WriteOnly)) {
+    const QString up = QStringLiteral("../").repeated(static_cast<int>(relPath.count(QLatin1Char('/'))));
+    f.write(heap::attachments::prefixRefLinks(files.first().contents, up).toUtf8());
+    if(f.commit()) {
+      const QString hash = heap::notes::contentHash(n);
+      if(n.vaultPath != relPath || n.vaultHash != hash) {
+        Note next = n;
+        next.vaultPath = relPath;
+        next.vaultHash = hash;
+        m_notes.upsert(next);
+      }
+    }
+  }
+  QTimer::singleShot(150, this, [this]() {
+    m_liveVaultSelfWrite = false;
+  });
+}
+
+void AppController::writeDocPageToLiveVault(const QString& docPageId) {
+  const QString path = liveVaultPath();
+  if(path.isEmpty() || !QDir(path).exists()) {
+    return;
+  }
+  const int row = m_docPages.indexOfId(docPageId);
+  if(row < 0) {
+    return;
+  }
+  const QVector<heap::notes::VaultFile> files = heap::notes::exportDocPages({m_docPages.items().at(row)});
+  if(files.isEmpty()) {
+    return;
+  }
+  const QDir root(path);
+  const QString full = root.filePath(files.first().path);
+  QDir().mkpath(QFileInfo(full).absolutePath());
+  m_liveVaultSelfWrite = true;
+  QSaveFile f(full);
+  if(f.open(QIODevice::WriteOnly)) {
+    f.write(files.first().contents.toUtf8());
+    f.commit();
+  }
+  QTimer::singleShot(150, this, [this]() {
+    m_liveVaultSelfWrite = false;
+  });
+}
+
+QStringList AppController::vaultTemplates() const {
+  QStringList dirs;
+  const QString lv = liveVaultPath();
+  if(!lv.isEmpty()) {
+    dirs << QDir(lv).filePath(QStringLiteral("templates"));
+  }
+  dirs << QDir(dataDir()).filePath(QStringLiteral("templates"));
+  QStringList names;
+  for(const QString& d : dirs) {
+    const QDir dir(d);
+    if(!dir.exists()) {
+      continue;
+    }
+    const QStringList entries = dir.entryList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
+    for(const QString& e : entries) {
+      const QString base = QFileInfo(e).completeBaseName();
+      if(!names.contains(base)) {
+        names << base;
+      }
+    }
+  }
+  return names;
+}
+
+QString AppController::readVaultTemplate(const QString& name) const {
+  if(name.trimmed().isEmpty()) {
+    return {};
+  }
+  const QString safe = heap::notes::detail::sanitiseFileName(name) + QStringLiteral(".md");
+  QStringList dirs;
+  const QString lv = liveVaultPath();
+  if(!lv.isEmpty()) {
+    dirs << QDir(lv).filePath(QStringLiteral("templates"));
+  }
+  dirs << QDir(dataDir()).filePath(QStringLiteral("templates"));
+  for(const QString& d : dirs) {
+    const QString full = QDir(d).filePath(safe);
+    QFile f(full);
+    if(f.open(QIODevice::ReadOnly)) {
+      return heap::notes::decodeVaultBytes(f.read(heap::notes::kMaxVaultFileBytes));
+    }
+  }
+  return {};
+}
+
+int AppController::retargetHeadingLinks(const QString& noteId, const QString& oldHeading, const QString& newHeading) {
+  const int row = m_notes.indexOfId(noteId);
+  if(row < 0 || oldHeading.trimmed().isEmpty() || newHeading.trimmed().isEmpty() || oldHeading.trimmed() == newHeading.trimmed()) {
+    return 0;
+  }
+  const QString title = m_notes.items().at(row).title;
+  int changed = 0;
+  for(const Note& n : QVector<Note>(m_notes.items())) {
+    const QString updated = heap::notes::retargetHeadingLinks(n.body, title, oldHeading, newHeading, n.id == noteId);
+    if(updated != n.body) {
+      Note next = n;
+      next.body = updated;
+      m_notes.upsert(next);
+      if(n.id == m_activeNoteId) {
+        m_notesState = updated;
+        emit notesStateChanged();
+      }
+      ++changed;
+    }
+  }
+  if(changed > 0) {
+    scheduleSave();
+  }
+  return changed;
 }
 
 QVariantMap AppController::resolveNoteLink(const QString& target) const {
@@ -8558,13 +9071,40 @@ QString AppController::newDocPage(const QString& title, const QString& parentId)
 
 void AppController::renameDocPage(const QString& id, const QString& title) {
   const int row = m_docPages.indexOfId(id);
-  if(row < 0 || title.trimmed().isEmpty()) {
+  const QString nextTitle = title.trimmed();
+  if(row < 0 || nextTitle.isEmpty()) {
     return;
   }
   DocPage p = m_docPages.items().at(row);
-  p.title = title.trimmed();
+  const QString oldTitle = p.title;
+  p.title = nextTitle;
   p.updated = QDateTime::currentDateTime();
   m_docPages.upsert(p);
+  if(!oldTitle.isEmpty() && oldTitle != nextTitle) {
+    // Retarget [[OldTitle]] links across docPages and notes so renaming a
+    // Knowledge page never leaves broken internal links.
+    for(const DocPage& other : QVector<DocPage>(m_docPages.items())) {
+      const QString body = heap::notes::retargetLinks(other.body, oldTitle, nextTitle);
+      if(body != other.body) {
+        DocPage changed = other;
+        changed.body = body;
+        m_docPages.upsert(changed);
+      }
+    }
+    for(const Note& n : QVector<Note>(m_notes.items())) {
+      const QString body = heap::notes::retargetLinks(n.body, oldTitle, nextTitle);
+      if(body != n.body) {
+        Note changed = n;
+        changed.body = body;
+        m_notes.upsert(changed);
+        if(n.id == m_activeNoteId) {
+          m_notesState = body;
+          emit notesStateChanged();
+        }
+      }
+    }
+  }
+  writeDocPageToLiveVault(id);
   scheduleSave();
 }
 
@@ -8580,6 +9120,7 @@ void AppController::setDocPageBody(const QString& id, const QString& body) {
   p.body = body;
   p.updated = QDateTime::currentDateTime();
   m_docPages.upsert(p);
+  writeDocPageToLiveVault(id);
   scheduleSave();
 }
 

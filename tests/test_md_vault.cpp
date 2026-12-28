@@ -532,3 +532,23 @@ TEST(MdVaultPlan, Know13_AnUntouchedCrlfNoteTakesTheNextDiskEdit) {
   EXPECT_EQ(edited.at(0).action, VaultAction::Update);
   EXPECT_EQ(edited.at(0).note.body, QStringLiteral("Line A\nLine C\n"));
 }
+
+TEST(MdVault, ExportDocPagesPreservesHierarchyAndFrontmatter) {
+  DocPage root;
+  root.id = QStringLiteral("dp1");
+  root.title = QStringLiteral("Architecture");
+  root.body = QStringLiteral("# Architecture\n\nOverview");
+
+  DocPage child;
+  child.id = QStringLiteral("dp2");
+  child.parentId = QStringLiteral("dp1");
+  child.title = QStringLiteral("API");
+  child.body = QStringLiteral("# API\n\nREST");
+
+  const QVector<VaultFile> files = heap::notes::exportDocPages({root, child});
+  ASSERT_EQ(files.size(), 2);
+  EXPECT_EQ(files.at(0).path, QStringLiteral("_docs/Architecture.md"));
+  EXPECT_TRUE(files.at(0).contents.contains(QStringLiteral("type: docPage")));
+  EXPECT_EQ(files.at(1).path, QStringLiteral("_docs/Architecture/API.md"));
+  EXPECT_TRUE(files.at(1).contents.contains(QStringLiteral("parentId: dp1")));
+}

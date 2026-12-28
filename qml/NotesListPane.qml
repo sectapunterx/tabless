@@ -29,8 +29,33 @@ Rectangle {
     readonly property bool fullList: root.links || (root.docs && root.docTab === "contact")
     signal createPageRequested(string parentId)
     property var collapsedPages: []
+    property var collapsedFolders: []
+    property var extraFolders: []
+    property var folderList: []
     property var pages: []
     property int linkCount: 0
+    function _escapeLinkName(s) {
+        return String(s || "").replace(/\\(?=[!-\/:-@\[-`{-~]|$)/g, "\\\\").replace(/[#|]/g, "\\$&");
+    }
+    function toggleFolder(folder) {
+        root.collapsedFolders = root.collapsedFolders.includes(folder)
+            ? root.collapsedFolders.filter(k => k !== folder)
+            : root.collapsedFolders.concat([folder]);
+        root.rebuildNow();
+    }
+    function addFolder(path) {
+        const clean = String(path || "").split("/").map(s => s.trim()).filter(s => s.length > 0).join("/");
+        if (!clean.length) return;
+        const parts = clean.split("/");
+        let next = root.extraFolders.slice();
+        let acc = "";
+        for (const p of parts) {
+            acc = acc.length ? acc + "/" + p : p;
+            if (!next.includes(acc)) next.push(acc);
+        }
+        root.extraFolders = next;
+        root.rebuildNow();
+    }
     // Keep an unfiltered tree for the parent picker, search and breadcrumbs.
     // Resolve each node once, preserving sibling rank and existing nesting.
     function _pageTree() {
@@ -438,12 +463,32 @@ Rectangle {
         }
         root.linkCount = count;
         const contacts = [];
+        // Real people from AppController.people (preserving Mattermost contacts)
+        const pm = AppController.people;
+        if (pm) {
+            const pId = pm.roleOf("id"), pName = pm.roleOf("name"), pRole = pm.roleOf("role"), pColor = pm.roleOf("color");
+            for (let pi = 0; pi < pm.rowCount(); pi++) {
+                const pidx = pm.index(pi, 0);
+                const pname = String(pm.data(pidx, pName) || "");
+                const prole = String(pm.data(pidx, pRole) || "");
+                if (!has(pname) && !has(prole)) continue;
+                const handle = "@" + pname.toLowerCase().replace(/\s+/g, ".");
+                contacts.push({
+                    kind: "contact", tag: "", idx: -1, personId: String(pm.data(pidx, pId) || ""),
+                    readOnly: true,
+                    title: pname + (prole ? " · " + prole : ""),
+                    handle: handle, name: pname, role: prole, mm: handle,
+                    color: String(pm.data(pidx, pColor) || "")
+                });
+            }
+        }
         const cs = docs.contacts || [];
         for (let ci = 0; ci < cs.length; ci++) {
             const c = cs[ci];
             if (!c || (!has(c.name) && !has(c.role) && !has(c.channel) && !has(c.mattermost))) continue;
             const handle = String(c.mattermost || c.channel || c.name || "");
-            contacts.push({ kind: "contact", tag: "", idx: ci, title: String(c.name || "") + (c.role ? " · " + c.role : ""),
+            contacts.push({ kind: "contact", tag: "", idx: ci, readOnly: false,
+                            title: String(c.name || "") + (c.role ? " · " + c.role : ""),
                             handle: handle, name: String(c.name || ""), role: String(c.role || ""),
                             mm: String(c.mattermost || c.channel || "") });
         }
@@ -470,18 +515,64 @@ Rectangle {
         // mode, not docs: this runs from onModeChanged, before docs is new.
         if (root.mode !== "docs") {
             if (pinned.length > 0) {
-                rows.push({ kind: "header", label: I18n.t("notes.pinned") });
-                for (const n of pinned) rows.push({ kind: "note", note: n, inPinnedSection: true });
+                rows.push({ kind: "header", label: I18n.t("notes.pinned"), depth: 0 });
+                for (const n of pinned) rows.push({ kind: "note", note: n, inPinnedSection: true, depth: 0 });
             }
-            const folders = Object.keys(byFolder).sort();
-            for (const f of folders) {
-                rows.push({ kind: "header", label: f, folder: f });
-                byFolder[f].sort(newest);
-                for (const n of byFolder[f]) rows.push({ kind: "note", note: n });
+            // Build nested collapsible folder tree (like _pageTree()) from all
+            // folder paths (plus any user-created empty folders).
+            const allFolderSet = Object.create(null);
+            for (const f of Object.keys(byFolder)) allFolderSet[f] = true;
+            for (const f of root.extraFolders) allFolderSet[f] = true;
+            const folderNodes = Object.create(null);
+            const ensureNode = (path) => {
+                if (folderNodes[path]) return folderNodes[path];
+                const slash = path.lastIndexOf("/");
+                const parent = slash > 0 ? path.substring(0, slash) : "";
+                const name = slash > 0 ? path.substring(slash + 1) : path;
+                const node = { path: path, name: name, parent: parent, children: [], notes: [] };
+                folderNodes[path] = node;
+                if (parent.length > 0) {
+                    const pnode = ensureNode(parent);
+                    if (!pnode.children.includes(path)) pnode.children.push(path);
+                }
+                return node;
+            };
+            for (const f of Object.keys(allFolderSet)) {
+                const node = ensureNode(f);
+                if (byFolder[f]) node.notes = byFolder[f].slice().sort(newest);
             }
+            const knownFolders = Object.keys(folderNodes).sort();
+            if (JSON.stringify(root.folderList) !== JSON.stringify(knownFolders)) root.folderList = knownFolders;
+            const searching = needle.length > 0;
+            const emitFolder = (path, depth) => {
+                const node = folderNodes[path];
+                const collapsed = !searching && root.collapsedFolders.includes(path);
+                let totalNotes = node.notes.length;
+                const countSub = (p) => {
+                    let s = folderNodes[p].notes.length;
+                    for (const ch of folderNodes[p].children) s += countSub(ch);
+                    return s;
+                };
+                for (const ch of node.children) totalNotes += countSub(ch);
+                rows.push({
+                    kind: "header",
+                    label: node.name,
+                    folder: path,
+                    depth: depth,
+                    collapsible: true,
+                    collapsed: collapsed,
+                    count: totalNotes
+                });
+                if (collapsed) return;
+                const sortedKids = node.children.slice().sort();
+                for (const ch of sortedKids) emitFolder(ch, depth + 1);
+                for (const n of node.notes) rows.push({ kind: "note", note: n, depth: depth + 1 });
+            };
+            const roots = knownFolders.filter(p => folderNodes[p].parent.length === 0);
+            for (const r of roots) emitFolder(r, 0);
             if (loose.length > 0) {
-                rows.push({ kind: "header", label: I18n.t("notes.other") });
-                for (const n of loose) rows.push({ kind: "note", note: n });
+                rows.push({ kind: "header", label: I18n.t("notes.other"), folder: "", depth: 0 });
+                for (const n of loose) rows.push({ kind: "note", note: n, depth: 0 });
             }
             if (rows.length > 0) rows[0].first = true;
             return rows;
@@ -701,6 +792,13 @@ Rectangle {
         function onDocsStateChanged() { root.scheduleRebuild() }
     }
     Connections {
+        target: AppController.people
+        function onRowsInserted() { if (root.docs) root.scheduleRebuild() }
+        function onRowsRemoved()  { if (root.docs) root.scheduleRebuild() }
+        function onDataChanged()  { if (root.docs) root.scheduleRebuild() }
+        function onModelReset()   { if (root.docs) root.scheduleRebuild() }
+    }
+    Connections {
         target: AppController.docPages
         function onRowsInserted() { root.scheduleRebuild() }
         function onRowsRemoved()  { root.scheduleRebuild() }
@@ -814,6 +912,27 @@ Rectangle {
                         text: I18n.t("notes.import.folder")
                         onTriggered: root.importRequested()
                     }
+                }
+            }
+            // "New Folder" button in Notes mode.
+            Rectangle {
+                visible: !root.docs
+                implicitWidth: Theme.px(26); implicitHeight: Theme.px(26); radius: Theme.radiusSm
+                color: newFolderMA.hovered ? Theme.panel3 : (Style.quiet ? "transparent" : Theme.panel2)
+                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
+                border.color: Style.quiet ? "transparent" : Theme.border
+                border.width: 1
+                Text {
+                    anchors.centerIn: parent
+                    text: "▸+"
+                    font.pixelSize: Theme.fsXs
+                    color: Style.quiet ? Theme.textMuted : Theme.text
+                }
+                ClickArea {
+                    id: newFolderMA
+                    objectName: "notes-new-folder"
+                    label: I18n.t("notes.folder.new")
+                    onActivated: newFolderPopup.openNew("")
                 }
             }
             // Bold: a framed "+"; quiet: the mark alone (sheets H2/Q-Knowledge).
@@ -1148,26 +1267,80 @@ Rectangle {
                 Item {
                     id: headerItem
                     property var rowData: ({})
-                    height: headerItem.rowData.first ? Theme.px(30) : Theme.px(40)
-                    Text {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.leftMargin: Theme.spMd
-                        anchors.bottomMargin: Theme.spSm
-                        textFormat: Text.PlainText
-                        text: headerItem.rowData.label || ""
-                        color: Theme.textDim
-                        font.pixelSize: Theme.fsXs
-                        elide: Text.ElideRight
+                    readonly property bool isFolder: (headerItem.rowData.folder || "").length > 0
+                    readonly property bool isCollapsible: headerItem.rowData.collapsible === true
+                    readonly property int depth: headerItem.rowData.depth || 0
+                    height: headerItem.rowData.first ? Theme.px(30) : Theme.px(36)
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.leftMargin: headerItem.depth * Theme.px(12)
+                        radius: Theme.radiusSm
+                        color: folderDrop.containsDrag ? Theme.accentSoft : "transparent"
+                        border.color: folderDrop.containsDrag ? Theme.accent : "transparent"
+                        border.width: 1
+                        RowLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: Theme.spSm
+                            anchors.rightMargin: Theme.spSm
+                            anchors.bottomMargin: Theme.spSm
+                            spacing: Theme.spXs
+                            Text {
+                                visible: headerItem.isCollapsible
+                                text: headerItem.rowData.collapsed ? "▸" : "▾"
+                                color: Theme.textDim
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: headerItem.rowData.label || ""
+                                color: headerItem.isFolder ? Theme.textMuted : Theme.textDim
+                                font.pixelSize: Theme.fsXs
+                                font.weight: headerItem.isFolder ? Theme.fwTitle : Theme.fwBody
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                visible: headerItem.isFolder && (headerItem.rowData.count || 0) > 0
+                                textFormat: Text.PlainText
+                                text: String(headerItem.rowData.count || 0)
+                                color: Theme.textDim
+                                font.pixelSize: Theme.fsXs
+                                font.features: Theme.tabularNums
+                            }
+                        }
                     }
-                    // A folder header is the folder: right-click renames it or
-                    // removes it (its notes move up a level, none are lost).
+                    // Drop a note onto a folder header to move it there.
+                    DropArea {
+                        id: folderDrop
+                        objectName: "folder-drop-" + (headerItem.rowData.folder || "root")
+                        anchors.fill: parent
+                        keys: ["heap-note"]
+                        enabled: !root.docs && headerItem.rowData.folder !== undefined
+                        onEntered: (drag) => {
+                            drag.accepted = drag.source === dragGhost && dragGhost.noteId.length > 0;
+                            if (drag.accepted) dragGhost.overTitle = headerItem.rowData.folder || I18n.t("notes.other");
+                        }
+                        onExited: {
+                            const lbl = headerItem.rowData.folder || I18n.t("notes.other");
+                            if (dragGhost.overTitle === lbl) dragGhost.overTitle = "";
+                        }
+                        onDropped: (drop) => {
+                            if (drop.source !== dragGhost || !dragGhost.noteId.length) return;
+                            drop.accept();
+                            AppController.moveNoteToFolder(dragGhost.noteId, headerItem.rowData.folder || "");
+                        }
+                    }
                     MouseArea {
                         anchors.fill: parent
-                        enabled: (headerItem.rowData.folder || "").length > 0
-                        acceptedButtons: Qt.RightButton
-                        onClicked: folderMenu.popup()
+                        enabled: headerItem.isFolder || headerItem.isCollapsible
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: headerItem.isCollapsible ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: (mouse) => {
+                            if (mouse.button === Qt.RightButton && headerItem.isFolder) folderMenu.popup();
+                            else if (mouse.button === Qt.LeftButton && headerItem.isCollapsible) root.toggleFolder(headerItem.rowData.folder);
+                        }
                     }
                     AppMenu {
                         id: folderMenu
@@ -1175,11 +1348,18 @@ Rectangle {
                             text: I18n.t("notes.folder.rename")
                             onTriggered: folderPopup.openFor(headerItem.rowData.folder)
                         }
+                        AppMenuItem {
+                            text: I18n.t("notes.folder.newSubfolder")
+                            onTriggered: newFolderPopup.openNew(headerItem.rowData.folder)
+                        }
                         AppMenuSeparator {}
                         AppMenuItem {
                             text: I18n.t("notes.folder.remove")
                             danger: true
-                            onTriggered: AppController.removeNoteFolder(headerItem.rowData.folder)
+                            onTriggered: {
+                                root.extraFolders = root.extraFolders.filter(f => f !== headerItem.rowData.folder && !f.startsWith(headerItem.rowData.folder + "/"));
+                                AppController.removeNoteFolder(headerItem.rowData.folder);
+                            }
                         }
                     }
                 }
@@ -1394,14 +1574,14 @@ Rectangle {
                         }
                         AppMenuItem {
                             objectName: "knowledge-item-edit"
-                            visible: drow.rowData.kind !== "page"
+                            visible: drow.rowData.kind !== "page" && !drow.rowData.readOnly
                             height: visible ? implicitHeight : 0
                             text: I18n.t("knowledge.edit")
                             onTriggered: docDialog.openFor(drow.rowData.kind, drow.rowData)
                         }
                         AppMenuItem {
                             objectName: "knowledge-item-delete"
-                            visible: drow.rowData.kind !== "page"
+                            visible: drow.rowData.kind !== "page" && !drow.rowData.readOnly
                             height: visible ? implicitHeight : 0
                             text: I18n.t("common.delete")
                             danger: true
@@ -1540,13 +1720,18 @@ Rectangle {
                         keys: ["heap-note"]
                         onEntered: (drag) => {
                             drag.accepted = drag.source === dragGhost && dragGhost.noteId !== row.note.id;
-                            if (drag.accepted) dragGhost.overTitle = row.note.title || "";
+                            if (drag.accepted) dragGhost.overTitle = row.note.folder || I18n.t("notes.other");
                         }
-                        onExited: if (dragGhost.overTitle === (row.note.title || "")) dragGhost.overTitle = ""
+                        onExited: {
+                            const lbl = row.note.folder || I18n.t("notes.other");
+                            if (dragGhost.overTitle === lbl) dragGhost.overTitle = "";
+                        }
                         onDropped: (drop) => {
                             if (drop.source !== dragGhost || dragGhost.noteId === row.note.id) return;
                             drop.accept();
-                            AppController.mergeNotes(dragGhost.noteId, row.note.id);
+                            // Drag-and-drop moves the note into the target's folder
+                            // instead of destructively merging note bodies.
+                            AppController.moveNoteToFolder(dragGhost.noteId, row.note.folder || "");
                         }
                     }
                     // Where a drop would land: outlined, and the ghost says so.
@@ -1588,7 +1773,15 @@ Rectangle {
                         AppMenuItem {
                             objectName: "note-menu-copy-link"
                             text: I18n.t("notes.menu.copyLink")
-                            onTriggered: { AppController.copyToClipboard("[[" + (row.note.title || "") + "]]"); AppController.showToast(I18n.t("md.link.copied")); }
+                            onTriggered: {
+                                AppController.copyToClipboard("[[" + root._escapeLinkName(row.note.title || "") + "]]");
+                                AppController.showToast(I18n.t("md.link.copied"));
+                            }
+                        }
+                        AppMenuItem {
+                            objectName: "note-menu-merge"
+                            text: I18n.t("notes.menu.mergeInto")
+                            onTriggered: mergeDialog.openFor(row.note.id, row.note.title || "")
                         }
                         AppMenuItem {
                             objectName: "note-menu-export"
@@ -1899,6 +2092,11 @@ Rectangle {
                     font.pixelSize: Theme.fsSm
                     wrapMode: TextEdit.NoWrap
                     background: FieldFrame {}
+                    CodeHighlighter {
+                        target: docDialog.kind === "snippet" ? codeArea.textDocument : null // qmllint disable missing-type
+                        language: f2.text.trim()
+                        palette: Theme.codePalette
+                    }
                     // Enter is a new line in code; Ctrl+Enter saves.
                     Keys.onPressed: (e) => {
                         if (DesktopKeys.atEdge(codeArea, e)) return;
@@ -2056,6 +2254,26 @@ Rectangle {
                 background: FieldFrame {}
                 onAccepted: renamePopup.commit()
             }
+            // Folder autocomplete suggestions when moving a note.
+            Flow {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 320
+                spacing: Theme.spXs
+                visible: folderSuggestions.model.length > 0
+                Repeater {
+                    id: folderSuggestions
+                    model: {
+                        const q = folderField.text.trim().toLowerCase();
+                        return (root.folderList || []).filter(f => f.toLowerCase().indexOf(q) >= 0 && f !== folderField.text.trim()).slice(0, 8);
+                    }
+                    delegate: PillButton {
+                        required property string modelData
+                        small: true
+                        text: modelData
+                        onClicked: folderField.text = modelData
+                    }
+                }
+            }
         }
 
         footer: RowLayout {
@@ -2064,6 +2282,125 @@ Rectangle {
             Item { Layout.fillWidth: true }
             PillButton { text: I18n.t("common.cancel"); onClicked: renamePopup.close() }
             PillButton { text: I18n.t("editor.btn.save"); primary: true; solid: Style.fills; onClicked: renamePopup.commit() }
+        }
+    }
+
+    // ── New Folder dialog ──────────────────────────────────────────
+    QQC.Dialog {
+        id: newFolderPopup
+        objectName: "note-folder-new"
+        PopupArrival { popup: newFolderPopup }
+        modal: true
+        QQC.Overlay.modal: ModalScrim {}
+        parent: QQC.Overlay.overlay
+        anchors.centerIn: parent
+        padding: Theme.sp2xl
+        title: I18n.t("notes.folder.new")
+        function openNew(prefix) {
+            newFolderInput.text = prefix ? String(prefix) + "/" : "";
+            newFolderPopup.open();
+            newFolderInput.forceActiveFocus();
+            newFolderInput.cursorPosition = newFolderInput.length;
+        }
+        function commit() {
+            const p = newFolderInput.text.trim();
+            if (p.length > 0) root.addFolder(p);
+            newFolderPopup.close();
+        }
+        background: ModalSurface {}
+        contentItem: ColumnLayout {
+            spacing: Theme.spMd
+            FieldLabel { text: I18n.t("notes.rename.folder") }
+            QQC.TextField {
+                id: newFolderInput
+                objectName: "note-folder-new-input"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 320
+                placeholderText: I18n.t("notes.folderPlaceholder")
+                placeholderTextColor: Theme.textDim
+                color: Theme.text
+                font.family: Theme.fontMono
+                background: FieldFrame {}
+                onAccepted: newFolderPopup.commit()
+            }
+        }
+        footer: RowLayout {
+            spacing: Theme.spMd
+            Layout.margins: Theme.sp2xl
+            Item { Layout.fillWidth: true }
+            PillButton { text: I18n.t("common.cancel"); onClicked: newFolderPopup.close() }
+            PillButton { text: I18n.t("common.create"); primary: true; onClicked: newFolderPopup.commit() }
+        }
+    }
+
+    // ── Explicit Merge Notes dialog with confirmation ─────────────
+    QQC.Dialog {
+        id: mergeDialog
+        objectName: "note-merge-dialog"
+        PopupArrival { popup: mergeDialog }
+        property string sourceId: ""
+        property string sourceTitle: ""
+        property string targetId: ""
+        modal: true
+        QQC.Overlay.modal: ModalScrim {}
+        parent: QQC.Overlay.overlay
+        anchors.centerIn: parent
+        padding: Theme.sp2xl
+        title: I18n.t("notes.merge.title")
+        function openFor(id, title) {
+            mergeDialog.sourceId = id;
+            mergeDialog.sourceTitle = title;
+            mergeDialog.targetId = "";
+            mergeDialog.open();
+        }
+        background: ModalSurface {}
+        contentItem: ColumnLayout {
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 360
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: I18n.t("notes.merge.body").arg(mergeDialog.sourceTitle)
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsSm
+            }
+            AppComboBox {
+                id: mergeTargetCombo
+                Layout.fillWidth: true
+                textRole: "title"
+                valueRole: "id"
+                model: {
+                    const out = [];
+                    const m = AppController.notes;
+                    const rId = m.roleOf("id"), rTitle = m.roleOf("title");
+                    for (let i = 0; i < m.rowCount(); i++) {
+                        const idx = m.index(i, 0);
+                        const nid = String(m.data(idx, rId) || "");
+                        if (nid === mergeDialog.sourceId) continue;
+                        out.push({ id: nid, title: String(m.data(idx, rTitle) || nid) });
+                    }
+                    return out;
+                }
+            }
+        }
+        footer: RowLayout {
+            spacing: Theme.spMd
+            Layout.margins: Theme.sp2xl
+            Item { Layout.fillWidth: true }
+            PillButton { text: I18n.t("common.cancel"); onClicked: mergeDialog.close() }
+            PillButton {
+                objectName: "note-merge-confirm"
+                text: I18n.t("notes.merge.confirm")
+                danger: true
+                enabled: mergeTargetCombo.currentIndex >= 0
+                onClicked: {
+                    const dst = String(mergeTargetCombo.currentValue || "");
+                    if (dst.length > 0 && mergeDialog.sourceId.length > 0)
+                        AppController.mergeNotes(mergeDialog.sourceId, dst);
+                    mergeDialog.close();
+                }
+            }
         }
     }
 }

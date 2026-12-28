@@ -99,7 +99,20 @@ TestCase {
 
         const pane = makePane();
 
-        verify(headersOf(pane).indexOf("meetings/2026") >= 0);
+        // Nested collapsible folder tree: "meetings" (depth 0) -> "2026" (depth 1).
+        const hs = headersOf(pane);
+        verify(hs.indexOf("meetings") >= 0);
+        verify(hs.indexOf("2026") >= 0);
+        const parentRow = pane.rows.find(r => r.kind === "header" && r.folder === "meetings");
+        const childRow = pane.rows.find(r => r.kind === "header" && r.folder === "meetings/2026");
+        verify(parentRow && parentRow.depth === 0 && parentRow.collapsible);
+        verify(childRow && childRow.depth === 1 && childRow.collapsible);
+
+        // Collapsing hides descendants; expanding brings them back.
+        pane.toggleFolder("meetings");
+        verify(headersOf(pane).indexOf("2026") < 0);
+        pane.toggleFolder("meetings");
+        verify(headersOf(pane).indexOf("2026") >= 0);
     }
 
     function test_notes_in_a_folder_follow_its_header() {
@@ -255,6 +268,8 @@ TestCase {
         const pane = makePane();
         pane.filter = "merge probe";
         waitForRendering(pane);
+        const sourceBefore = AppController.noteBody(source);
+        const targetBefore = AppController.noteBody(target);
         const from = findChild(pane, "note-row-" + source);
         const to = findChild(pane, "note-row-" + target);
         verify(from !== null && to !== null);
@@ -267,11 +282,32 @@ TestCase {
         verify(findChild(pane, "note-drag-ghost").visible, "no drag ghost while dragging");
         mouseRelease(pane, end.x, end.y);
 
-        tryVerify(function () { return AppController.notes.indexOfId(source) < 0; }, 1000, "the dragged note is still there");
-        const body = AppController.noteBody(target);
-        verify(body.indexOf("target text") < body.indexOf("## bbb merge probe"), body);
-        verify(body.indexOf("source text") > 0, body);
+        // Drag-and-drop moves the dragged note into the target note's folder
+        // instead of destructively merging the two notes.
+        tryVerify(function () { return AppController.notes.indexOfId(source) >= 0; }, 1000, "drag-and-drop must not delete the dragged note");
+        compare(AppController.noteBody(target), targetBefore);
+        compare(AppController.noteBody(source), sourceBefore);
         verify(!findChild(pane, "note-drag-ghost").visible);
+    }
+
+    function test_dragging_a_note_onto_folder_moves_it() {
+        const n = note("drag move probe", { folder: "", body: "move me" });
+        note("dest seed probe", { folder: "archive", body: "stay" });
+        const pane = makePane();
+        waitForRendering(pane);
+        const from = findChild(pane, "note-row-" + n);
+        const dst = findChild(pane, "folder-drop-archive");
+        verify(from !== null && dst !== null);
+        const start = from.mapToItem(pane, from.width / 2, from.height / 2);
+        const end = dst.mapToItem(pane, dst.width / 2, dst.height / 2);
+        mousePress(pane, start.x, start.y);
+        for (let i = 1; i <= 8; i++)
+            mouseMove(pane, start.x + (end.x - start.x) * i / 8, start.y + (end.y - start.y) * i / 8);
+        mouseRelease(pane, end.x, end.y);
+        tryVerify(function () {
+            const idx = AppController.notes.indexOfId(n);
+            return idx >= 0 && String(AppController.notes.data(AppController.notes.index(idx, 0), AppController.notes.roleOf("folder"))) === "archive";
+        }, 1000, "dropping onto folder header should move the note");
     }
 
     // A note dropped on itself stays as it is.

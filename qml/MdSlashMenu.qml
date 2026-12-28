@@ -73,20 +73,91 @@ AppMenu {
     minWidth: Theme.px(280)
     // Where the typed "/" is; a pick replaces it.
     property int slashAt: -1
+    // Type-to-filter query (empty shows all commands).
+    property string filterText: ""
+    property var _templateItems: []
+    function _matches(keywords) {
+        const q = menu.filterText.trim().toLowerCase();
+        if (!q.length) return true;
+        return String(keywords || "").toLowerCase().indexOf(q) >= 0;
+    }
+    function _addTemplateItems() {
+        menu._dropTemplateItems();
+        const names = AppController.vaultTemplates();
+        if (!names || names.length === 0) return;
+        const made = [];
+        const sep = tableSeparator.createObject(null);
+        menu.addItem(sep);
+        made.push(sep);
+        for (let i = 0; i < names.length; i++) {
+            const item = tplItem.createObject(null, { tplName: String(names[i]) });
+            menu.addItem(item);
+            made.push(item);
+        }
+        menu._templateItems = made;
+    }
+    function _dropTemplateItems() {
+        for (let i = 0; i < menu._templateItems.length; i++) menu.removeItem(menu._templateItems[i]);
+        menu._templateItems = [];
+    }
+    Component {
+        id: tplItem
+        AppMenuItem {
+            property string tplName: ""
+            objectName: "md-slash-template-" + tplName
+            text: I18n.t("md.slash.templateItem").arg(tplName)
+            keyText: "/tpl"
+            visible: menu._matches("template tpl " + tplName)
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                const body = AppController.readVaultTemplate(tplName);
+                menu.put(body.length > 0 ? body : ("# " + tplName + "\n\n"));
+            }
+        }
+    }
     property bool _refocusCancelled: false
     function cancelRefocus() { menu._refocusCancelled = true; }
 
     // The "/" typed at the caret and the menu under it.
     function openAtCaret() {
         menu._refocusCancelled = false;
+        menu.filterText = "";
         const at = menu.field.cursorPosition;
         menu.field.insert(at, "/");
         menu.field.cursorPosition = at + 1;
         menu.slashAt = at;
         menu._dropTableItems();
         menu._addTableItems();
+        menu._addTemplateItems();
         menu.popup(menu.field, menu.field.cursorRectangle.x, menu.field.cursorRectangle.y + menu.field.cursorRectangle.height);
         menu.currentIndex = 0;
+    }
+    // Called by the host editor's key handler while the slash menu is open to
+    // support type-to-filter without attaching Keys to a non-Item Popup.
+    function handleFilterKey(event) {
+        if (!menu.opened) return false;
+        if (event.key === Qt.Key_Backspace) {
+            if (menu.filterText.length > 0) {
+                menu.filterText = menu.filterText.slice(0, -1);
+                return true;
+            }
+            return false;
+        }
+        if (event.text && event.text.length === 1 && !((event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.AltModifier))) {
+            const ch = event.text;
+            if (/[A-Za-z0-9А-Яа-яЁё_-]/.test(ch)) {
+                menu.filterText += ch;
+                for (let i = 0; i < menu.count; i++) {
+                    const it = menu.itemAt(i);
+                    if (it && it.visible && it.enabled && it.triggered !== undefined) {
+                        menu.currentIndex = i;
+                        break;
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
     }
     function dropSlash() {
         const at = menu.slashAt;
@@ -140,6 +211,8 @@ AppMenu {
         // The table's rows go with it, unless it is open again already.
         if (!menu.visible) {
             menu._dropTableItems();
+            menu._dropTemplateItems();
+            menu.filterText = "";
             menu.tableAt = -1;
         }
         Qt.callLater(() => {
@@ -148,24 +221,39 @@ AppMenu {
             if (menu.live && menu.field.visible && !menu.field.activeFocus) menu.field.forceActiveFocus();
         });
     }
-    AppMenuItem { objectName: "md-slash-check"; text: I18n.t("md.slash.checklist"); keyText: "[]"; onTriggered: menu.put("- [ ] ") }
-    AppMenuItem { objectName: "md-slash-code"; text: I18n.t("md.slash.code"); keyText: "```"; onTriggered: menu.put("```\n\n```", 4) }
-    AppMenuItem { objectName: "md-slash-task"; text: I18n.t("md.slash.task"); keyText: "[["; onTriggered: menu.put("[[]]", 2) }
-    AppMenuItem { objectName: "md-slash-file"; text: I18n.t("md.slash.file"); onTriggered: menu.fileRequested() }
-    AppMenuItem { objectName: "md-slash-table"; text: I18n.t("md.slash.table"); onTriggered: menu.putTable() }
+    AppMenuHeader {
+        visible: menu.filterText.length > 0
+        height: visible ? implicitHeight : 0
+        text: "/" + menu.filterText
+    }
+    AppMenuItem { objectName: "md-slash-check"; text: I18n.t("md.slash.checklist"); keyText: "[]"; visible: menu._matches("checklist task todo [] check " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("- [ ] ") }
+    AppMenuItem { objectName: "md-slash-h1"; text: I18n.t("md.slash.h1"); keyText: "#"; visible: menu._matches("h1 heading title header # " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("# ") }
+    AppMenuItem { objectName: "md-slash-h2"; text: I18n.t("md.slash.h2"); keyText: "##"; visible: menu._matches("h2 heading title header ## " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("## ") }
+    AppMenuItem { objectName: "md-slash-h3"; text: I18n.t("md.slash.h3"); keyText: "###"; visible: menu._matches("h3 heading title header ### " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("### ") }
+    AppMenuItem { objectName: "md-slash-code"; text: I18n.t("md.slash.code"); keyText: "```"; visible: menu._matches("code block fence ``` " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("```\n\n```", 4) }
+    AppMenuItem { objectName: "md-slash-callout"; text: I18n.t("md.slash.callout"); keyText: "[!note]"; visible: menu._matches("callout note warning tip danger info " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("> [!note] \n> ", 3) }
+    AppMenuItem { objectName: "md-slash-quote"; text: I18n.t("md.slash.quote"); keyText: ">"; visible: menu._matches("quote blockquote cite > " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("> ") }
+    AppMenuItem { objectName: "md-slash-hr"; text: I18n.t("md.slash.hr"); keyText: "---"; visible: menu._matches("hr divider rule line separator --- " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("\n---\n\n") }
+    AppMenuItem { objectName: "md-slash-math"; text: I18n.t("md.slash.math"); keyText: "$$"; visible: menu._matches("math formula latex tex equation $$ " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("$$\n\n$$", 3) }
+    AppMenuItem { objectName: "md-slash-task"; text: I18n.t("md.slash.task"); keyText: "[["; visible: menu._matches("link note task wiki [[ " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("[[]]", 2) }
+    AppMenuItem { objectName: "md-slash-file"; text: I18n.t("md.slash.file"); visible: menu._matches("file image attach upload " + text); height: visible ? implicitHeight : 0; onTriggered: menu.fileRequested() }
+    AppMenuItem { objectName: "md-slash-table"; text: I18n.t("md.slash.table"); visible: menu._matches("table grid columns " + text); height: visible ? implicitHeight : 0; onTriggered: menu.putTable() }
     // A reference: a titled link (the knowledge base's "RFC 6585 ·
     // 429 Too Many Requests ↗"); the caret on the title.
-    AppMenuItem { objectName: "md-slash-ref"; text: I18n.t("md.slash.reference"); onTriggered: menu.put("[](https://)", 11) }
+    AppMenuItem { objectName: "md-slash-ref"; text: I18n.t("md.slash.reference"); visible: menu._matches("ref reference link url https " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("[](https://)", 11) }
+    AppMenuItem { objectName: "md-slash-template"; text: I18n.t("md.slash.template"); keyText: "/template"; visible: menu._matches("template meeting daily standup " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("## " + I18n.t("md.slash.templateContext") + "\n\n## " + I18n.t("md.slash.templateNotes") + "\n\n- \n\n## " + I18n.t("md.slash.templateActions") + "\n\n- [ ] ") }
     AppMenuItem {
         objectName: "md-slash-hyp"
-        visible: AppController.devTools.debugLog !== false
+        visible: AppController.devTools.debugLog !== false && menu._matches("hyp hypothesis debug " + text)
+        height: visible ? implicitHeight : 0
         text: I18n.t("md.slash.hypothesis")
         keyText: "/hyp"
         onTriggered: { AppController.noteFeatureUsed("debugLog"); menu.put("- [?] "); }
     }
     AppMenuItem {
         objectName: "md-slash-log"
-        visible: AppController.devTools.debugLog !== false
+        visible: AppController.devTools.debugLog !== false && menu._matches("log debug timestamp " + text)
+        height: visible ? implicitHeight : 0
         text: I18n.t("md.slash.debugLog")
         keyText: "/log"
         onTriggered: { AppController.noteFeatureUsed("debugLog"); menu.put("- **" + I18n.fmtTime(new Date()) + "** — "); }

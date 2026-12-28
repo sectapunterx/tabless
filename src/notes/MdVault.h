@@ -326,6 +326,66 @@ inline QVector<VaultFile> exportVault(const QVector<Note>& notes) {
   return out;
 }
 
+// Doc pages as vault files under `_docs/`, preserving hierarchy path and
+// frontmatter metadata so Knowledge docs round-trip cleanly alongside notes.
+inline QVector<VaultFile> exportDocPages(const QVector<DocPage>& pages, const QString& prefix = QStringLiteral("_docs")) {
+  QHash<QString, DocPage> byId;
+  for(const DocPage& p : pages) {
+    byId.insert(p.id, p);
+  }
+  const auto folderFor = [&](const DocPage& p) {
+    QStringList segs;
+    QSet<QString> seen;
+    QString cur = p.parentId;
+    while(!cur.isEmpty() && !seen.contains(cur) && byId.contains(cur)) {
+      seen.insert(cur);
+      const DocPage& parent = byId[cur];
+      segs.prepend(detail::sanitiseFileName(parent.title.isEmpty() ? parent.id : parent.title));
+      cur = parent.parentId;
+    }
+    const QString cleanPrefix = detail::sanitiseFolder(prefix);
+    if(!cleanPrefix.isEmpty()) {
+      segs.prepend(cleanPrefix);
+    }
+    return segs.join(QLatin1Char('/'));
+  };
+
+  QVector<VaultFile> out;
+  QSet<QString> used;
+  for(const DocPage& p : pages) {
+    const QString folder = folderFor(p);
+    const QString base = detail::sanitiseFileName(p.title.isEmpty() ? p.id : p.title);
+    QString candidate = base;
+    int suffix = 2;
+    const auto full = [&folder](const QString& name) {
+      return folder.isEmpty() ? name + QStringLiteral(".md") : folder + QLatin1Char('/') + name + QStringLiteral(".md");
+    };
+    while(used.contains(full(candidate).toLower())) {
+      candidate = QStringLiteral("%1 %2").arg(base).arg(suffix++);
+    }
+    used.insert(full(candidate).toLower());
+    QStringList fm;
+    fm << QStringLiteral("---");
+    fm << QStringLiteral("title: \"%1\"").arg(detail::escapeYaml(p.title));
+    fm << QStringLiteral("id: %1").arg(p.id);
+    fm << QStringLiteral("type: docPage");
+    if(!p.parentId.isEmpty()) {
+      fm << QStringLiteral("parentId: %1").arg(p.parentId);
+    }
+    if(p.created.isValid()) {
+      fm << QStringLiteral("created: %1").arg(p.created.toString(Qt::ISODate));
+    }
+    if(p.updated.isValid()) {
+      fm << QStringLiteral("updated: %1").arg(p.updated.toString(Qt::ISODate));
+    }
+    fm << QStringLiteral("---");
+    fm << QString();
+    fm << QString();
+    out.append({full(candidate), fm.join(QLatin1Char('\n')) + p.body, p.id});
+  }
+  return out;
+}
+
 // Reads one file back.
 //
 // `relativePath` gives the folder and the fallback title; frontmatter, when

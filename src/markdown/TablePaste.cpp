@@ -753,4 +753,280 @@ QString tableMarkdownForPaste(const QString& html, const QString& text) {
   return gluedTableToMarkdown(text);
 }
 
+namespace {
+
+QString decodeHtmlEntitiesBasic(QString s) {
+  s.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "));
+  s.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+  s.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+  s.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+  s.replace(QStringLiteral("&#39;"), QStringLiteral("'"));
+  s.replace(QStringLiteral("&apos;"), QStringLiteral("'"));
+  s.replace(QStringLiteral("&mdash;"), QStringLiteral("—"));
+  s.replace(QStringLiteral("&ndash;"), QStringLiteral("–"));
+  s.replace(QStringLiteral("&hellip;"), QStringLiteral("…"));
+  static const QRegularExpression numericHex(QStringLiteral("&#x([0-9A-Fa-f]+);"));
+  for(auto it = numericHex.globalMatch(s); it.hasNext();) {
+    const auto m = it.next();
+    bool ok = false;
+    const uint cp = m.captured(1).toUInt(&ok, 16);
+    if(ok && cp > 0 && cp <= 0x10FFFF) {
+      s.replace(m.captured(0), QString::fromUcs4(reinterpret_cast<const char32_t*>(&cp), 1));
+    }
+  }
+  static const QRegularExpression numericDec(QStringLiteral("&#([0-9]+);"));
+  for(auto it = numericDec.globalMatch(s); it.hasNext();) {
+    const auto m = it.next();
+    bool ok = false;
+    const uint cp = m.captured(1).toUInt(&ok, 10);
+    if(ok && cp > 0 && cp <= 0x10FFFF) {
+      s.replace(m.captured(0), QString::fromUcs4(reinterpret_cast<const char32_t*>(&cp), 1));
+    }
+  }
+  s.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+  return s;
+}
+
+}  // namespace
+
+QString richHtmlToMarkdown(const QString& html) {
+  constexpr qsizetype kMaxHtml = 2 * 1024 * 1024;
+  if(html.isEmpty() || html.size() > kMaxHtml) {
+    return {};
+  }
+  // Require at least one structural/formatting tag so plain pasted divs/spans
+  // or IDE syntax-highlighted code keep plain-text paste semantics.
+  static const QRegularExpression kRichTag(
+      QStringLiteral(R"(<(?:h[1-6]|strong|b|em|i|s|del|strike|code|pre|a\s+[^>]*href=|ul|ol|li|blockquote|hr)\b)"),
+      QRegularExpression::CaseInsensitiveOption);
+  if(!kRichTag.match(html).hasMatch()) {
+    return {};
+  }
+  // Avoid mangling IDE syntax-highlighted HTML where every token is a styled <span>.
+  if(html.count(QStringLiteral("<span"), Qt::CaseInsensitive) > 12 &&
+     !html.contains(QStringLiteral("<pre"), Qt::CaseInsensitive) &&
+     !html.contains(QStringLiteral("<h1"), Qt::CaseInsensitive) &&
+     !html.contains(QStringLiteral("<h2"), Qt::CaseInsensitive) &&
+     !html.contains(QStringLiteral("<ul"), Qt::CaseInsensitive)) {
+    return {};
+  }
+
+  QString src = html;
+  // Strip <!--StartFragment--> markers, <head>, <style>, <script>, and HTML comments.
+  static const QRegularExpression kDropHead(QStringLiteral(R"(<head\b[^>]*>.*?</head>)"),
+                                            QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+  static const QRegularExpression kDropStyle(QStringLiteral(R"(<style\b[^>]*>.*?</style>)"),
+                                             QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+  static const QRegularExpression kDropScript(QStringLiteral(R"(<script\b[^>]*>.*?</script>)"),
+                                              QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+  static const QRegularExpression kDropComment(QStringLiteral(R"(<!--.*?-->)"), QRegularExpression::DotMatchesEverythingOption);
+  src.remove(kDropHead);
+  src.remove(kDropStyle);
+  src.remove(kDropScript);
+  src.remove(kDropComment);
+
+  QString out;
+  struct ListCtx {
+    bool ordered = false;
+    int index = 0;
+  };
+  QList<ListCtx> lists;
+  QStringList linkHrefs;
+  bool inPre = false;
+  bool inHeading = false;
+  int quoteDepth = 0;
+  QString preLang;
+  bool sawRichOutput = false;
+
+  const auto ensureBlankLine = [&]() {
+    if(out.isEmpty()) {
+      return;
+    }
+    while(out.endsWith(QLatin1Char(' ')) || out.endsWith(QLatin1Char('\t'))) {
+      out.chop(1);
+    }
+    if(out.endsWith(QStringLiteral("\n\n"))) {
+      return;
+    }
+    if(out.endsWith(QLatin1Char('\n'))) {
+      out.append(QLatin1Char('\n'));
+    } else {
+      out.append(QStringLiteral("\n\n"));
+    }
+  };
+  const auto ensureNewline = [&]() {
+    if(!out.isEmpty() && !out.endsWith(QLatin1Char('\n'))) {
+      out.append(QLatin1Char('\n'));
+    }
+  };
+  const auto quotePrefix = [&]() {
+    return QStringLiteral("> ").repeated(quoteDepth);
+  };
+
+  static const QRegularExpression kTag(QStringLiteral(R"(<(/?)([A-Za-z][A-Za-z0-9]*)([^>]*)>)"));
+  qsizetype pos = 0;
+  for(auto it = kTag.globalMatch(src); it.hasNext();) {
+    const auto m = it.next();
+    if(m.capturedStart() > pos) {
+      QString text = decodeHtmlEntitiesBasic(src.mid(pos, m.capturedStart() - pos));
+      if(inPre) {
+        out.append(text);
+      } else {
+        text.replace(QRegularExpression(QStringLiteral(R"(\s+)")), QStringLiteral(" "));
+        if(!text.isEmpty() && (text != QStringLiteral(" ") || (!out.isEmpty() && !out.endsWith(QLatin1Char('\n'))))) {
+          out.append(text);
+        }
+      }
+    }
+    pos = m.capturedEnd();
+    const bool closing = !m.captured(1).isEmpty();
+    const QString tag = m.captured(2).toLower();
+    const QString attrs = m.captured(3);
+
+    if(tag == QStringLiteral("pre")) {
+      if(!closing) {
+        ensureBlankLine();
+        inPre = true;
+        preLang.clear();
+        sawRichOutput = true;
+        out.append(quotePrefix() + QStringLiteral("```\n"));
+      } else if(inPre) {
+        ensureNewline();
+        out.append(quotePrefix() + QStringLiteral("```\n\n"));
+        inPre = false;
+        preLang.clear();
+      }
+    } else if(tag == QStringLiteral("code")) {
+      if(inPre) {
+        if(!closing && preLang.isEmpty()) {
+          const QString cls = attrValue(attrs, QStringLiteral("class"));
+          static const QRegularExpression kLang(QStringLiteral(R"((?:language|lang)-([A-Za-z0-9_+-]+))"));
+          const auto lm = kLang.match(cls);
+          if(lm.hasMatch()) {
+            preLang = lm.captured(1);
+            // Replace the opening ```\n we just wrote with ```lang\n.
+            if(out.endsWith(QStringLiteral("```\n"))) {
+              out.chop(1);
+              out.append(preLang + QLatin1Char('\n'));
+            }
+          }
+        }
+      } else {
+        out.append(QLatin1Char('`'));
+        sawRichOutput = true;
+      }
+    } else if(inPre) {
+      if(tag == QStringLiteral("br")) {
+        out.append(QLatin1Char('\n'));
+      }
+      continue;
+    } else if(tag.size() == 2 && tag.at(0) == QLatin1Char('h') && tag.at(1) >= QLatin1Char('1') && tag.at(1) <= QLatin1Char('6')) {
+      const int level = tag.at(1).digitValue();
+      if(!closing) {
+        ensureBlankLine();
+        out.append(quotePrefix() + QString(level, QLatin1Char('#')) + QLatin1Char(' '));
+        inHeading = true;
+        sawRichOutput = true;
+      } else {
+        ensureBlankLine();
+        inHeading = false;
+      }
+    } else if(tag == QStringLiteral("strong") || tag == QStringLiteral("b")) {
+      out.append(QStringLiteral("**"));
+      sawRichOutput = true;
+    } else if(tag == QStringLiteral("em") || tag == QStringLiteral("i")) {
+      out.append(QLatin1Char('*'));
+      sawRichOutput = true;
+    } else if(tag == QStringLiteral("s") || tag == QStringLiteral("del") || tag == QStringLiteral("strike")) {
+      out.append(QStringLiteral("~~"));
+      sawRichOutput = true;
+    } else if(tag == QStringLiteral("a")) {
+      if(!closing) {
+        const QString href = attrValue(attrs, QStringLiteral("href")).trimmed();
+        linkHrefs.push_back(href);
+        if(!href.isEmpty()) {
+          out.append(QLatin1Char('['));
+          sawRichOutput = true;
+        }
+      } else if(!linkHrefs.isEmpty()) {
+        const QString href = linkHrefs.takeLast();
+        if(!href.isEmpty()) {
+          out.append(QStringLiteral("](") + href + QLatin1Char(')'));
+        }
+      }
+    } else if(tag == QStringLiteral("ul") || tag == QStringLiteral("ol")) {
+      if(!closing) {
+        if(lists.isEmpty()) {
+          ensureBlankLine();
+        } else {
+          ensureNewline();
+        }
+        lists.push_back({tag == QStringLiteral("ol"), 0});
+        sawRichOutput = true;
+      } else if(!lists.isEmpty()) {
+        lists.removeLast();
+        if(lists.isEmpty()) {
+          ensureBlankLine();
+        }
+      }
+    } else if(tag == QStringLiteral("li")) {
+      if(!closing) {
+        ensureNewline();
+        const int depth = std::max(0, static_cast<int>(lists.size()) - 1);
+        const QString indent = QString(depth * 2, QLatin1Char(' '));
+        QString marker = QStringLiteral("- ");
+        if(!lists.isEmpty() && lists.last().ordered) {
+          lists.last().index++;
+          marker = QStringLiteral("%1. ").arg(lists.last().index);
+        }
+        out.append(quotePrefix() + indent + marker);
+        sawRichOutput = true;
+      } else {
+        ensureNewline();
+      }
+    } else if(tag == QStringLiteral("blockquote")) {
+      if(!closing) {
+        ensureBlankLine();
+        ++quoteDepth;
+        out.append(quotePrefix());
+        sawRichOutput = true;
+      } else if(quoteDepth > 0) {
+        --quoteDepth;
+        ensureBlankLine();
+      }
+    } else if(tag == QStringLiteral("hr")) {
+      ensureBlankLine();
+      out.append(QStringLiteral("---\n\n"));
+      sawRichOutput = true;
+    } else if(tag == QStringLiteral("br")) {
+      out.append(inHeading ? QStringLiteral(" ") : (QLatin1Char('\n') + quotePrefix()));
+    } else if(tag == QStringLiteral("p") || tag == QStringLiteral("div")) {
+      if(!closing) {
+        if(lists.isEmpty() && !inHeading) {
+          ensureBlankLine();
+          if(quoteDepth > 0) {
+            out.append(quotePrefix());
+          }
+        }
+      } else if(lists.isEmpty() && !inHeading) {
+        ensureBlankLine();
+      }
+    }
+  }
+  if(pos < src.size()) {
+    QString tail = decodeHtmlEntitiesBasic(src.mid(pos));
+    if(!inPre) {
+      tail.replace(QRegularExpression(QStringLiteral(R"(\s+)")), QStringLiteral(" "));
+    }
+    out.append(tail);
+  }
+  if(!sawRichOutput) {
+    return {};
+  }
+  // Collapse 3+ consecutive newlines and trim trailing whitespace.
+  out.replace(QRegularExpression(QStringLiteral(R"(\n{3,})")), QStringLiteral("\n\n"));
+  out = out.trimmed();
+  return out;
+}
+
 }  // namespace heap::md

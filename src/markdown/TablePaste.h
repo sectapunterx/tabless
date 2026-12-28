@@ -44,6 +44,12 @@ QString gluedTableToMarkdown(const QString& text);
 // else the tab-separated text, else the glued table, else "" (paste as is).
 // Text over 256 KB or HTML over 4 MB is never read, nor more than 500 rows
 // (lines of the text, <tr> of the HTML): "" straight away, a plain paste.
+// Convert rich HTML copied from a browser (headings, bold, italic,
+// strikethrough, inline code, fenced <pre><code>, links, lists, blockquotes,
+// <hr>, tables) into clean Markdown. Returns "" when the HTML has no meaningful
+// rich structure (so plain-text paste stays unchanged).
+QString richHtmlToMarkdown(const QString& html);
+
 QString tableMarkdownForPaste(const QString& html, const QString& text);
 
 }  // namespace heap::md

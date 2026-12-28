@@ -19,8 +19,43 @@ QQC.Dialog {
     property int sheetIndex: 0
     // The cell picked to be read in full: "" for none.
     property string cellText: ""
+    // Severity filter for .log files: "all" | "error" | "warn" | "info".
+    property string logLevel: "all"
 
     readonly property bool isTable: root.preview.kind === "table"
+    readonly property bool isLog: root.preview.kind === "text" && String(root.preview.language || "") === "log"
+    readonly property bool isMarkdown: root.preview.kind === "text" && String(root.preview.language || "") === "markdown"
+    readonly property string rawText: root.preview.kind === "text" ? String(root.preview.text || "") : ""
+    readonly property string filteredText: {
+        if (!root.isLog || root.logLevel === "all") return root.rawText;
+        const lines = root.rawText.split("\n");
+        const re = root.logLevel === "error"
+            ? /\b(ERROR|FATAL|CRITICAL|CRIT|PANIC|EXCEPTION|ERR)\b|\[E\]/i
+            : root.logLevel === "warn"
+              ? /\b(WARN|WARNING|ERROR|FATAL|CRITICAL|CRIT|PANIC|EXCEPTION|ERR)\b|\[[WE]\]/i
+              : /\b(INFO|NOTICE|WARN|WARNING|ERROR|FATAL|CRITICAL|CRIT|PANIC|EXCEPTION|ERR)\b|\[[IWE]\]/i;
+        const out = [];
+        for (let i = 0; i < lines.length; i++) {
+            if (re.test(lines[i])) out.push(lines[i]);
+        }
+        return out.join("\n");
+    }
+    // Unique file:line references detected in the visible log text.
+    readonly property var logRefs: {
+        if (!root.isLog) return [];
+        const text = root.filteredText;
+        const re = /(?:^|[\s("'\[])([A-Za-z0-9_.\/\\-]+\.[A-Za-z0-9]{1,10}:[0-9]{1,7}(?::[0-9]{1,5})?)/gm;
+        const seen = Object.create(null);
+        const out = [];
+        let m;
+        while ((m = re.exec(text)) !== null && out.length < 12) {
+            const ref = m[1];
+            if (seen[ref]) continue;
+            seen[ref] = true;
+            out.push(ref);
+        }
+        return out;
+    }
     readonly property var sheets: root.preview.sheets || []
     readonly property var sheet: root.sheets.length > 0 ? root.sheets[Math.min(root.sheetIndex, root.sheets.length - 1)] : ({ rows: [], total: 0, columns: 0 })
     readonly property var rows: root.sheet.rows || []
@@ -34,6 +69,7 @@ QQC.Dialog {
         root.displayName = String(name || "");
         root.sheetIndex = 0;
         root.cellText = "";
+        root.logLevel = "all";
         root.preview = AppController.attachmentPreview(id);
         if (root.preview.kind === "image") root.images = [{ attId: String(id), name: root.displayName }];
         root._resetZoom();
@@ -506,6 +542,44 @@ QQC.Dialog {
             }
         }
 
+        // ── Log severity filters & clickable file:line refs ──
+        Flow {
+            objectName: "file-viewer-log-bar"
+            Layout.fillWidth: true
+            visible: root.isLog
+            spacing: Theme.spXs
+            Repeater {
+                model: [
+                    { id: "all",   label: I18n.t("viewer.log.all") },
+                    { id: "error", label: I18n.t("viewer.log.error") },
+                    { id: "warn",  label: I18n.t("viewer.log.warn") },
+                    { id: "info",  label: I18n.t("viewer.log.info") }
+                ]
+                delegate: PillButton {
+                    required property var modelData
+                    objectName: "file-viewer-log-" + modelData.id
+                    small: true
+                    selected: root.logLevel === modelData.id
+                    text: modelData.label
+                    onClicked: root.logLevel = modelData.id
+                }
+            }
+            Item { width: Theme.spMd; height: 1; visible: root.logRefs.length > 0 }
+            Repeater {
+                model: root.logRefs
+                delegate: PillButton {
+                    required property var modelData
+                    objectName: "file-viewer-log-ref"
+                    small: true
+                    text: String(modelData)
+                    onClicked: {
+                        AppController.copyToClipboard(String(modelData));
+                        AppController.showToast(I18n.t("viewer.log.refCopied").arg(String(modelData)));
+                    }
+                }
+            }
+        }
+
         // ── a text or a log ──
         Rectangle {
             Layout.fillWidth: true
@@ -536,15 +610,32 @@ QQC.Dialog {
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.PlainText
-                    text: root.preview.kind === "text" ? String(root.preview.text || "") : ""
+                    text: root.filteredText
                     color: Theme.text
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fsSm
                     background: Item {}
                     CodeHighlighter {
-                        target: textView.textDocument // qmllint disable missing-type
-                        language: String(root.preview.language || "")
+                        id: fileCodeHl
+                        target: root.isMarkdown ? null : textView.textDocument // qmllint disable missing-type
+                        language: root.isMarkdown ? "" : String(root.preview.language || "")
                         palette: Theme.codePalette
+                    }
+                    MdHighlighter {
+                        id: fileMdHl
+                        target: root.isMarkdown ? textView.textDocument : null // qmllint disable missing-type
+                        livePreview: false
+                        monoFamily: Theme.fontMono
+                        palette: ({
+                            text: Theme.text, strong: Theme.textStrong, dim: Theme.textMuted,
+                            accent: Theme.accent, link: Theme.link, code: Theme.code,
+                            inlineCode: Theme.accent, codeBg: Theme.codeBg, mention: Theme.mention,
+                            ticket: Theme.ticket, tag: Theme.tag, math: Theme.accent,
+                            highlightBg: Theme.highlightBg, keyword: Theme.synKeyword,
+                            type: Theme.synType, builtin: Theme.synBuiltin, comment: Theme.synComment,
+                            string: Theme.synString, number: Theme.synNumber,
+                            error: Theme.danger, warn: Theme.warning
+                        })
                     }
                 }
             }

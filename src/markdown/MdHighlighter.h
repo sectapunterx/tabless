@@ -193,6 +193,9 @@ class MdHighlighter : public QSyntaxHighlighter {
   Q_INVOKABLE QVariantMap tableLayout(int position) const;
   // The editor's width changed: the rows are measured again.
   Q_INVOKABLE void tablesResized();
+  // Replace [start, end) with `text` inside a single QTextCursor edit block so
+  // clicking a checkbox or expanding a token is one atomic Ctrl+Z step.
+  Q_INVOKABLE void replaceRange(int start, int end, const QString& text);
 
   // References to known tasks in one line (APP-313): "#jira-TEL-1" by its
   // id, "#TEL-1" by its key; not inside code.

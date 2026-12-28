@@ -326,3 +326,12 @@ TEST(NoteGraph, Know6_EscapingIsReversible) {
     EXPECT_TRUE(heap::notes::headingPartOf(escaped).isEmpty()) << escaped.toStdString();
   }
 }
+
+TEST(NoteGraph, RetargetHeadingLinksUpdatesCrossNoteAndLocalLinks) {
+  const QString body = QStringLiteral("See [[Plan#Old Section]], [[Plan#Old Section|details]], and [[#Old Section]].");
+  const QString self = heap::notes::retargetHeadingLinks(body, QStringLiteral("Plan"), QStringLiteral("Old Section"), QStringLiteral("New Section"), true);
+  EXPECT_EQ(self, QStringLiteral("See [[Plan#New Section]], [[Plan#New Section|details]], and [[#New Section]]."));
+
+  const QString other = heap::notes::retargetHeadingLinks(body, QStringLiteral("Plan"), QStringLiteral("Old Section"), QStringLiteral("New Section"), false);
+  EXPECT_EQ(other, QStringLiteral("See [[Plan#New Section]], [[Plan#New Section|details]], and [[#Old Section]]."));
+}

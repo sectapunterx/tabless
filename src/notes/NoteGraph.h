@@ -426,6 +426,55 @@ inline QString retargetLinksTo(const QString& body,
   });
 }
 
+// Retarget `[[Note#OldHeading]]` (and `[[#OldHeading]]` when `isSelf` is true)
+// to `newHeading`, preserving any `|label` alias.
+inline QString retargetHeadingLinks(const QString& body,
+                                    const QString& noteTitle,
+                                    const QString& oldHeading,
+                                    const QString& newHeading,
+                                    bool isSelf) {
+  if(!body.contains(QStringLiteral("[[")) || oldHeading.trimmed().isEmpty() || newHeading.trimmed().isEmpty()) {
+    return body;
+  }
+  const QString wantedTitle = detail::normalise(noteTitle);
+  const QString wantedHeading = detail::normalise(oldHeading);
+  QString out;
+  qsizetype last = 0;
+  bool changed = false;
+  auto it = detail::wikiLinkRe().globalMatch(body);
+  while(it.hasNext()) {
+    const auto m = it.next();
+    const QString inner = m.captured(1);
+    const QVector<qsizetype> bars = detail::unescapedAt(inner, QLatin1Char('|'));
+    const qsizetype targetEnd = bars.isEmpty() ? inner.size() : bars.first();
+    const QString target = inner.left(targetEnd);
+    const QString alias = bars.isEmpty() ? QString() : inner.mid(targetEnd);
+    const QVector<qsizetype> hashes = detail::unescapedAt(target, QLatin1Char('#'));
+    if(hashes.isEmpty()) {
+      continue;
+    }
+    const qsizetype hashPos = hashes.first();
+    const QString namePart = detail::unescapeLink(target.left(hashPos)).trimmed();
+    const QString headPart = detail::unescapeLink(target.mid(hashPos + 1)).trimmed();
+    if(detail::normalise(headPart) != wantedHeading) {
+      continue;
+    }
+    const bool matchesNote = namePart.isEmpty() ? isSelf : detail::normalise(namePart) == wantedTitle;
+    if(!matchesNote) {
+      continue;
+    }
+    out += body.mid(last, m.capturedStart(1) - last);
+    out += target.left(hashPos + 1) + escapeLinkName(newHeading) + alias;
+    last = m.capturedEnd(1);
+    changed = true;
+  }
+  if(!changed) {
+    return body;
+  }
+  out += body.mid(last);
+  return out;
+}
+
 // Targets in `markdown` that no note and no heading answers to.
 //
 // Worth surfacing rather than leaving as dead text: in a linked set of notes a

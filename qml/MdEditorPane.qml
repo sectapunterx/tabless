@@ -22,34 +22,40 @@ Item {
     property string pageId: ""
     property string emptyText: ""
 
-    // "edit", "split" or "live" (drawn, the block under the caret edited
-    // in place — how Knowledge shows a page, DG-070).
+    // "edit", "split" or "live" (rich live-preview via unified MdLivePreview
+    // + MdTableEditor + MarkdownEditorController).
     property string mode: "split"
 
     // Links to stored files into the page (a drop on Knowledge, KNOW-7).
     function insertRefs(refs) {
-        if (root.mode === "live") live.insertRefs(refs);
-        else area.insert(area.cursorPosition, refs);
+        area.insert(area.cursorPosition, refs);
     }
-    // The caret into the page (IDIOT-KNOW-2): where it was, else at the end.
+    // The caret into the page (IDIOT-KNOW-2): if already editing, leave the
+    // caret where it was (avoid clobbering an explicit editLine() jump).
     function focusEditor() {
         if (root.pageId.length === 0) return;
-        if (root.mode === "live") live.focusEnd();
+        if (area.activeFocus) return;
+        if (root.mode === "live") liveAdapter.focusEnd();
         else area.forceActiveFocus();
     }
     // The page drawn, holding the keyboard with no block open (A4-4).
     function focusDocument() {
         if (root.pageId.length === 0) return;
-        if (root.mode === "live") live.focusDocument();
+        if (root.mode === "live") liveAdapter.focusDocument();
         else area.forceActiveFocus();
     }
-    readonly property MdBlockEditor liveEditor: live
+    readonly property alias liveEditor: liveAdapter
     // No head row (title, word count, mode chips): the page sits in the
     // Knowledge document, which has no toolbar (DG-071).
     property bool bare: false
 
     property bool _loading: false
     property bool _dirty: false
+    // Track original raw body & line endings so edits preserve CRLF and NBSP
+    // elsewhere in the document (KNOW-5).
+    property bool _hadCrlf: false
+    property string _rawLoaded: ""
+    property string _shownLoaded: ""
     // The page the text field actually holds. Writes go here, never to
     // `pageId`: by the time pageId has changed it names the page being opened,
     // and writing the old text there is how "+" used to overwrite a new page
@@ -57,28 +63,48 @@ Item {
     property string _loadedId: ""
 
     function load() {
+        const body = root.pageId.length > 0 ? AppController.docPageBody(root.pageId) : "";
+        const normalized = body.replace(/\r\n/g, "\n");
+        const samePage = root._loadedId === root.pageId && root.pageId.length > 0;
+        // Avoid resetting the TextArea (which clears the Qt undo stack!) when
+        // reloading the same page with unchanged text.
+        if (samePage && root._rawLoaded === body) {
+            root._dirty = false;
+            return;
+        }
         root._loading = true;
         root._loadedId = root.pageId;
-        const body = root.pageId.length > 0 ? AppController.docPageBody(root.pageId) : "";
-        // The drawn page is switched with load(): a page whose text equals
-        // the last one's kept that one's open block and undo (IDIOT-DOC-1).
-        live.load(body);
-        area.text = body;
-        live.text = Qt.binding(() => area.text);
+        root._hadCrlf = body.indexOf("\r\n") >= 0;
+        root._rawLoaded = body;
+        area.text = normalized;
+        root._shownLoaded = area.text;
         root._loading = false;
         root._dirty = false;
     }
 
-    // What is saved: the drawn page keeps the text as it was written (line
-    // endings, no-break spaces); the text field normalises it (KNOW-5).
-    function _body() { return root.mode === "live" ? live.rawText : area.text; }
+    // What is saved: apply minimal prefix/suffix edit onto `_rawLoaded` (with
+    // normalised line ends) so CRLF and NBSP outside the edited span survive
+    // verbatim (KNOW-5).
+    function _body() {
+        const now = area.text;
+        if (now === root._shownLoaded) return root._rawLoaded;
+        const old = root._shownLoaded;
+        let p = 0;
+        const lim = Math.min(old.length, now.length);
+        while (p < lim && old.charCodeAt(p) === now.charCodeAt(p)) p++;
+        let s = 0;
+        while (s < old.length - p && s < now.length - p
+               && old.charCodeAt(old.length - 1 - s) === now.charCodeAt(now.length - 1 - s)) s++;
+        const rawNorm = root._rawLoaded.replace(/\r\n/g, "\n");
+        const patched = rawNorm.length === old.length
+            ? rawNorm.substring(0, p) + now.substring(p, now.length - s) + rawNorm.substring(rawNorm.length - s)
+            : now;
+        return root._hadCrlf ? patched.replace(/\n/g, "\r\n") : patched;
+    }
 
     // Write now rather than in 250 ms. Called before anything that changes
-    // which document is open, and on destruction. The block open in the drawn
-    // page goes in first: its text reaches the field only on a 400 ms pause,
-    // and a page switched sooner lost it (IDIOT-KNOW-1).
+    // which document is open, and on destruction.
     function flush() {
-        if (live) live.flush();
         saveTimer.stop();
         if (!root._dirty || root._loadedId.length === 0) return;
         AppController.setDocPageBody(root._loadedId, root._body());
@@ -200,12 +226,12 @@ Item {
                     font.pixelSize: Theme.fsXs
                 }
                 Repeater {
-                    model: ["edit", "split"]
+                    model: ["live", "split", "edit"]
                     delegate: Rectangle {
                         id: modeChip
                         required property var modelData
                         objectName: "docpage-mode-" + modelData
-                        implicitWidth: 44; implicitHeight: 22
+                        implicitWidth: 48; implicitHeight: 22
                         radius: Theme.radiusSm
                         color: root.mode === modelData ? Theme.withAlpha(Theme.accent, 0.18)
                              : modeMA.hovered ? Theme.panel3 : "transparent"
@@ -237,101 +263,144 @@ Item {
             Layout.fillHeight: true
             spacing: 0
 
-            QQC.ScrollView {
-                visible: root.mode !== "live"
-                // Equal preferred widths and both filling: that is what splits
-                // a RowLayout down the middle. Sizing one half to parent.width
-                // instead leaves the other at zero, which looks exactly like
-                // the preview failing to render.
+            // Unified Markdown editor: in "live" mode MdLivePreview renders
+            // rich formatting, tables, callouts & images in place; in "split"
+            // and "edit" modes it shows syntax-highlighted source.
+            Flickable {
+                id: editorScroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 clip: true
+                contentWidth: width
+                contentHeight: Math.max(height, area.implicitHeight)
+                boundsBehavior: Flickable.StopAtBounds
                 QQC.ScrollBar.vertical: ThinScrollBar { cue: true }
 
-                QQC.TextArea {
-                    id: area
-                    QQC.ContextMenu.menu: TextEditMenu {
+                Item {
+                    width: editorScroll.width
+                    height: Math.max(editorScroll.height, area.implicitHeight)
+                    QQC.TextArea {
+                        id: area
+                        width: parent.width
+                        height: parent.height
+                        QQC.ContextMenu.menu: TextEditMenu {
+                            editor: area
+                            onAboutToShow: attachmentId = DesktopKeys.attachmentAt(area)
+                        }
+                        PointHandler {
+                            acceptedButtons: Qt.RightButton
+                            onActiveChanged: {
+                                if (active && area.selectionStart === area.selectionEnd)
+                                    area.cursorPosition = area.positionAt(point.position.x, point.position.y);
+                            }
+                        }
+                        objectName: "docpage-text"
+                        wrapMode: TextEdit.Wrap
+                        selectByMouse: true
+                        color: Theme.text
+                        font.family: root.mode === "live" ? Theme.fontUi : Theme.fontMono
+                        font.pixelSize: root.mode === "live" ? Theme.fsLg : Theme.fsMd
+                        leftPadding: Theme.sp2xl; rightPadding: Theme.sp2xl; topPadding: Theme.spXl
+                        background: Rectangle { color: Theme.bg }
+                        onTextChanged: {
+                            if (root._loading) return;
+                            root._dirty = true;
+                            saveTimer.restart();
+                        }
+                        Keys.priority: Keys.BeforeItem
+                        // The same keyboard as the notes editor: list
+                        // continuation, Tab, the formatting keys — and Ctrl+K is a
+                        // link here, not the command palette.
+                        Keys.onShortcutOverride: (event) => {
+                            if (mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
+                        }
+                        Keys.onPressed: (event) => {
+                            if (DesktopKeys.atEdge(area, event)) return;
+                            // Nothing left to undo in the text: the key belongs to
+                            // the app's undo (a deleted page, a move).
+                            if (event.matches(StandardKey.Undo) && !area.canUndo && AppController.hasPendingUndo) {
+                                AppController.undoPastDocument();
+                                event.accepted = true;
+                                return;
+                            }
+                            if (event.matches(StandardKey.Redo) && !area.canRedo && AppController.canRedo) {
+                                AppController.redo();
+                                event.accepted = true;
+                                return;
+                            }
+                            // Tab indents, so the way out is Esc (back to what
+                            // came before — the page tree) or Ctrl+Tab / F6,
+                            // with Shift for backwards (SHELL-18).
+                            const mods = event.modifiers & ~Qt.KeypadModifier;
+                            const leaveBack = event.key === Qt.Key_Escape && mods === Qt.NoModifier;
+                            const ctrlTab = (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
+                                            && (mods & Qt.ControlModifier);
+                            const f6 = event.key === Qt.Key_F6 && (mods & ~Qt.ShiftModifier) === Qt.NoModifier;
+                            if (leaveBack || ctrlTab || f6) {
+                                const back = leaveBack || event.key === Qt.Key_Backtab || (mods & Qt.ShiftModifier);
+                                const next = area.nextItemInFocusChain(!back);
+                                if (next) next.forceActiveFocus(back ? Qt.BacktabFocusReason : Qt.TabFocusReason);
+                                event.accepted = true;
+                                return;
+                            }
+                            mdEditor.setSelection(area.selectionStart, area.selectionEnd);
+                            if (mdEditor.handleKey(event.key, event.modifiers)) event.accepted = true;
+                        }
+                    }
+                    MdLivePreview {
+                        id: livePreview
                         editor: area
-                        onAboutToShow: attachmentId = DesktopKeys.attachmentAt(area)
-                    }
-                    PointHandler {
-                        acceptedButtons: Qt.RightButton
-                        onActiveChanged: {
-                            if (active && area.selectionStart === area.selectionEnd)
-                                area.cursorPosition = area.positionAt(point.position.x, point.position.y);
-                        }
-                    }
-                    objectName: "docpage-text"
-                    wrapMode: TextEdit.Wrap
-                    selectByMouse: true
-                    color: Theme.text
-                    font.family: Theme.fontMono
-                    font.pixelSize: Theme.fsMd
-                    leftPadding: Theme.sp2xl; rightPadding: Theme.sp2xl; topPadding: Theme.spXl
-                    background: Rectangle { color: Theme.bg }
-                    onTextChanged: {
-                        if (root._loading) return;
-                        root._dirty = true;
-                        saveTimer.restart();
-                    }
-                    Keys.priority: Keys.BeforeItem
-                    // The same keyboard as the notes editor: list
-                    // continuation, Tab, the formatting keys — and Ctrl+K is a
-                    // link here, not the command palette.
-                    Keys.onShortcutOverride: (event) => {
-                        if (mdEditor.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
-                    }
-                    Keys.onPressed: (event) => {
-                        if (DesktopKeys.atEdge(area, event)) return;
-                        // Nothing left to undo in the text: the key belongs to
-                        // the app's undo (a deleted page, a move).
-                        if (event.matches(StandardKey.Undo) && !area.canUndo && AppController.hasPendingUndo) {
-                            AppController.undoPastDocument();
-                            event.accepted = true;
-                            return;
-                        }
-                        if (event.matches(StandardKey.Redo) && !area.canRedo && AppController.canRedo) {
-                            AppController.redo();
-                            event.accepted = true;
-                            return;
-                        }
-                        // Tab indents, so the way out is Esc (back to what
-                        // came before — the page tree) or Ctrl+Tab / F6,
-                        // with Shift for backwards (SHELL-18).
-                        const mods = event.modifiers & ~Qt.KeypadModifier;
-                        const leaveBack = event.key === Qt.Key_Escape && mods === Qt.NoModifier;
-                        const ctrlTab = (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
-                                        && (mods & Qt.ControlModifier);
-                        const f6 = event.key === Qt.Key_F6 && (mods & ~Qt.ShiftModifier) === Qt.NoModifier;
-                        if (leaveBack || ctrlTab || f6) {
-                            const back = leaveBack || event.key === Qt.Key_Backtab || (mods & Qt.ShiftModifier);
-                            const next = area.nextItemInFocusChain(!back);
-                            if (next) next.forceActiveFocus(back ? Qt.BacktabFocusReason : Qt.TabFocusReason);
-                            event.accepted = true;
-                            return;
-                        }
-                        mdEditor.setSelection(area.selectionStart, area.selectionEnd);
-                        if (mdEditor.handleKey(event.key, event.modifiers)) event.accepted = true;
+                        flickable: editorScroll
+                        rich: root.mode === "live"
+                        leading: 1.7
+                        onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
                     }
                 }
             }
 
-            // The page drawn; its edits go through the text field, which
-            // keeps the debounce and the flush.
-            MdBlockEditor {
-                id: live
+            // Compatibility shim on top of the unified MdLivePreview editor so
+            // existing callers (NotesView focus/jump helpers) work without
+            // keeping a separate MdBlockEditor instance for Docs.
+            Item {
+                id: liveAdapter
                 objectName: "docpage-live"
-                headingRules: false
-                noteType: true
-                visible: root.mode === "live"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                text: area.text
-                typeToEdit: true
-                attachOnPaste: true
-                onEdited: (t) => { if (t !== area.text) area.text = t; }
-                onInternalLinkActivated: (kind, target) => root.internalLinkActivated(kind, target)
+                visible: false
+                readonly property QQC.TextArea editor: area
+                readonly property bool documentFocused: area.activeFocus
+                readonly property bool editing: area.activeFocus
+                readonly property string rawText: root._body()
+                function flush() { root.flush(); }
+                function insertRefs(refs) { area.insert(area.cursorPosition, refs); }
+                function focusEnd() {
+                    area.forceActiveFocus();
+                    area.cursorPosition = area.length;
+                }
+                function focusDocument() { area.forceActiveFocus(); }
+                function editLine(line, atStart) {
+                    const lines = area.text.split("\n");
+                    let off = 0;
+                    const idx = Math.max(0, Math.min(line, lines.length - 1));
+                    for (let i = 0; i < idx; i++) off += lines[i].length + 1;
+                    if (!atStart) off += lines[idx].length;
+                    area.forceActiveFocus();
+                    area.cursorPosition = off;
+                }
+                function jumpToHeading(heading) {
+                    const target = String(heading || "").trim().toLowerCase();
+                    if (!target) return;
+                    const lines = area.text.split("\n");
+                    let off = 0;
+                    for (let i = 0; i < lines.length; i++) {
+                        const m = lines[i].match(/^#{1,6}\s+(.*)$/);
+                        if (m && m[1].trim().toLowerCase() === target) {
+                            area.forceActiveFocus();
+                            area.cursorPosition = off;
+                            return;
+                        }
+                        off += lines[i].length + 1;
+                    }
+                }
             }
 
             Rectangle {

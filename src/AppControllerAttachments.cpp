@@ -5,6 +5,7 @@
 
 #include "AppController.h"
 
+#include "CodeHighlighter.h"
 #include "integrations/TrackerImages.h"
 #include "markdown/LogSyntax.h"
 #include "markdown/TableImport.h"
@@ -25,6 +26,7 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QMimeData>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QUrl>
@@ -90,10 +92,55 @@ FileKind kindOf(const QString& name) {
   if(ext == QLatin1String("log")) {
     return FileKind::Log;
   }
-  if(ext == QLatin1String("txt")) {
+  static const QSet<QString> kTextExts = {
+      QStringLiteral("txt"),        QStringLiteral("md"),         QStringLiteral("markdown"),   QStringLiteral("json"),
+      QStringLiteral("jsonc"),      QStringLiteral("json5"),      QStringLiteral("yaml"),       QStringLiteral("yml"),
+      QStringLiteral("toml"),       QStringLiteral("ini"),        QStringLiteral("cfg"),        QStringLiteral("conf"),
+      QStringLiteral("properties"), QStringLiteral("xml"),        QStringLiteral("html"),       QStringLiteral("htm"),
+      QStringLiteral("css"),        QStringLiteral("scss"),       QStringLiteral("less"),       QStringLiteral("diff"),
+      QStringLiteral("patch"),      QStringLiteral("c"),          QStringLiteral("h"),          QStringLiteral("cc"),
+      QStringLiteral("cpp"),        QStringLiteral("cxx"),        QStringLiteral("hpp"),        QStringLiteral("hxx"),
+      QStringLiteral("py"),         QStringLiteral("pyw"),        QStringLiteral("js"),         QStringLiteral("mjs"),
+      QStringLiteral("cjs"),        QStringLiteral("jsx"),        QStringLiteral("ts"),         QStringLiteral("tsx"),
+      QStringLiteral("qml"),        QStringLiteral("rs"),         QStringLiteral("go"),         QStringLiteral("java"),
+      QStringLiteral("kt"),         QStringLiteral("kts"),        QStringLiteral("scala"),      QStringLiteral("cs"),
+      QStringLiteral("swift"),      QStringLiteral("dart"),       QStringLiteral("rb"),         QStringLiteral("php"),
+      QStringLiteral("lua"),        QStringLiteral("sh"),         QStringLiteral("bash"),       QStringLiteral("zsh"),
+      QStringLiteral("fish"),       QStringLiteral("ps1"),        QStringLiteral("psm1"),       QStringLiteral("bat"),
+      QStringLiteral("cmd"),        QStringLiteral("sql"),        QStringLiteral("cmake"),      QStringLiteral("proto"),
+      QStringLiteral("graphql"),    QStringLiteral("gql"),        QStringLiteral("tf"),         QStringLiteral("hcl"),
+      QStringLiteral("gradle"),     QStringLiteral("dockerfile"), QStringLiteral("makefile"),
+  };
+  if(kTextExts.contains(ext)) {
     return FileKind::Text;
   }
   return FileKind::Other;
+}
+
+QString languageOf(const QString& name, FileKind kind) {
+  if(kind == FileKind::Log) {
+    return QStringLiteral("log");
+  }
+  const QString ext = QFileInfo(name).suffix().toLower();
+  if(ext == QLatin1String("txt") || ext.isEmpty()) {
+    return {};
+  }
+  if(ext == QLatin1String("md") || ext == QLatin1String("markdown")) {
+    return QStringLiteral("markdown");
+  }
+  if(ext == QLatin1String("htm")) {
+    return QStringLiteral("xml");
+  }
+  if(ext == QLatin1String("pyw")) {
+    return QStringLiteral("py");
+  }
+  if(ext == QLatin1String("kts")) {
+    return QStringLiteral("java");
+  }
+  if(ext == QLatin1String("psm1")) {
+    return QStringLiteral("ps");
+  }
+  return CodeHighlighter::canonicalLanguage(ext);
 }
 
 // A text file's characters: UTF-8 (its BOM dropped), else the system's
@@ -446,8 +493,9 @@ QString AppController::openAttachment(const QString& id, bool confirmed) {
   if(!confirmed && att::needsOpenConfirmation(id)) {
     return QStringLiteral("confirm");
   }
-  // Tables and text the app reads itself (APP-315).
-  if(kindOf(id) != FileKind::Other) {
+  // Tables, code, logs, and text the app reads itself (APP-315). Runnable
+  // scripts (.sh, .bat, .cmd, .ps1) still open externally once confirmed.
+  if(kindOf(id) != FileKind::Other && !att::needsOpenConfirmation(id)) {
     return QStringLiteral("view");
   }
   att::shell(store.pathFor(id), false);
@@ -514,7 +562,7 @@ QVariantMap AppController::attachmentPreview(const QString& id) const {
     out["kind"] = QStringLiteral("text");
     out["text"] = decodeText(f.read(kViewBytes));
     out["truncated"] = f.size() > kViewBytes;
-    out["language"] = kind == FileKind::Log ? QStringLiteral("log") : QString();
+    out["language"] = languageOf(path, kind);
   }
   return out;
 }
@@ -599,7 +647,13 @@ QString AppController::clipboardTableMarkdown() const {
     return {};
   }
   const QString html = mime->hasHtml() ? mime->html() : QString();
-  return heap::md::tableMarkdownForPaste(html, text);
+  if(QString tbl = heap::md::tableMarkdownForPaste(html, text); !tbl.isEmpty()) {
+    return tbl;
+  }
+  if(!html.isEmpty()) {
+    return heap::md::richHtmlToMarkdown(html);
+  }
+  return {};
 }
 
 QString AppController::clipboardPlainText() const {
