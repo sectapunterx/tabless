@@ -4917,6 +4917,17 @@ Item {
                                     options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
                                     onSelected: (v) => AppController.setTrackerContentWriteEnabled(intCard.intKey, v === "on")
                                 }
+                                // Opt-in PR/MR review & CI write actions (reply, resolve,
+                                // approve, request reviewers, merge, retry/play/cancel CI).
+                                SegRow {
+                                    objectName: "int-write-forge-" + intCard.intKey
+                                    visible: intCard.intKey === "gitlab" || intCard.intKey === "github"
+                                    label: I18n.t("settings.trk.writeForge")
+                                    hint: I18n.t("settings.trk.writeForge.hint")
+                                    value: intCard.conf.writeForge === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setForgeWriteEnabled(intCard.intKey, v === "on")
+                                }
                                 // Jira Server / Data Center wiki markup: shown
                                 // as markdown or as it is (APP-313).
                                 SegRow {

@@ -346,6 +346,14 @@ Item {
             onTriggered: if (host._t && host._t.id) AppController.createBranchForTask(host._t.id)
         }
         AppMenuItem {
+            objectName: "tc-menu-switchbranch"
+            readonly property bool _hasBranch: !!(host._t && host._t.branch && String(host._t.branch).length > 0)
+            visible: _hasBranch
+            height: visible ? implicitHeight : 0
+            text: I18n.t("taskmenu.switchBranch")
+            onTriggered: if (host._t && host._t.id) AppController.switchBranchForTask(host._t.id)
+        }
+        AppMenuItem {
             objectName: "tc-menu-copybranch"
             visible: !host._isTicket
             height: visible ? implicitHeight : 0

@@ -35,7 +35,12 @@ ColumnLayout {
     readonly property var ignoredThreads: root.all.filter(t => !!t.ignored)
     // The ignored ones are listed only on asking.
     property bool showIgnored: false
-    onTaskIdChanged: { root.showIgnored = false; root.themOpen = false; }
+    // Which thread is currently expanded to show its full conversation & diff hunk.
+    property string expandedId: ""
+    onTaskIdChanged: { root.showIgnored = false; root.themOpen = false; root.expandedId = ""; }
+    readonly property string provider: root.all.length > 0 ? String(root.all[0].provider || (root.forge === "GitLab" ? "gitlab" : "github"))
+                                                           : (root.taskId.length > 0 ? AppController.mrProviderOf(root.taskId) : "")
+    readonly property bool writeEnabled: root.provider.length > 0 && (AppController.mrThreadsRevision, AppController.appSettingsJson, AppController.forgeWriteEnabled(root.provider))
     // Waiting on me first, then waiting on them (dogfood 2026-10-23,
     // Threads sheet), then the ones set aside when asked for.
     readonly property var onMeThreads: root.threads.filter(t => t.wait === "me")
@@ -272,6 +277,12 @@ ColumnLayout {
             objectName: "task-thread-" + item.gi
             Layout.fillWidth: true
             spacing: 0
+            property string replyDraft: ""
+            readonly property bool expanded: root.expandedId === String(item.modelData.id || "")
+            readonly property var notesList: item.modelData.notesList || []
+            readonly property string diffHunk: String(item.modelData.diffHunk || "")
+            readonly property bool resolvable: !!item.modelData.resolvable
+            readonly property bool resolved: !!item.modelData.resolved
             readonly property string group: root.groupOf(item.modelData)
             // The first of its group carries the group's heading.
             readonly property bool onMe: item.modelData.wait === "me"
@@ -351,6 +362,12 @@ ColumnLayout {
                         e.accepted = true;
                     } else if (e.key === Qt.Key_Y && bare) {
                         root.copyLink(item.modelData);
+                        e.accepted = true;
+                    } else if ((e.key === Qt.Key_Right || e.key === Qt.Key_E) && bare && !item.ignored) {
+                        root.expandedId = root.expandedId === String(item.modelData.id || "") ? "" : String(item.modelData.id || "");
+                        e.accepted = true;
+                    } else if (e.key === Qt.Key_Left && bare && item.expanded) {
+                        root.expandedId = "";
                         e.accepted = true;
                     } else if (e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier))) {
                         root.openMenu(item.modelData, item.gi, itemCA, 0, itemCA.height, true);
@@ -458,7 +475,185 @@ ColumnLayout {
                         font.pixelSize: Theme.fsXs
                     }
                 }
+                Text {
+                    objectName: "task-thread-expand-btn"
+                    visible: item.notesList.length > 0 || item.diffHunk.length > 0
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: Theme.sp2xs
+                    textFormat: Text.PlainText
+                    text: item.expanded ? "▾" : "▸"
+                    color: expCA.hovered || item.expanded ? Theme.text : Theme.textDim
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsSm
+                    ClickArea {
+                        id: expCA
+                        label: item.expanded ? I18n.t("threads.hide") : I18n.t("threads.show")
+                        onActivated: {
+                            const tid = String(item.modelData.id || "");
+                            root.expandedId = root.expandedId === tid ? "" : tid;
+                        }
+                    }
+                }
             }
+            }
+
+            // Expanded thread conversation, diff hunk context, and opt-in Reply / Resolve actions.
+            ColumnLayout {
+                objectName: "task-thread-expanded"
+                visible: item.expanded && !item.ignored
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.px(15)
+                Layout.topMargin: Theme.spXs
+                Layout.bottomMargin: Theme.spSm
+                spacing: Theme.spXs
+
+                // Diff hunk context block (GitHub diffHunk / GitLab position context).
+                Rectangle {
+                    objectName: "task-thread-diff-hunk"
+                    visible: item.diffHunk.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: hunkText.implicitHeight + 2 * Theme.spXs
+                    radius: Theme.radiusSm
+                    color: Theme.codeBg
+                    border.width: 1
+                    border.color: Theme.border
+                    Text {
+                        id: hunkText
+                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                        anchors.margins: Theme.spXs
+                        text: item.diffHunk
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 12
+                        elide: Text.ElideRight
+                        color: Theme.code
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsXs
+                    }
+                }
+
+                // Full thread notes list.
+                Repeater {
+                    model: item.notesList
+                    delegate: ColumnLayout {
+                        id: noteItem
+                        required property var modelData
+                        objectName: "task-thread-note"
+                        Layout.fillWidth: true
+                        spacing: Theme.sp2xs
+                        Text {
+                            Layout.fillWidth: true
+                            text: [noteItem.modelData.mine ? I18n.t("threads.you") : String(noteItem.modelData.author || ""),
+                                   String(noteItem.modelData.ago || "")].filter(s => s.length > 0).join(" · ")
+                            textFormat: Text.PlainText
+                            color: Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: String(noteItem.modelData.body || "")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                        }
+                    }
+                }
+
+                // Opt-in Reply composer (when write switch is enabled for this forge).
+                RowLayout {
+                    objectName: "task-thread-reply-row"
+                    visible: root.writeEnabled && item.resolvable
+                    Layout.fillWidth: true
+                    spacing: Theme.spXs
+                    TextInput {
+                        id: replyField
+                        objectName: "task-thread-reply-input"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Theme.px(28)
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        selectByMouse: true
+                        clip: true
+                        text: item.replyDraft
+                        onTextChanged: item.replyDraft = text
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: Text.AlignVCenter
+                            text: I18n.t("threads.replyPlaceholder")
+                            color: Theme.textDim
+                            font: parent.font
+                            visible: replyField.text.length === 0
+                        }
+                    }
+                    Text {
+                        objectName: "task-thread-reply-send"
+                        textFormat: Text.PlainText
+                        text: I18n.t("threads.reply")
+                        color: replyField.text.trim().length > 0 ? (sendCA.hovered ? Theme.accent : Theme.text) : Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.weight: Theme.fwTitle
+                        ClickArea {
+                            id: sendCA
+                            enabled: replyField.text.trim().length > 0
+                            label: I18n.t("threads.reply")
+                            onActivated: {
+                                AppController.replyMrThread(root.taskId, String(item.modelData.id || ""), replyField.text);
+                                replyField.text = "";
+                            }
+                        }
+                    }
+                }
+
+                // Action bar: Resolve/Unresolve (opt-in) or read-only indicator + Open in browser.
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spMd
+                    Text {
+                        objectName: "task-thread-resolve-btn"
+                        visible: root.writeEnabled && item.resolvable
+                        textFormat: Text.PlainText
+                        text: item.resolved ? I18n.t("threads.unresolve") : I18n.t("threads.resolve")
+                        color: resCA.hovered ? Theme.text : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.underline: true
+                        ClickArea {
+                            id: resCA
+                            label: parent.text
+                            onActivated: AppController.resolveMrThread(root.taskId, String(item.modelData.id || ""), !item.resolved)
+                        }
+                    }
+                    Text {
+                        objectName: "task-thread-readonly"
+                        visible: !root.writeEnabled
+                        textFormat: Text.PlainText
+                        text: I18n.t("forge.readOnly")
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        objectName: "task-thread-open-browser"
+                        textFormat: Text.PlainText
+                        text: I18n.t("threads.menu.open").arg(root.forge)
+                        color: openBrCA.hovered ? Theme.text : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        font.underline: true
+                        ClickArea {
+                            id: openBrCA
+                            label: parent.text
+                            onActivated: AppController.openMrThread(String(item.modelData.url || ""))
+                        }
+                    }
+                }
             }
     }
 }

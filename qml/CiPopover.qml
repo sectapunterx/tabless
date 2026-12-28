@@ -27,8 +27,11 @@ QQC.Popup {
     readonly property var ci: root.taskId.length > 0 && root.visible
         ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
     readonly property string ciState: String(root.ci.state || "")
+    readonly property string provider: String(root.ci.provider || (root.ci.gitlab ? "gitlab" : "github"))
+    readonly property bool writeEnabled: (root.provider === "gitlab" || root.provider === "github") && (AppController.mrThreadsRevision, AppController.appSettingsJson, AppController.forgeWriteEnabled(root.provider))
 
     property var jobs: []
+    property var annotations: []
     property bool jobsLoading: false
     property string jobsError: ""
     property string logJob: ""
@@ -86,6 +89,7 @@ QQC.Popup {
         root._anchor = anchor;
         root._placeNow();
         root.jobs = [];
+        root.annotations = [];
         root.jobsError = "";
         root.logJob = "";
         root.logText = "";
@@ -122,12 +126,20 @@ QQC.Popup {
                 root.logLoading = true;
                 AppController.fetchCiLog(root.taskId, first.id);
             }
+            if (first && !root.ci.gitlab && String(first.id || "").length > 0) {
+                root.logJob = String(first.id);
+                AppController.fetchCiAnnotations(root.taskId, String(first.id));
+            }
         }
         function onCiLogLoaded(taskId, jobId, text, error) {
             if (taskId !== root.taskId || jobId !== root.logJob) return;
             root.logLoading = false;
             root.logText = text;
             root.logError = error;
+        }
+        function onCiAnnotationsLoaded(taskId, checkRunId, list, error) {
+            if (taskId !== root.taskId || checkRunId !== root.logJob) return;
+            if (!error) root.annotations = list || [];
         }
     }
 
@@ -209,13 +221,14 @@ QQC.Popup {
             delegate: RowLayout {
                 id: jobRow
                 required property var modelData
+                readonly property bool isManual: String(jobRow.modelData.status || "") === "manual"
                 objectName: "ci-pop-job"
                 Layout.fillWidth: true
                 spacing: Theme.spXs
                 Text {
                     textFormat: Text.PlainText
-                    text: "✕"
-                    color: Theme.danger
+                    text: jobRow.isManual ? "▷" : "✕"
+                    color: jobRow.isManual ? Theme.textMuted : Theme.danger
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     Accessible.ignored: true
@@ -254,6 +267,25 @@ QQC.Popup {
             }
         }
 
+        // GitHub Check Run top annotation inline.
+        Text {
+            objectName: "ci-pop-annotation"
+            visible: root.annotations.length > 0
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            color: Theme.danger
+            font.family: Theme.fontMono
+            font.pixelSize: Theme.fsXs
+            text: {
+                if (root.annotations.length === 0) return "";
+                const a = root.annotations[0];
+                const loc = String(a.path || "").length > 0 ? a.path + (Number(a.startLine || 0) > 0 ? ":" + a.startLine : "") + " — " : "";
+                return loc + String(a.message || "");
+            }
+        }
         // The end of the log: the last lines, monospace.
         Text {
             visible: root.logLoading
@@ -337,6 +369,37 @@ QQC.Popup {
                 font.pixelSize: Theme.fsXs
                 font.underline: true
                 ClickArea { id: runCA; label: parent.text; onActivated: AppController.openExternalLink(parent.url) }
+            }
+            // Opt-in retry / cancel action inside popover.
+            Text {
+                objectName: "ci-pop-retry"
+                visible: root.writeEnabled && root.ciState === "failed" && String(root.firstJob.id || "").length > 0
+                textFormat: Text.PlainText
+                text: I18n.t("ci.action.retry")
+                color: popRetryCA.hovered ? Theme.accent : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.underline: true
+                ClickArea {
+                    id: popRetryCA
+                    label: parent.text
+                    onActivated: AppController.retryCiJob(root.taskId, String(root.firstJob.id || ""), String(root.firstJob.runId || ""))
+                }
+            }
+            Text {
+                objectName: "ci-pop-cancel"
+                visible: root.writeEnabled && root.ciState === "running" && String(root.ci.runRef || "").length > 0
+                textFormat: Text.PlainText
+                text: I18n.t("ci.action.cancel")
+                color: popCancelCA.hovered ? Theme.danger : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.underline: true
+                ClickArea {
+                    id: popCancelCA
+                    label: parent.text
+                    onActivated: AppController.cancelCiPipeline(root.taskId, String(root.ci.runRef || ""))
+                }
             }
             Item { Layout.fillWidth: true }
             Text {

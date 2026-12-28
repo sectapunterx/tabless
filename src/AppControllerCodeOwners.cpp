@@ -73,9 +73,13 @@ void AppController::storeOwnersEntry(const QString& key, const QVariantMap& entr
   // when the people still to ask are not the same any more.
   if(m_codeOwners.value(key).value(QStringLiteral("toPing")) != entry.value(QStringLiteral("toPing"))) {
     const QString url = entry.value(QStringLiteral("prUrl")).toString();
+    const qsizetype before = m_dismissedOwnerPings.size();
     m_dismissedOwnerPings.removeIf([&url](const QString& k) {
       return k.startsWith(url + QChar('|'));
     });
+    if(m_dismissedOwnerPings.size() != before) {
+      scheduleSave();
+    }
   }
   m_codeOwners.insert(key, entry);
   emit codeOwnersChanged();
@@ -172,6 +176,7 @@ void AppController::dismissCodeOwnerPing(const QString& key) {
     return;
   }
   m_dismissedOwnerPings.insert(key);
+  scheduleSave();
   emit codeOwnersChanged();
 }
 

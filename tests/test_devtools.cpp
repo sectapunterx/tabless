@@ -8,6 +8,7 @@
 //     error memory, post-mortem note, context breadcrumb, deep work summary.
 
 #include "AppController.h"
+#include "git/GitWatcher.h"
 #include "DebugSeedData.h"
 
 #include "cli/CliCore.h"
@@ -275,6 +276,69 @@ TEST(AppControllerDevToolsTest, DefaultsAndWorkflows) {
   const QVariantMap dw = app.deepWorkSummary(QDate(2026, 12, 22));
   EXPECT_GE(dw.value(QStringLiteral("count")).toInt(), 1);
   EXPECT_GE(dw.value(QStringLiteral("bestMinutes")).toInt(), 90);
+}
+
+TEST(DevToolsFixes, BreadcrumbPersistsInTaskLocalAndDeepWorkUsesWorkdayAndRecurrence) {
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
+  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+
+  AppController app;
+  QVariantMap draft = app.newTaskDraft(QStringLiteral("todo"));
+  draft.insert(QStringLiteral("_isNew"), true);
+  draft.insert(QStringLiteral("title"), QStringLiteral("Sync task"));
+  ASSERT_TRUE(app.saveTask(draft));
+  const QString id = draft.value(QStringLiteral("id")).toString();
+
+  app.saveContextBreadcrumb(id, QStringLiteral("Paused at parser.cpp:120"));
+  const int row = app.tasks()->indexOfId(id);
+  ASSERT_GE(row, 0);
+  EXPECT_EQ(app.tasks()->items().at(row).local.extra.value(QStringLiteral("breadcrumb")).toObject().value(QStringLiteral("note")).toString(),
+            QStringLiteral("Paused at parser.cpp:120"));
+
+  // Deep work respects workdayStart/workdayEnd and recurring events.
+  app.setWorkdayStart(10);
+  app.setWorkdayEnd(16);
+  QVariantMap ev;
+  ev.insert(QStringLiteral("_isNew"), true);
+  ev.insert(QStringLiteral("title"), QStringLiteral("Daily standup"));
+  ev.insert(QStringLiteral("date"), QDate(2026, 12, 21));
+  ev.insert(QStringLiteral("start"), 12.0);
+  ev.insert(QStringLiteral("end"), 13.0);
+  ev.insert(QStringLiteral("rrule"), QStringLiteral("FREQ=DAILY"));
+  app.saveEvent(ev);
+  const QVariantMap dw = app.deepWorkSummary(QDate(2026, 12, 22));
+  EXPECT_EQ(dw.value(QStringLiteral("bestMinutes")).toInt(), 180);  // 13:00-16:00
+}
+
+TEST(DevToolsFixes, OnGitCommitsResolvesMirroredTaskId) {
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  qputenv("HEAP_DATA_DIR", dir.path().toUtf8());
+  qputenv("HEAP_DISABLE_GLOBAL_HOTKEYS", "1");
+
+  AppController app;
+  Task jira;
+  jira.id = QStringLiteral("jira-PROJ-77");
+  jira.title = QStringLiteral("Mirrored task");
+  jira.status = QStringLiteral("todo");
+  jira.externalId = QStringLiteral("PROJ-77");
+  jira.externalProvider = QStringLiteral("jira");
+  app.tasks()->reset({jira});
+
+  QVariantMap commitsByTask;
+  commitsByTask.insert(QStringLiteral("PROJ-77"),
+                       QVariantList{QVariantMap{{QStringLiteral("sha"), QStringLiteral("abc1234")},
+                                                {QStringLiteral("subject"), QStringLiteral("PROJ-77 fix")},
+                                                {QStringLiteral("at"), QDateTime::currentDateTime()}}});
+  auto* watcher = app.findChild<heap::git::GitWatcher*>();
+  ASSERT_NE(watcher, nullptr);
+  emit watcher->commitsUpdated(QStringLiteral("/repo"), commitsByTask);
+  const int row = app.tasks()->indexOfId(QStringLiteral("jira-PROJ-77"));
+  ASSERT_GE(row, 0);
+  const QVariantList commits = app.tasks()->data(app.tasks()->index(row, 0), TaskModel::RecentCommitsRole).toList();
+  EXPECT_EQ(commits.size(), 1);
 }
 
 TEST(PerfOptimizations0131, I18nCatalogLookupFallbackAndDict) {

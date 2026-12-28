@@ -100,8 +100,13 @@ ForgePrRef parseForgePrUrl(const QString& url);
 PrInfo parseGithubRestPull(const QJsonObject& o);
 // The first PR / MR of a list answer, or an empty PrInfo (no state).
 PrInfo parseForgePrList(const QByteArray& raw, bool glab);
+// Like parseForgePrList, but picks the PR whose head branch matches `branch`
+// (for GitHub REST fork PRs where `head=owner:branch` misses forks).
+PrInfo parseForgePrListForBranch(const QByteArray& raw, bool glab, const QString& branch);
 // `GET /user`: `login` (GitHub) or `username` (GitLab).
 QString parseForgeLogin(const QByteArray& raw);
+// GitLab `GET /users?username=x`: first matching user's numeric id, or 0.
+qint64 parseGitlabUserId(const QByteArray& raw, const QString& username);
 // GitHub `…/pulls/N/reviews`, every page one after another: who approved in
 // their latest say, and the review decision that adds up to
 // ("CHANGES_REQUESTED" | "APPROVED" | "").
@@ -199,6 +204,14 @@ class ForgeApi : public QObject {
   // breaker, in-flight cap, dedupe by URL + body). A body that is not a
   // query (a mutation) is refused without a request.
   void graphql(const ForgeAuth& auth, const QByteArray& body, const Done& done);
+
+  // Explicit opt-in write requests. Refused immediately with an empty Reply
+  // unless `writeAllowed` is true. Writes bypass GET dedup, keep the polite
+  // per-host backoff/breaker/FeatureGate intact, and never travel off apiBase.
+  void postJson(const ForgeAuth& auth, const QString& path, const QByteArray& body, const Done& done, bool writeAllowed = false);
+  void putJson(const ForgeAuth& auth, const QString& path, const QByteArray& body, const Done& done, bool writeAllowed = false);
+  void graphqlMutation(const ForgeAuth& auth, const QByteArray& body, const Done& done, bool writeAllowed = false);
+
   // Every page of a list: `pages` is each page's body, one after another,
   // `last` the reply that ended the walk (an error stops it).
   void getAllPages(const ForgeAuth& auth,
@@ -274,6 +287,7 @@ class ForgeApi : public QObject {
   };
 
   void enqueue(const ForgeAuth& auth, const QString& url, const QByteArray& accept, const QByteArray& body, const Done& done);
+  void sendWrite(const ForgeAuth& auth, const QString& url, const QByteArray& method, const QByteArray& body, const Done& done, bool writeAllowed);
 
   void send(const Pending& p);
   void drain(const QString& hostKey);

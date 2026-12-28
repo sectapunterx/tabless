@@ -14,8 +14,11 @@
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 
 namespace heap::integrations {
 
@@ -785,23 +788,77 @@ void RestIssueProvider::fetchCiJobs(const QString& externalId, const QString& pr
   }
   const QString base = resolvedBaseUrl();
   const bool gitlab = m_desc.ciStyle == QLatin1String("gitlab");
-  const QString url = gitlab ? base + QStringLiteral("/api/v4/projects/%1/pipelines/%2/jobs?per_page=100")
-                                          .arg(QString::fromLatin1(QUrl::toPercentEncoding(project)), ref)
-                             : base + QStringLiteral("/repos/%1/commits/%2/check-runs?per_page=100").arg(project, ref);
-  QNetworkReply* reply = m_nam->get(buildRequest(url));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, gitlab]() {
-    reply->deleteLater();
-    if(reply->error() != QNetworkReply::NoError) {
-      emit ciJobsFetched(externalId, {}, describeReplyError(reply), {});
-      return;
-    }
-    // Every job of the run, read once: the failed ones and how far it got.
-    const QByteArray raw = reply->readAll();
-    emit ciJobsFetched(externalId,
-                       gitlab ? heap::ci::gitlabFailedJobs(raw) : heap::ci::githubFailedChecks(raw),
-                       QString(),
-                       gitlab ? heap::ci::gitlabJobCounts(raw) : heap::ci::githubCheckCounts(raw));
-  });
+  const QString firstUrl = gitlab ? base + QStringLiteral("/api/v4/projects/%1/pipelines/%2/jobs?per_page=100")
+                                               .arg(QString::fromLatin1(QUrl::toPercentEncoding(project)), ref)
+                                  : base + QStringLiteral("/repos/%1/commits/%2/check-runs?per_page=100").arg(project, ref);
+  auto acc = std::make_shared<QJsonArray>();
+  auto fetchPage = std::make_shared<std::function<void(const QString&, int)>>();
+  *fetchPage = [this, externalId, gitlab, base, acc, fetchPage](const QString& url, int page) {
+    QNetworkReply* reply = m_nam->get(buildRequest(url));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, gitlab, base, url, page, acc, fetchPage]() {
+      reply->deleteLater();
+      if(reply->error() != QNetworkReply::NoError) {
+        emit ciJobsFetched(externalId, {}, describeReplyError(reply), {});
+        return;
+      }
+      const QByteArray raw = reply->readAll();
+      const QJsonDocument doc = QJsonDocument::fromJson(raw);
+      if(gitlab) {
+        if(doc.isArray()) {
+          for(const QJsonValue& v : doc.array()) {
+            acc->append(v);
+          }
+        }
+      } else {
+        const QJsonArray runs = doc.object().value(QStringLiteral("check_runs")).toArray();
+        for(const QJsonValue& v : runs) {
+          acc->append(v);
+        }
+      }
+      QString nextUrl;
+      const QByteArray link = reply->rawHeader("Link");
+      if(!link.isEmpty()) {
+        for(const QByteArray& part : link.split(',')) {
+          const qsizetype lt = part.indexOf('<');
+          const qsizetype gt = part.indexOf('>');
+          if(lt >= 0 && gt > lt && part.mid(gt).contains("rel=\"next\"")) {
+            const QString candidate = QString::fromUtf8(part.mid(lt + 1, gt - lt - 1));
+            if(candidate.startsWith(base)) {
+              nextUrl = candidate;
+            }
+            break;
+          }
+        }
+      }
+      if(nextUrl.isEmpty()) {
+        const QByteArray xNext = reply->rawHeader("X-Next-Page").trimmed();
+        if(!xNext.isEmpty() && xNext != "0") {
+          QUrl u(url);
+          QUrlQuery q(u);
+          q.removeAllQueryItems(QStringLiteral("page"));
+          q.addQueryItem(QStringLiteral("page"), QString::fromUtf8(xNext));
+          u.setQuery(q);
+          nextUrl = u.toString(QUrl::FullyEncoded);
+        }
+      }
+      constexpr int kMaxCiJobPages = 10;
+      if(!nextUrl.isEmpty() && page + 1 < kMaxCiJobPages) {
+        (*fetchPage)(nextUrl, page + 1);
+        return;
+      }
+      const QByteArray merged = gitlab ? QJsonDocument(*acc).toJson(QJsonDocument::Compact)
+                                       : QJsonDocument(QJsonObject{{QStringLiteral("check_runs"), *acc}}).toJson(QJsonDocument::Compact);
+      QVariantList jobs = gitlab ? heap::ci::gitlabFailedJobs(merged) : heap::ci::githubFailedChecks(merged);
+      if(gitlab) {
+        jobs.append(heap::ci::gitlabManualJobs(merged));
+      }
+      emit ciJobsFetched(externalId,
+                         jobs,
+                         QString(),
+                         gitlab ? heap::ci::gitlabJobCounts(merged) : heap::ci::githubCheckCounts(merged));
+    });
+  };
+  (*fetchPage)(firstUrl, 0);
 }
 
 void RestIssueProvider::fetchCiLog(const QString& externalId, const QString& project, const QString& jobId) {

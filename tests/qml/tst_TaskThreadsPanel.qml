@@ -199,4 +199,20 @@ TestCase {
         verify(!p.themOpen);
         compare(p.shown.length, 1);
     }
+
+    function test_expand_shows_full_conversation_and_readonly_state() {
+        const s = setUp(false);
+        const p = s.panel;
+        tryVerify(() => item(p, 0) !== null, 1000);
+        verify(!p.writeEnabled, "write is disabled by default");
+        const expBtn = findChild(item(p, 0), "task-thread-expand-btn");
+        verify(expBtn !== null && expBtn.visible);
+        p.expandedId = String(p.threads[0].id);
+        const expanded = findChild(item(p, 0), "task-thread-expanded");
+        tryVerify(() => expanded !== null && expanded.visible, 1000);
+        verify(findChild(expanded, "task-thread-readonly").visible, "read-only hint shown by default");
+        verify(!findChild(expanded, "task-thread-reply-row").visible, "reply hidden when read-only");
+        verify(!findChild(expanded, "task-thread-resolve-btn").visible, "resolve hidden when read-only");
+        verify(p.threads[0].notesList.length >= 1, "full notes list exposed");
+    }
 }

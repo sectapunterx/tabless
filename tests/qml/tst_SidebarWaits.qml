@@ -263,4 +263,15 @@ TestCase {
         tryVerify(() => b.rows.length === 1, 1000, "the key did not put it off");
         verify(AppController.mrWaitSnoozed(b.rows[0].url === tc.url482 ? tc.url479 : tc.url482));
     }
+
+    function test_refresh_button_present_and_whose_move_reasons_render() {
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Retry webhooks on 5xx", "fin", [], "fin", tc.answered(2)));
+        const b = make();
+        tryVerify(() => b.rows.length === 1, 1000);
+        const refreshBtn = findChild(b, "sidebar-waits-refresh");
+        verify(refreshBtn !== null && refreshBtn.visible);
+        compare(b.reasonText({ ci: "", count: 0, review: false, changesRequested: true }), I18n.t("waits.changesRequested"));
+        compare(b.reasonText({ ci: "", count: 0, review: false, conflicts: true }), I18n.t("waits.conflicts"));
+        compare(b.reasonText({ ci: "", count: 0, review: false, readyToMerge: true }), I18n.t("waits.readyToMerge"));
+    }
 }

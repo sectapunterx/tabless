@@ -100,4 +100,26 @@ TestCase {
         verify(!overlaps(r, Qt.rect(card.x, card.y, card.width, card.height)), "over its own card");
         pop.close();
     }
+
+    function test_log_filter_and_annotations_and_manual_job() {
+        const p = createTemporaryQmlObject('import TodoCpp; TaskCiPanel { width: 360 }', host);
+        p.taskId = "no-such-task";
+        p.visible = true;
+        AppController.ciJobsLoaded("no-such-task", [
+            { id: "10", name: "build", stage: "build", status: "failed", hasLog: true },
+            { id: "11", name: "deploy", stage: "deploy", status: "manual", hasLog: false }
+        ], "");
+        compare(p.jobs.length, 2);
+        p.logJob = "10";
+        AppController.ciLogLoaded("no-such-task", "10", "line 1 ok\nERROR: missing symbol\nline 3 ok", "");
+        compare(p._logLines.length, 3);
+        p.logFilter = "error";
+        compare(p._logLines.length, 1);
+        compare(p._logLines[0], "ERROR: missing symbol");
+        AppController.ciAnnotationsLoaded("no-such-task", "10", [
+            { path: "src/main.cpp", startLine: 12, level: "failure", message: "boom" }
+        ], "");
+        compare(p.annotations.length, 1);
+        verify(findChild(p, "task-ci-annotations").visible);
+    }
 }

@@ -138,6 +138,10 @@ class GitWatcher : public QObject {
   // still emitted with the reason so one handler covers every outcome.
   bool createBranch(const QString& repoPath, const QString& branchName, QString* errorOut);
 
+  // Switch to an existing branch (`git checkout <branch>`). Asynchronous; emits
+  // branchSwitched().
+  bool checkoutBranch(const QString& repoPath, const QString& branchName, QString* errorOut);
+
   // How much is not committed in `repoPath`: `git status --porcelain` and
   // `git stash list`, run asynchronously one after the other (APP-157). The
   // answer arrives as workingTreeChecked(); `ok` is false when git could not
@@ -153,6 +157,8 @@ class GitWatcher : public QObject {
   void commitsUpdated(const QString& repoPath, const QVariantMap& commitsByTask);
   // The outcome of a createBranch() request. `error` is empty on success.
   void branchCreated(const QString& repoPath, const QString& branchName, bool ok, const QString& error);
+  // The outcome of a checkoutBranch() request. `error` is empty on success.
+  void branchSwitched(const QString& repoPath, const QString& branchName, bool ok, const QString& error);
   // The outcome of a checkWorkingTree() request.
   void workingTreeChecked(const QString& repoPath, int changedFiles, int stashes, bool ok);
   // Who owns what an open PR on `branch` changes (CodeOwnersReport::
@@ -271,8 +277,10 @@ class GitWatcher : public QObject {
   // `done` gets the exit code (-1 when it did not start or did not finish)
   // and stdout.
   void runGitAsync(const QString& repoPath, const QStringList& args, const std::function<void(int, const QByteArray&)>& done);
-  // Who the user is on the forge, for whose-move (APP-156). Asked once.
-  void fetchLoginAsync(const QString& workDir, const QString& tool, bool glab);
+  // Who the user is on the forge, for whose-move (APP-156). Keyed by (tool, host).
+  void fetchLoginAsync(const QString& workDir, const QString& tool, bool glab, const QString& host);
+  static QString cliLoginKey(bool glab, const QString& host);
+  static QString remoteNameForBranch(const QString& commonGitDir, const QString& branch);
   void applyMove(PrInfo& info, const QString& login) const;
   // What a PR read ends in, CLI or API: the cache, the banner, the owners.
   void onPrFetched(const QString& repoPath, const QString& branch, bool emitOneShot, PrInfo info);
@@ -313,11 +321,10 @@ class GitWatcher : public QObject {
   QSet<QString> m_apiLoginAsked;
 
   QString m_myLogin;
-  bool m_loginAsked = false;
-  // `gh api user` failed this many times in a row; not asked again before
-  // m_loginRetryAtMs (the shared back-off, net/Backoff.h).
-  int m_loginFailures = 0;
-  qint64 m_loginRetryAtMs = 0;
+  QHash<QString, QString> m_cliLogins;      // "glab|host" or "gh|host" → login
+  QSet<QString> m_cliLoginAsked;
+  QHash<QString, int> m_cliLoginFailures;
+  QHash<QString, qint64> m_cliLoginRetryAtMs;
   int m_forgeTimeoutMs = 30000;
 
   // Which CLI answers for a forge host: true = glab. Asked once per host.
@@ -334,8 +341,9 @@ class GitWatcher : public QObject {
   // a linked worktree keeps no refs or config of its own.
   static QString upstreamForBranch(const QString& commonGitDir, const QString& branch);
   static QString readShaForBranch(const QString& commonGitDir, const QString& branch);
-  // `remote.origin.url` from the common git dir's config ("" when none).
-  static QString originUrlFromConfig(const QString& commonGitDir);
+  // `remote.<name>.url` from the common git dir's config: tries
+  // branch.<branch>.remote, then `origin`, then the first configured remote.
+  static QString originUrlFromConfig(const QString& commonGitDir, const QString& branch = {});
 };
 
 }  // namespace heap::git

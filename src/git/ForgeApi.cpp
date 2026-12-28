@@ -194,6 +194,45 @@ PrInfo parseForgePrList(const QByteArray& raw, bool glab) {
   return parseGithubRestPull(first);
 }
 
+PrInfo parseForgePrListForBranch(const QByteArray& raw, bool glab, const QString& branch) {
+  if(glab || branch.isEmpty()) {
+    return parseForgePrList(raw, glab);
+  }
+  const QJsonDocument doc = QJsonDocument::fromJson(raw);
+  const QJsonArray arr = doc.isArray() ? doc.array() : QJsonArray{};
+  for(const QJsonValue& v : arr) {
+    const QJsonObject o = v.toObject();
+    const QString ref = o.value(QStringLiteral("head")).toObject().value(QStringLiteral("ref")).toString();
+    if(ref == branch) {
+      return parseGithubRestPull(o);
+    }
+  }
+  return {};
+}
+
+qint64 parseGitlabUserId(const QByteArray& raw, const QString& username) {
+  const QJsonDocument doc = QJsonDocument::fromJson(raw);
+  if(!doc.isArray()) {
+    return 0;
+  }
+  const QString want = username.trimmed().startsWith(QLatin1Char('@')) ? username.trimmed().mid(1) : username.trimmed();
+  qint64 firstId = 0;
+  for(const QJsonValue& v : doc.array()) {
+    const QJsonObject o = v.toObject();
+    const qint64 id = o.value(QStringLiteral("id")).toInteger();
+    if(id <= 0) {
+      continue;
+    }
+    if(firstId == 0) {
+      firstId = id;
+    }
+    if(o.value(QStringLiteral("username")).toString().compare(want, Qt::CaseInsensitive) == 0) {
+      return id;
+    }
+  }
+  return want.isEmpty() ? firstId : 0;
+}
+
 QString parseForgeLogin(const QByteArray& raw) {
   const QJsonObject o = QJsonDocument::fromJson(raw).object();
   const QString login = o.value(QStringLiteral("login")).toString();
@@ -439,6 +478,123 @@ void ForgeApi::graphql(const ForgeAuth& auth, const QByteArray& body, const Done
     return;
   }
   enqueue(auth, forgeGraphqlUrl(auth.apiBase), {}, body, done);
+}
+
+void ForgeApi::postJson(const ForgeAuth& auth, const QString& path, const QByteArray& body, const Done& done, bool writeAllowed) {
+  if(!writeAllowed || !auth.valid()) {
+    done(Reply{});
+    return;
+  }
+  const QString url = path.startsWith(QStringLiteral("http")) ? path : auth.apiBase + path;
+  if(!url.startsWith(auth.apiBase)) {
+    done(Reply{});
+    return;
+  }
+  sendWrite(auth, url, QByteArrayLiteral("POST"), body, done, writeAllowed);
+}
+
+void ForgeApi::putJson(const ForgeAuth& auth, const QString& path, const QByteArray& body, const Done& done, bool writeAllowed) {
+  if(!writeAllowed || !auth.valid()) {
+    done(Reply{});
+    return;
+  }
+  const QString url = path.startsWith(QStringLiteral("http")) ? path : auth.apiBase + path;
+  if(!url.startsWith(auth.apiBase)) {
+    done(Reply{});
+    return;
+  }
+  sendWrite(auth, url, QByteArrayLiteral("PUT"), body, done, writeAllowed);
+}
+
+void ForgeApi::graphqlMutation(const ForgeAuth& auth, const QByteArray& body, const Done& done, bool writeAllowed) {
+  const QString query = QJsonDocument::fromJson(body).object().value(QStringLiteral("query")).toString().trimmed();
+  if(!writeAllowed || !auth.valid() || auth.glab || !query.startsWith(QStringLiteral("mutation"))) {
+    done(Reply{});
+    return;
+  }
+  sendWrite(auth, forgeGraphqlUrl(auth.apiBase), QByteArrayLiteral("POST"), body, done, writeAllowed);
+}
+
+void ForgeApi::sendWrite(
+    const ForgeAuth& auth, const QString& url, const QByteArray& method, const QByteArray& body, const Done& done, bool writeAllowed) {
+  if(!writeAllowed || !auth.valid()) {
+    done(Reply{});
+    return;
+  }
+  Gate& g = gate();
+  const qint64 now = nowMs();
+  HostState& hs = g.hosts[auth.apiBase];
+  if(now < hs.pausedUntil) {
+    hold(this, done, hs.pauseStatus);
+    return;
+  }
+  if(!auth.feature.isEmpty() && !heap::net::FeatureGate::instance().allow(auth.feature)) {
+    hold(this, done, heap::net::FeatureGate::instance().record(auth.feature).lastStatus);
+    return;
+  }
+  QNetworkRequest req{QUrl(url)};
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+  req.setTransferTimeout(m_timeoutMs);
+  req.setRawHeader("User-Agent", QByteArrayLiteral("Tabless/") + QByteArrayLiteral(HEAP_VERSION));
+  req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArrayLiteral("application/json"));
+  for(const auto& h : auth.headers) {
+    req.setRawHeader(h.first, h.second);
+  }
+  ++m_requests;
+  ++hs.inFlight;
+  ++hs.sent;
+  hs.lastSentMono = g.mono.elapsed();
+  QNetworkReply* reply = nullptr;
+  if(method == QByteArrayLiteral("PUT")) {
+    reply = m_nam->put(req, body);
+  } else {
+    reply = m_nam->post(req, body);
+  }
+  const QString hostKey = auth.apiBase;
+  const QString feature = auth.feature;
+  const QString webHost = auth.host.isEmpty() ? forgeHostOf(auth.apiBase) : auth.host;
+  auto answered = std::make_shared<bool>(false);
+  connect(reply, &QObject::destroyed, [answered, hostKey]() {
+    if(*answered) {
+      return;
+    }
+    HostState& h = gate().hosts[hostKey];
+    h.inFlight = qMax(0, h.inFlight - 1);
+  });
+  QPointer<ForgeApi> self(this);
+  connect(reply, &QNetworkReply::finished, reply, [reply, self, hostKey, answered, feature, webHost, done]() {
+    *answered = true;
+    reply->deleteLater();
+    Reply r;
+    r.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    r.body = reply->readAll();
+    r.link = reply->rawHeader("Link");
+    r.nextPage = reply->rawHeader("X-Next-Page").trimmed();
+    r.retryAfter = reply->rawHeader("Retry-After").trimmed();
+    Gate& g = gate();
+    HostState& hs = g.hosts[hostKey];
+    hs.inFlight = qMax(0, hs.inFlight - 1);
+    const qint64 now = nowMs();
+    const qint64 retryAfter = heap::net::retryAfterHeaderSecs(r.retryAfter, QDateTime::fromMSecsSinceEpoch(now));
+    heap::net::FeatureGate::instance().report(feature, r.status, webHost, retryAfter);
+    if(isFailure(r.status)) {
+      hs.failures.append(now);
+      while(!hs.failures.isEmpty() && now - hs.failures.first() > kHostTripWindowMs) {
+        hs.failures.removeFirst();
+      }
+      if(hs.failures.size() >= kHostTripFailures) {
+        ++hs.trips;
+        hs.pausedUntil = now + qMin(kHostPauseMs << qMin(hs.trips - 1, 8), kMaxHostPauseMs);
+        hs.pauseStatus = r.status;
+        hs.failures.clear();
+      }
+    } else if(r.ok()) {
+      hs.trips = 0;
+    }
+    if(self) {
+      done(r);
+    }
+  });
 }
 
 void ForgeApi::enqueue(const ForgeAuth& auth, const QString& url, const QByteArray& accept, const QByteArray& body, const Done& done) {
@@ -750,7 +906,26 @@ void ForgeApi::fetchPrForBranch(const ForgeAuth& auth,
       done(full.state.isEmpty() ? listed : full, full.state.isEmpty() ? status : s);
     });
   };
-  get(auth, open, [this, auth, any, detail, done](const Reply& r) {
+  const auto fallbackScan = [this, auth, base, branch, detail, done](const QString& state, const std::function<void()>& onMiss) {
+    const QString scanPath = base + QStringLiteral("/pulls?state=%1&per_page=100").arg(state);
+    get(auth, scanPath, [branch, detail, done, onMiss](const Reply& sr) {
+      if(!sr.ok()) {
+        done(PrInfo{}, sr.status);
+        return;
+      }
+      const PrInfo found = parseForgePrListForBranch(sr.body, false, branch);
+      if(!found.state.isEmpty()) {
+        detail(found, sr.status);
+        return;
+      }
+      if(onMiss) {
+        onMiss();
+      } else {
+        done(PrInfo{}, sr.status);
+      }
+    });
+  };
+  get(auth, open, [this, auth, branch, any, detail, fallbackScan, done](const Reply& r) {
     if(!r.ok()) {
       done(PrInfo{}, r.status);
       return;
@@ -760,12 +935,21 @@ void ForgeApi::fetchPrForBranch(const ForgeAuth& auth,
       detail(pr, r.status);
       return;
     }
-    get(auth, any, [auth, detail, done](const Reply& r2) {
+    get(auth, any, [auth, branch, detail, fallbackScan, done](const Reply& r2) {
       if(!r2.ok()) {
         done(PrInfo{}, r2.status);
         return;
       }
-      detail(parseForgePrList(r2.body, auth.glab), r2.status);
+      const PrInfo pr2 = parseForgePrList(r2.body, auth.glab);
+      if(!pr2.state.isEmpty() || auth.glab) {
+        detail(pr2, r2.status);
+        return;
+      }
+      // GitHub REST `head=owner:branch` misses fork PRs: fall back to listing
+      // open PRs (then all PRs) and matching `head.ref`.
+      fallbackScan(QStringLiteral("open"), [fallbackScan]() {
+        fallbackScan(QStringLiteral("all"), {});
+      });
     });
   });
 }

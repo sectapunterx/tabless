@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls.Basic as QQC
 import QtQuick.Layouts
 import TodoCpp
 
@@ -35,6 +36,13 @@ ColumnLayout {
     readonly property var requirements: root.report.requirements || []
     readonly property var toPing: root.report.toPing || []
     readonly property bool gitlab: root.report.flavor === "gitlab"
+    readonly property string provider: root.gitlab ? "gitlab" : "github"
+    readonly property bool writeEnabled: (AppController.mrThreadsRevision, AppController.appSettingsJson, AppController.forgeWriteEnabled(root.provider))
+    readonly property var mr: root._rev >= 0 && root.taskId.length > 0
+        ? (AppController.mrRevision, AppController.mrOf({ id: root.taskId })) : ({})
+    readonly property bool mrOpen: String(root.mr.state || "") === "open"
+    readonly property bool mrReady: String(root.mr.merge || "") === "ready"
+    property string _confirmAction: ""
     // No report, but a word on why (a PR exists or a repo's branch may have
     // one): no access to the forge, a token without the right scope, not my
     // PR, the setting off. Nothing at all when there is no PR.
@@ -192,6 +200,78 @@ ColumnLayout {
             font.underline: true
             ClickArea { id: copyCA; label: parent.text; onActivated: { AppController.copyToClipboard(root.toPing.join(" ")); AppController.showToast(I18n.t("settings.theme.copied")); } }
         }
+        Text {
+            objectName: "task-owners-request"
+            visible: root.writeEnabled && root.toPing.length > 0
+            textFormat: Text.PlainText
+            text: I18n.t("owners.requestReviewer")
+            color: reqCA.hovered ? Theme.accent : Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.underline: true
+            ClickArea {
+                id: reqCA
+                label: parent.text
+                onActivated: AppController.requestMrReviewers(root.taskId, root.toPing)
+            }
+        }
+    }
+    // Opt-in Approve / Merge review actions (read-only by default).
+    RowLayout {
+        objectName: "task-owners-actions"
+        visible: root.writeEnabled && root.mrOpen
+        Layout.fillWidth: true
+        spacing: Theme.spMd
+        Text {
+            objectName: "task-owners-approve"
+            textFormat: Text.PlainText
+            text: I18n.t("mr.action.approve")
+            color: approveCA.hovered ? Theme.success : Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.underline: true
+            ClickArea {
+                id: approveCA
+                label: parent.text
+                onActivated: {
+                    root._confirmAction = "approve";
+                    confirmPopup.open();
+                }
+            }
+        }
+        Text {
+            objectName: "task-owners-merge"
+            visible: root.mrReady
+            textFormat: Text.PlainText
+            text: I18n.t("mr.action.merge")
+            color: mergeCA.hovered ? Theme.success : Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            font.weight: Theme.fwTitle
+            font.underline: true
+            ClickArea {
+                id: mergeCA
+                label: parent.text
+                onActivated: {
+                    root._confirmAction = "merge";
+                    confirmPopup.open();
+                }
+            }
+        }
+    }
+    QQC.Dialog {
+        id: confirmPopup
+        objectName: "task-owners-confirm"
+        modal: true
+        anchors.centerIn: QQC.Overlay.overlay
+        title: root._confirmAction === "merge" ? I18n.t("mr.action.mergeConfirmTitle") : I18n.t("mr.action.approveConfirmTitle")
+        standardButtons: QQC.Dialog.Ok | QQC.Dialog.Cancel
+        onAccepted: {
+            if (root._confirmAction === "merge") AppController.mergeMr(root.taskId);
+            else if (root._confirmAction === "approve") AppController.approveMr(root.taskId);
+            root._confirmAction = "";
+        }
+        onRejected: root._confirmAction = ""
     }
     Text {
         objectName: "task-owners-allset"

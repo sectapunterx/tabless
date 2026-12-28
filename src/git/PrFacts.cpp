@@ -9,7 +9,7 @@
 namespace heap::git {
 
 QString ghPrJsonFields() {
-  return QStringLiteral("state,number,url,title,isDraft,statusCheckRollup,author,reviewDecision,reviewRequests,mergeable,baseRefName");
+  return QStringLiteral("state,number,url,title,isDraft,statusCheckRollup,author,reviewDecision,reviewRequests,mergeable,baseRefName,headRefOid");
 }
 
 // Handles both CheckRun nodes (status QUEUED/IN_PROGRESS/COMPLETED +

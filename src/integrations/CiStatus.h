@@ -28,13 +28,13 @@ inline QString gitlabState(const QString& status) {
     return QStringLiteral("failed");
   }
   if(s == QLatin1String("running") || s == QLatin1String("pending") || s == QLatin1String("created") || s == QLatin1String("preparing") ||
-     s == QLatin1String("waiting_for_resource") || s == QLatin1String("scheduled")) {
+     s == QLatin1String("waiting_for_resource") || s == QLatin1String("scheduled") || s == QLatin1String("manual")) {
     return QStringLiteral("running");
   }
   if(s == QLatin1String("canceled") || s == QLatin1String("canceling")) {
     return QStringLiteral("canceled");
   }
-  return {};  // skipped, manual, none
+  return {};  // skipped, none
 }
 
 struct Pipeline {
@@ -106,7 +106,7 @@ inline QString githubState(const QJsonArray& checkRuns, const QString& combined)
 }
 
 // The failed jobs of a GitLab pipeline: [{id, name, stage, seconds, url,
-// hasLog: true}].
+// status, hasLog: true}].
 inline QVariantList gitlabFailedJobs(const QByteArray& raw) {
   QVariantList out;
   for(const auto& v : QJsonDocument::fromJson(raw).array()) {
@@ -119,7 +119,48 @@ inline QVariantList gitlabFailedJobs(const QByteArray& raw) {
                            {QStringLiteral("stage"), j.value(QStringLiteral("stage")).toString()},
                            {QStringLiteral("seconds"), qRound(j.value(QStringLiteral("duration")).toDouble())},
                            {QStringLiteral("url"), j.value(QStringLiteral("web_url")).toString()},
+                           {QStringLiteral("status"), QStringLiteral("failed")},
                            {QStringLiteral("hasLog"), true}});
+  }
+  return out;
+}
+
+// The manual jobs of a GitLab pipeline waiting for a person to play them.
+inline QVariantList gitlabManualJobs(const QByteArray& raw) {
+  QVariantList out;
+  for(const auto& v : QJsonDocument::fromJson(raw).array()) {
+    const QJsonObject j = v.toObject();
+    if(j.value(QStringLiteral("status")).toString() != QLatin1String("manual")) {
+      continue;
+    }
+    out.append(QVariantMap{{QStringLiteral("id"), QString::number(static_cast<qlonglong>(j.value(QStringLiteral("id")).toDouble()))},
+                           {QStringLiteral("name"), j.value(QStringLiteral("name")).toString()},
+                           {QStringLiteral("stage"), j.value(QStringLiteral("stage")).toString()},
+                           {QStringLiteral("seconds"), qRound(j.value(QStringLiteral("duration")).toDouble())},
+                           {QStringLiteral("url"), j.value(QStringLiteral("web_url")).toString()},
+                           {QStringLiteral("status"), QStringLiteral("manual")},
+                           {QStringLiteral("hasLog"), false}});
+  }
+  return out;
+}
+
+// Parses GitHub Check Run annotations (`GET /repos/:o/:r/check-runs/:id/annotations`):
+// [{path, startLine, endLine, level, title, message}].
+inline QVariantList githubCheckAnnotations(const QByteArray& raw) {
+  QVariantList out;
+  for(const auto& v : QJsonDocument::fromJson(raw).array()) {
+    const QJsonObject a = v.toObject();
+    const QString message = a.value(QStringLiteral("message")).toString().trimmed();
+    const QString path = a.value(QStringLiteral("path")).toString();
+    if(message.isEmpty() && path.isEmpty()) {
+      continue;
+    }
+    out.append(QVariantMap{{QStringLiteral("path"), path},
+                           {QStringLiteral("startLine"), a.value(QStringLiteral("start_line")).toInt()},
+                           {QStringLiteral("endLine"), a.value(QStringLiteral("end_line")).toInt()},
+                           {QStringLiteral("level"), a.value(QStringLiteral("annotation_level")).toString().toLower()},
+                           {QStringLiteral("title"), a.value(QStringLiteral("title")).toString()},
+                           {QStringLiteral("message"), message}});
   }
   return out;
 }
@@ -140,12 +181,19 @@ inline QVariantList githubFailedChecks(const QByteArray& raw) {
     const QString app = r.value(QStringLiteral("app")).toObject().value(QStringLiteral("slug")).toString();
     const QDateTime from = QDateTime::fromString(r.value(QStringLiteral("started_at")).toString(), Qt::ISODate);
     const QDateTime to = QDateTime::fromString(r.value(QStringLiteral("completed_at")).toString(), Qt::ISODate);
+    const QString checkSuiteUrl = r.value(QStringLiteral("html_url")).toString();
+    // Extract GitHub Actions run id from html_url when present (e.g. .../actions/runs/12345/job/67890).
+    static const QRegularExpression kRunIdRx(QStringLiteral(R"(/actions/runs/(\d+))"));
+    const auto rm = kRunIdRx.match(checkSuiteUrl);
+    const QString runId = rm.hasMatch() ? rm.captured(1) : QString();
     out.append(QVariantMap{
         {QStringLiteral("id"), QString::number(static_cast<qlonglong>(r.value(QStringLiteral("id")).toDouble()))},
         {QStringLiteral("name"), r.value(QStringLiteral("name")).toString()},
         {QStringLiteral("stage"), app},
         {QStringLiteral("seconds"), from.isValid() && to.isValid() ? static_cast<int>(from.secsTo(to)) : 0},
-        {QStringLiteral("url"), r.value(QStringLiteral("html_url")).toString()},
+        {QStringLiteral("url"), checkSuiteUrl},
+        {QStringLiteral("runId"), runId},
+        {QStringLiteral("status"), QStringLiteral("failed")},
         {QStringLiteral("summary"), r.value(QStringLiteral("output")).toObject().value(QStringLiteral("summary")).toString().left(2000)},
         {QStringLiteral("hasLog"), app == QLatin1String("github-actions")}});
   }

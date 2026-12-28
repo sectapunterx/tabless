@@ -13,11 +13,13 @@
 #include "AppController.h"
 
 #include "board/ColumnCategory.h"
+#include "cal/Occurrences.h"
 #include "devtools/CycleTime.h"
 #include "devtools/DevUtils.h"
 #include "git/BranchTodoScanner.h"
 #include "git/GitRunner.h"
 #include "git/GitWatcher.h"
+#include "git/RemoteRepo.h"
 #include "platform/Paths.h"
 #include "recap/PeriodRetro.h"
 #include "safety/ErrorSignature.h"
@@ -393,6 +395,14 @@ QVariantMap AppController::contextBreadcrumb(const QString& taskId) const {
   if(taskId.isEmpty()) {
     return {};
   }
+  const int row = m_tasks.indexOfId(taskId);
+  if(row >= 0) {
+    const QJsonObject rec = m_tasks.items().at(row).local.extra.value(QStringLiteral("breadcrumb")).toObject();
+    if(!rec.isEmpty()) {
+      return rec.toVariantMap();
+    }
+  }
+  // Backward-compat fallback read from legacy unsynced dev_breadcrumbs.json.
   const QJsonObject root = loadBreadcrumbsJson();
   const QJsonObject profObj = root.value(m_activeProfileId).toObject();
   const QJsonObject rec = profObj.value(taskId).toObject();
@@ -406,38 +416,58 @@ void AppController::saveContextBreadcrumb(const QString& taskId, const QString& 
   if(taskId.isEmpty()) {
     return;
   }
-  QJsonObject root = loadBreadcrumbsJson();
-  QJsonObject profObj = root.value(m_activeProfileId).toObject();
   const QString trimmed = note.trimmed();
-  if(trimmed.isEmpty()) {
-    profObj.remove(taskId);
-  } else {
-    QJsonObject rec;
-    rec.insert(QStringLiteral("note"), trimmed);
-    rec.insert(QStringLiteral("branch"), m_focusedBranch);
-    rec.insert(QStringLiteral("at"), QDateTime::currentDateTime().toString(Qt::ISODate));
-    profObj.insert(taskId, rec);
+  const int row = m_tasks.indexOfId(taskId);
+  if(row >= 0) {
+    Task t = m_tasks.items().at(row);
+    if(trimmed.isEmpty()) {
+      t.local.extra.remove(QStringLiteral("breadcrumb"));
+    } else {
+      QJsonObject rec;
+      rec.insert(QStringLiteral("note"), trimmed);
+      rec.insert(QStringLiteral("branch"), !t.branch.isEmpty() ? t.branch : m_focusedBranch);
+      rec.insert(QStringLiteral("at"), QDateTime::currentDateTime().toString(Qt::ISODate));
+      t.local.extra.insert(QStringLiteral("breadcrumb"), rec);
+    }
+    m_tasks.upsert(t);
+    scheduleSave();
   }
-  root.insert(m_activeProfileId, profObj);
-  writeBreadcrumbsJson(root);
+  // Clean up any migrated legacy entry in dev_breadcrumbs.json.
+  QJsonObject root = loadBreadcrumbsJson();
+  if(root.contains(m_activeProfileId)) {
+    QJsonObject profObj = root.value(m_activeProfileId).toObject();
+    if(profObj.contains(taskId)) {
+      profObj.remove(taskId);
+      if(profObj.isEmpty()) {
+        root.remove(m_activeProfileId);
+      } else {
+        root.insert(m_activeProfileId, profObj);
+      }
+      writeBreadcrumbsJson(root);
+    }
+  }
   emit contextBreadcrumbChanged(taskId);
 }
 
 QVariantMap AppController::deepWorkSummary(const QDate& date) const {
   const QDate day = date.isValid() ? date : QDate::currentDate();
-  constexpr double kStart = 9.0;
-  constexpr double kEnd = 19.0;
+  const double startHour = static_cast<double>(std::clamp(m_workdayStart, 0, 23));
+  const double endHour = static_cast<double>(std::clamp(m_workdayEnd, static_cast<int>(startHour) + 1, 24));
   constexpr double kMinSlotHours = 1.5;  // 90 min
   QVector<QPair<double, double>> busy;
-  for(const CalEvent& ev : m_events.items()) {
-    if(ev.allDay || ev.date != day || ev.type == QLatin1String("focus")) {
+  for(const CalEvent& ev : heap::cal::expandedEvents(m_events.items(), day, day)) {
+    if(ev.allDay || ev.type == QLatin1String("focus")) {
       continue;
     }
-    busy.append({std::clamp(ev.start, kStart, kEnd), std::clamp(ev.end, kStart, kEnd)});
+    const double s = std::clamp(ev.start, startHour, endHour);
+    const double e = std::clamp(ev.end, startHour, endHour);
+    if(e > s) {
+      busy.append({s, e});
+    }
   }
   std::sort(busy.begin(), busy.end());
   QVariantList slotsOut;
-  double cursor = kStart;
+  double cursor = startHour;
   double bestMinutes = 0.0;
   double bestStart = 0.0;
   double bestEnd = 0.0;
@@ -463,8 +493,8 @@ QVariantMap AppController::deepWorkSummary(const QDate& date) const {
     }
     cursor = std::max(cursor, b.second);
   }
-  if(kEnd > cursor) {
-    pushIfDeep(cursor, kEnd);
+  if(endHour > cursor) {
+    pushIfDeep(cursor, endHour);
   }
   return {
       {QStringLiteral("count"), static_cast<int>(slotsOut.size())},
@@ -508,57 +538,100 @@ void AppController::scanBranchTodos(const QString& taskId) {
     emit branchTodosReady(taskId, {});
     return;
   }
-  if(m_focusedRepo.isEmpty()) {
-    emit branchTodosReady(taskId, {});
-    return;
-  }
-  const QString gitPath = QStandardPaths::findExecutable(QStringLiteral("git"));
-  if(gitPath.isEmpty()) {
-    emit branchTodosReady(taskId, {});
-    return;
-  }
-  auto* runner = new heap::git::LocalGitRunner(gitPath, m_focusedRepo, this);
-  const QList<QStringList> baseCmds = {
-      {QStringLiteral("merge-base"), QStringLiteral("HEAD"), QStringLiteral("main")},
-      {QStringLiteral("merge-base"), QStringLiteral("HEAD"), QStringLiteral("master")},
-  };
-  runner->runBatch(baseCmds, 3000, [this, runner, taskId](const QList<heap::git::GitResult>& baseResults, const heap::git::GitResult&) {
-    QString baseRef = QStringLiteral("HEAD~1");
-    for(const heap::git::GitResult& br : baseResults) {
-      const QString sha = QString::fromUtf8(br.out).trimmed();
-      if(br.code == 0 && !sha.isEmpty()) {
-        baseRef = sha;
-        break;
-      }
+  QString repo = m_focusedRepo;
+  if(repo.isEmpty() && m_gitWatcher) {
+    const QStringList repos = m_gitWatcher->watchedRepos();
+    if(!repos.isEmpty()) {
+      repo = repos.first();
     }
-    const QList<QStringList> cmds = {
-        {QStringLiteral("diff"), QStringLiteral("--unified=0"), baseRef + QStringLiteral("..HEAD")},
-        {QStringLiteral("diff"), QStringLiteral("--unified=0")},
-    };
-    runner->runBatch(cmds, 8000, [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
-      QVariantList list;
-      QSet<QString> seen;
-      for(const heap::git::GitResult& res : results) {
-        if(res.code != 0) {
-          continue;
-        }
-        const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
-        for(const heap::git::BranchTodo& todo : found) {
-          const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
-          if(seen.contains(key)) {
-            continue;
+  }
+  if(repo.isEmpty()) {
+    emit branchTodosReady(taskId, {});
+    return;
+  }
+  // Support both local and SSH remote repositories.
+  heap::git::GitRunner* runner = nullptr;
+  if(const auto spec = heap::git::parseRemoteSpec(repo)) {
+    const QString sshPath = QStandardPaths::findExecutable(QStringLiteral("ssh"));
+    if(sshPath.isEmpty()) {
+      emit branchTodosReady(taskId, {});
+      return;
+    }
+    runner = new heap::git::SshGitRunner(sshPath, *spec, heap::git::defaultSshOptions(), this);
+  } else {
+    const QString gitPath = QStandardPaths::findExecutable(QStringLiteral("git"));
+    if(gitPath.isEmpty()) {
+      emit branchTodosReady(taskId, {});
+      return;
+    }
+    runner = new heap::git::LocalGitRunner(gitPath, repo, this);
+  }
+  // Determine head ref (works even when task.branch was not created inside Tabless)
+  // and PR baseRef (targetBranch / CODEOWNERS baseRef -> origin/HEAD -> main -> master).
+  QString headRef = QStringLiteral("HEAD");
+  QString prBase;
+  const int row = taskId.isEmpty() ? -1 : m_tasks.indexOfId(taskId);
+  if(row >= 0) {
+    const Task& t = m_tasks.items().at(row);
+    if(!t.branch.isEmpty()) {
+      headRef = t.branch;
+    } else if(taskId == m_focusedTaskId && !m_focusedBranch.isEmpty() && m_focusedBranch != QLatin1String("(detached HEAD)")) {
+      headRef = m_focusedBranch;
+    }
+    prBase = t.externalMeta.details.value(QStringLiteral("targetBranch")).toString().trimmed();
+  }
+  if(prBase.isEmpty() && !taskId.isEmpty()) {
+    prBase = codeOwnersOf(taskId).value(QStringLiteral("baseRef")).toString().trimmed();
+  }
+  QList<QStringList> baseCmds;
+  if(!prBase.isEmpty()) {
+    baseCmds.append({QStringLiteral("merge-base"), headRef, QStringLiteral("origin/") + prBase});
+    baseCmds.append({QStringLiteral("merge-base"), headRef, prBase});
+  }
+  baseCmds.append({QStringLiteral("merge-base"), headRef, QStringLiteral("origin/HEAD")});
+  baseCmds.append({QStringLiteral("merge-base"), headRef, QStringLiteral("main")});
+  baseCmds.append({QStringLiteral("merge-base"), headRef, QStringLiteral("master")});
+  const int timeoutMs = runner->isRemote() ? 15000 : 5000;
+  runner->runBatch(
+      baseCmds, timeoutMs, [this, runner, taskId, headRef, timeoutMs](const QList<heap::git::GitResult>& baseResults, const heap::git::GitResult&) {
+        QString baseRef = headRef + QStringLiteral("~1");
+        for(const heap::git::GitResult& br : baseResults) {
+          const QString sha = QString::fromUtf8(br.out).trimmed();
+          if(br.code == 0 && !sha.isEmpty()) {
+            baseRef = sha;
+            break;
           }
-          seen.insert(key);
-          list.append(QVariantMap{
-              {QStringLiteral("file"), todo.file},
-              {QStringLiteral("line"), todo.line},
-              {QStringLiteral("tag"), todo.tag},
-              {QStringLiteral("text"), todo.text},
-          });
         }
-      }
-      emit branchTodosReady(taskId, list);
-      runner->deleteLater();
-    });
-  });
+        // Include committed branch diff, staged diff, and unstaged working-tree diff.
+        const QList<QStringList> cmds = {
+            {QStringLiteral("diff"), QStringLiteral("--unified=0"), baseRef + QStringLiteral("..") + headRef},
+            {QStringLiteral("diff"), QStringLiteral("--cached"), QStringLiteral("--unified=0")},
+            {QStringLiteral("diff"), QStringLiteral("--unified=0")},
+        };
+        runner->runBatch(cmds, timeoutMs + 5000, [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
+          QVariantList list;
+          QSet<QString> seen;
+          for(const heap::git::GitResult& res : results) {
+            if(res.code != 0) {
+              continue;
+            }
+            const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
+            for(const heap::git::BranchTodo& todo : found) {
+              const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
+              if(seen.contains(key)) {
+                continue;
+              }
+              seen.insert(key);
+              list.append(QVariantMap{
+                  {QStringLiteral("file"), todo.file},
+                  {QStringLiteral("line"), todo.line},
+                  {QStringLiteral("tag"), todo.tag},
+                  {QStringLiteral("text"), todo.text},
+              });
+            }
+          }
+          emit branchTodosReady(taskId, list);
+          runner->deleteLater();
+        });
+      });
 }
