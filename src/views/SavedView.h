@@ -33,6 +33,8 @@ struct SavedView {
   bool archived = false;  // the filter bar's Archived toggle
   bool showDone = false;  // the timeline's Show done
   QString view = QStringLiteral("board");
+  QString groupBy;                           // List view grouping (empty = default)
+  QString scope = QStringLiteral("profile"); // "profile" | "all"
 
   bool operator==(const SavedView& o) const = default;
 };
@@ -50,6 +52,8 @@ QString normalizeQuery(const QString& q);
 QStringList normalizePriorities(const QStringList& ps);
 QString normalizeSort(const QString& s);
 QString normalizeView(const QString& v);
+QString normalizeGroupBy(const QString& g);
+QString normalizeScope(const QString& s);
 
 // The filter state QML hands over ({query, priorities, sort, archived,
 // showDone, view}) as a view with no id or name, normalized.
@@ -122,12 +126,37 @@ inline QString normalizeSort(const QString& s) {
                                      QStringLiteral("when"),
                                      QStringLiteral("estimate"),
                                      QStringLiteral("updated"),
-                                     QStringLiteral("title")};
-  return kModes.contains(s) ? s : QStringLiteral("manual");
+                                     QStringLiteral("title"),
+                                     QStringLiteral("id")};
+  const bool desc = s.endsWith(QLatin1String("-desc"));
+  const QString base = desc ? s.left(s.size() - 5) : s;
+  if(!kModes.contains(base)) {
+    return QStringLiteral("manual");
+  }
+  if(base == QLatin1String("manual")) {
+    return QStringLiteral("manual");
+  }
+  return desc ? (base + QStringLiteral("-desc")) : base;
 }
 
 inline QString normalizeView(const QString& v) {
   return isTaskView(v) ? v : QStringLiteral("board");
+}
+
+inline QString normalizeGroupBy(const QString& g) {
+  static const QStringList kGroups = {QStringLiteral("date"),
+                                      QStringLiteral("due"),
+                                      QStringLiteral("status"),
+                                      QStringLiteral("priority"),
+                                      QStringLiteral("profile"),
+                                      QStringLiteral("changed"),
+                                      QStringLiteral("none")};
+  const QString t = g.trimmed().toLower();
+  return kGroups.contains(t) ? t : QString();
+}
+
+inline QString normalizeScope(const QString& s) {
+  return s.trimmed().compare(QLatin1String("all"), Qt::CaseInsensitive) == 0 ? QStringLiteral("all") : QStringLiteral("profile");
 }
 
 inline SavedView fromState(const QVariantMap& state) {
@@ -151,6 +180,8 @@ inline SavedView fromState(const QVariantMap& state) {
   v.archived = state.value(QStringLiteral("archived")).toBool();
   v.showDone = state.value(QStringLiteral("showDone")).toBool();
   v.view = normalizeView(state.value(QStringLiteral("view")).toString());
+  v.groupBy = normalizeGroupBy(state.value(QStringLiteral("groupBy")).toString());
+  v.scope = normalizeScope(state.value(QStringLiteral("scope")).toString());
   return v;
 }
 
@@ -162,13 +193,31 @@ inline QVariantMap toVariant(const SavedView& v) {
           {QStringLiteral("sort"), v.sort},
           {QStringLiteral("archived"), v.archived},
           {QStringLiteral("showDone"), v.showDone},
-          {QStringLiteral("view"), v.view}};
+          {QStringLiteral("view"), v.view},
+          {QStringLiteral("groupBy"), v.groupBy},
+          {QStringLiteral("scope"), v.scope}};
+}
+
+inline QString effectiveFilterQuery(const QString& query, const QStringList& priorities) {
+  QString q = normalizeQuery(query);
+  const QStringList ps = normalizePriorities(priorities);
+  if(!ps.isEmpty() && !q.contains(QLatin1String("priority:"), Qt::CaseInsensitive)) {
+    q = (q + QLatin1Char(' ') + QStringLiteral("priority:") + ps.join(QLatin1Char(','))).trimmed();
+  }
+  return q;
 }
 
 inline bool sameFilters(const SavedView& a, const SavedView& b) {
-  return normalizeQuery(a.query) == normalizeQuery(b.query) && normalizePriorities(a.priorities) == normalizePriorities(b.priorities) &&
-         normalizeSort(a.sort) == normalizeSort(b.sort) && a.archived == b.archived && a.showDone == b.showDone &&
-         normalizeView(a.view) == normalizeView(b.view);
+  const QString qa = normalizeQuery(a.query);
+  const QString qb = normalizeQuery(b.query);
+  const bool aHasPri = qa.contains(QLatin1String("priority:"), Qt::CaseInsensitive);
+  const bool bHasPri = qb.contains(QLatin1String("priority:"), Qt::CaseInsensitive);
+  const bool queryMatch = (aHasPri != bHasPri)
+                              ? effectiveFilterQuery(a.query, a.priorities) == effectiveFilterQuery(b.query, b.priorities)
+                              : (qa == qb && normalizePriorities(a.priorities) == normalizePriorities(b.priorities));
+  return queryMatch && normalizeSort(a.sort) == normalizeSort(b.sort) && a.archived == b.archived && a.showDone == b.showDone &&
+         normalizeView(a.view) == normalizeView(b.view) && normalizeGroupBy(a.groupBy) == normalizeGroupBy(b.groupBy) &&
+         normalizeScope(a.scope) == normalizeScope(b.scope);
 }
 
 inline QJsonObject toJson(const SavedView& v) {
@@ -181,6 +230,12 @@ inline QJsonObject toJson(const SavedView& v) {
   o[QStringLiteral("archived")] = v.archived;
   o[QStringLiteral("showDone")] = v.showDone;
   o[QStringLiteral("view")] = v.view;
+  if(!v.groupBy.isEmpty()) {
+    o[QStringLiteral("groupBy")] = v.groupBy;
+  }
+  if(v.scope != QLatin1String("profile")) {
+    o[QStringLiteral("scope")] = v.scope;
+  }
   return o;
 }
 
@@ -198,6 +253,8 @@ inline SavedView fromJson(const QJsonObject& o) {
   v.archived = o.value(QStringLiteral("archived")).toBool();
   v.showDone = o.value(QStringLiteral("showDone")).toBool();
   v.view = normalizeView(o.value(QStringLiteral("view")).toString());
+  v.groupBy = normalizeGroupBy(o.value(QStringLiteral("groupBy")).toString());
+  v.scope = normalizeScope(o.value(QStringLiteral("scope")).toString());
   return v;
 }
 

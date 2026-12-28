@@ -38,8 +38,6 @@ add_compile_options("${HEAP_WARNING_OPTIONS}")
 # chain (both locales included) behind it. Named once so the two suites that
 # need it cannot drift apart.
 set(HEAP_QUERY_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/QueryParser.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/QueryParser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/TaskQuery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/TaskQuery.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/chrono/ChronoTokenizer.cpp

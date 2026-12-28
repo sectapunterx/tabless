@@ -1584,6 +1584,16 @@ Rectangle {
             keyText: "F2"
             onTriggered: root.savedViewRenameRequested(savedMenu.targetId)
         }
+        AppMenuItem {
+            objectName: "sidebar-view-duplicate"
+            text: I18n.t("savedview.menu.duplicate")
+            onTriggered: AppController.duplicateSavedView(savedMenu.targetId)
+        }
+        AppMenuItem {
+            objectName: "sidebar-view-update"
+            text: I18n.t("savedview.menu.update")
+            onTriggered: root.savedViewUpdateRequested(savedMenu.targetId)
+        }
         AppMenuSeparator {}
         AppMenuItem {
             objectName: "sidebar-view-up"

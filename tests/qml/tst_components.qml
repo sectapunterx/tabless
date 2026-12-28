@@ -31,7 +31,6 @@ TestCase {
 
     function test_sidebar()     { load("Sidebar"); }
     function test_todayview()   { load("TodayView"); }
-    function test_filterbar()   { load("FilterBar"); }
     function test_kanbanboard() { load("KanbanBoard"); }
     function test_weekview()    { load("WeekView"); }
     function test_notesview()   { load("NotesView"); }
@@ -41,13 +40,13 @@ TestCase {
     function test_selectionbar(){ load("SelectionBar"); }
     function test_commandpalette() { load("CommandPalette"); }
 
-    // FilterBar signal contract: togglePriority carries the priority id.
-    function test_filterbar_toggle_signal() {
-        const fb = load("FilterBar");
-        let got = "";
-        fb.togglePriority.connect(function(p) { got = p; });
-        fb.togglePriority("P1");
-        compare(got, "P1");
+    // TopBar saved-view signal contract: leaveViewRequested fires cleanly.
+    function test_topbar_saved_view_signal() {
+        const tb = load("TopBar");
+        let left = 0;
+        tb.leaveViewRequested.connect(function() { left++; });
+        tb.leaveViewRequested();
+        compare(left, 1);
     }
 
     // Integrations settings: the catalogue is C++-driven, and switching to the

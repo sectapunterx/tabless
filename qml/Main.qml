@@ -1885,7 +1885,17 @@ ApplicationWindow {
                 }
                 onLeaveRequested: win.focusActiveView()
                 onSeenBeforeActivated: (hit) => win.openSeenBefore(hit)
-                resultCount: _taskish ? filterBar._fc.total : -1
+                readonly property var _fc: (topBar.visible && topBar.queryShown)
+                    ? AppController.filteredCounts(
+                        AppController.currentView === "board" ? win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim() : win.searchText,
+                        win._activePriorities, win.tasksShowArchived, false, win._counts)
+                    : ({ total: 0, active: 0, blocked: 0, review: 0 })
+                resultCount: _taskish ? _fc.total : -1
+                savedViewName: savedViewsHost.activeView ? savedViewsHost.activeView.name : ""
+                savedViewModified: savedViewsHost.modified
+                onSaveAsNewRequested: savedViewsHost.openSave()
+                onUpdateViewRequested: savedViewsHost.updateActive()
+                onLeaveViewRequested: savedViewsHost.clear()
                 // Ctrl S in the field (A6-25): the typed filter applies first.
                 onSaveViewRequested: {
                     searchApply.stop();
@@ -1913,76 +1923,6 @@ ApplicationWindow {
                     onLogRequested: win._ensureDialog(eventLogLoader).open()
                 }
 
-                FilterBar {
-                    id: filterBar
-                    Layout.fillWidth: true
-                    // The conditions and the count moved to the query row
-                    // under the Tasks header (APP-261).
-                    slim: win._taskSection
-                    // Archive brings its own header and its own counter, and the
-                    // fall-through label used to caption it "Docs". Board and
-                    // List (APP-262/263) show it only for an applied saved
-                    // view (its chip, update, save as new): their one setting
-                    // (sort, grouping) sits beside the lens tabs, the archive
-                    // is the query's "is:archived", saving is the header's.
-                    // The calendar zooms too (DG-040): the grid starts right
-                    // under the header; the archive is "is:archived" there.
-                    readonly property bool _lensView: AppController.currentView === "board"
-                                                      || AppController.currentView === "list"
-                                                      || AppController.currentView === "day"
-                                                      || AppController.currentView === "week"
-                                                      || AppController.currentView === "month"
-                    visible: win._activeCanvasPageId.length === 0
-                          && (!_lensView || !!savedViewsHost.activeView)
-                          && AppController.currentView !== "today"
-                          && AppController.currentView !== "notes"
-                          && AppController.currentView !== "docs"
-                          && AppController.currentView !== "settings"
-                    viewLabel: AppController.currentView === "day" ? I18n.t("calzoom.day")
-                             : AppController.currentView === "week" ? I18n.t("siderail.week")
-                             : AppController.currentView === "month" ? I18n.t("siderail.month")
-                             : I18n.t("siderail.board")
-                    priorities: win.prioritiesFilter
-                    // Under the filters the bar itself shows (TASKS-20): the
-                    // counts used to include archived tasks and ignore the
-                    // search and the priority chips.
-                    // The board keeps done cards in its folded Done column under the
-                    // default "not done", so its count includes them: "0 tasks"
-                    // over a Done column of 42 (EYE-27).
-                    readonly property var _fc: (filterBar.visible || (topBar.visible && topBar.queryShown))
-                        ? AppController.filteredCounts(
-                            AppController.currentView === "board" ? win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim() : win.searchText,
-                            win._activePriorities, win.tasksShowArchived, false, win._counts)
-                        : ({ total: 0, active: 0, blocked: 0, review: 0 })
-                    totalCount: _fc.total
-                    activeCount: _fc.active
-                    blockedCount: _fc.blocked
-                    reviewCount: _fc.review
-                    showArchived: win.showArchived
-                    showSort: false
-                    showArchivedToggle: !_lensView
-                    sortMode: win.boardSortMode
-                    // The weekly recap (APP-211) is in the palette
-                    // (recap.open); the heap 2 board has no bar for it
-                    // (APP-262, sheet H2-Board).
-                    showRecap: false
-                    recapUnseen: weeklyRecap.unseen
-                    onRecapRequested: win.runCommand("recap.open")
-                    onSortModeRequested: (mode) => win.boardSortMode = mode
-                    onTogglePriority: (p) => {
-                        const next = Object.assign({}, win.prioritiesFilter);
-                        next[p] = !next[p];
-                        win.prioritiesFilter = next;
-                    }
-                    onClearPriorities: win.prioritiesFilter = ({})
-                    onToggleArchived: win.showArchived = !win.showArchived
-                    savedViewName: savedViewsHost.activeView ? savedViewsHost.activeView.name : ""
-                    savedViewModified: savedViewsHost.modified
-                    onSaveViewRequested: savedViewsHost.openSave()
-                    onSaveAsNewRequested: savedViewsHost.openSave()
-                    onUpdateViewRequested: savedViewsHost.updateActive()
-                    onLeaveViewRequested: savedViewsHost.clear()
-                }
                 Item {
                     id: viewAreaHost
                     Layout.fillWidth: true
@@ -3827,6 +3767,13 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: cmdPalette.open()
+    }
+    // Global full-text search mode (Ctrl+Shift+F) backed by C++ inverted index.
+    Shortcut {
+        sequence: "Ctrl+Shift+F"
+        context: Qt.ApplicationShortcut
+        enabled: win._globalKeysOn
+        onActivated: cmdPalette.openGlobalSearch("")
     }
 
     Shortcut {

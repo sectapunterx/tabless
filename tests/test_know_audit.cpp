@@ -957,6 +957,45 @@ TEST_F(KnowAuditTest, R2_062_ExportOneNoteToAFile) {
   EXPECT_FALSE(app_->exportNoteToFile(QStringLiteral("nope"), QUrl::fromLocalFile(path)));
 }
 
+TEST_F(KnowAuditTest, FullTextIndexesBeyond2000CharsWithYoFoldingAndSnippets) {
+  const QString id = app_->newNote(QStringLiteral("Long Architecture Note"));
+  const QString filler = QString(2600, QLatin1Char('a'));
+  app_->setNoteBody(id, QStringLiteral("# Intro\n\n") + filler + QStringLiteral("\n\n## Deep\n\nсчётчик глубокий маркер zyxwvut"));
+
+  const QVariantList hit = app_->searchFullText(QStringLiteral("zyxwvut"));
+  ASSERT_EQ(hit.size(), 1);
+  const QVariantMap m = hit.at(0).toMap();
+  EXPECT_EQ(m.value(QStringLiteral("noteId")).toString(), id);
+  EXPECT_TRUE(m.value(QStringLiteral("snippet")).toString().contains(QStringLiteral("<b>zyxwvut</b>")));
+
+  // ё -> е folding
+  const QVariantList yoHit = app_->searchFullText(QString::fromUtf8("счетчик"));
+  ASSERT_FALSE(yoHit.isEmpty());
+  EXPECT_EQ(yoHit.at(0).toMap().value(QStringLiteral("noteId")).toString(), id);
+}
+
+TEST_F(KnowAuditTest, FullTextRanksTitleAboveBodyAndIndexesTaskAttachments) {
+  const QString bodyNote = app_->newNote(QStringLiteral("Misc"));
+  app_->setNoteBody(bodyNote, QStringLiteral("notes mentioning hyperion deployment"));
+  const QString titleNote = app_->newNote(QStringLiteral("Hyperion"));
+  app_->setNoteBody(titleNote, QStringLiteral("overview"));
+
+  const QVariantList ranked = app_->searchFullText(QStringLiteral("hyperion"));
+  ASSERT_GE(ranked.size(), 2);
+  EXPECT_EQ(ranked.at(0).toMap().value(QStringLiteral("noteId")).toString(), titleNote);
+
+  Task t;
+  t.id = QStringLiteral("ATT-1");
+  t.title = QStringLiteral("Crash report");
+  t.status = QStringLiteral("todo");
+  t.attachments = {Attachment{QStringLiteral("x"), QStringLiteral("minidump_aurora.dmp"), 42, QStringLiteral("application/octet-stream")}};
+  app_->tasks()->upsert(t);
+
+  const QVariantList attHits = app_->searchFullText(QStringLiteral("minidump_aurora"), 10, QStringLiteral("task"));
+  ASSERT_EQ(attHits.size(), 1);
+  EXPECT_EQ(attHits.at(0).toMap().value(QStringLiteral("taskId")).toString(), QStringLiteral("ATT-1"));
+}
+
 int main(int argc, char** argv) {
   QStandardPaths::setTestModeEnabled(true);
   qputenv("QT_QPA_PLATFORM", "offscreen");

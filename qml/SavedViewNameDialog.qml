@@ -1,7 +1,7 @@
-// Names a saved view: "Save as view" and "Rename" (X-Dlg-Small). The fact
-// line says where it will appear and its key; Name and Query (mono) are the
-// fields. Enter saves, Esc cancels — a saved view costs nothing to make.
+// Names a saved view: "Save as view", "Rename", and "Edit view" with live
+// query validation, inline field autocomplete, and live match count preview.
 import QtQuick
+import QtQuick.Layouts
 import TodoCpp
 
 SmallDialog {
@@ -14,6 +14,18 @@ SmallDialog {
     property int slot: 0
     readonly property alias text: nameField.text
     readonly property alias query: queryField.text
+    readonly property var queryProblems: root.mode !== "rename" ? AppController.searchProblems(queryField.text) : []
+    readonly property int matchCount: root.mode !== "rename" ? AppController.countMatchingTasks(queryField.text) : -1
+    readonly property var _acFields: {
+        if (root.mode === "rename") return [];
+        const parts = String(queryField.text || "").split(/\s+/);
+        const last = parts.length > 0 ? parts[parts.length - 1] : "";
+        if (!last.length || last.indexOf(":") >= 0) return [];
+        const bl = last.toLowerCase();
+        return AppController.searchFields()
+            .filter(f => f.toLowerCase().indexOf(bl) === 0)
+            .slice(0, 6);
+    }
 
     // Emitted with the trimmed name; the dialog closes itself. `query` holds
     // what the Query field says by then.
@@ -21,8 +33,6 @@ SmallDialog {
 
     title: root.mode === "rename" ? I18n.t("savedview.dialog.renameTitle")
          : root.mode === "edit" ? I18n.t("savedview.dialog.editTitle") : I18n.t("savedview.dialog.saveTitle")
-    // The keys the view really gets (A6-24): Ctrl 6… for the first four and
-    // g 1… for all nine, as bound now. Alt 1… are free since 0.8.
     fact: {
         if (root.slot < 1 || root.slot > 9) return I18n.t("savedview.dialog.factNoKey");
         const keys = [AppController.shortcutText("savedView." + root.slot),
@@ -38,8 +48,6 @@ SmallDialog {
         nameField.text = name || "";
         queryField.text = query || "";
         open();
-        // Now, not on a later tick: a quick first keystroke would otherwise
-        // land before the select-all and be replaced by it.
         nameField.focusField();
     }
 
@@ -66,6 +74,51 @@ SmallDialog {
         label: I18n.t("savedview.dialog.query")
         mono: true
         onAccepted: root.submit()
+    }
+    Flow {
+        visible: root.mode !== "rename" && root._acFields.length > 0
+        Layout.fillWidth: true
+        spacing: Theme.spXs
+        Repeater {
+            model: root._acFields
+            delegate: PillButton {
+                id: acBtn
+                required property string modelData
+                small: true
+                text: acBtn.modelData + ":"
+                onClicked: {
+                    const txt = String(queryField.text || "");
+                    const idx = txt.lastIndexOf(" ");
+                    queryField.text = (idx >= 0 ? txt.substring(0, idx + 1) : "") + acBtn.modelData + ":";
+                }
+            }
+        }
+    }
+    RowLayout {
+        objectName: "saved-view-preview"
+        visible: root.mode !== "rename"
+        Layout.fillWidth: true
+        spacing: Theme.spSm
+        Text {
+            objectName: "saved-view-match-count"
+            textFormat: Text.PlainText
+            text: I18n.t("savedview.dialog.matchCount").arg(Math.max(0, root.matchCount))
+            color: Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+        }
+        Item { Layout.fillWidth: true }
+        Text {
+            objectName: "saved-view-problems"
+            visible: root.queryProblems.length > 0
+            textFormat: Text.PlainText
+            text: I18n.t("savedview.dialog.invalid").arg(root.queryProblems.join(", "))
+            color: Theme.warning
+            font.family: Theme.fontMono
+            font.pixelSize: Theme.fsXs
+            elide: Text.ElideRight
+            Layout.maximumWidth: Theme.px(260)
+        }
     }
 
     buttons: [

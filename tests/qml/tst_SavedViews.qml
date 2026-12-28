@@ -150,7 +150,7 @@ TestCase {
         compare(v.query, "svprobe priority:P0");
         compare(tc.host.activeId, v.id, "a view just saved is the active one");
         verify(!tc.host.modified);
-        tryVerify(function () { const c = byName("saved-view-chip"); return c !== null && c.text === "Hot"; });
+        tryVerify(function () { const c = byName("saved-view-chip"); return c !== null && (c.text === "Hot" || c.value === "Hot"); });
         compare(byName("save-view"), null, "Save view gives way to the active view's chip");
         tryVerify(function () { return AppController.savedViewCounts[v.id] === 1; }, 1000);
     }
@@ -185,8 +185,8 @@ TestCase {
         compare(tc.host.activeId, "", "saving through the API does not activate");
         mouseClick(railRow(0));
         compare(AppController.currentView, "list", "the timeline of 0.8.0 opens as the list (DG-162)");
-        compare(tc.win.searchText, "svprobe");
-        compare(tc.win.prioritiesFilter["P0"], true);
+        compare(tc.win.searchText, "svprobe priority:P0");
+        compare(tc.win.prioritiesFilter["P0"], undefined);
         compare(tc.win.boardSortMode, "priority");
         compare(tc.win.showArchived, true);
         compare(tc.win.showDoneTimeline, true);
@@ -352,7 +352,8 @@ TestCase {
         const menu = railMenu();
         verify(menu !== null);
         tryCompare(menu, "opened", true);
-        verify(findMenuItem(menu, "sidebar-view-duplicate") === null);
+        verify(findMenuItem(menu, "sidebar-view-duplicate") !== null);
+        verify(findMenuItem(menu, "sidebar-view-update") !== null);
         AppController.duplicateSavedView(a);
         tryVerify(function () { return AppController.savedViews.length === 2; });
         compare(AppController.savedViews[1].name, "Alpha copy");

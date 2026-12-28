@@ -26,7 +26,12 @@ struct CompiledView {
   bool hideDone = false;      // the timeline without Show done
 };
 
-CompiledView compile(const SavedView& v, const QDate& today, const QVariantList& statuses);
+CompiledView compile(const SavedView& v,
+                      const QDate& today,
+                      const QVariantList& statuses,
+                      const QStringList& newIds = {},
+                      int weekStart = 1,
+                      const QStringList& meNames = {});
 
 // `haystack` is the model's prebuilt lowercase search text for the task
 // (TaskModel::searchTextAt).
@@ -34,6 +39,12 @@ bool accepts(const CompiledView& c, const Task& t, const QString& haystack);
 
 // How many tasks each view shows, keyed by view id. One pass over the tasks
 // for all views together.
-QHash<QString, int> countMatches(const QVector<SavedView>& views, const TaskModel& tasks, const QDate& today, const QVariantList& statuses);
+QHash<QString, int> countMatches(const QVector<SavedView>& views,
+                                 const TaskModel& tasks,
+                                 const QDate& today,
+                                 const QVariantList& statuses,
+                                 const QStringList& newIds = {},
+                                 int weekStart = 1,
+                                 const QStringList& meNames = {});
 
 }  // namespace heap::savedviews

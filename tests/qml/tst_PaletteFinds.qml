@@ -112,15 +112,16 @@ TestCase {
         cmd.close();
     }
 
-    // A4-8: a word only in a note's body offers the notes search, not a task.
+    // Body words return real full-text note hits with highlighted snippets.
     function test_a_word_only_in_notes_offers_the_notes_search() {
         const id = AppController.newNote("b4 palette note");
         tc.notes.push(id);
         AppController.setNoteBody(id, "# b4 palette note\n\nselect zqvbodyword from t");
         const cmd = openWith("zqvbodyword");
-        tryVerify(function () { return cmd._matches.some(m => m.action === "searchNotes"); }, 1000,
+        tryVerify(function () { return cmd._matches.some(m => m.kind === "note" && m.noteId === id); }, 1000,
                   JSON.stringify(cmd._matches.map(m => m.label)));
-        compare(cmd._matches[0].action, "searchNotes", "the notes search is what Enter takes");
+        const hit = cmd._matches.find(m => m.kind === "note" && m.noteId === id);
+        verify(hit._snippet.indexOf("<b>zqvbodyword</b>") >= 0, hit._snippet);
         keyClick(Qt.Key_Return);
         tryCompare(cmd, "opened", false);
         tryCompare(AppController, "currentView", "notes");
@@ -156,8 +157,7 @@ TestCase {
         AppController.activeProfileId = home;
     }
 
-    // Regression of A4-8: a note found by name and the notes search share one
-    // "Notes, docs, people" header.
+    // A note found by name and a note found by body share one "Notes, docs, people" header.
     function test_note_by_name_and_notes_search_share_one_header() {
         const a = AppController.newNote("zqvsql cheatsheet");
         tc.notes.push(a);
@@ -165,7 +165,7 @@ TestCase {
         tc.notes.push(b);
         AppController.setNoteBody(b, "# b4 other note\n\nrun zqvsql on prod");
         const cmd = openWith("zqvsql");
-        tryVerify(function () { return cmd._matches.some(m => m.action === "searchNotes"); }, 1000,
+        tryVerify(function () { return cmd._matches.some(m => m.noteId === b); }, 1000,
                   JSON.stringify(cmd._rows.map(r => r.header ? "[" + r.label + "]" : (r.action || r.kind))));
         const other = headers(cmd).filter(h => h === I18n.t("cmd.group.other"));
         compare(other.length, 1, JSON.stringify(headers(cmd)));

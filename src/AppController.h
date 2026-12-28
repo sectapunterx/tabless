@@ -140,6 +140,7 @@ class AppController : public QObject {
   // it). A search that is exactly this compiles strictly: a `status:` on a
   // deleted column matches nothing, in every view and count (IDIOT-TASKS-11).
   Q_PROPERTY(QString strictQuery READ strictQuery WRITE setStrictQuery NOTIFY strictQueryChanged)
+  Q_PROPERTY(bool isDebugBuild READ isDebugBuild CONSTANT)
   // Moves at local midnight, on resume and on a clock or zone change: every
   // "today" in the UI binds to this, so after midnight T goes to the new day.
   Q_PROPERTY(QDate today READ today NOTIFY todayChanged)
@@ -2135,12 +2136,24 @@ class AppController : public QObject {
     return m_strictQuery;
   }
 
+  bool isDebugBuild() const {
+#ifndef NDEBUG
+    return true;
+#else
+    return false;
+#endif
+  }
+
   void setStrictQuery(const QString& q);
   // Returns the new view's id; "" when there is no profile.
   Q_INVOKABLE QString saveView(const QString& name, const QVariantMap& state);
   Q_INVOKABLE bool renameSavedView(const QString& id, const QString& name);
   // Overwrites the view's filters with `state`, keeping its name and place.
   Q_INVOKABLE bool updateSavedView(const QString& id, const QVariantMap& state);
+  // Atomically updates both name and state in a single Undo step.
+  Q_INVOKABLE bool editSavedView(const QString& id, const QString& name, const QVariantMap& state);
+  // Live match count for a query (used by SavedViewNameDialog preview).
+  Q_INVOKABLE int countMatchingTasks(const QString& query, const QStringList& priorities = {}, bool showArchived = false) const;
   Q_INVOKABLE QString duplicateSavedView(const QString& id);
   Q_INVOKABLE bool deleteSavedView(const QString& id);
   // -1 = up, +1 = down; false at either end.
@@ -2347,11 +2360,11 @@ class AppController : public QObject {
   Q_INVOKABLE QString mergeProfileFromFile(const QUrl& fileUrl);
 
   Q_INVOKABLE QVariantList commandPaletteEntries() const;
-  // Full text over every note and every doc page of every profile, one row per
-  // section, in the palette's row shape: { kind: "note"|"docPage", label, sub,
-  // body, profileId, noteId|pageId, line, color }. Every word of `query` must
-  // appear; `limit` <= 0 means no limit.
-  Q_INVOKABLE QVariantList searchFullText(const QString& query, int limit = 50) const;
+  // Full text over every note, doc page, task, snippet, and calendar event
+  // across all profiles, ranked by BM25-like relevance with highlighted snippets.
+  // `kindFilter` optionally restricts results to "note"|"docPage"|"task"|"snippet"|"event".
+  // `limit` <= 0 means no limit.
+  Q_INVOKABLE QVariantList searchFullText(const QString& query, int limit = 50, const QString& kindFilter = QString()) const;
   // Ids of the active profile's notes / doc pages whose title, folder or body
   // contain every word of `query` — what the list filters show.
   Q_INVOKABLE QStringList notesMatching(const QString& query) const;
@@ -3508,9 +3521,11 @@ class AppController : public QObject {
   void editChecklist_(const QString& id, const std::function<void(QVector<LocalCheckItem>&)>& edit);
   // A task by id, tracker key or URL in the active profile; -1 = none.
   int resolveTaskRef_(const QString& ref) const;
-  // TaskQuery::compile with this board's statuses and new ids, and the
+  // TaskQuery::compile with this board's statuses, new ids, week start, and the
   // blocked set when the query asks `is:blocked` (APP-250).
   heap::query::TaskQuery compileTaskQuery_(const QString& text) const;
+  // ISO weekday (1=Mon, 7=Sun) from settings.calendar.weekStart.
+  int weekStartDay_() const;
   // Whether `text` is the applied saved view's own query (strictQuery).
   bool isStrictQuery_(const QString& text) const;
   QString m_strictQuery;

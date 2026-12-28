@@ -81,11 +81,22 @@ CommandQuery parseCommandLine(const QString& text,
   }
 
   static const QRegularExpression clauseRx(QStringLiteral("^-?[A-Za-z]+:\\S+$"));
+  static const QRegularExpression shortStatusRx(QStringLiteral("^:(\\S+)$"));
   static const QRegularExpression priorityRx(QStringLiteral("^[pP]([0-3])$"));
   static const QRegularExpression tagRx(QStringLiteral("^#(\\S+)$"));
   static const QRegularExpression ruKeyRx(QStringLiteral("^(статус|приоритет):(\\S+)$"),
                                           QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
   static const QRegularExpression ticketRx(QStringLiteral("^[A-Za-z][A-Za-z0-9]*-\\d+$"));
+
+  const auto statusLabel = [&statuses](const QString& id) {
+    for(const QVariant& v : statuses) {
+      const QVariantMap vm = v.toMap();
+      if(vm.value(QStringLiteral("id")).toString() == id) {
+        return vm.value(QStringLiteral("name")).toString();
+      }
+    }
+    return id;
+  };
 
   // Where each recognised token sat, to give them back in typed order.
   QVector<QPair<int, CommandToken>> found;
@@ -93,7 +104,7 @@ CommandQuery parseCommandLine(const QString& text,
   int cursor = 0;
   for(const QString& word : input.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
     const int at = static_cast<int>(input.indexOf(word, cursor));
-    cursor = at + static_cast<int>(word.size());
+    cursor = (at >= 0 ? at : cursor) + static_cast<int>(word.size());
     QRegularExpressionMatch m;
     // The chips' own words typed back ("статус:заблок", "приоритет:p0"):
     // the Russian keys the line shows on its chips (DG-080).
@@ -102,13 +113,7 @@ CommandQuery parseCommandLine(const QString& text,
       if(m.captured(1).toLower() == QStringLiteral("статус")) {
         const QString id = statusByPrefix(value, statuses);
         if(!id.isEmpty()) {
-          QString name = id;
-          for(const QVariant& v : statuses) {
-            if(v.toMap().value(QStringLiteral("id")).toString() == id) {
-              name = v.toMap().value(QStringLiteral("name")).toString();
-            }
-          }
-          found.append({at, {word, QStringLiteral("status"), QStringLiteral("status:") + id, name}});
+          found.append({at, {word, QStringLiteral("status"), QStringLiteral("status:") + id, statusLabel(id)}});
           continue;
         }
       } else if(const QRegularExpressionMatch pm = priorityRx.match(value); pm.hasMatch()) {
@@ -117,6 +122,27 @@ CommandQuery parseCommandLine(const QString& text,
         continue;
       }
       rest << word;
+      continue;
+    }
+    // Explicit colon shorthand for status prefix (e.g. ":заблок", ":rev").
+    if((m = shortStatusRx.match(word)).hasMatch()) {
+      const QString id = statusByPrefix(m.captured(1), statuses);
+      if(!id.isEmpty()) {
+        found.append({at, {word, QStringLiteral("status"), QStringLiteral("status:") + id, statusLabel(id)}});
+        continue;
+      }
+      rest << word;
+      continue;
+    }
+    // Explicit status:<prefix> resolves prefixes too (e.g. "status:заблок").
+    if(word.startsWith(QLatin1String("status:"), Qt::CaseInsensitive) && word.size() > 7) {
+      const QString value = word.mid(7);
+      const QString id = statusByPrefix(value, statuses);
+      if(!id.isEmpty()) {
+        found.append({at, {word, QStringLiteral("status"), QStringLiteral("status:") + id, statusLabel(id)}});
+      } else {
+        found.append({at, {word, QStringLiteral("clause"), word, word}});
+      }
       continue;
     }
     if(clauseRx.match(word).hasMatch() && !word.contains(QStringLiteral("//"))) {
@@ -147,8 +173,13 @@ CommandQuery parseCommandLine(const QString& text,
     if(!rejected.isEmpty()) {
       p = capture::parse(left, *chrono, now, rejected);
     }
+    int spanCursor = 0;
     for(const capture::Span& s : p.spans) {
-      const int at = static_cast<int>(input.indexOf(s.text, 0, Qt::CaseInsensitive));
+      const int foundAt = static_cast<int>(input.indexOf(s.text, spanCursor, Qt::CaseInsensitive));
+      const int at = foundAt >= 0 ? foundAt : spanCursor;
+      if(foundAt >= 0) {
+        spanCursor = foundAt + static_cast<int>(s.text.size());
+      }
       if(s.kind == QLatin1String("due") && p.due.isValid()) {
         found.append({at, {s.text, QStringLiteral("due"), QStringLiteral("due:<=") + p.due.date().toString(Qt::ISODate), s.text}});
       } else if(s.kind == QLatin1String("when") && p.when.isValid()) {
@@ -158,23 +189,9 @@ CommandQuery parseCommandLine(const QString& text,
     left = p.title;
   }
 
-  // A column by the start of a word: "заблок" is the Blocked column.
-  QStringList words;
-  for(const QString& word : left.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
-    const QString id = statusByPrefix(word, statuses);
-    if(id.isEmpty()) {
-      words << word;
-      continue;
-    }
-    QString name = id;
-    for(const QVariant& v : statuses) {
-      if(v.toMap().value(QStringLiteral("id")).toString() == id) {
-        name = v.toMap().value(QStringLiteral("name")).toString();
-      }
-    }
-    const int at = static_cast<int>(input.indexOf(word));
-    found.append({at, {word, QStringLiteral("status"), QStringLiteral("status:") + id, name}});
-  }
+  // Bare unprefixed words stay search words — they are NOT hijacked into
+  // status: chips unless explicitly prefixed with status:, статус:, or :.
+  const QStringList words = left.split(QLatin1Char(' '), Qt::SkipEmptyParts);
 
   std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
     return a.first < b.first;

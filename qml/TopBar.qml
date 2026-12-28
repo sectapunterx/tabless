@@ -82,6 +82,12 @@ Rectangle {
     property int resultCount: -1
     signal saveViewRequested()
     signal presetSelected(string query)
+    // Folded from deleted FilterBar.qml: the 3 active saved-view controls.
+    property string savedViewName: ""
+    property bool savedViewModified: false
+    signal updateViewRequested()
+    signal saveAsNewRequested()
+    signal leaveViewRequested()
     readonly property var presets: [
         { id: "overdue", label: I18n.t("query.preset.overdue"), clause: "due:overdue" },
         { id: "priority", label: I18n.t("query.preset.priority"), clause: "priority:p0,p1" },
@@ -121,8 +127,80 @@ Rectangle {
     // shown on the badge, so a typo does not read as an empty board.
     readonly property var searchProblems: AppController.searchProblems(root.searchText)
 
-    function _tokens(t) { return String(t || "").match(/"[^"]*"|\S+/g) || []; }
-    function _isClause(tok) { return /^-?[a-z]+:\S+$/i.test(tok); }
+    function _tokens(t) { return String(t || "").match(/(?:[^\s"]+:)?\"[^\"]*\"|\S+/g) || []; }
+    function _isClause(tok) {
+        if (!tok || tok.indexOf("//") >= 0) return false;
+        return /^-?[A-Za-z\u0400-\u04FF]+:(?:"[^"]+"|\S+)$/.test(tok);
+    }
+    // Autocomplete candidates for the current word at the end of searchField.
+    readonly property var _acItems: {
+        if (!searchField.activeFocus || root._sync) return [];
+        const txt = searchField.text;
+        const m = /(?:^|\s)(-?)([A-Za-z\u0400-\u04FF]*):?([^\s"]*)$/.exec(txt);
+        if (!m) return [];
+        const raw = txt.split(/\s+/).pop() || "";
+        if (raw.length === 0 || raw.indexOf("//") >= 0) return [];
+        const neg = raw.charAt(0) === "-" ? "-" : "";
+        const body = neg ? raw.substring(1) : raw;
+        const colon = body.indexOf(":");
+        if (colon < 0) {
+            const bl = body.toLowerCase();
+            if (bl.length === 0) return [];
+            return AppController.searchFields()
+                .filter(f => f.toLowerCase().indexOf(bl) === 0)
+                .slice(0, 8)
+                .map(f => ({ insert: neg + f + ":", label: neg + f + ":", keepOpen: true }));
+        }
+        const fld = body.substring(0, colon).toLowerCase();
+        const val = body.substring(colon + 1).toLowerCase();
+        let cands = [];
+        if (fld === "status" || fld === "статус") {
+            const sts = AppController.statuses || [];
+            cands = sts.map(s => {
+                const nm = String(s.name || s.id);
+                return nm.indexOf(" ") >= 0 ? "\"" + nm + "\"" : String(s.id);
+            });
+        } else if (fld === "priority" || fld === "приоритет") {
+            cands = ["P0", "P1", "P2", "P3", "none", "<=P1", "<=P2", ">=P2"];
+        } else if (fld === "is") {
+            cands = ["open", "done", "blocked", "overdue", "archived", "recurring", "undated", "unscheduled", "someday", "new", "tracker", "local", "pr", "conflict"];
+        } else if (fld === "has") {
+            cands = ["notes", "draft", "checklist", "links", "tags", "priority", "estimate", "due", "branch", "attachments", "pr"];
+        } else if (fld === "due" || fld === "deadline" || fld === "scheduled" || fld === "created" || fld === "updated" || fld === "срок") {
+            cands = ["today", "tomorrow", "week", "overdue", "none", "<7d", ">-7d", "<1m"];
+        } else if (fld === "sprint") {
+            cands = ["current", "none"];
+        } else if (fld === "source") {
+            cands = ["local", "jira", "gitlab", "github", "linear", "gitea", "forgejo", "sentry"];
+        } else if (fld === "assignee" || fld === "author" || fld === "исполнитель" || fld === "автор") {
+            cands = ["me", "none"];
+            const peopleModel = AppController.people;
+            if (peopleModel && peopleModel.count !== undefined) {
+                for (let pi = 0; pi < peopleModel.count && pi < 12; pi++) {
+                    const idx = peopleModel.index(pi, 0);
+                    const nm = String(peopleModel.data(idx, Qt.DisplayRole) || "").trim();
+                    if (nm.length > 0 && cands.indexOf(nm) < 0) cands.push(nm.indexOf(" ") >= 0 ? "\"" + nm + "\"" : nm);
+                }
+            }
+        } else if (fld === "tag" || fld === "тег") {
+            const labels = AppController.localTagCatalog();
+            cands = labels.map(l => typeof l === "string" ? l : String(l.id || "")).filter(x => x.length > 0);
+        }
+        return cands
+            .filter(c => c.toLowerCase().indexOf(val) >= 0)
+            .slice(0, 10)
+            .map(c => ({ insert: neg + fld + ":" + c, label: c, keepOpen: false }));
+    }
+    function _applyAc(item) {
+        if (!item) return;
+        const txt = searchField.text;
+        const idx = Math.max(txt.lastIndexOf(" "), -1);
+        const prefix = idx >= 0 ? txt.substring(0, idx + 1) : "";
+        searchField.text = prefix + item.insert + (item.keepOpen ? "" : " ");
+        searchField.cursorPosition = searchField.text.length;
+        searchField.forceActiveFocus();
+        if (!item.keepOpen) root._onTyped();
+    }
     // The placeholder's shorthands as the clauses they mean, so "p1 " becomes
     // a chip like "priority:p1 " does (PERSONA-14). Search reads them too.
     readonly property var _whenWords: ({ "week": "week", "неделя": "week", "неделе": "week", "today": "today",
@@ -138,11 +216,11 @@ Rectangle {
     }
     function _split(t) {
         const toks = root._tokens(t).map(root._canon);
-        // An OR query stays as typed: its parts belong together.
-        // The same condition once (A6-26): a second "p0" made a second chip.
-        const chips = toks.indexOf("OR") >= 0 ? [] : toks.filter(root._isClause)
+        // An OR / paren query stays as typed: its parts belong together.
+        const complex = toks.some(x => x === "OR" || x === "|" || x.indexOf("(") >= 0 || x.indexOf(")") >= 0);
+        const chips = complex ? [] : toks.filter(root._isClause)
             .filter((x, i, all) => all.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i);
-        const rest = toks.indexOf("OR") >= 0 ? toks : toks.filter(x => !root._isClause(x));
+        const rest = complex ? toks : toks.filter(x => !root._isClause(x));
         root._sync = true;
         root._committed = chips.join(" ");
         searchField.text = rest.join(" ");
@@ -153,12 +231,14 @@ Rectangle {
         root.searchText = [root._committed, searchField.text].filter(x => x.length > 0).join(" ");
         root._sync = false;
     }
-    // A finished "key:value " moves out of the field into a chip.
+    // A finished "key:value " (including quoted values like status:"code review" )
+    // moves out of the field into a chip.
     function _onTyped() {
         if (root._sync) return;
-        const m = /^(.*?)(\S+)\s$/.exec(searchField.text);
+        const m = /^(.*?)(-?[A-Za-z\u0400-\u04FF]+:"[^"]+"|\S+)\s$/.exec(searchField.text);
         const clause = m ? root._canon(m[2]) : "";
-        if (m && root._isClause(clause) && searchField.text.indexOf(" OR ") < 0) {
+        if (m && root._isClause(clause) && searchField.text.indexOf(" OR ") < 0
+                && searchField.text.indexOf("(") < 0) {
             root._sync = true;
             const have = root._tokens(root._committed).some(x => x.toLowerCase() === clause.toLowerCase());
             if (!have) root._committed = [root._committed, clause].filter(x => x.length > 0).join(" ");
@@ -166,6 +246,25 @@ Rectangle {
             root._sync = false;
         }
         root._compose();
+    }
+    function replaceCondition(i, newClause) {
+        const list = root._tokens(root._committed);
+        if (i < 0 || i >= list.length) return;
+        const cleaned = String(newClause || "").trim();
+        if (cleaned.length === 0) list.splice(i, 1);
+        else list[i] = cleaned;
+        root._committed = list.join(" ");
+        root._compose();
+    }
+    function addCondition(clause) {
+        const c = root._canon(String(clause || "").trim());
+        if (!c.length) return;
+        const list = root._tokens(root._committed);
+        if (!list.some(x => x.toLowerCase() === c.toLowerCase())) {
+            list.push(c);
+            root._committed = list.join(" ");
+            root._compose();
+        }
     }
     // What is still in the field becomes chips once the keyboard leaves it:
     // "priority:p1" without its trailing space stayed raw beside its own chip
@@ -541,6 +640,7 @@ Rectangle {
                             value: qc.modelData.value
                             valueColor: qc.modelData.bad ? Theme.warning : Theme.text
                             onRemoved: root.removeCondition(qc.index)
+                            onClicked: chipEditor.openFor(qc.index, qc.modelData.raw, qc)
                         }
                     }
                     // The board's profile (H2-Board): the scope, not a clause
@@ -650,6 +750,120 @@ Rectangle {
                     HoverHandler { id: qBadgeHover }
                 }
             }
+            // Inline autocomplete dropdown for field names & values.
+            QQC.Popup {
+                id: acPopup
+                objectName: "query-autocomplete"
+                y: searchBox.height + Theme.spXs
+                x: 0
+                width: Math.min(Theme.px(320), Math.max(searchBox.width, Theme.px(200)))
+                padding: Theme.spXs
+                focus: false
+                closePolicy: QQC.Popup.NoAutoClose
+                visible: searchField.activeFocus && root._acItems.length > 0 && !seenHint.shown
+                background: PopupSurface {}
+                contentItem: Column {
+                    spacing: 2
+                    Repeater {
+                        model: root._acItems
+                        delegate: Rectangle {
+                            id: acRow
+                            required property var modelData
+                            width: acPopup.availableWidth
+                            height: Theme.px(24)
+                            radius: Theme.radiusSm
+                            color: acMa.containsMouse ? Theme.panel3 : "transparent"
+                            Text {
+                                anchors.left: parent.left; anchors.leftMargin: Theme.spSm
+                                anchors.right: parent.right; anchors.rightMargin: Theme.spSm
+                                anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
+                                text: acRow.modelData.label
+                                color: Theme.text
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.fsXs
+                                elide: Text.ElideRight
+                            }
+                            MouseArea {
+                                id: acMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root._applyAc(acRow.modelData)
+                            }
+                        }
+                    }
+                }
+            }
+            // Click a chip to edit value or toggle negation.
+            QQC.Popup {
+                id: chipEditor
+                objectName: "query-chip-editor"
+                property int targetIdx: -1
+                property bool neg: false
+                property string field: ""
+                padding: Theme.spMd
+                width: Theme.px(260)
+                closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
+                background: PopupSurface {}
+                function openFor(idx, raw, anchorItem) {
+                    const s = String(raw || "");
+                    chipEditor.targetIdx = idx;
+                    chipEditor.neg = s.length > 1 && s.charAt(0) === "-";
+                    const body = chipEditor.neg ? s.substring(1) : s;
+                    const at = body.indexOf(":");
+                    chipEditor.field = at > 0 ? body.substring(0, at) : "";
+                    chipValField.text = at > 0 ? body.substring(at + 1).replace(/^"|"$/g, "") : body;
+                    const pt = anchorItem.mapToItem(searchBox, 0, anchorItem.height + 4);
+                    chipEditor.x = Math.max(0, pt.x);
+                    chipEditor.y = pt.y;
+                    chipEditor.open();
+                    chipValField.forceActiveFocus();
+                    chipValField.selectAll();
+                }
+                function apply() {
+                    const v = chipValField.text.trim();
+                    const fv = v.indexOf(" ") >= 0 && v.charAt(0) !== "\"" ? "\"" + v + "\"" : v;
+                    const out = v.length === 0 ? "" : ((chipEditor.neg ? "-" : "") + (chipEditor.field ? chipEditor.field + ":" : "") + fv);
+                    root.replaceCondition(chipEditor.targetIdx, out);
+                    chipEditor.close();
+                }
+                contentItem: ColumnLayout {
+                    spacing: Theme.spSm
+                    Text {
+                        textFormat: Text.PlainText
+                        text: chipEditor.field ? chipEditor.field + ":" : I18n.t("query.key.other")
+                        color: Theme.textMuted
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsXs
+                    }
+                    TextField {
+                        id: chipValField
+                        Layout.fillWidth: true
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsSm
+                        color: Theme.text
+                        Keys.onReturnPressed: chipEditor.apply()
+                        Keys.onEnterPressed: chipEditor.apply()
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        PillButton {
+                            small: true
+                            selected: chipEditor.neg
+                            text: I18n.t("query.builder.negate")
+                            onClicked: chipEditor.neg = !chipEditor.neg
+                        }
+                        Item { Layout.fillWidth: true }
+                        PillButton {
+                            small: true
+                            primary: true
+                            text: I18n.t("query.builder.apply")
+                            onClicked: chipEditor.apply()
+                        }
+                    }
+                }
+            }
             // An error pasted into search that this workspace has met
             // before (APP-159): a line under the box, over the view.
             QQC.Popup {
@@ -676,6 +890,104 @@ Rectangle {
         }
                     }
                 }
+                // Clear All button when any condition or search text is present.
+                PillButton {
+                    objectName: "query-clear-all"
+                    visible: root.conditions.length > 0 || searchField.text.length > 0
+                    small: true
+                    text: "×"
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.text: I18n.t("query.clearAll")
+                    onClicked: root.clearQuery()
+                }
+                // Interactive Filter Builder (+ Filter).
+                PillButton {
+                    id: builderBtn
+                    objectName: "query-builder-btn"
+                    visible: root.lens !== "calendar"
+                    small: true
+                    selected: builderPopup.visible
+                    text: I18n.t("query.addFilter")
+                    onClicked: builderPopup.visible ? builderPopup.close() : builderPopup.openAt(builderBtn)
+                    QQC.Popup {
+                        id: builderPopup
+                        objectName: "query-builder-popup"
+                        property string selField: "status"
+                        property bool neg: false
+                        width: Theme.px(280)
+                        padding: Theme.spMd
+                        closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
+                        background: PopupSurface {}
+                        function openAt(btn) {
+                            x = btn.width - width;
+                            y = btn.height + 4;
+                            bVal.text = "";
+                            neg = false;
+                            open();
+                            bVal.forceActiveFocus();
+                        }
+                        function apply() {
+                            const v = bVal.text.trim();
+                            if (!v.length) return;
+                            const fv = v.indexOf(" ") >= 0 && v.charAt(0) !== "\"" ? "\"" + v + "\"" : v;
+                            root.addCondition((builderPopup.neg ? "-" : "") + builderPopup.selField + ":" + fv);
+                            builderPopup.close();
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: I18n.t("query.builder.title")
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsSm
+                                font.weight: Theme.fwHeading
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: Theme.spXs
+                                Repeater {
+                                    model: ["status", "priority", "due", "is", "has", "tag", "assignee", "branch", "source"]
+                                    delegate: PillButton {
+                                        id: bf
+                                        required property string modelData
+                                        small: true
+                                        selected: builderPopup.selField === bf.modelData
+                                        text: bf.modelData
+                                        onClicked: builderPopup.selField = bf.modelData
+                                    }
+                                }
+                            }
+                            TextField {
+                                id: bVal
+                                objectName: "query-builder-value"
+                                Layout.fillWidth: true
+                                placeholderText: builderPopup.selField + ":…"
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.fsSm
+                                color: Theme.text
+                                Keys.onReturnPressed: builderPopup.apply()
+                                Keys.onEnterPressed: builderPopup.apply()
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                PillButton {
+                                    small: true
+                                    selected: builderPopup.neg
+                                    text: I18n.t("query.builder.negate")
+                                    onClicked: builderPopup.neg = !builderPopup.neg
+                                }
+                                Item { Layout.fillWidth: true }
+                                PillButton {
+                                    small: true
+                                    primary: true
+                                    text: I18n.t("query.builder.apply")
+                                    onClicked: builderPopup.apply()
+                                }
+                            }
+                        }
+                    }
+                }
                 PillButton {
                     id: filters
                     objectName: "view-header-presets"
@@ -694,6 +1006,32 @@ Rectangle {
                         onPicked: (id) => root.changePreset(id)
                         onResetRequested: root.changePreset("")
                     }
+                }
+                // Folded saved-view controls (from deleted FilterBar.qml).
+                PropertyChip {
+                    objectName: "saved-view-chip"
+                    visible: root.savedViewName.length > 0
+                    small: true
+                    removable: true
+                    key: "★"
+                    value: root.savedViewModified ? I18n.t("filter.viewModified").arg(root.savedViewName) : root.savedViewName
+                    valueColor: root.savedViewModified ? Theme.warning : Theme.accentStrong
+                    onRemoved: root.leaveViewRequested()
+                    onClicked: root.leaveViewRequested()
+                }
+                PillButton {
+                    objectName: "update-view"
+                    visible: root.savedViewName.length > 0 && root.savedViewModified
+                    small: true
+                    text: I18n.t("filter.updateView")
+                    onClicked: root.updateViewRequested()
+                }
+                PillButton {
+                    objectName: "save-as-new-view"
+                    visible: root.savedViewName.length > 0 && root.savedViewModified
+                    small: true
+                    text: I18n.t("filter.saveAsNew")
+                    onClicked: root.saveAsNewRequested()
                 }
                 Text {
                     objectName: "query-save-view"

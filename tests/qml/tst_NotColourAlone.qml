@@ -49,14 +49,4 @@ TestCase {
         verify(Theme.priorityMark("P2") !== Theme.priorityMark("P3"));
     }
 
-    // The filter bar's priority chips: a shape and the name.
-    function test_filter_chips_carry_the_shape() {
-        const bar = createTemporaryQmlObject('import TodoCpp; FilterBar { width: 1000 }', host);
-        verify(bar !== null);
-        const marks = marksOf(bar, "priority-mark");
-        compare(marks.length, 4);
-        const texts = marks.map(m => m.text);
-        compare(texts.sort().join(""), ["P0", "P1", "P2", "P3"].map(p => Theme.priorityMark(p)).sort().join(""));
-    }
-
 }

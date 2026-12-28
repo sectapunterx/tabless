@@ -1163,8 +1163,13 @@ bool AppController::isStrictQuery_(const QString& text) const {
   return !m_strictQuery.isEmpty() && text.simplified() == m_strictQuery.simplified();
 }
 
+int AppController::weekStartDay_() const {
+  const QVariantMap cal = settingsMap().value(QStringLiteral("calendar")).toMap();
+  return cal.value(QStringLiteral("weekStart")).toString() == QLatin1String("sun") ? 7 : 1;
+}
+
 heap::query::TaskQuery AppController::compileTaskQuery_(const QString& text) const {
-  heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, isStrictQuery_(text));
+  heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, isStrictQuery_(text), weekStartDay_());
   if(q.usesBlocked()) {
     q.setBlockedIds(heap::query::openlyBlockedIds(m_tasks.items(), [this](const Task& t) {
       return statusCategory(t.status) == QStringLiteral("done");

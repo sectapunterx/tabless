@@ -134,15 +134,6 @@ TestCase {
         compare(picked, "list");
     }
 
-    function test_query_bar_backspace_takes_the_last_condition() {
-        const q = make('import TodoCpp; QueryBar { conditions: [{key:"status",value:"open"},{key:"profile",value:"Example"}] }');
-        let removed = -1;
-        q.conditionRemoved.connect(function (i) { removed = i; });
-        q.focusInput();
-        keyClick(Qt.Key_Backspace);
-        compare(removed, 1);
-    }
-
     // ── Density: three steps that move the spacing ──
 
     function test_density_has_three_steps() {

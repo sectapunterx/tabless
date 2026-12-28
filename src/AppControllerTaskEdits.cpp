@@ -140,9 +140,10 @@ QVariantMap AppController::filteredCounts(
     }
     const Task& t = m_tasks.items().at(row);
     ++total;
-    active += (t.status == QStringLiteral("prog") || t.status == QStringLiteral("half")) ? 1 : 0;
-    blocked += t.status == QStringLiteral("blocked") ? 1 : 0;
-    review += t.status == QStringLiteral("review") ? 1 : 0;
+    const QString cat = statusCategory(t.status);
+    active += cat == QLatin1String("prog") ? 1 : 0;
+    blocked += cat == QLatin1String("blocked") ? 1 : 0;
+    review += cat == QLatin1String("review") ? 1 : 0;
   }
   return {{QStringLiteral("total"), total},
           {QStringLiteral("active"), active},

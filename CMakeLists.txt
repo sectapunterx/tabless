@@ -275,7 +275,6 @@ qt_add_library(heap_core STATIC
     src/cli/CliQuery.cpp
     src/text/TaskTextUtils.cpp
     src/text/PersonMatch.cpp
-    src/query/QueryParser.cpp
     src/query/TaskQuery.cpp
     src/notify/NotificationCenter.cpp
     src/notify/NotificationCenter_tray.cpp
@@ -480,7 +479,6 @@ qt_add_qml_module(heap_core
         qml/IssueType.js
         qml/AutoScrollMarker.qml
         qml/LensTabs.qml
-        qml/QueryBar.qml
         qml/Pseudo.js
         # ── audit-plat: begin ──
         qml/StorageBanner.qml
@@ -582,7 +580,6 @@ qt_add_qml_module(heap_core
         qml/MdLivePreview.qml
         qml/MdSlashMenu.qml
         qml/FileViewerDialog.qml
-        qml/FilterBar.qml
         qml/KanbanBoard.qml
         qml/TaskCard.qml
         qml/TrackerWriteAskDialog.qml
@@ -715,7 +712,6 @@ qt_add_qml_module(heap_core
         src/git/PrFacts.h
         src/text/TaskTextUtils.h
         src/text/PersonMatch.h
-        src/query/QueryParser.h
         src/query/TaskQuery.h
         src/notes/NoteLinks.h
         src/markdown/MdDocument.h

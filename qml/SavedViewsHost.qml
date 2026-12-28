@@ -45,7 +45,12 @@ Item {
             view: taskView ? (root.activeView && cur === "list"
                               && (root.activeView.view === "timeline" || root.activeView.view === "archive")
                               ? root.activeView.view : cur)
-                           : (root.activeView ? root.activeView.view : "board")
+                           : (root.activeView ? root.activeView.view : "board"),
+            groupBy: (root.activeView && root.activeView.groupBy)
+                ? String(root.activeView.groupBy)
+                : (cur === "list" && root.host.listGroupBy !== undefined && root.host.listGroupBy !== "date"
+                    ? String(root.host.listGroupBy || "") : ""),
+            scope: root.activeView && root.activeView.scope ? root.activeView.scope : "profile"
         };
     }
 
@@ -74,9 +79,17 @@ Item {
 
     // The query a view puts in the filter. A view saved on the archive of
     // 0.8.0 opens on the list (DG-161/162) and keeps its "is:archived".
+    // Legacy `priorities` arrays are also migrated into explicit `priority:...`
+    // clauses inside the query so the filter bar stays the single source of truth.
     function appliedQuery(v) {
-        return v.view === "archive" && !/(^|\s)is:archived(\s|$)/i.test(v.query)
-            ? (v.query + " is:archived").trim() : v.query;
+        let q = String(v.query || "").trim();
+        if (v.priorities && v.priorities.length > 0 && !/(^|\s)priority:/i.test(q)) {
+            q = (q + " priority:" + v.priorities.join(",")).trim();
+        }
+        if (v.view === "archive" && !/(^|\s)is:archived(\s|$)/i.test(q)) {
+            q = (q + " is:archived").trim();
+        }
+        return q;
     }
     // While the filter is exactly the active view's query, a `status:` on a
     // column deleted since matches nothing — on the board, in the list and in
@@ -92,15 +105,15 @@ Item {
         let v = null;
         for (let i = 0; i < list.length; i++) if (list[i].id === id) v = list[i];
         if (!v || !root.host) return false;
-        const chips = {};
-        for (let j = 0; j < v.priorities.length; j++) chips[v.priorities[j]] = true;
         // A view saved on the archive or the timeline of 0.8.0 opens on the
-        // list (DG-161/162).
+        // list (DG-161/162). Priority chips are migrated into query text so
+        // invisible ghost state never hides active filters.
         root.host.searchText = root.appliedQuery(v);
-        root.host.prioritiesFilter = chips;
+        root.host.prioritiesFilter = ({});
         root.host.boardSortMode = v.sort;
         root.host.showArchived = v.archived;
         root.host.showDoneTimeline = v.showDone;
+        if (v.groupBy && root.host.setListGroupBy) root.host.setListGroupBy(v.groupBy);
         AppController.currentView = v.view;
         root.activeId = id;
         return true;
@@ -230,9 +243,16 @@ Item {
             if (nameDialog.mode === "edit") {
                 const v = AppController.savedView(nameDialog.targetId);
                 if (!v.id) return;
-                AppController.renameSavedView(v.id, name);
-                AppController.updateSavedView(v.id, { query: nameDialog.query.trim(), priorities: v.priorities, sort: v.sort,
-                                                      archived: v.archived, showDone: v.showDone, view: v.view });
+                AppController.editSavedView(v.id, name, {
+                    query: nameDialog.query.trim(),
+                    priorities: v.priorities,
+                    sort: v.sort,
+                    archived: v.archived,
+                    showDone: v.showDone,
+                    view: v.view,
+                    groupBy: v.groupBy || "",
+                    scope: v.scope || "profile"
+                });
                 if (root.activeId === v.id) root.apply(v.id);
                 return;
             }
