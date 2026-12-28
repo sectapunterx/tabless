@@ -12,7 +12,6 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
-import "Segments.js" as Seg
 import "Search.js" as Search
 import "QueryWords.js" as QueryWords
 import "Reschedule.js" as Resched
@@ -528,7 +527,7 @@ Item {
                     id: navBtn
                     required property var modelData
                     objectName: navBtn.modelData.d < 0 ? "month-prev" : "month-next"
-                    width: 28; height: 28; radius: Theme.radiusMd
+                    implicitWidth: 28; implicitHeight: 28; radius: Theme.radiusMd
                     color: navMA.hovered ? Theme.panel3 : Theme.panel2
                     Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                     border.color: Theme.border; border.width: 1
@@ -546,10 +545,9 @@ Item {
                 textFormat: Text.PlainText
                 text: root.rangeTitle()
                 color: Theme.text; font.pixelSize: Theme.fsLg; font.weight: Theme.fwHeading
-                Layout.preferredWidth: 240
+                Layout.fillWidth: true
+                elide: Text.ElideRight
             }
-
-            Item { Layout.fillWidth: true }
 
             // Mode toggle: Month | Weeks
             Row {
@@ -603,11 +601,13 @@ Item {
             }
 
             Rectangle {
-                width: 60; height: 28; radius: Theme.radiusMd
+                implicitWidth: Math.max(Theme.px(60), todayLabel.implicitWidth + 2 * Theme.spMd)
+                implicitHeight: Math.max(28, todayLabel.implicitHeight + 2 * Theme.spXs)
+                radius: Theme.radiusMd
                 color: todayMA.hovered ? Theme.panel3 : Theme.panel2
                 Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
                 border.color: Theme.border; border.width: 1
-                Text { anchors.centerIn: parent; text: I18n.t("common.today"); color: Theme.text; font.pixelSize: Theme.fsSm }
+                Text { id: todayLabel; anchors.centerIn: parent; text: I18n.t("common.today"); color: Theme.text; font.pixelSize: Theme.fsSm }
                 // AppController.today, like every other "today" in the app —
                 // a raw new Date() carries a time-of-day with it.
                 ClickArea {

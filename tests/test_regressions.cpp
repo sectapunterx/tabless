@@ -342,6 +342,25 @@ TEST_F(AppController, SaveTask_UnknownPriorityAndStatus_KeepsTaskOnTheBoard) {
   EXPECT_EQ(task(QStringLiteral("APP-1"))->status, QStringLiteral("todo"));
 }
 
+TEST_F(AppController, EditingAnImportedTaskDoesNotCreateAnUnrequestedPriorityOverride) {
+  merge({issue(QStringLiteral("3"), QStringLiteral("open"))});
+  const auto id = QStringLiteral("gh-3");
+  ASSERT_NE(task(id), nullptr);
+  auto t = *task(id);
+  for(const QString& raw : {QStringLiteral("p1"), QString{}}) {
+    t.priority = raw;
+    app_->tasks()->upsert(t);
+    const auto visible = app_->taskById(id).value("priority").toString();
+    EXPECT_EQ(visible, raw.toUpper());
+    auto draft = draftOf(t, false);
+    draft.insert("priority", visible);
+    draft.insert("title", QStringLiteral("Checking a retry"));
+    ASSERT_TRUE(app_->saveTask(draft));
+    ASSERT_NE(task(id), nullptr);
+    EXPECT_EQ(task(id)->priority, raw);
+    EXPECT_TRUE(task(id)->local.myPriority.isEmpty());
+  }
+}
 // ─── A6: undo covers edits ─────────────────────────────────────────────
 
 TEST_F(AppController, SaveTask_EditThenUndo_RestoresPreviousTitle) {

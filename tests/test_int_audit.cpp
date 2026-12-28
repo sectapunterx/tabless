@@ -867,12 +867,17 @@ TEST_F(TrackerPush, CardFromThePreviousRepo_IsPushedToItsOwnRepo_AndSoIsTheRetry
   EXPECT_EQ(requestsTo("PATCH /api/v1/repos/acme/web/issues/8"), 0);
   EXPECT_TRUE(task("gitea-8")->externalMeta.outOfScope);
 
-  // "Send anyway": it goes to the card's own repo.
+  // The fake server observes PATCH before the reply reaches the controller.
+  // Wait for that refusal before retrying. A second press in flight is ignored.
+  const auto& failures = QSignalSpy(app_.get(), &::AppController::trackerPushFailed);
   app_->confirmTrackerPush(QStringLiteral("gitea-8"), app_->trackerStatusKey(QStringLiteral("gitea-8")), true);
-  ASSERT_TRUE(heap::testing::waitUntil([this]() {
-    return task("gitea-8")->externalMeta.unsyncedStatus == QStringLiteral("done") &&
-           requestsTo("PATCH /api/v1/repos/acme/web/issues/8") == 1;
-  })) << "the push did not go to the card's own repo";
+  ASSERT_TRUE(heap::testing::waitUntil([&failures]() {
+    return failures.count() == 1;
+  })) << "the first push never reported the tracker's refusal";
+  EXPECT_EQ(failures.first().first().toString(), QStringLiteral("gitea-8"));
+  EXPECT_FALSE(app_->tasks()->isPushing(QStringLiteral("gitea-8")));
+  EXPECT_EQ(task("gitea-8")->externalMeta.unsyncedStatus, QStringLiteral("done"));
+  EXPECT_EQ(requestsTo("PATCH /api/v1/repos/acme/web/issues/8"), 1);
 
   // The retry asks again, and once confirmed goes to the same repo.
   app_->retryTrackerPush(QStringLiteral("gitea-8"));
@@ -883,6 +888,7 @@ TEST_F(TrackerPush, CardFromThePreviousRepo_IsPushedToItsOwnRepo_AndSoIsTheRetry
   ASSERT_TRUE(heap::testing::waitUntil([this]() {
     return task("gitea-8")->externalMeta.unsyncedStatus.isEmpty();
   })) << "the retry did not go through";
+  EXPECT_EQ(failures.count(), 1);
   EXPECT_EQ(requestsTo("PATCH /api/v1/repos/acme/web/issues/8"), 2);
   EXPECT_FALSE(anyRequestMentions("acme/other")) << "a push wrote to the repo in the settings, not the card's";
   EXPECT_TRUE(server.lastRequest("PATCH /api/v1/repos/acme/web/issues/8").body.contains("closed"));

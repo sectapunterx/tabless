@@ -514,6 +514,44 @@ TestCase {
         verify(!view.visible);
     }
 
+    function test_snippet_search_reveals_matches_on_long_lines() {
+        const keep = AppController.docsState;
+        try {
+            const d = JSON.parse(keep);
+            d.snippets[0].code = "#\n".repeat(150) + "start " + "x".repeat(700) + "end\nstart\n";
+            d.snippets.push({ title: "Short", code: "git status", lang: "sh" });
+            AppController.docsState = JSON.stringify(d);
+            const nv = docsOf();
+            findChild(nv, "notes-list-pane").itemShown(rowsOf(nv, "snippet")[0]);
+            const code = findChild(nv, "docs-item-text");
+            const find = findChild(nv, "docs-snippet-find");
+            const scroll = find.flickable;
+            tryVerify(() => scroll.width > nv.width / 2 && scroll.contentWidth > scroll.width);
+            code.forceActiveFocus();
+            code.cursorPosition = 0;
+            nv.focusSearch();
+            const query = findChild(find, "note-find-field");
+            query.text = "end";
+            compare(find.totalMatches, 1);
+            const at = code.text.indexOf("end");
+            const right = code.x + code.positionToRectangle(at + 3).x;
+            tryVerify(() => scroll.contentX > 0 && right <= scroll.contentX + scroll.width);
+            const bottom = code.y + code.positionToRectangle(at).y + code.positionToRectangle(at).height;
+            tryVerify(() => scroll.contentY > 0 && bottom <= scroll.contentY + scroll.height);
+            query.text = "start";
+            tryCompare(find, "totalMatches", 2);
+            tryVerify(() => scroll.contentX <= code.x + code.positionToRectangle(code.text.indexOf("start")).x);
+            find.close();
+            compare(code.selectedText, "start");
+            findChild(nv, "notes-list-pane").itemShown(rowsOf(nv, "snippet")[1]);
+            tryCompare(code, "text", "git status");
+            tryCompare(scroll, "contentX", 0);
+            tryCompare(scroll, "contentY", 0);
+        } finally {
+            AppController.docsState = keep;
+        }
+    }
+
     // A link has nothing inside but its address: a click opens it (after
     // the double-click time), a double click copies it and opens nothing.
     function test_a_link_opens_and_a_double_click_copies() {

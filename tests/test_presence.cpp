@@ -226,7 +226,7 @@ TEST(ReminderButtons, AQuietSnoozeIsDeliveredOnceWhenTheWindowEnds) {
   c.setAppSettingsJson(R"({"notifications":{"quietHours":true,"quietFrom":"11:59","quietTo":"12:30","desktopNotif":false}})");
   const auto id = QStringLiteral("test:heap");
   c.snoozeReminderAt(id, 10, kNoon);
-  QSignalSpy spy(&c, &AppController::notification);
+  const auto& spy = QSignalSpy(&c, &AppController::notification);
   c.runAutomationAt(kNoon.addSecs(600));
   c.runAutomationAt(kNoon.addSecs(1740));
   EXPECT_EQ(refired(spy, id), 0);

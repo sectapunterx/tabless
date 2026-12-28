@@ -122,7 +122,7 @@ QVector<TaskReference> taskSpans(const QString& markdown, bool includeBare) {
     for(const md::MdBlock& block : parsed.ast.blocks) {
       if(block.type == md::BlockType::CodeBlock || block.type == md::BlockType::HtmlBlock || block.type == md::BlockType::Frontmatter ||
          block.type == md::BlockType::MathBlock) {
-        for(int index : block.inlines) {
+        for(const int index : block.inlines) {
           protectedNodes.insert(index);
         }
       }

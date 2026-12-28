@@ -447,10 +447,18 @@ TestCase {
         const holder = createTemporaryQmlObject('import QtQuick; Item { width: 1200; height: 600 }', host);
         const wv = createTemporaryQmlObject('import TodoCpp; WeekView { anchors.fill: parent }', holder);
         const flick = findChild(wv, "week-hour-scroll").contentItem;
-        // Opened on the working day, or on the hour before now past
-        // midnight: told by a pure rule, never by the clock of the run.
-        compare(wv.workdayFirstHour(0), 0);
-        compare(wv.workdayFirstHour(14), Math.max(0, wv.workStart - wv.hoursStart));
+        const start = wv.workStart - wv.hoursStart;
+        // A quiet midnight opens on work. A call in progress, an early
+        // standup or a lone late deployment must still be discoverable.
+        compare(wv.workdayFirstHour(0, 10, 1, []), start);
+        compare(wv.workdayFirstHour(0, 10, 1, [{dayIndex:1, start:0, end:1}]), 0);
+        compare(wv.workdayFirstHour(0, 10, 1, [{dayIndex:1, hour:0.5}]), 0);
+        compare(wv.workdayFirstHour(0, 10, 1, [{dayIndex:0, start:7, end:8}, {dayIndex:1, start:11, end:12}]), 7);
+        compare(wv.workdayFirstHour(0, 8, -1, [{dayIndex:0, start:21.5, end:22}]), 21);
+        compare(wv.workdayFirstHour(14, 12, 1, []), Math.max(0, start));
+        const first = wv.workdayFirstHour(17.5, 5, 1, []);
+        verify(first <= 17.5 && first + 5 >= 18, "late work stays in view on a short screen");
+        compare(wv.workdayFirstHour(17.5, 5, -1, []), start);
         tryVerify(() => wv.scrollToWorkday(), 2000, "the grid is laid out");
         wait(100);   // the opening scroll has stopped trying
         flick.contentY = 9 * wv.hourH;

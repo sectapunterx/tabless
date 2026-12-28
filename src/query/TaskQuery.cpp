@@ -57,7 +57,7 @@ QStringList tokenize(const QString& text, bool& unclosedQuote) {
     }
     literal = 0;
   };
-  for(QChar c : text) {
+  for(const QChar c : text) {
     if(c == QLatin1Char('"')) {
       quoted = !quoted;
     } else if(!quoted) {

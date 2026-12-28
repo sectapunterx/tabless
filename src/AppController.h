@@ -693,11 +693,14 @@ class AppController : public QObject {
   void noteChainTo(const QString& noteId, const QString& label, const QDateTime& at);
   // The Inbox note's id, "" until the first quick note made it.
   Q_INVOKABLE QString inboxNoteId() const;
-  // The quick note's unsaved draft and the task it is attached to, kept in
-  // settings by profile so a new session can recover text, task and label.
-  Q_INVOKABLE QVariantMap captureDraftFor(const QString& profileId) const;
+  // Drafts stay on this device. A deferred confirmation may clear the
+  // original widget only while it still contains the reviewed text.
+  Q_INVOKABLE QVariantMap captureDraftFor(const QString& profileId, const QString& widget = {}) const;
   Q_INVOKABLE QStringList captureDraftProfiles() const;
-  Q_INVOKABLE void saveCaptureDraft(const QString& profileId, const QVariantMap& draft);
+  Q_INVOKABLE bool saveCaptureDraft(const QString& profileId,
+                                    const QVariantMap& draft,
+                                    const QString& widget = {},
+                                    const QString& expectedText = {});
   Q_INVOKABLE QVariantMap saveCaptureBatch(const QVariantList& lines,
                                            const QDateTime& reference,
                                            const QString& status,

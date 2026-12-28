@@ -117,27 +117,36 @@ void AppController::requestMattermost(const QString& personId, const QString& ta
     emit mattermostFinished(targetId, {{"code", code}});
   };
   if(!m_mattermostPending.isEmpty()) {
-    return refuse("busy");
+    refuse("busy");
+    return;
   }
   const auto target = uniqueDestination(mattermostTargets(personId), targetId);
   if(target.isEmpty()) {
-    return refuse("changed");
+    refuse("changed");
+    return;
   }
   const auto reason = target.value("reason").toString();
   if(!reason.isEmpty()) {
-    return refuse(reason);
+    refuse(reason);
+    return;
   }
   const bool write = action == QLatin1String("send");
   const bool open = action == QLatin1String("direct");
   if(!write && !open && action != QLatin1String("read")) {
-    return refuse("changed");
+    refuse("changed");
+    return;
   }
   auto* client = directoryClient("mattermost");
   if(!client || !client->isConfigured()) {
-    return refuse("offline");
+    refuse("offline");
+    return;
   }
   Client::Chat chat;
-  chat.action = write ? Client::ChatAction::Post : open ? Client::ChatAction::OpenDirect : Client::ChatAction::Read;
+  if(write) {
+    chat.action = Client::ChatAction::Post;
+  } else {
+    chat.action = open ? Client::ChatAction::OpenDirect : Client::ChatAction::Read;
+  }
   chat.host = target.value("host").toString();
   chat.owner = target.value("owner").toString();
   chat.peer = target.value("peer").toString();
@@ -154,7 +163,8 @@ void AppController::requestMattermost(const QString& personId, const QString& ta
     if(m_mattermostView.value("personId").toString() != personId || m_mattermostView.value("id").toString() != targetId ||
        m_mattermostView.value("root").toString() != chat.root || m_mattermostView.value("login").toString() != chat.login ||
        m_mattermostView.value("name").toString() != chat.name) {
-      return refuse("changed");
+      refuse("changed");
+      return;
     }
     chat.rootVersion = m_mattermostView.value("version").toString();
     chat.message = options.value("message").toString();

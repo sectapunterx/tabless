@@ -250,6 +250,53 @@ TestCase {
         }
     }
 
+    function test_08_closing_a_review_keeps_the_edited_line_out_of_the_hotkey_draft() {
+        const owner = AppController.activeProfileId;
+        const w = widget("quickAdd", {defaultPriority:"P1"});
+        const edit = findChild(w, "studio-quick-add");
+        const qc = createTemporaryQmlObject('import TodoCpp; QuickCapturePopup {}', host);
+        const main = AppController.captureDraftFor(owner);
+        let request = null;
+        w.reviewCaptureRequested.connect(r => request = r);
+        const other = AppController.createProfile("StudioDraftOther");
+        try {
+            AppController.activeProfileId = owner;
+            edit.text = "Review budget +StudioDraftOther";
+            // Identical text can still refer to two independently edited drafts.
+            verify(AppController.saveCaptureDraft(owner, {text:edit.text, priority:"P3"}));
+            edit.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            verify(request !== null);
+            qc.widgetRequest = request;
+            qc.openWithCarry(request.text, "", "", {priority:request.priority});
+            tryCompare(qc, "opened", true);
+            const input = findChild(qc, "qc-input");
+            verify(input);
+            input.text = "Follow up with QA";
+            qc.close();
+            tryCompare(qc, "visible", false);
+            compare(edit.text, "Follow up with QA");
+            compare(AppController.captureDraftFor(owner).text, "Review budget +StudioDraftOther");
+            compare(AppController.captureDraftFor(owner).priority, "P3");
+            const saved = Workspace.widgetDraft(request.address);
+            compare(saved.priority, "P1");
+            compare(saved.review, true);
+            request = null;
+            edit.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            verify(request !== null, "reopen the paused review even after the profile tag was edited");
+            compare(request.text, "Follow up with QA");
+            verify(Workspace.finishWidgetCapture(request));
+            compare(edit.text, "");
+            compare(AppController.captureDraftFor(owner).priority, "P3");
+        } finally {
+            qc.close();
+            AppController.activeProfileId = owner;
+            edit.text = "";
+            AppController.saveCaptureDraft(owner, main);
+            AppController.deleteProfile(other);
+        }
+    }
     function test_06_priority_in_typed_capture_beats_the_widget_default() {
         const w = widget("quickAdd",{defaultPriority:"P2",defaultStatus:"testing"});
         const edit = findChild(w,"studio-quick-add");

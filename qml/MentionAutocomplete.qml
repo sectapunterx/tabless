@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import TodoCpp
-import "Mention.js" as Mention
 
 // Reusable autocomplete dropdown that floats above a target
 // TextField/TextArea at the caret. Supports two triggers:

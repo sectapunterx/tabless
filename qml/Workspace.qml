@@ -12,14 +12,20 @@ QtObject {
 
     // Session only. Scrolling should never serialize a layout or mark it dirty.
     readonly property var screenOffsets: ({})
-    // Widget instances are rebuilt when a screen is hidden or resized. An
-    // unfinished quick-add line stays with its profile and widget in memory.
-    readonly property var widgetDrafts: ({})
-    signal widgetDraftCleared(string address)
+    // Quick-add drafts use the same local profile lifetime as quick notes.
+    // They never travel with a shared or exported layout.
+    signal widgetDraftChanged(string address)
+    function widgetDraft(address) {
+        return AppController.captureDraftFor(AppController.activeProfileId, address);
+    }
+    function saveWidgetReview(request, options) {
+        if (!request || !request.text || !AppController.saveCaptureDraft(request.owner, options, request.address, request.text))
+            return false;
+        ws.widgetDraftChanged(request.address);
+        return true;
+    }
     function finishWidgetCapture(request) {
-        if (!request || ws.widgetDrafts[request.address] !== request.text) return;
-        delete ws.widgetDrafts[request.address];
-        ws.widgetDraftCleared(request.address);
+        return ws.saveWidgetReview(request, {});
     }
     property bool editMode: false
     property var _pendingFile: null

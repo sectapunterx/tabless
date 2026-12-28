@@ -1105,7 +1105,7 @@ class ChronoParser::Impl {
     int u = i + 1;
     if(u + 1 < toks.size() && toks[u].lower == QStringLiteral("полтора") &&
        (primary->hourUnits.contains(toks[u + 1].lower) || fallback->hourUnits.contains(toks[u + 1].lower))) {
-      at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone()).addSecs(90 * 60);
+      at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone()).addSecs(90LL * 60);
       last = u + 1;
       return true;
     }
@@ -1130,7 +1130,7 @@ class ChronoParser::Impl {
         }
       }
       if(half) {
-        at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone()).addSecs(30 * 60);
+        at = QDateTime(ref.date(), QTime(ref.time().hour(), ref.time().minute()), ref.timeZone()).addSecs(30LL * 60);
         last = h;
         return true;
       }

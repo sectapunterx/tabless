@@ -706,35 +706,49 @@ TEST_F(JiraEditNetwork, ServerWikiDescriptionNameAssigneeChecklistField) {
   EXPECT_TRUE(server.lastRequest("GET /rest/api/2/issue/DC-1").query.contains("customfield_10500"));
 }
 
-TEST_F(JiraEditNetwork, RecheckTheIssueAndGrantBeforeWritingAndRejectLoginPages) {
+class JiraSummaryWrite : public JiraEditNetwork {
+ protected:
+  void SetUp() override {
+    JiraEditNetwork::SetUp();
+    provider.setConfig(server.base(), "me@example.invalid", "synthetic", {});
+    provider.setDeployment(JiraDeployment::Cloud);
+    edit.externalId = "HT-5";
+    edit.project = "HT";
+    edit.field = "summary";
+    edit.base = "five";
+    edit.value = "six";
+    server.route(get, {.status = 200, .body = R"({"key":"HT-5","fields":{"project":{"key":"HT"},"summary":"five"}})"});
+  }
+
   FakeHttpServer server;
+  JiraProvider provider;
+  ContentEdit edit;
   const QByteArray get = "GET /rest/api/3/issue/HT-5";
   const QByteArray put = "PUT /rest/api/3/issue/HT-5";
-  JiraProvider provider;
-  provider.setConfig(server.base(), "me@example.invalid", "synthetic", {});
-  provider.setDeployment(JiraDeployment::Cloud);
-  ContentEdit e;
-  e.externalId = "HT-5";
-  e.project = "HT";
-  e.field = "summary";
-  e.base = "five";
-  e.value = "six";
+};
+
+TEST_F(JiraSummaryWrite, RejectsChangedIssueOrProjectBeforeWriting) {
   server.route(get, {.status = 200, .body = R"({"key":"HT-6","fields":{"project":{"key":"HT"},"summary":"five"}})"});
-  EXPECT_EQ(run(provider, e).outcome, "error");
+  EXPECT_EQ(run(provider, edit).outcome, "error");
   server.route(get, {.status = 200, .body = R"({"key":"HT-5","fields":{"project":{"key":"OTHER"},"summary":"five"}})"});
-  EXPECT_EQ(run(provider, e).outcome, "error");
-  server.route(get, {.status = 200, .body = R"({"key":"HT-5","fields":{"project":{"key":"HT"},"summary":"five"}})"});
-  int reads = 0;
-  EXPECT_EQ(run(provider,
-                e,
-                [&] {
-                  return ++reads == 1;
-                })
-                .outcome,
-            "error");
+  EXPECT_EQ(run(provider, edit).outcome, "error");
+  EXPECT_EQ(server.seen().count(get), 2);
   EXPECT_EQ(server.seen().count(put), 0);
+}
+
+TEST_F(JiraSummaryWrite, RechecksWritePermissionAfterReadingTheIssue) {
+  const auto accessRevoked = run(provider, edit, [this] {
+    return !server.seen().contains(get);
+  });
+  EXPECT_EQ(server.seen().count(get), 1);
+  EXPECT_EQ(accessRevoked.outcome, "error");
+  EXPECT_EQ(accessRevoked.error, "ticketForm.changed");
+  EXPECT_EQ(server.seen().count(put), 0);
+}
+
+TEST_F(JiraSummaryWrite, AnSsoLoginPageDoesNotConfirmAnEdit) {
   server.route(put, {.status = 200, .body = "<html>SSO</html>"});
-  EXPECT_EQ(run(provider, e).outcome, "error");
+  EXPECT_EQ(run(provider, edit).outcome, "error");
   EXPECT_EQ(server.seen().count(put), 1);
 }
 

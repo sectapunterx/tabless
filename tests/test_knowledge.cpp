@@ -48,7 +48,8 @@ TEST_F(KnowledgeTest, TasksInTheNoteCarryTheirColumn) {
 
 TEST_F(KnowledgeTest, CodeSamplesAreNotTasksAndAmbiguousKeysHaveAddressedChoices) {
   AppController app;
-  Task first = makeTask("jira-a", "todo"), second = makeTask("jira-b", "prog");
+  Task first = makeTask("jira-a", "todo");
+  Task second = makeTask("jira-b", "prog");
   first.externalProvider = second.externalProvider = "jira";
   first.externalId = second.externalId = "APP-7";
   first.externalUrl = "https://a.example.invalid/browse/APP-7";

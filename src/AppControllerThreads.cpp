@@ -503,12 +503,12 @@ QHash<QString, heap::waits::Observation> AppController::observeWaits() {
   for(const QString& url : std::as_const(urls)) {
     heap::waits::Observation o;
     const auto mr = m_threadMrs.constFind(url);
-    if(!on || (mr != m_threadMrs.constEnd() && mr->profileId != activeProfileId())) {
+    const bool found = mr != m_threadMrs.constEnd();
+    const bool outsideScope = !on || (found && (mr->profileId != activeProfileId() || (mr->open && threadMeFor(*mr).isEmpty())));
+    if(outsideScope) {
       o.seen = heap::waits::Seen::Off;
-    } else if(mr == m_threadMrs.constEnd() || !mr->open) {
+    } else if(!found || !mr->open) {
       o.seen = heap::waits::Seen::Closed;
-    } else if(threadMeFor(*mr).isEmpty()) {
-      o.seen = heap::waits::Seen::Off;
     } else {
       heap::git::MrWaits w;
       if(!judgeWaitMr(*mr, &w)) {
@@ -639,17 +639,17 @@ bool AppController::mrWaitSnoozed(const QString& url) const {
   return heap::waits::snoozed(m_waitSnoozes, url, waitsNow());
 }
 
-void AppController::markPingRead(const QString& route, const QDateTime& at) {
-  const QString key = route.startsWith(QLatin1String("p:")) ? m_activeProfileId + QLatin1Char('/') + route : route;
-  if(key.isEmpty() || !at.isValid()) {
+void AppController::markPingRead(const QString& key, const QDateTime& at) {
+  const QString readKey = key.startsWith(QLatin1String("p:")) ? m_activeProfileId + QLatin1Char('/') + key : key;
+  if(readKey.isEmpty() || !at.isValid()) {
     return;
   }
   const QString v = at.toString(Qt::ISODateWithMs);
-  if(m_pingsRead.value(key).toString() == v) {
+  if(m_pingsRead.value(readKey).toString() == v) {
     return;
   }
   QJsonObject next = heap::waits::pruneRead(m_pingsRead, waitsNow());
-  next.insert(key, v);
+  next.insert(readKey, v);
   m_pingsRead = next;
   ++m_mrThreadsRev;
   emit mrThreadsChanged();

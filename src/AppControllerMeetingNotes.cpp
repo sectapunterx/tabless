@@ -29,7 +29,7 @@ struct NoteOccurrence {
 NoteOccurrence noteOccurrence(const QVector<CalEvent>& events, int row, QDate date) {
   const auto& src = events.at(row);
   CalEvent event = heap::cal::localized(src, QTimeZone::systemTimeZone());
-  QString identity = src.masterId.isEmpty() ? src.id : src.masterId;
+  const QString identity = src.masterId.isEmpty() ? src.id : src.masterId;
   QDate original = src.originalDate.isValid() ? src.originalDate : src.date;
   if(!src.rrule.isEmpty() && date.isValid()) {
     QVector<CalEvent> series{src};

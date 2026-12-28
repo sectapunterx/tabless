@@ -50,6 +50,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
+#include <utility>
 
 #ifdef Q_OS_MACOS
 #include "platform/MacWindow.h"
@@ -586,26 +587,29 @@ int main(int argc, char* argv[]) {
     heap::platform::registerDeepLinkScheme(QCoreApplication::applicationFilePath());
   }
 
-  // `heap add|done|now|…` run while this window is open (APP-173): applied to
+  // `tabless add|done|now|…` run while this window is open (APP-173): applied to
   // the live models, so the change shows at once, undoes and saves as any
   // other. Set before exec(), so no request can arrive ahead of it.
   instance.setRequestHandler([&engine](const QByteArray& line, heap::platform::SingleInstance::Reply reply) {
     const std::optional<heap::cli::Request> request = heap::cli::decodeRequest(line);
-    const auto finish = [reply](const heap::cli::Response& response) {
+    const auto finish = [reply = std::move(reply)](const heap::cli::Response& response) {
       reply(heap::cli::encodeResponse(response));
     };
     if(!request) {
-      return finish({heap::cli::kExitUsage, QString(), QStringLiteral("tabless: the window did not understand the request\n")});
+      finish({heap::cli::kExitUsage, QString(), QStringLiteral("tabless: the window did not understand the request\n")});
+      return;
     }
     auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController");
     if(controller == nullptr) {
-      return finish({heap::cli::kExitData, QString(), QStringLiteral("tabless: the window is not ready\n")});
+      finish({heap::cli::kExitData, QString(), QStringLiteral("tabless: the window is not ready\n")});
+      return;
     }
     // A window that cannot save (a newer or damaged file, a read-only
     // folder) must not answer "Added": nothing would reach the disk (DATA-2).
     const bool writes = heap::cli::changesData(request->verb);
     if(writes && controller->storageState() != QLatin1String("ok")) {
-      return finish({heap::cli::kExitData, QString(), QStringLiteral("tabless: nothing changed: %1\n").arg(controller->storageMessage())});
+      finish({heap::cli::kExitData, QString(), QStringLiteral("tabless: nothing changed: %1\n").arg(controller->storageMessage())});
+      return;
     }
     if(request->stdinLog) {
       heap::cli::executeTerminalCapture(*controller, *request, QDateTime::currentDateTime(), finish);
@@ -630,7 +634,7 @@ int main(int argc, char* argv[]) {
     finish(response);
   });
 
-  // Started by `heap open <id>` with no window open: show that task.
+  // Started by `tabless open <id>` with no window open: show that task.
   if(!cli.openTask.isEmpty()) {
     QTimer::singleShot(0, &app, [&engine, id = cli.openTask, profile = cli.openTaskProfile]() {
       if(auto* controller = engine.singletonInstance<AppController*>("TodoCpp", "AppController")) {

@@ -259,7 +259,7 @@ std::optional<Profile> SyncSerializer::deserializeProfile(const QByteArray& json
     const bool keyed = QLatin1String(key) != QLatin1String("statusLog") && QLatin1String(key) != QLatin1String("waitingOn");
     QSet<QString> seen;
     const auto values = arr.toArray();
-    for(const QJsonValue& value : values) {
+    for(const auto& value : values) {
       const QString id = value.toObject().value("id").toString();
       if(!value.isObject() || (keyed && (id.isEmpty() || seen.contains(id)))) {
         return std::nullopt;

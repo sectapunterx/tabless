@@ -65,7 +65,7 @@ QString linkedIssueKey(
 
 // A qualified Jira link takes precedence over a bare key, even if that
 // key appeared first in the branch. Conflicting hosts are ambiguous.
-QString jiraAddress(const QString& url);
+QString jiraAddress(const QString& text);
 QString linkedIssueAddress(const QString& branch, const QString& title, const QString& body, const QSet<QString>& known, int* strength);
 
 // ── Paging and backoff (pure; the walk itself lives in RestIssueProvider) ──

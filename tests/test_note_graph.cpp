@@ -56,10 +56,10 @@ TEST(NoteGraph, FindWindowsCountEveryMatchAndPreserveOriginalUnicodePositions) {
   hit = index.window(body, body.size());
   EXPECT_EQ(hit.ordinal, 0);
   EXPECT_EQ(hit.selected(), body.indexOf(QStringLiteral("GO")));
-  for(int rank : {1023, 1024, 1025, 6000}) {
+  for(const int rank : {1023, 1024, 1025, 6000}) {
     const auto other = index.window(body, -1, rank);
     EXPECT_EQ(other.ordinal, rank);
-    EXPECT_EQ(other.selected(), hit.selected() + 3 * rank);
+    EXPECT_EQ(other.selected(), hit.selected() + 3LL * rank);
   }
   index.reset(body, QStringLiteral("go"), true);
   EXPECT_EQ(index.window(body, 0).total, 1);
@@ -71,7 +71,9 @@ TEST(NoteGraph, FindWindowsCountEveryMatchAndPreserveOriginalUnicodePositions) {
 
 TEST(NoteGraph, CachedReadsTrackContentAndResolveAgainstTheLatestCatalogue) {
   heap::notes::ReadCache cache;
-  const QString a = QStringLiteral("a"), b = QStringLiteral("b"), source = QStringLiteral("from");
+  const QString a = QStringLiteral("a");
+  const QString b = QStringLiteral("b");
+  const QString source = QStringLiteral("from");
   QVector<Note> notes{note(a, QStringLiteral("Guide")),
                       note(b, QStringLiteral("Guide")),
                       note(source, QStringLiteral("Summary"), QStringLiteral("[[Guide]] #api"))};

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/today.png" width="100%" alt="Today shows meetings, planned work, tasks in progress and upcoming deadlines">
+  <img src="docs/assets/img/readme/today.png" width="100%" alt="Today in Deepwater with meetings, planned work and upcoming deadlines">
 </p>
 
 Tabless is a free, open-source desktop app for developers. Keep personal tasks, Markdown notes and a
@@ -60,6 +60,14 @@ and certificate setup.
 
 To explore sample data in a separate profile, select **Open the example** on the welcome screen.
 To return to your own work, use **Ctrl+K → Switch profile** and select your profile.
+
+## Make the workspace yours
+
+Use the pencil beside **Screens** to rearrange the five starting views. To build your own,
+select **+ → Blank screen** and open **Widgets**. You can leave a screen empty and edit it later.
+
+Choose a palette in **Settings → Appearance**. The screenshots below show all seven built-in themes,
+from Tabless Default to Orchid with its muted red accents.
 
 <details>
 <summary><b>Browse the keyboard demo</b></summary>
@@ -132,27 +140,27 @@ request can still be refused by the server. Check the result in the task.
 <summary><b>Explore the desktop views</b></summary>
 
 <p align="center">
-  <img src="docs/assets/img/readme/calendar.png" width="100%" alt="Week with tasks and meetings">
+  <img src="docs/assets/img/readme/calendar.png" width="100%" alt="Tasks and meetings on the weekly calendar in Porcelain">
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/board.png" width="100%" alt="Personal board organized by status">
+  <img src="docs/assets/img/readme/board.png" width="100%" alt="Personal board in Orchid with tasks grouped by status">
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/task.png" width="100%" alt="Task details, plan and history">
+  <img src="docs/assets/img/readme/task.png" width="100%" alt="A Jira ticket, private notes and checklist in Tabless Default">
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/knowledge.png" width="100%" alt="Markdown note linked to a task">
+  <img src="docs/assets/img/readme/knowledge.png" width="100%" alt="Markdown note linked to a task in Ember">
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/quiet.png" width="100%" alt="Today in the Quiet style">
+  <img src="docs/assets/img/readme/quiet.png" width="100%" alt="Today in Linen">
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/command.png" width="100%" alt="Search and commands over the task list">
+  <img src="docs/assets/img/readme/command.png" width="100%" alt="Command palette and search results in Aurora">
 </p>
 
 </details>

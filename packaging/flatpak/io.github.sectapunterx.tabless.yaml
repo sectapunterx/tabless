@@ -1,7 +1,7 @@
 # Flathub manifest for Tabless.
 #
 # Flathub builds this from a release tag: at release time set `tag:` below to
-# the new tag and `commit:` to the commit it points at, and put the release on
+# the new tag, pin its commit in the downstream submission and put the release on
 # top of <releases> in the .metainfo.xml before tagging. CI
 # (.github/workflows/flatpak.yml) builds the same manifest from the checkout
 # instead of the tag, runs `tabless --smoke` in it and lints it the way
@@ -33,7 +33,7 @@ finish-args:
   # The tray icon (StatusNotifierItem).
   - --talk-name=org.kde.StatusNotifierWatcher
   # Integration tokens in the OS keyring through the Secret Service
-  # (QtKeychain -> libsecret). Without it SecretStore falls back to secrets.json.
+  # (QtKeychain -> libsecret). New credentials require a working keyring.
   - --talk-name=org.freedesktop.secrets
 cleanup:
   - /include
@@ -47,15 +47,17 @@ modules:
     buildsystem: cmake-ninja
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
-      - -DBUILD_WITH_QT6=ON
+      - -DBUILD_WITH_QT5=OFF
+      - -DLIBSECRET_SUPPORT=ON
+      - -DBUILD_QTQUICK_DEMO=OFF
       - -DBUILD_TEST_APPLICATION=OFF
       - -DBUILD_TRANSLATIONS=OFF
-      - -DQTKEYCHAIN_STATIC=OFF
+      - -DBUILD_SHARED_LIBS=ON
     sources:
       - type: git
         url: https://github.com/frankosterfeld/qtkeychain.git
-        tag: 0.15.0
-        commit: ad7344c45a86a4f66cbafc4b081b5f7b876cb0b7
+        tag: 0.18.0
+        commit: e86bc3cbb50b172be61ed857803a372412b6ad85
 
   # Qt NetworkAuth (browser sign-in) comes with the KDE runtime.
   - name: tabless
@@ -63,12 +65,13 @@ modules:
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DHEAP_BUILD_TESTS=OFF
+      - -DHEAP_REQUIRE_KEYCHAIN=ON
     sources:
       # flatpak.yml swaps this source for the checkout; keep it last and
       # keep its `url:` line as it is.
       - type: git
         url: https://github.com/sectapunterx/tabless.git
-        tag: v0.13.9
+        tag: v0.14.1
     # install(TARGETS heap RUNTIME DESTINATION bin) puts `tabless` in
     # /app/bin; the desktop file, icon and metainfo go under the app id.
     post-install:

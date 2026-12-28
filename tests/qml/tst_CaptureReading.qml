@@ -26,6 +26,35 @@ TestCase {
         input.forceActiveFocus();
         return qc;
     }
+
+    function test_add_and_continue_recovers_the_destination_profiles_parked_draft() {
+        const home = AppController.activeProfileId;
+        const saved = AppController.captureDraftFor(home);
+        const other = AppController.createProfile("ContinueProfile");
+        let qc = null;
+        try {
+            verify(AppController.saveCaptureDraft(other, {text:"Follow up with QA", priority:"P3"}));
+            AppController.activeProfileId = home;
+            verify(AppController.saveCaptureDraft(home, {}));
+            qc = tc.open();
+            tc.type(qc, "Check deployment stats +ContinueProfile");
+            compare(qc._targetId, other);
+            keyClick(Qt.Key_Return, Qt.ControlModifier | Qt.ShiftModifier);
+            tryCompare(AppController, "activeProfileId", other);
+            const input = findChild(qc, "qc-input");
+            tryCompare(input, "text", "Follow up with QA");
+            compare(qc._overridePriority, "P3");
+            qc.close();
+            tryCompare(qc, "visible", false);
+            compare(AppController.captureDraftFor(other).text, "Follow up with QA");
+            compare(AppController.captureDraftFor(other).priority, "P3");
+        } finally {
+            if (qc) qc.close();
+            AppController.activeProfileId = home;
+            AppController.saveCaptureDraft(home, saved);
+            AppController.deleteProfile(other);
+        }
+    }
     function type(qc, text) {
         const input = findChild(qc, "qc-input");
         input.text = text;

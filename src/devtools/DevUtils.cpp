@@ -576,7 +576,7 @@ class MathParser {
     if(m_depth >= 64) {
       return std::nullopt;
     }
-    QScopedValueRollback<int> restore(m_depth, m_depth + 1);
+    const QScopedValueRollback<int> restore(m_depth, m_depth + 1);
     skipWs();
     if(m_pos >= m_s.size()) {
       return std::nullopt;

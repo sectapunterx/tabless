@@ -518,6 +518,50 @@ TEST_F(TimeAudit, AQueuedCaptureBelongsToTheWorkspaceThatOpenedIt) {
   app_->deleteProfile(other);
 }
 
+TEST_F(TimeAudit, CaptureAndWidgetDraftsSurviveRestartAndUndoButNeverAReusedProfileName) {
+  const auto original = app_->activeProfileId();
+  const auto name = QStringLiteral("Capture lifetime 014");
+  const auto owner = app_->createProfile(name);
+  ASSERT_FALSE(owner.isEmpty());
+  const auto widget = QStringLiteral("screen/a");
+  const auto sibling = QStringLiteral("screen/b");
+  ASSERT_TRUE(app_->saveCaptureDraft(owner, {{"text", "Console draft"}, {"priority", "P1"}}));
+  ASSERT_TRUE(app_->saveCaptureDraft(owner, {{"text", "First review"}, {"review", true}}, widget));
+  ASSERT_TRUE(app_->saveCaptureDraft(owner, {{"text", "Private branch"}}, sibling));
+  app_->setQuickNoteDraft("Thinking", {}, {}, owner);
+  app_->flushSave();
+  app_.reset();
+  app_ = std::make_unique<AppController>();
+  ASSERT_EQ(app_->activeProfileId(), owner);
+  EXPECT_EQ(app_->captureDraftFor(owner).value("text"), "Console draft");
+  EXPECT_TRUE(app_->captureDraftFor(owner, widget).value("review").toBool());
+  EXPECT_EQ(app_->quickNoteDraft().value("text"), "Thinking");
+  ASSERT_TRUE(app_->saveCaptureDraft(owner, {{"text", "Edited"}}, widget));
+  EXPECT_FALSE(app_->saveCaptureDraft(owner, {}, widget, "First review"));
+  EXPECT_EQ(app_->captureDraftFor(owner, widget).value("text"), "Edited");
+
+  app_->setActiveProfileId(original);
+  EXPECT_TRUE(app_->captureDraftFor(owner, widget).isEmpty());
+  EXPECT_TRUE(app_->saveCaptureDraft(owner, {}, widget, "Edited"));
+  app_->deleteProfile(owner);
+  EXPECT_FALSE(app_->captureDraftProfiles().contains(owner));
+  EXPECT_FALSE(app_->saveCaptureDraft(owner, {{"text", "late"}}));
+  app_->undo();
+  app_->setActiveProfileId(owner);
+  ASSERT_EQ(app_->activeProfileId(), owner);
+  EXPECT_EQ(app_->captureDraftFor(owner).value("priority"), "P1");
+  EXPECT_TRUE(app_->captureDraftFor(owner, widget).isEmpty());
+  EXPECT_EQ(app_->captureDraftFor(owner, sibling).value("text"), "Private branch");
+  EXPECT_EQ(app_->quickNoteDraft().value("text"), "Thinking");
+
+  app_->deleteProfile(owner);
+  ASSERT_EQ(app_->createProfile(name), owner);
+  EXPECT_TRUE(app_->captureDraftFor(owner).isEmpty());
+  EXPECT_TRUE(app_->captureDraftFor(owner, sibling).isEmpty());
+  EXPECT_TRUE(app_->quickNoteDraft().isEmpty());
+  app_->setActiveProfileId(original);
+  app_->deleteProfile(owner);
+}
 TEST_F(TimeAudit, MixedCaptureCommitsOnlyValidRowsAndUndoesBothProfilesTogether) {
   const auto original = app_->activeProfileId();
   const auto other = app_->createProfile("CaptureHome", "");

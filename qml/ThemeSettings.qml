@@ -308,8 +308,8 @@ ColumnLayout {
                     }
                     Rectangle {
                         visible: card.selected
-                        width: Theme.px(14)
-                        height: width
+                        implicitWidth: Theme.px(14)
+                        implicitHeight: implicitWidth
                         radius: width / 2
                         color: card.t.colors.accent
                         Icon {

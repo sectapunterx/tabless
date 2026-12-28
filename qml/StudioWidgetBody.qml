@@ -505,21 +505,24 @@ Item {
             return JSON.stringify([owner, profile ? profile.createdAt : "", root.pageId, root.wId]);
         }
         property bool ready: false
-        Component.onCompleted: {
+        function restore() {
+            qa.ready = false;
+            qaField.text = String(Workspace.widgetDraft(qa.address).text || "");
             qa.ready = true;
-            qaField.text = String(Workspace.widgetDrafts[qa.address] || "");
         }
-        onAddressChanged: if (qa.ready) qaField.text = String(Workspace.widgetDrafts[qa.address] || "")
+        Component.onCompleted: qa.restore()
+        onAddressChanged: if (qa.ready) qa.restore()
         Connections {
             target: Workspace
-            function onWidgetDraftCleared(address) {
-                if (qa.address === address) qaField.clear();
+            function onWidgetDraftChanged(address) {
+                if (qa.address === address) qa.restore();
             }
         }
         function submit() {
             if (!qaSubmit.enabled || qaField.inputMethodComposing) return;
             const owner = AppController.activeProfileId;
-            if (Workspace.widgetDrafts[address] !== qaField.text) {
+            const saved = Workspace.widgetDraft(qa.address);
+            if (saved.text !== qaField.text) {
                 AppController.showToast(I18n.t("ws.widget.changedProfile"));
                 return;
             }
@@ -529,7 +532,7 @@ Item {
             const priority = parsed.priority ? "" : String(root.wCfg.defaultPriority || "");
             // Confirm a different destination in the normal capture window.
             // It owns the profile picker, errors and the eventual change of profile.
-            if (parsed.profileAmbiguous || (parsed.profileId && parsed.profileId !== owner)) {
+            if (saved.review || parsed.profileAmbiguous || (parsed.profileId && parsed.profileId !== owner)) {
                 root.reviewCaptureRequested({address: qa.address, owner: owner, text: qaField.text, priority: priority});
                 return;
             }
@@ -573,8 +576,7 @@ Item {
             background: FieldFrame {}
             onTextChanged: {
                 if (!qa.ready) return;
-                if (text.length) Workspace.widgetDrafts[qa.address] = text;
-                else delete Workspace.widgetDrafts[qa.address];
+                AppController.saveCaptureDraft(AppController.activeProfileId, {text: text}, qa.address);
             }
             Keys.onReturnPressed: (e) => {
                 if (qaField.inputMethodComposing) { e.accepted = false; return; }

@@ -11,7 +11,6 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "PaletteMatch.js" as Match
-import "KeyRules.js" as KeyRules
 import "SettingsIndex.js" as SettingsIdx
 
 Popup {

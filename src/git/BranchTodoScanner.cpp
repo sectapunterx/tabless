@@ -75,8 +75,8 @@ QVector<BranchTodo> parseAddedTodosFromDiff(const QString& diff) {
 QVector<BranchTodo> untrackedTodos(const QString& root, const QByteArray& names, QStringList* skipped) {
   QVector<BranchTodo> result;
   const auto base = QFileInfo(root).canonicalFilePath();
-  constexpr qint64 maxFile = 2 * 1024 * 1024;
-  qint64 budget = 16 * 1024 * 1024;
+  constexpr qint64 maxFile = 2LL * 1024 * 1024;
+  qint64 budget = 16LL * 1024 * 1024;
   for(const auto& raw : names.split('\0')) {
     if(raw.isEmpty()) {
       continue;
@@ -106,7 +106,7 @@ QVector<BranchTodo> untrackedTodos(const QString& root, const QByteArray& names,
     const auto bytes = file.read(qMin(budget, maxFile) + 1);
     budget -= bytes.size();
     if(budget < 0 || bytes.size() > maxFile || bytes.contains('\0') || file.error() != QFile::NoError || !file.atEnd()) {
-      budget = qMax(qint64(0), budget);
+      budget = qMax(qint64{0}, budget);
       skip();
       continue;
     }

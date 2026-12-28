@@ -188,7 +188,9 @@ TEST(SyncSerializer, MultiNotePagesHistoryAndCustomFieldsSurvive) {
   p.extra.insert("meetingNotes", QJsonObject{{"M", "draft"}});
   const auto json = SyncSerializer::serializeProfile(p);
   const auto back = SyncSerializer::deserializeProfile(json);
-  ASSERT_TRUE(back.has_value());
+  if(!back) {
+    FAIL() << "Expected back to contain a value";
+  }
   EXPECT_EQ(back->activeNoteId, second.id);
   EXPECT_EQ(back->activeDocPageId, page.id);
   EXPECT_EQ(back->notes, p.notes);
@@ -203,7 +205,9 @@ TEST(SyncSerializer, MultiNotePagesHistoryAndCustomFieldsSurvive) {
 
 TEST(SyncSerializer, ReadsLegacyButRejectsPartialOrAmbiguousDocuments) {
   const auto old = SyncSerializer::deserializeProfile(R"({"id":"work","notesState":"old text","docsState":"{}"})");
-  ASSERT_TRUE(old.has_value());
+  if(!old) {
+    FAIL() << "Expected old to contain a value";
+  }
   EXPECT_EQ(old->notesState, QString("old text"));
   EXPECT_FALSE(SyncSerializer::deserializeProfile(R"({"id":"work","syncFormat":2,"notes":[]})"));
   EXPECT_FALSE(SyncSerializer::deserializeProfile(R"({"id":"work","syncFormat":99})"));

@@ -2,6 +2,8 @@
 
 #include "Models.h"
 
+#include "local/Priority.h"
+
 // The one place that decides which priority and due date a task plans by
 // (ADR 0001, APP-244): mine if I set one, else the tracker's (or, for a local
 // task, the only one there is). Planning, sorting, search, reminders, "today"
@@ -9,7 +11,7 @@
 namespace heap::local {
 
 inline QString effectivePriority(const Task& t) {
-  return t.local.myPriority.isEmpty() ? t.priority : t.local.myPriority;
+  return priorityLabel(t.local.myPriority.isEmpty() ? t.priority : t.local.myPriority);
 }
 
 inline QDateTime effectiveDueAt(const Task& t) {
@@ -25,14 +27,14 @@ inline bool effectiveDueHasTime(const Task& t) {
 // the task's field, and picking the tracker's value again drops my override.
 inline void setMyPriority(Task& t, const QString& priority) {
   if(t.externalId.isEmpty()) {
-    t.priority = priority;
+    t.priority = priorityLabel(priority);
     t.local.myPriority.clear();
     t.local.myPriorityBase.clear();
-  } else if(priority == t.priority) {
+  } else if(priorityLabel(priority) == priorityLabel(t.priority)) {
     t.local.myPriority.clear();
     t.local.myPriorityBase.clear();
   } else {
-    t.local.myPriority = priority;
+    t.local.myPriority = priorityLabel(priority);
     t.local.myPriorityBase = t.priority;
   }
 }

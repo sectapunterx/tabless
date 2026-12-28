@@ -119,7 +119,7 @@ QString forgeProjectAt(const ForgeAuth& auth, const QString& webUrl, const QStri
   if(!webProject.startsWith(prefix) || (path != webProject && !path.startsWith(webProject + QLatin1Char('/')))) {
     return {};
   }
-  const auto project = webProject.mid(prefix.size());
+  auto project = webProject.mid(prefix.size());
   const auto parts = project.split('/');
   if(parts.size() < 2 || (!auth.glab && parts.size() != 2) || parts.contains("") || parts.contains(".") || parts.contains("..")) {
     return {};
@@ -160,14 +160,13 @@ QSet<QString> inactiveForgeHosts(const QString& providerId, const QVariantMap& c
     inactive.insert(hostOf(item.toMap()));
   }
   const QString current = hostOf(config);
-  if(!inWorkspace || !config.value("enabled", true).toBool()) {
-    inactive.insert(current);
-  } else if(std::any_of(active.cbegin(), active.cend(), [&](const ForgeAuth& auth) {
-              return auth.providerId == providerId && auth.valid() && forgeHostMatches(auth, current);
-            })) {
+  const bool enabled = inWorkspace && config.value("enabled", true).toBool();
+  if(enabled && std::any_of(active.cbegin(), active.cend(), [&](const ForgeAuth& auth) {
+       return auth.providerId == providerId && auth.valid() && forgeHostMatches(auth, current);
+     })) {
     // Two accounts on one instance: only the selected account's API may run.
     inactive.remove(current);
-  } else if(!saved.isEmpty() || config.value("connected").toBool() || !config.value("connectionId").toString().isEmpty()) {
+  } else if(!enabled || !saved.isEmpty() || config.value("connected").toBool() || !config.value("connectionId").toString().isEmpty()) {
     // A configured but unavailable account must not silently use gh's login.
     inactive.insert(current);
   }

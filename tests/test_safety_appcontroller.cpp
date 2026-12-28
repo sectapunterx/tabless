@@ -273,7 +273,7 @@ TEST_F(WaitingOnTest, TwoQuestionsOneAnswerUndoAndRedoKeepDatesAndDelivery) {
   const auto both = app_->waitingOnLinks();
   ASSERT_EQ(both.size(), 2);
   ASSERT_TRUE(both.first().remindedAt.isValid());
-  QSignalSpy choose(app_.get(), &AppController::pingOpenRequested);
+  const auto& choose = QSignalSpy(app_.get(), &AppController::pingOpenRequested);
   app_->setPersonState("oleg", "replied");
   EXPECT_EQ(choose.size(), 1);
   EXPECT_EQ(app_->waitingOnLinks(), both);
@@ -701,7 +701,7 @@ TEST_F(PingTimeTest, TwoProfilesWithTheSameHandleOpenAndChangeOnlyTheIntendedAsk
   ASSERT_FALSE(other.isEmpty());
   app_->setActiveProfileId(other);
   app_->people()->reset({ask("vera", at, true)});
-  QSignalSpy toasts(app_.get(), &AppController::reminderToast);
+  const auto& toasts = QSignalSpy(app_.get(), &AppController::reminderToast);
   QSignalSpy open(app_.get(), &AppController::pingOpenRequested);
   app_->runAutomationAt(at);
   ASSERT_EQ(toasts.size(), 2);

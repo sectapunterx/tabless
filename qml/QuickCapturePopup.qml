@@ -79,6 +79,7 @@ Popup {
     property string _origin: ""
     property bool _submitting: false
     property bool _pinnedDraft: false
+    property var widgetRequest: null
     property var _otherDrafts: []
     property var _openOptions: null
     property var _batchRows: []
@@ -105,8 +106,15 @@ Popup {
                 branch: root.linkBranch ? root._branch : "", contact: root._contactMode};
     }
     function _persist() {
-        if (root._origin && !root._submitting && !root._pinnedDraft)
+        if (!root._origin || root._submitting) return;
+        if (root.widgetRequest) {
+            const options = root._draftOptions();
+            options.review = true;
+            if (Workspace.saveWidgetReview(root.widgetRequest, options))
+                root.widgetRequest.text = options.text;
+        } else if (!root._pinnedDraft) {
             AppController.saveCaptureDraft(root._origin, root._draftOptions());
+        }
     }
     function _refused(message) {
         root._hint = message || I18n.t("editor.err.refused");
@@ -310,8 +318,14 @@ Popup {
     }
 
     function _finish(summary) {
+        const owner = root._origin;
         if (summary && !summary.batch) summary.title = root._targetName + " · " + summary.title;
-        if (!root._pinnedDraft) AppController.saveCaptureDraft(root._origin, {});
+        if (root.widgetRequest) {
+            Workspace.finishWidgetCapture(root.widgetRequest);
+            root.widgetRequest = null;
+        } else if (!root._pinnedDraft) {
+            AppController.saveCaptureDraft(root._origin, {});
+        }
         inputField.clear();
         root._origin = AppController.activeProfileId;
         root._rejected = [];
@@ -325,7 +339,11 @@ Popup {
         root._overridePriority = "";
         root._hint = "";
         if (root.keepOpen) {
-            root._refreshPreview();
+            // Adding in a different profile must not overwrite that
+            // profile's parked capture when the next line closes.
+            if (owner === AppController.activeProfileId && !root._pinnedDraft)
+                root._openStatus = root._status;
+            root._loadInput();
             root._lastAdded = summary ? summary.title + " — " + String(summary.body || "").split("\n")[0] : "";
             inputField.forceActiveFocus();
         } else {
@@ -619,12 +637,16 @@ Popup {
         root.close();
         root.switchToFullRequested(options.text, options.status, options.picked, options);
     }
-    onAboutToHide: root._persist()
-    onOpened: {
+    onAboutToHide: {
+        root._persist();
+        root.widgetRequest = null;
+    }
+    onOpened: root._loadInput()
+    function _loadInput() {
         root._origin = AppController.activeProfileId;
         root._otherDrafts = AppController.captureDraftProfiles().filter(id => id !== root._origin);
         const saved = AppController.captureDraftFor(root._origin);
-        root._pinnedDraft = !!saved.text && _openText.length > 0 && saved.text !== _openText;
+        root._pinnedDraft = !!root.widgetRequest || (!!saved.text && _openText.length > 0 && saved.text !== _openText);
         const draft = root._openOptions || (_openText.length ? {} : saved);
         root._openOptions = null;
         inputField.text = "";

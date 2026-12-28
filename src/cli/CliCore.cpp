@@ -474,14 +474,18 @@ QByteArray encodeRequest(const Request& r) {
   QJsonObject o;
   o.insert(QStringLiteral("heap"), 1);
   // Older windows must reject a capture instead of appending the title alone.
-  o.insert(QStringLiteral("verb"),
-           r.queryNoteTarget                            ? QStringLiteral("note-target")
-           : r.stdinLog                                 ? QStringLiteral("note-stdin")
-           : r.verb == Verb::Seen && r.incidentPage > 1 ? QStringLiteral("seen-page")
-                                                        : verbName(r.verb));
-  if(r.verb == Verb::Seen && r.incidentPage > 1) {
+  QString wireVerb;
+  if(r.queryNoteTarget) {
+    wireVerb = QStringLiteral("note-target");
+  } else if(r.stdinLog) {
+    wireVerb = QStringLiteral("note-stdin");
+  } else if(r.verb == Verb::Seen && r.incidentPage > 1) {
+    wireVerb = QStringLiteral("seen-page");
     o.insert(QStringLiteral("page"), r.incidentPage);
+  } else {
+    wireVerb = verbName(r.verb);
   }
+  o.insert(QStringLiteral("verb"), wireVerb);
   const auto put = [&o](const char* key, const QString& value) {
     if(!value.isEmpty()) {
       o.insert(QLatin1String(key), value);
@@ -517,7 +521,12 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   const bool stdinLog = wireVerb == QLatin1String("note-stdin");
   const bool queryNoteTarget = wireVerb == QLatin1String("note-target");
   const bool paged = wireVerb == QLatin1String("seen-page");
-  const std::optional<Verb> verb = stdinLog || queryNoteTarget ? Verb::Note : paged ? Verb::Seen : verbFromName(wireVerb);
+  std::optional<Verb> verb;
+  if(stdinLog || queryNoteTarget) {
+    verb = Verb::Note;
+  } else {
+    verb = paged ? Verb::Seen : verbFromName(wireVerb);
+  }
   if(!verb) {
     return std::nullopt;
   }

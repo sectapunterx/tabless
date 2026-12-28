@@ -54,8 +54,8 @@ Rectangle {
 
     visible: false
     z: 20
-    width: row.implicitWidth + 2 * Theme.spSm
-    height: row.implicitHeight + 2 * Theme.spXs
+    implicitWidth: row.implicitWidth + 2 * Theme.spSm
+    implicitHeight: row.implicitHeight + 2 * Theme.spXs
     radius: Theme.popupRadius
     color: Theme.popupFill
     border.width: 1
@@ -163,10 +163,26 @@ Rectangle {
             root.revealMatch(root.current < 0 ? -1 : root.matches[root.current]);
             return;
         }
-        if (root.current < 0) return;
-        const r = root.editor.positionToRectangle(root.matches[root.current]);
-        const top = root.editor.y + r.y;
         const f = root.flickable;
+        if (root.current < 0 || !f) return;
+        const pos = root.matches[root.current];
+        const r = root.editor.positionToRectangle(pos);
+        // Keep both ends of a match visible in horizontally scrollable code.
+        // Leave the reader's scroll position alone when the hit is in view.
+        if (f.width > 0 && f.contentWidth > f.width) {
+            const end = root.editor.positionToRectangle(Math.min(root.editor.length, pos + root.query.length));
+            const x = root.editor.x + r.x;
+            const other = end.y === r.y ? root.editor.x + end.x : x;
+            const left = Math.min(x, other);
+            const right = Math.max(x, other);
+            const pad = Theme.spMd;
+            if (left < f.contentX + pad || right > f.contentX + f.width - pad) {
+                const wide = right - left > f.width - 2 * pad;
+                const target = wide ? x - pad : (left + right - f.width) / 2;
+                f.contentX = Math.max(f.originX, Math.min(target, f.originX + f.contentWidth - f.width));
+            }
+        }
+        const top = root.editor.y + r.y;
         if (top >= f.contentY + root.height + Theme.spMd && top + r.height <= f.contentY + f.height) return;
         const want = top - f.height / 3;
         f.contentY = Math.max(0, Math.min(want, Math.max(0, f.contentHeight - f.height)));

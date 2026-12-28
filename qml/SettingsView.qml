@@ -1502,7 +1502,7 @@ Item {
                 blockShift.y = 0;
             }
         }
-        transform: Translate { id: blockShift; y: 0 }
+        transform: Translate { id: blockShift }
         ParallelAnimation {
             id: blockEnter
             NumberAnimation { target: block; property: "opacity"; from: 0; to: 1; duration: Theme.durPop; easing.type: Theme.easeEnter }
@@ -6801,7 +6801,7 @@ Item {
                     objectName: "settings-about-logo"
                     variant: "wordmark"
                     theme: Theme.dark ? "dark" : "light"
-                    height: Theme.fsXl
+                    Layout.preferredHeight: Theme.fsXl
                     Accessible.role: Accessible.Heading
                     Accessible.name: "Tabless"
                 }

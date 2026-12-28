@@ -170,11 +170,11 @@ TEST_F(SyncVisibility, ASecondProfileWithTheSameTicketIdHasItsOwnLogAndNewMarker
   merge({issue("1")});
   const auto fresh = merge({issue("1"), issue("12")}).addedIds;
   ASSERT_EQ(fresh.size(), 1);
-  const auto duplicate = fresh.first();
+  const auto& duplicate = fresh.first();
   app_->logEvent("warning", "recheck the ticket", fresh);
   ASSERT_TRUE(app_->isTaskUnseen(duplicate));
   const auto originalLatest = app_->syncNewTaskIds();
-  QSignalSpy changed(app_.get(), &AppController::eventLogChanged);
+  const auto& changed = QSignalSpy(app_.get(), &AppController::eventLogChanged);
   const auto second = app_->createProfile("Another client", "");
   ASSERT_FALSE(second.isEmpty());
   ASSERT_NE(original, second);

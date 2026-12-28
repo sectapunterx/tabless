@@ -3458,7 +3458,17 @@ FocusScope {
                 height: visible ? implicitHeight : 0
                 text: modelData === "waiting" ? I18n.t("waiting.pick") : I18n.t("taskdoc.add." + modelData)
                 onTriggered: {
-                    if (modelData === "waiting") { waitingQuestion.choose(); return; }
+                    if (modelData === "waiting") {
+                        // Let the menu release its pointer and focus grab before
+                        // opening the picker. The next frame may show a new task.
+                        const task = root.taskId;
+                        const profile = root._profileId;
+                        Qt.callLater(() => {
+                            if (root.opened && root.taskId === task && root._profileId === profile && !waitingQuestion.link)
+                                waitingQuestion.choose();
+                        });
+                        return;
+                    }
                     if (modelData === "plan") { root.startPlan(); return; }
                     if (modelData === "link") { root.startLink("related"); return; }
                     if (modelData === "ticket") {

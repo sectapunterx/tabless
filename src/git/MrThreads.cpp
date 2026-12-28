@@ -16,6 +16,13 @@ namespace heap::git {
 
 namespace {
 
+int discussionReadStatus(const ForgeApi::Reply& reply, bool parsed) {
+  if(!reply.ok()) {
+    return reply.status;
+  }
+  return parsed ? 200 : 422;
+}
+
 QString bare(const QString& handle) {
   QString s = handle.trimmed();
   while(s.startsWith(QLatin1Char('@'))) {
@@ -595,7 +602,7 @@ void MrThreadWatch::read(const WatchedMr& mr) {
           }
           bool ok = false;
           const MrThreadFacts f = last.ok() ? parseGitlabDiscussions(pages, url, &ok) : MrThreadFacts{};
-          self->finish(url, stamp, generation, f, ok ? 200 : (last.ok() ? 422 : last.status), last.held);
+          self->finish(url, stamp, generation, f, discussionReadStatus(last, ok), last.held);
         },
         10);
     return;
@@ -610,7 +617,7 @@ void MrThreadWatch::read(const WatchedMr& mr) {
                    }
                    bool ok = false;
                    const MrThreadFacts f = r.ok() ? parseGithubThreads(r.body, &ok) : MrThreadFacts{};
-                   self->finish(url, stamp, generation, f, ok ? 200 : (r.ok() ? 422 : r.status), r.held);
+                   self->finish(url, stamp, generation, f, discussionReadStatus(r, ok), r.held);
                  });
 }
 

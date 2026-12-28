@@ -268,7 +268,7 @@ void CalDavClient::queryNext() {
         r.writeContent = false;
       }
       const auto principal = resolve(finalUrl, r.principal);
-      if(r.writeContent && !r.principal.isEmpty() && !r.owner.isEmpty() && sameOrigin(finalUrl, principal) &&
+      if(r.writeContent && !r.principal.isEmpty() && !r.owner.isEmpty() && sameOrigin(m_address, principal) &&
          resolve(finalUrl, r.owner) == principal) {
         principals.insert(principal);
       }
@@ -310,13 +310,15 @@ void CalDavClient::discoverScheduling(const QUrl& cal, const QUrl& principal, qs
   // RFC 6638. A write permission alone does not grant authority to send.
   send("OPTIONS", cal, -1, {}, [this, cal, principal, first](int status, const QByteArray&, const QUrl& finalUrl) {
     if(status < 200 || status >= 300 || !m_autoSchedule || finalUrl != cal) {
-      return queryNext();
+      queryNext();
+      return;
     }
     send("PROPFIND", principal, 0, discoveryBody(), [this, cal, principal, first](int code, const QByteArray& body, const QUrl& url) {
       const auto actor = exactProperties(principal, url, code, body);
       const auto outbox = resolve(principal, actor.outbox);
       if(actor.addresses.isEmpty() || actor.outbox.isEmpty() || !sameOrigin(m_address, outbox)) {
-        return queryNext();
+        queryNext();
+        return;
       }
       send("PROPFIND",
            outbox,
@@ -371,23 +373,28 @@ void CalDavClient::submit(const QUrl& address,
   // REPORT or reconstruct a calendar from the display model.
   send("GET", resource, -1, {}, [this, resource, action, localStart, target, etag](int status, const QByteArray& original, const QUrl&) {
     if(status != 200) {
-      return finish(false, failureReason(status));
+      finish(false, failureReason(status));
+      return;
     }
     if(m_etag != etag) {
-      return finish(false, "conflict");
+      finish(false, "conflict");
+      return;
     }
     const auto updated = changedCalendar(original, target, action, localStart);
     if(updated.isEmpty()) {
-      return finish(false, "conflict");
+      finish(false, "conflict");
+      return;
     }
     m_ifMatch = etag.toLatin1();
     send("PUT", resource, -1, updated, [this, resource, target, action, localStart](int code, const QByteArray&, const QUrl&) {
       if(code != 200 && code != 204) {
-        return finish(false, failureReason(code));
+        finish(false, failureReason(code));
+        return;
       }
       send("GET", resource, -1, {}, [this, target, action, localStart](int reply, const QByteArray& current, const QUrl&) {
         if(reply != 200 || !verifyChange(current, target, action, localStart)) {
-          return finish(false, "unconfirmed");
+          finish(false, "unconfirmed");
+          return;
         }
         finish(true);
       });

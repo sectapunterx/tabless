@@ -14,4 +14,9 @@ inline int priorityRank(const QString& priority) {
   return 9;
 }
 
+// The same label feeds QML chips, saved views and the command line.
+inline QString priorityLabel(const QString& priority) {
+  return priority.startsWith(QLatin1Char('p')) && priorityRank(priority) <= 3 ? priority.toUpper() : priority;
+}
+
 }  // namespace heap::local

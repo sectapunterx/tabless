@@ -35,7 +35,7 @@ std::optional<Seen> was(const QString& state, const QString& run = QStringLitera
 
 TEST(ActionInbox, ALocalDecisionSurvivesRestartButCannotAffectAnotherReasonOrRevision) {
   using heap::notify::ActionInbox;
-  QTemporaryDir tmp;
+  const QTemporaryDir tmp;
   ASSERT_TRUE(tmp.isValid());
   const auto path = tmp.filePath(QStringLiteral("inbox.json"));
   QJsonObject item{{QStringLiteral("profile"), QStringLiteral("work")},
@@ -149,7 +149,9 @@ TEST(CiNotify, ANewAttemptOnTheSameCommitIsNewsButDuplicatesAndLateAnswersAreNot
   last.state = QStringLiteral("success");
   EXPECT_EQ(heap::ci::newsOf(previous, last, kNow), News::None);
   const auto kept = heap::ci::nextSeen(previous, last, kNow);
-  ASSERT_TRUE(kept.has_value());
+  if(!kept) {
+    FAIL() << "Expected kept to contain a value";
+  }
   EXPECT_EQ(kept->attempt, retry.attempt);
   EXPECT_EQ(kept->state, retry.state);
   QHash<QString, Seen> stored;
@@ -171,7 +173,9 @@ TEST(CiNotify, HistoryStoresOnlyTheLatestDistinctVersionsWithoutDuplicatingTheGi
     state = heap::ci::nextSeen(state, current, kNow.addSecs(index));
     state = heap::ci::nextSeen(state, seen("failed", "abc"), kNow.addSecs(index));
   }
-  ASSERT_TRUE(state.has_value());
+  if(!state) {
+    FAIL() << "Expected state to contain a value";
+  }
   ASSERT_EQ(state->history.size(), heap::ci::kHistoryLimit);
   EXPECT_EQ(state->history.first().toObject().value(QStringLiteral("pipeline")).toString(), QStringLiteral("11"));
   EXPECT_EQ(state->history.last().toObject().value(QStringLiteral("pipeline")).toString(), QStringLiteral("6"));
@@ -189,7 +193,9 @@ TEST(CiNotify, GitAndTrackerShareTheOutcomeWithoutReplayingStaleGitFacts) {
   poll.attempt = "12/2";
   EXPECT_EQ(heap::ci::newsOf(state, poll, kNow.addSecs(8)), News::None);
   state = heap::ci::nextSeen(state, poll, kNow.addSecs(8));
-  ASSERT_TRUE(state);
+  if(!state) {
+    FAIL() << "Expected state to contain a value";
+  }
   ASSERT_EQ(state->history.size(), 1);
   EXPECT_EQ(state->attempt, poll.attempt);
   poll.state = "success";
@@ -198,7 +204,9 @@ TEST(CiNotify, GitAndTrackerShareTheOutcomeWithoutReplayingStaleGitFacts) {
   state = heap::ci::nextSeen(state, poll, kNow.addSecs(12));
   EXPECT_EQ(heap::ci::newsOf(state, git, kNow.addSecs(14)), News::None);
   state = heap::ci::nextSeen(state, git, kNow.addSecs(14));
-  ASSERT_TRUE(state);
+  if(!state) {
+    FAIL() << "Expected state to contain a value";
+  }
   EXPECT_EQ(state->state, "success");
   EXPECT_EQ(state->attempt, "12/3");
   EXPECT_EQ(state->history.size(), 2);

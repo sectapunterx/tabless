@@ -2138,9 +2138,11 @@ ApplicationWindow {
                             function onTaskCaptured(title, taskId) { win._toastCaptured(title, taskId); }
                             function onReviewCaptureRequested(request) {
                                 win.routeProfile(request.owner, function () {
-                                    if (quickCapture.visible || Workspace.widgetDrafts[request.address] !== request.text) return;
+                                    const draft = Workspace.widgetDraft(request.address);
+                                    if (quickCapture.visible || draft.text !== request.text) return;
                                     quickCapture.widgetRequest = request;
-                                    quickCapture.openWithCarry(request.text, "", "", {priority: request.priority});
+                                    const options = draft.review ? draft : {priority: request.priority};
+                                    quickCapture.openWithCarry(request.text, "", "", options);
                                 });
                             }
                             function onOriginalRequested() { win.showOriginal(AppController.currentView); }
@@ -2582,17 +2584,7 @@ ApplicationWindow {
         id: quickCapture
         // One toast for what was made (APP-266): "Created ID · when · column",
         // Open / Undo; a task the filters on screen hide says so.
-        property var widgetRequest: null
-        onCaptured: (title, body, taskId) => {
-            Workspace.finishWidgetCapture(quickCapture.widgetRequest);
-            quickCapture.widgetRequest = null;
-            win._toastCaptured(title, taskId, quickCapture.savedPersonId);
-        }
-        onClosed: {
-            // _finish() closes before it emits captured, even without animations.
-            const previous = quickCapture.widgetRequest;
-            Qt.callLater(() => { if (quickCapture.widgetRequest === previous) quickCapture.widgetRequest = null; });
-        }
+        onCaptured: (title, body, taskId) => win._toastCaptured(title, taskId, quickCapture.savedPersonId)
         onOpenFullRequested: (draft) => win.showTask(draft)
         onSwitchToFullRequested: (text, statusId, pickedProfileId, options) =>
             win.switchNewTaskMode("full", text, statusId, pickedProfileId, options)

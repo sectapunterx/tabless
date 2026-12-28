@@ -429,16 +429,44 @@ Item {
 
     property date now: new Date()
 
-    // Returns false while the grid has no height to scroll yet.
-    // The hour the grid opens on (rows from hoursStart): the working day,
-    // or the hour before now when that is earlier. Pure, for the tests.
-    function workdayFirstHour(nowHour) {
-        return Math.max(0, Math.min(root.workStart, nowHour - 1) - root.hoursStart);
+    // Pick an opening range once. Outside office hours, an empty night
+    // should not push the workday off screen. Keep a live or imminent
+    // overnight call in view, even when it started the previous day.
+    function workdayFirstHour(hour, visibleHours, todayIndex, items) {
+        const heightInHours = Math.max(1, visibleHours);
+        let first = root.workStart;
+        let earliest = root.hoursEnd;
+        let inView = false;
+        let showNow = todayIndex >= 0 && hour >= root.workStart - 1 && hour < root.workEnd;
+        for (const item of items) {
+            const start = item.start ?? item.hour;
+            const end = item.end ?? start + 0.25;
+            if (item.dayIndex === todayIndex && start <= hour + 1 && end > hour)
+                showNow = true;
+            if (start < root.workStart + heightInHours && end > root.workStart)
+                inView = true;
+            // Keep an early standup next to the start of the workday.
+            if (start >= root.workStart - 2)
+                first = Math.min(first, Math.floor(start));
+            earliest = Math.min(earliest, start);
+        }
+        if (showNow) {
+            first = Math.min(first, Math.floor(hour));
+            const after = Math.min(1, heightInHours / 2);
+            first = Math.max(first, hour + after - heightInHours);
+        } else if (!inView && earliest < root.hoursEnd) {
+            first = Math.floor(earliest);
+        }
+        return Math.max(0, first - root.hoursStart);
     }
     function scrollToWorkday() {
         const flick = hourScroll.contentItem;
         if (!flick || flick.height <= 0 || flick.contentHeight <= flick.height) return false;
-        const first = root.workdayFirstHour(new Date().getHours());
+        const clock = new Date();
+        const todayIndex = root.days.findIndex(day => root.isSameDay(day.date, clock));
+        const first = root.workdayFirstHour(clock.getHours() + clock.getMinutes() / 60,
+                                           flick.height / root.hourH, todayIndex,
+                                           root.flatEvents.concat(root.flatBlocks, root.flatReminders));
         const maxY = Math.max(0, flick.contentHeight - flick.height);
         flick.contentY = Math.min(maxY, first * root.hourH);
         return true;

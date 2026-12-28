@@ -1081,7 +1081,8 @@ TEST_F(FakeSshServer, WorkingTreeDiffIncludesIndexAndLocalEditsWithoutStaleCommi
   watcher.setPrFetchEnabled(false);
   watcher.setWatchedRepos({repo});
   QString error;
-  QByteArray diff, files;
+  QByteArray diff;
+  QByteArray files;
   bool done = false;
   const auto receive = [&](const QByteArray& data, const QByteArray& names, const QString& failure) {
     error = failure;
@@ -1346,7 +1347,7 @@ TEST_F(ForgeApiWatcher, SameHostWithDifferentInstallationDoesNotTryTheApiOrCli) 
   if(IsSkipped()) {
     return;
   }
-  FakeHttpServer server;
+  const auto& server = FakeHttpServer{};
   setOrigin(server.base() + QStringLiteral("/different/group/app.git"));
   auto auth = labAuth(server, heap::git::forgeHostOf(server.base()));
   auth.apiBase = server.base() + QStringLiteral("/internal/api/v4");

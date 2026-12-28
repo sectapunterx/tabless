@@ -585,7 +585,7 @@ ListView {
                     visible: view.headingRules && rowItem.model.level <= 2
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.sp2xs
-                    height: 1
+                    implicitHeight: 1
                     color: Theme.border
                 }
             }
@@ -1113,7 +1113,7 @@ ListView {
             id: footnoteHeadingRow
             ColumnLayout {
                 spacing: Theme.spSm
-                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
                 Text {
                     objectName: "mdFootnoteHeading"
                     textFormat: Text.PlainText

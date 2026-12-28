@@ -196,7 +196,7 @@ TEST_F(ForgeTickets, TheSettingOffIsTheReason) {
 }
 
 TEST_F(ForgeTickets, ACardFromAnotherInstanceDoesNotTryTheOnlyConnectedServer) {
-  FakeHttpServer server;
+  const auto& server = FakeHttpServer{};
   connectForge(QStringLiteral("gitlab"), server);
   origin = QStringLiteral("https://other.invalid");
   addMrCard(QStringLiteral("gitlab-MR7"));

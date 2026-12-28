@@ -3149,6 +3149,12 @@ QString AppController::inboxNoteId() const {
 
 namespace {
 
+// Notes, the quick-capture window and individual widgets belong to the
+// same local profile. Keep them together through removal and undo.
+QString captureSlot(const QString& widget) {
+  return widget.isEmpty() ? QStringLiteral("task") : QStringLiteral("widget/") + widget;
+}
+
 QJsonObject quickNotesFor(const QJsonObject& settings, const QString& profileId) {
   return settings.value("quickNotes").toObject().value(profileId).toObject();
 }
@@ -3265,44 +3271,46 @@ QVariantList AppController::noteTagCounts() const {
   return out;
 }
 
-QVariantMap AppController::captureDraftFor(const QString& profileId) const {
+QVariantMap AppController::captureDraftFor(const QString& profileId, const QString& widget) const {
   if(profileId != m_activeProfileId || profileIndexOf(profileId) < 0) {
     return {};
   }
-  return m_settingsExtra.value("quickTaskDrafts").toObject().value(profileId).toObject().toVariantMap();
+  return quickNotesFor(m_settingsExtra, profileId).value(captureSlot(widget)).toObject().toVariantMap();
 }
 
 QStringList AppController::captureDraftProfiles() const {
-  const auto saved = m_settingsExtra.value("quickTaskDrafts").toObject();
   QStringList ids;
   for(const auto& profile : m_profiles) {
-    if(saved.contains(profile.id)) {
+    if(quickNotesFor(m_settingsExtra, profile.id).contains(captureSlot({}))) {
       ids.append(profile.id);
     }
   }
   return ids;
 }
 
-void AppController::saveCaptureDraft(const QString& profileId, const QVariantMap& draft) {
+bool AppController::saveCaptureDraft(const QString& profileId,
+                                     const QVariantMap& draft,
+                                     const QString& widget,
+                                     const QString& expectedText) {
   if(profileIndexOf(profileId) < 0) {
-    return;
+    return false;
   }
-  auto saved = m_settingsExtra.value("quickTaskDrafts").toObject();
-  const auto before = saved;
+  auto data = quickNotesFor(m_settingsExtra, profileId);
+  const auto key = captureSlot(widget);
+  const auto before = data.value(key);
+  if(!expectedText.isEmpty() && before.toObject().value("text").toString() != expectedText) {
+    return false;
+  }
   if(draft.value("text").toString().trimmed().isEmpty()) {
-    saved.remove(profileId);
+    data.remove(key);
   } else {
-    saved[profileId] = QJsonObject::fromVariantMap(draft);
+    data.insert(key, QJsonObject::fromVariantMap(draft));
   }
-  if(before == saved) {
-    return;
+  if(before != data.value(key)) {
+    putQuickNotes(m_settingsExtra, profileId, data);
+    scheduleSave();
   }
-  if(saved.isEmpty()) {
-    m_settingsExtra.remove("quickTaskDrafts");
-  } else {
-    m_settingsExtra.insert("quickTaskDrafts", saved);
-  }
-  scheduleSave();
+  return true;
 }
 
 QVariantMap AppController::quickNoteDraft() const {
@@ -6308,7 +6316,7 @@ bool AppController::saveTask(const QVariantMap& draft) {
   }
   t.title = draft.value("title").toString();
   t.desc = draft.value("desc").toString();
-  t.priority = draft.value("priority").toString();
+  t.priority = heap::local::priorityLabel(draft.value("priority").toString());
   t.status = draft.value("status").toString();
   t.branch = draft.value("branch").toString();
   t.recurrence = draft.value("recurrence").toString();
@@ -6378,9 +6386,10 @@ bool AppController::saveTask(const QVariantMap& draft) {
       t.status = m_statuses.isEmpty() ? QStringLiteral("todo") : m_statuses.constFirst().toMap().value("id").toString();
     }
   }
-  static const QRegularExpression kPriority(QStringLiteral("^P[0-3]$"));
-  if(!kPriority.match(t.priority).hasMatch()) {
-    t.priority = (prior != nullptr && kPriority.match(prior->priority).hasMatch()) ? prior->priority : QStringLiteral("P2");
+  if(heap::local::priorityRank(t.priority) > 3) {
+    // An unrelated edit must not invent a local P2 for an imported
+    // unprioritized issue or clear a personal override.
+    t.priority = prior ? heap::local::effectivePriority(*prior) : QStringLiteral("P2");
   }
 
   // A column rule that refuses the move (review needs a branch) refuses the
@@ -19528,6 +19537,18 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
   if(onDiskSchema >= heap::state::kPassThroughSince && onDiskSchema <= heap::state::kSchemaVersion) {
     m_rootExtra = unknownKeys(root, knownRootKeys());
     m_settingsExtra = unknownKeys(root.value("settings").toObject(), knownSettingsKeys());
+    // Move drafts saved by earlier 0.14 builds into their owning profile.
+    if(m_settingsExtra.value("quickTaskDrafts").isObject()) {
+      const auto drafts = m_settingsExtra.take("quickTaskDrafts").toObject();
+      for(const auto& profile : m_profiles) {
+        const auto initial = drafts.value(profile.id).toObject();
+        auto data = quickNotesFor(m_settingsExtra, profile.id);
+        if(!initial.isEmpty() && !data.contains(captureSlot({}))) {
+          data.insert(captureSlot({}), initial);
+          putQuickNotes(m_settingsExtra, profile.id, data);
+        }
+      }
+    }
   }
   // Task history (APP-165): a root key with no schema rung — absent means
   // none, and a build that does not know it carries it through untouched.

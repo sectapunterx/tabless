@@ -179,7 +179,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    # A full Linux build plus changed-line analysis on a large PR can take
+    # more than 50 minutes. Other jobs keep their existing limits.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && github.event_name == 'pull_request' && 75 || 50 }}
     strategy:
       fail-fast: false
       matrix:
@@ -506,22 +508,24 @@ jobs:
       - name: clang-tidy on the changed lines (linux)
         if: github.event_name == 'pull_request' && runner.os == 'Linux'
         run: |
-          set -uo pipefail
+          set -euo pipefail
           if ! command -v clang-tidy-18 >/dev/null || ! command -v clang-tidy-diff-18.py >/dev/null; then
             sudo apt-get install -y --no-install-recommends clang-tidy-18
           fi
-          # clang-tidy-diff exits non-zero on its own findings; the verdict is
-          # taken from the log below, so the step must not stop here first.
+          tidy_status=0
           # Windows- and macOS-only sources (*_win.cpp, *.mm) are not in this
           # Linux compile database; tidy would only report their system
           # headers as missing, so they are left to their own platforms.
           git diff -U0 HEAD^1 -- '*.cpp' '*.h' \
             | clang-tidy-diff-18.py -p1 -path build -iregex '(?!.*_win\.cpp$).*\.cpp' \
                 -clang-tidy-binary clang-tidy-18 -j "$(nproc)" -quiet \
-                -checks='-readability-identifier-naming' -extra-arg=-Wno-error > tidy.log 2>&1 || true
-          cat tidy.log
-          if grep -qE ': (warning|error): ' tidy.log; then
-            echo "::error::clang-tidy found issues in changed lines (above)"
+                -checks='-readability-identifier-naming' -extra-arg=-Wno-error > tidy.log 2>&1 || tidy_status=$?
+          # Colour can be forced by the runner even when writing to a file.
+          # Normalize before matching diagnostics, and fail on tool errors too.
+          sed -E 's/\x1b\[[0-9;]*m//g' tidy.log > tidy-plain.log
+          cat tidy-plain.log
+          if (( tidy_status != 0 )) || grep -qE ': (warning|error|fatal error): ' tidy-plain.log; then
+            echo "::error::clang-tidy failed or reported issues in changed lines (above)"
             exit 1
           fi
 
@@ -755,8 +759,20 @@ jobs:
           set -euo pipefail
           echo "Dependency results:"
           echo "$NEEDS_JSON"
-          if echo "$NEEDS_JSON" | grep -E '"result": *"(failure|cancelled)"' >/dev/null; then
-            echo "::error::At least one required job failed or was cancelled."
-            exit 1
-          fi
-          echo "All required jobs succeeded or were skipped."
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          flags = needs["changes"]["outputs"]
+          required = {"changes"}
+          if flags["code"] == "true":
+              required.add("build")
+              if flags["full"] == "true":
+                  required.add("sanitizers")
+          # A matrix abandoned in the runner queue may also contain failed jobs.
+          # Treat every unexpected result as incomplete, including future states.
+          failed = [f"{name} ({job['result']})" for name, job in needs.items()
+                    if job["result"] != "success" and (name in required or job["result"] != "skipped")]
+          if failed:
+              sys.exit("::error::Incomplete CI jobs: " + ", ".join(failed))
+          print("All required jobs passed.")
+          PY

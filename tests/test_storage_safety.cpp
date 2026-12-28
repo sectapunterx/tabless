@@ -1017,7 +1017,7 @@ TEST_F(StorageSafety, AnImportedProfileNeverReusesATaskIdAndItsEventsFollow) {
 // ── PLAT-14 (2026-09-30-1): a branch named by a tracker key ──
 
 TEST_F(StorageSafety, GitSearchChecksAllAddressesBeforeLimitingTheVisibleMatches) {
-  QTemporaryDir root;
+  const QTemporaryDir root;
   const QString dir = root.path() + "/repo";
   ASSERT_TRUE(QDir().mkpath(dir + "/.git/refs/heads"));
   writeRaw(dir + "/.git/HEAD", "ref: refs/heads/main\n");
@@ -1055,7 +1055,7 @@ TEST_F(StorageSafety, GitSearchChecksAllAddressesBeforeLimitingTheVisibleMatches
 }
 
 TEST_F(StorageSafety, AmbiguousGitKeyOpensTheChooserAndPersistsOnlyTheExplicitLink) {
-  QTemporaryDir root;
+  const QTemporaryDir root;
   const QString dir = root.path() + "/repo";
   ASSERT_TRUE(QDir().mkpath(dir + "/.git/refs/heads"));
   writeRaw(dir + "/.git/HEAD", "ref: refs/heads/fix/PAY-11\n");

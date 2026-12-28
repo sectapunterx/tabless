@@ -515,7 +515,7 @@ TEST(MdHighlighterRich, MarkerWidthsFollowTheFontWhileTheSameDocumentRemainsOpen
   Rich r(QStringLiteral("  - [ ] `first`\n  - [ ] `second`\n"));
   const auto line = QStringLiteral("  - [ ] item");
   auto font = r.m_doc.defaultFont();
-  for(int size : {15, 24, 11, 15}) {
+  for(const int size : {15, 24, 11, 15}) {
     font.setPixelSize(size);
     r.m_doc.setDefaultFont(font);
     r.m_hl.rehighlight();

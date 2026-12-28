@@ -219,7 +219,7 @@ TEST_F(TrackerEdit, ACardFromAnotherJiraSiteIsReadOnlyEvenWithTheSameKey) {
   t.externalUrl = QStringLiteral("https://other.example.com/browse/HT-5");
   app_->tasks()->reset({t});
   EXPECT_FALSE(app_->canEditTrackerContent(kCard));
-  QSignalSpy finished(app_.get(), &::AppController::trackerEditFinished);
+  const auto& finished = QSignalSpy(app_.get(), &::AppController::trackerEditFinished);
   app_->editTrackerField(kCard, QStringLiteral("title"), QStringLiteral("new title"));
   ASSERT_EQ(finished.count(), 1);
   EXPECT_EQ(finished.at(0).at(2).toString(), QStringLiteral("readOnly"));

@@ -7,18 +7,32 @@
 #include <QSet>
 #include <QUrl>
 
+#include <algorithm>
+
 namespace heap::integrations {
 namespace {
 
 bool included(const QJsonArray& people, const QString& field, const QString& login) {
-  for(const auto& item : people) {
-    if(item.toObject().value(field).toString().compare(login, Qt::CaseInsensitive) == 0) {
-      return true;
-    }
-  }
-  return false;
+  return std::any_of(people.cbegin(), people.cend(), [&](const QJsonValue& item) {
+    return item.toObject().value(field).toString().compare(login, Qt::CaseInsensitive) == 0;
+  });
 }
 
+struct ReviewerFields {
+  QString request;
+  QString members;
+  QString login;
+};
+
+ReviewerFields reviewerFields(bool gitlab, bool team) {
+  if(gitlab) {
+    return {"reviewer_ids", "reviewers", "username"};
+  }
+  if(team) {
+    return {"team_reviewers", "requested_teams", "slug"};
+  }
+  return {"reviewers", "requested_reviewers", "login"};
+}
 }  // namespace
 
 // GitHub adds to an existing set. GitLab expects all reviewer ids in a PUT.
@@ -49,13 +63,13 @@ void RestIssueProvider::requestCodeOwner(const ExternalTask& review,
       done({}, changed);
       return;
     }
-    const auto key = lab ? QStringLiteral("reviewer_ids") : team ? QStringLiteral("team_reviewers") : QStringLiteral("reviewers");
-    const QJsonObject data{{key, lab ? ids : QJsonArray{login}}};
+    const auto fields = reviewerFields(lab, team);
+    const QJsonObject data{{fields.request, lab ? ids : QJsonArray{login}}};
     forgeRequest(lab ? path : path + QStringLiteral("/requested_reviewers"),
                  lab ? "PUT" : "POST",
                  data,
                  heap::net::features::edit(id()),
-                 [lab, team, login, ids, head, valid, review, done](const QJsonValue& value, const QString& error) {
+                 [lab, fields, login, ids, head, valid, review, done](const QJsonValue& value, const QString& error) {
                    if(!error.isEmpty()) {
                      done({}, error);
                      return;
@@ -63,13 +77,9 @@ void RestIssueProvider::requestCodeOwner(const ExternalTask& review,
                    const auto answer = value.toObject();
                    const auto receivedHead = lab ? answer.value("sha").toString() : answer.value("head").toObject().value("sha").toString();
                    const auto receivedUrl = answer.value(lab ? "web_url" : "html_url").toString();
-                   const auto members = answer.value(lab ? "reviewers" : team ? "requested_teams" : "requested_reviewers").toArray();
-                   bool confirmed = valid() && receivedHead == head && QUrl(receivedUrl) == QUrl(review.url) &&
-                                    included(members,
-                                             lab    ? "username"
-                                             : team ? "slug"
-                                                    : "login",
-                                             login);
+                   const auto members = answer.value(fields.members).toArray();
+                   bool confirmed =
+                       valid() && receivedHead == head && QUrl(receivedUrl) == QUrl(review.url) && included(members, fields.login, login);
                    if(lab) {
                      QSet<qint64> assigned;
                      for(const auto& person : members) {

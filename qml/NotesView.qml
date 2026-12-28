@@ -723,7 +723,13 @@ Item {
         root.selectDocTab("snippet");
         root._showDocList = false;
         root.pageId = "";
+        const changed = !root.shownDoc || root.shownDoc.idx !== r.idx;
         root.shownDoc = { kind: "snippet", idx: r.idx };
+        if (changed) {
+            snippetText.cursorPosition = 0;
+            snippetFind.flickable.contentX = 0;
+            snippetFind.flickable.contentY = 0;
+        }
         snippetText.forceActiveFocus();
     }
     property var _pageUpdated: null
@@ -2321,10 +2327,25 @@ Item {
                             onClicked: notesList.editItem(docItemView.d.kind, docItemView.d)
                         }
                     }
+                    NoteFindBar {
+                        id: snippetFind
+                        objectName: "docs-snippet-find"
+                        Layout.alignment: Qt.AlignRight
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
+                        editor: snippetText
+                        flickable: snippetViewport.contentItem as Flickable
+                    }
                     ScrollView {
                         id: snippetViewport
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        // Match highlights are siblings of the text. Do not let
+                        // them disable ScrollView's single-child size inference.
+                        Layout.preferredWidth: 0
+                        Layout.preferredHeight: 0
+                        contentWidth: snippetText.implicitWidth
+                        contentHeight: snippetText.implicitHeight
                         clip: true
                         background: FieldFrame {}
                         SelectableText {
@@ -2340,16 +2361,6 @@ Item {
                             font.pixelSize: Theme.fsSm
                             wrapMode: TextEdit.NoWrap
                         }
-                    }
-                    NoteFindBar {
-                        id: snippetFind
-                        objectName: "docs-snippet-find"
-                        parent: snippetViewport
-                        anchors.top: parent.top
-                        anchors.right: parent.right
-                        anchors.margins: Theme.spMd
-                        editor: snippetText
-                        flickable: snippetViewport.contentItem
                     }
                 }
                 MdEditorPane {
