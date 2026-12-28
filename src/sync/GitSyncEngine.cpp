@@ -1,3 +1,4 @@
+#include "storage/Attachments.h"
 #include "sync/GitSyncEngine.h"
 #include "sync/SyncSerializer.h"
 
@@ -5,8 +6,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 
@@ -57,6 +60,34 @@ ProcOut runGitCmd(const QString& gitExe, const QString& workDir, const QStringLi
   return r;
 }
 
+void resolveGitAuthor(const QString& gitExe,
+                      const QString& workDir,
+                      const QString& overrideName,
+                      const QString& overrideEmail) {
+  QString name = overrideName.trimmed();
+  QString email = overrideEmail.trimmed();
+  if(name.isEmpty()) {
+    const ProcOut cfg = runGitCmd(gitExe, workDir, {QStringLiteral("config"), QStringLiteral("--get"), QStringLiteral("user.name")});
+    if(cfg.ok && !cfg.out.isEmpty()) {
+      name = cfg.out;
+    }
+  }
+  if(email.isEmpty()) {
+    const ProcOut cfg = runGitCmd(gitExe, workDir, {QStringLiteral("config"), QStringLiteral("--get"), QStringLiteral("user.email")});
+    if(cfg.ok && !cfg.out.isEmpty()) {
+      email = cfg.out;
+    }
+  }
+  if(name.isEmpty()) {
+    name = QStringLiteral("Tabless User");
+  }
+  if(email.isEmpty()) {
+    email = QStringLiteral("noreply@localhost");
+  }
+  runGitCmd(gitExe, workDir, {QStringLiteral("config"), QStringLiteral("user.name"), name});
+  runGitCmd(gitExe, workDir, {QStringLiteral("config"), QStringLiteral("user.email"), email});
+}
+
 QString sanitizeProfileFileName(const QString& id) {
   QString out;
   out.reserve(id.size());
@@ -101,6 +132,212 @@ QJsonObject toJsonObj(const QByteArray& bytes) {
   return doc.isObject() ? doc.object() : QJsonObject{};
 }
 
+QByteArray serializeMeta(const QHash<QString, int>& taskSeq) {
+  QJsonObject seqObj;
+  QStringList keys = taskSeq.keys();
+  std::sort(keys.begin(), keys.end());
+  for(const QString& k : keys) {
+    seqObj.insert(k, taskSeq.value(k));
+  }
+  QJsonObject root;
+  root.insert(QStringLiteral("taskSeq"), seqObj);
+  return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+QHash<QString, int> deserializeMeta(const QByteArray& bytes) {
+  QHash<QString, int> out;
+  const QJsonObject root = toJsonObj(bytes);
+  const QJsonObject seq = root.value(QStringLiteral("taskSeq")).toObject();
+  for(auto it = seq.constBegin(); it != seq.constEnd(); ++it) {
+    if(it.value().toInt() > 0) {
+      out.insert(it.key(), it.value().toInt());
+    }
+  }
+  return out;
+}
+
+bool splitTaskId(const QString& id, QString& stem, int& num) {
+  static const QRegularExpression rx(QStringLiteral("^(.+)-([0-9]+)$"));
+  const QRegularExpressionMatch m = rx.match(id);
+  if(!m.hasMatch()) {
+    return false;
+  }
+  bool ok = false;
+  const int n = m.captured(2).toInt(&ok);
+  if(!ok || n <= 0) {
+    return false;
+  }
+  stem = m.captured(1);
+  num = n;
+  return true;
+}
+
+void bumpSeqFromId(QHash<QString, int>& seq, const QString& id) {
+  QString stem;
+  int num = 0;
+  if(splitTaskId(id, stem, num) && num + 1 > seq.value(stem, 1)) {
+    seq.insert(stem, num + 1);
+  }
+}
+
+QString allocateFreeTaskId(const QString& origId, QSet<QString>& usedIds, QHash<QString, int>& seq) {
+  QString stem;
+  int num = 0;
+  if(splitTaskId(origId, stem, num)) {
+    int next = qMax(num + 1, seq.value(stem, 1));
+    QString candidate = QStringLiteral("%1-%2").arg(stem).arg(next);
+    while(usedIds.contains(candidate)) {
+      ++next;
+      candidate = QStringLiteral("%1-%2").arg(stem).arg(next);
+    }
+    usedIds.insert(candidate);
+    seq.insert(stem, next + 1);
+    return candidate;
+  }
+  int suffix = 2;
+  QString candidate = QStringLiteral("%1-%2").arg(origId).arg(suffix);
+  while(usedIds.contains(candidate)) {
+    ++suffix;
+    candidate = QStringLiteral("%1-%2").arg(origId).arg(suffix);
+  }
+  usedIds.insert(candidate);
+  return candidate;
+}
+
+// Detects offline ID collisions (same task id, different non-empty uuids)
+// across local and remote profiles. Renumbers the colliding remote task so
+// BOTH records are preserved in the merged profile, and records a conflict.
+void resolveTaskCollisions(const QString& profileId,
+                           QJsonObject& localProfile,
+                           QJsonObject& remoteProfile,
+                           QHash<QString, int>& taskSeq,
+                           QVector<MergeConflict>& conflicts) {
+  const QJsonArray localTasks = localProfile.value(QStringLiteral("tasks")).toArray();
+  const QJsonArray remoteTasks = remoteProfile.value(QStringLiteral("tasks")).toArray();
+
+  QSet<QString> usedIds;
+  QHash<QString, QString> localUuidById;
+  for(const QJsonValue& v : localTasks) {
+    const QJsonObject t = v.toObject();
+    const QString id = t.value(QStringLiteral("id")).toString();
+    if(!id.isEmpty()) {
+      usedIds.insert(id);
+      bumpSeqFromId(taskSeq, id);
+      const QString uuid = t.value(QStringLiteral("uuid")).toString();
+      if(!uuid.isEmpty()) {
+        localUuidById.insert(id, uuid);
+      }
+    }
+  }
+  for(const QJsonValue& v : remoteTasks) {
+    const QString id = v.toObject().value(QStringLiteral("id")).toString();
+    if(!id.isEmpty()) {
+      usedIds.insert(id);
+      bumpSeqFromId(taskSeq, id);
+    }
+  }
+
+  QJsonArray updatedRemote;
+  bool changed = false;
+  for(const QJsonValue& v : remoteTasks) {
+    QJsonObject t = v.toObject();
+    const QString id = t.value(QStringLiteral("id")).toString();
+    const QString rUuid = t.value(QStringLiteral("uuid")).toString();
+    const QString lUuid = localUuidById.value(id);
+    if(!id.isEmpty() && !rUuid.isEmpty() && !lUuid.isEmpty() && lUuid != rUuid) {
+      const QString newId = allocateFreeTaskId(id, usedIds, taskSeq);
+      t.insert(QStringLiteral("id"), newId);
+      changed = true;
+      conflicts.append(MergeConflict{QStringLiteral("/profiles/%1/tasks/%2/id").arg(profileId, id),
+                                     QJsonValue::Undefined,
+                                     QJsonValue(id),
+                                     QJsonValue(newId)});
+    }
+    updatedRemote.append(t);
+  }
+  if(changed) {
+    remoteProfile.insert(QStringLiteral("tasks"), SyncSerializer::sortedById(updatedRemote));
+  }
+}
+
+bool copyAttachmentsDir(const QString& fromDir, const QString& toDir) {
+  if(fromDir.isEmpty() || toDir.isEmpty()) {
+    return false;
+  }
+  QDir src(fromDir);
+  if(!src.exists()) {
+    return false;
+  }
+  bool copiedAny = false;
+  const QFileInfoList entries = src.entryInfoList(QDir::Files | QDir::NoSymLinks | QDir::NoDotAndDotDot);
+  for(const QFileInfo& fi : entries) {
+    const QString name = fi.fileName();
+    if(!heap::attachments::isValidId(name)) {
+      continue;
+    }
+    const QString dstPath = QDir(toDir).filePath(name);
+    if(QFileInfo::exists(dstPath)) {
+      continue;  // Content-addressed: identical name means identical bytes.
+    }
+    if(!QDir().mkpath(toDir)) {
+      break;
+    }
+    if(QFile::copy(fi.absoluteFilePath(), dstPath)) {
+      copiedAny = true;
+    }
+  }
+  return copiedAny;
+}
+
+void setJsonValueAtPath(QJsonObject& root, const QStringList& segments, const QJsonValue& value) {
+  if(segments.isEmpty()) {
+    return;
+  }
+  const QString& key = segments.first();
+  if(segments.size() == 1) {
+    if(value.isUndefined()) {
+      root.remove(key);
+    } else {
+      root.insert(key, value);
+    }
+    return;
+  }
+  const QJsonValue cur = root.value(key);
+  if(cur.isArray()) {
+    // Array keyed by "id": next segment is the element id.
+    QJsonArray arr = cur.toArray();
+    const QString& elemId = segments.at(1);
+    for(int i = 0; i < arr.size(); ++i) {
+      if(!arr.at(i).isObject()) {
+        continue;
+      }
+      QJsonObject obj = arr.at(i).toObject();
+      if(obj.value(QStringLiteral("id")).toString() == elemId) {
+        if(segments.size() == 2) {
+          if(value.isUndefined()) {
+            arr.removeAt(i);
+          } else {
+            arr.replace(i, value);
+          }
+        } else {
+          setJsonValueAtPath(obj, segments.mid(2), value);
+          arr.replace(i, obj);
+        }
+        root.insert(key, arr);
+        return;
+      }
+    }
+    if(segments.size() == 2 && value.isObject()) {
+      arr.append(value);
+      root.insert(key, SyncSerializer::sortedById(arr));
+    }
+    return;
+  }
+  QJsonObject child = cur.isObject() ? cur.toObject() : QJsonObject{};
+  setJsonValueAtPath(child, segments.mid(1), value);
+  root.insert(key, child);
+}
+
 }  // namespace
 
 bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString* error) {
@@ -132,7 +369,11 @@ bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString
   }
 
   const QByteArray evBytes = SyncSerializer::serializeEvents(bundle.events);
-  return writeFileAtomic(root.filePath(QStringLiteral("events.json")), evBytes, error);
+  if(!writeFileAtomic(root.filePath(QStringLiteral("events.json")), evBytes, error)) {
+    return false;
+  }
+  const QByteArray metaBytes = serializeMeta(bundle.taskSeq);
+  return writeFileAtomic(root.filePath(QStringLiteral("meta.json")), metaBytes, error);
 }
 
 SyncStateBundle readBundleFromDir(const QString& dir) {
@@ -155,11 +396,26 @@ SyncStateBundle readBundleFromDir(const QString& dir) {
   if(!evRaw.isEmpty()) {
     out.events = SyncSerializer::deserializeEvents(evRaw);
   }
+  const QByteArray metaRaw = readFileBytes(root.filePath(QStringLiteral("meta.json")));
+  if(!metaRaw.isEmpty()) {
+    out.taskSeq = deserializeMeta(metaRaw);
+  }
   return out;
 }
 
 BundleMergeResult mergeBundles(const SyncStateBundle& base, const SyncStateBundle& local, const SyncStateBundle& remote) {
   BundleMergeResult out;
+
+  // High-water mark merge for task sequence counters.
+  for(auto it = base.taskSeq.constBegin(); it != base.taskSeq.constEnd(); ++it) {
+    out.merged.taskSeq.insert(it.key(), qMax(out.merged.taskSeq.value(it.key(), 1), it.value()));
+  }
+  for(auto it = local.taskSeq.constBegin(); it != local.taskSeq.constEnd(); ++it) {
+    out.merged.taskSeq.insert(it.key(), qMax(out.merged.taskSeq.value(it.key(), 1), it.value()));
+  }
+  for(auto it = remote.taskSeq.constBegin(); it != remote.taskSeq.constEnd(); ++it) {
+    out.merged.taskSeq.insert(it.key(), qMax(out.merged.taskSeq.value(it.key(), 1), it.value()));
+  }
 
   // Map profiles by id.
   QHash<QString, QJsonObject> baseP, localP, remoteP;
@@ -195,7 +451,10 @@ BundleMergeResult mergeBundles(const SyncStateBundle& base, const SyncStateBundl
       }
       mergedObj = remoteP.value(id);
     } else if(inL && inR) {
-      const MergeResult mr = JsonMerger::merge(baseP.value(id), localP.value(id), remoteP.value(id));
+      QJsonObject lObj = localP.value(id);
+      QJsonObject rObj = remoteP.value(id);
+      resolveTaskCollisions(id, lObj, rObj, out.merged.taskSeq, out.conflicts);
+      const MergeResult mr = JsonMerger::merge(baseP.value(id), lObj, rObj);
       mergedObj = mr.merged;
       for(MergeConflict c : mr.conflicts) {
         c.path = QStringLiteral("/profiles/%1%2").arg(id, c.path);
@@ -205,6 +464,9 @@ BundleMergeResult mergeBundles(const SyncStateBundle& base, const SyncStateBundl
       continue;
     }
     if(auto p = SyncSerializer::deserializeProfile(QJsonDocument(mergedObj).toJson(QJsonDocument::Compact))) {
+      for(const Task& t : p->tasks) {
+        bumpSeqFromId(out.merged.taskSeq, t.id);
+      }
       out.merged.profiles.append(std::move(*p));
     }
   }
@@ -219,6 +481,82 @@ BundleMergeResult mergeBundles(const SyncStateBundle& base, const SyncStateBundl
     c.path = QStringLiteral("/events%1").arg(c.path);
     out.conflicts.append(std::move(c));
   }
+  return out;
+}
+
+SyncStateBundle applyConflictChoices(const SyncStateBundle& base,
+                                     const SyncStateBundle& local,
+                                     const SyncStateBundle& remote,
+                                     const QHash<QString, QString>& choices) {
+  BundleMergeResult bm = mergeBundles(base, local, remote);
+  if(choices.isEmpty()) {
+    return bm.merged;
+  }
+
+  // Index merged/local/remote profiles & events as JSON objects for targeted patching.
+  QHash<QString, QJsonObject> mergedP, remoteP;
+  for(const Profile& p : bm.merged.profiles) {
+    mergedP.insert(p.id, toJsonObj(SyncSerializer::serializeProfile(p)));
+  }
+  for(const Profile& p : remote.profiles) {
+    remoteP.insert(p.id, toJsonObj(SyncSerializer::serializeProfile(p)));
+  }
+  QJsonObject mergedEv = toJsonObj(SyncSerializer::serializeEvents(bm.merged.events));
+  const QJsonObject remoteEv = toJsonObj(SyncSerializer::serializeEvents(remote.events));
+
+  for(const MergeConflict& c : bm.conflicts) {
+    const QString side = choices.value(c.path, QStringLiteral("local"));
+    if(side == QLatin1String("local") || c.path.endsWith(QLatin1String("/id"))) {
+      continue;  // local already kept, and ID collisions already preserved both records
+    }
+    const QStringList segs = c.path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if(segs.size() >= 3 && segs.at(0) == QLatin1String("profiles")) {
+      const QString pid = segs.at(1);
+      QJsonObject obj = mergedP.value(pid);
+      const QStringList rel = segs.mid(2);
+      if(side == QLatin1String("remote")) {
+        setJsonValueAtPath(obj, rel, c.remoteValue);
+      } else if(side == QLatin1String("both")) {
+        if(c.localValue.isString() && c.remoteValue.isString()) {
+          setJsonValueAtPath(obj, rel, c.localValue.toString() + QStringLiteral("\n---\n") + c.remoteValue.toString());
+        } else if(rel.size() == 2 && c.remoteValue.isObject()) {
+          // Keep both elements (e.g. edit-vs-delete or incompatible objects).
+          QJsonObject clone = c.remoteValue.toObject();
+          const QString oldId = clone.value(QStringLiteral("id")).toString();
+          QSet<QString> existing;
+          for(const QJsonValue& ev : obj.value(rel.at(0)).toArray()) {
+            existing.insert(ev.toObject().value(QStringLiteral("id")).toString());
+          }
+          const QString newId = allocateFreeTaskId(oldId, existing, bm.merged.taskSeq);
+          clone.insert(QStringLiteral("id"), newId);
+          QJsonArray arr = obj.value(rel.at(0)).toArray();
+          arr.append(clone);
+          obj.insert(rel.at(0), SyncSerializer::sortedById(arr));
+        }
+      }
+      mergedP.insert(pid, obj);
+    } else if(segs.size() >= 2 && segs.at(0) == QLatin1String("events")) {
+      const QStringList rel = segs.mid(1);
+      if(side == QLatin1String("remote")) {
+        setJsonValueAtPath(mergedEv, rel, c.remoteValue);
+      } else if(side == QLatin1String("both") && c.localValue.isString() && c.remoteValue.isString()) {
+        setJsonValueAtPath(mergedEv, rel, c.localValue.toString() + QStringLiteral("\n---\n") + c.remoteValue.toString());
+      }
+    }
+    Q_UNUSED(remoteP);
+    Q_UNUSED(remoteEv);
+  }
+
+  SyncStateBundle out;
+  out.taskSeq = bm.merged.taskSeq;
+  QStringList pids = mergedP.keys();
+  std::sort(pids.begin(), pids.end());
+  for(const QString& pid : pids) {
+    if(auto p = SyncSerializer::deserializeProfile(QJsonDocument(mergedP.value(pid)).toJson(QJsonDocument::Compact))) {
+      out.profiles.append(std::move(*p));
+    }
+  }
+  out.events = SyncSerializer::deserializeEvents(QJsonDocument(mergedEv).toJson(QJsonDocument::Compact));
   return out;
 }
 
@@ -243,7 +581,11 @@ GitSyncResult runGitSync(const QString& gitExecutable,
                          const QString& workDir,
                          const QString& baseDir,
                          const SyncStateBundle& local,
-                         const QDateTime& now) {
+                         const QDateTime& now,
+                         const QString& attachmentsDir,
+                         bool forcePush,
+                         const QString& authorName,
+                         const QString& authorEmail) {
   GitSyncResult res;
   res.syncedAt = now;
   res.merged = local;
@@ -270,10 +612,11 @@ GitSyncResult runGitSync(const QString& gitExecutable,
         return res;
       }
     }
-    runGitCmd(gitExecutable, workDir, {QStringLiteral("config"), QStringLiteral("user.name"), QStringLiteral("Tabless Sync")});
-    runGitCmd(gitExecutable, workDir, {QStringLiteral("config"), QStringLiteral("user.email"), QStringLiteral("sync@tabless.local")});
+    resolveGitAuthor(gitExecutable, workDir, authorName, authorEmail);
     runGitCmd(gitExecutable, workDir, {QStringLiteral("remote"), QStringLiteral("add"), QStringLiteral("origin"), url});
   } else {
+    // Keep git author aligned with user config / explicit setting.
+    resolveGitAuthor(gitExecutable, workDir, authorName, authorEmail);
     // Ensure origin points to the configured URL.
     const ProcOut cur = runGitCmd(gitExecutable, workDir, {QStringLiteral("remote"), QStringLiteral("get-url"), QStringLiteral("origin")});
     if(!cur.ok) {
@@ -317,15 +660,19 @@ GitSyncResult runGitSync(const QString& gitExecutable,
     remoteBranch = QStringLiteral("main");
   }
 
+  const QString workAttachments = QDir(workDir).filePath(QStringLiteral("attachments"));
+  const bool pulledAttachments = !attachmentsDir.isEmpty() && copyAttachmentsDir(workAttachments, attachmentsDir);
+
   const SyncStateBundle baseBundle = readBundleFromDir(baseDir);
-  if(hasRemoteData) {
+  if(hasRemoteData && !forcePush) {
     const BundleMergeResult bm = mergeBundles(baseBundle, local, remoteBundle);
     res.merged = bm.merged;
     res.conflicts = bm.conflicts;
     // Detect if merged differs from local.
     const QByteArray localEv = SyncSerializer::serializeEvents(local.events);
     const QByteArray mergedEv = SyncSerializer::serializeEvents(res.merged.events);
-    bool diff = (localEv != mergedEv) || (local.profiles.size() != res.merged.profiles.size());
+    bool diff = (localEv != mergedEv) || (local.profiles.size() != res.merged.profiles.size()) || (local.taskSeq != res.merged.taskSeq) ||
+                pulledAttachments;
     if(!diff) {
       for(int i = 0; i < local.profiles.size(); ++i) {
         if(SyncSerializer::serializeProfile(local.profiles[i]) != SyncSerializer::serializeProfile(res.merged.profiles[i])) {
@@ -337,13 +684,26 @@ GitSyncResult runGitSync(const QString& gitExecutable,
     res.changed = diff;
   } else {
     res.merged = local;
+    res.changed = pulledAttachments;
   }
 
-  // Write merged state to workDir and commit if anything changed.
+  // When unresolved conflicts remain and the caller did not explicitly force
+  // a push, stop BEFORE pushing over the remote or advancing baseDir.
+  if(!res.conflicts.isEmpty() && !forcePush) {
+    res.pushed = false;
+    res.ok = true;
+    res.summary = QStringLiteral("Conflicts detected (%1) — resolve before pushing").arg(res.conflicts.size());
+    return res;
+  }
+
+  // Write merged state and push local attachments into workDir.
   QString writeErr;
   if(!writeBundleToDir(workDir, res.merged, &writeErr)) {
     res.error = writeErr;
     return res;
+  }
+  if(!attachmentsDir.isEmpty()) {
+    copyAttachmentsDir(attachmentsDir, workAttachments);
   }
 
   runGitCmd(gitExecutable, workDir, {QStringLiteral("add"), QStringLiteral("-A")});

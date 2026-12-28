@@ -12,6 +12,7 @@ namespace heap::sync {
 namespace {
 
 const QLatin1String kId("id");
+const QLatin1String kUuid("uuid");
 const QLatin1String kUpdatedAt("updatedAt");
 const QLatin1String kCreatedAt("createdAt");
 
@@ -177,7 +178,29 @@ QJsonArray mergeArray(const QJsonArray& base, const QJsonArray& local, const QJs
       } else if(hb && r == b) {
         kept.append(l);  // only local edited
       } else {
-        kept.append(lwwOrConflict(elemPath, b, l, r, conflicts));  // both edited / both added
+        // Offline ID collision guard: two records sharing an ID with different
+        // non-empty UUIDs are distinct items — never destroy either one.
+        const QString lu = l.toObject().value(kUuid).toString();
+        const QString ru = r.toObject().value(kUuid).toString();
+        if(!lu.isEmpty() && !ru.isEmpty() && lu != ru) {
+          QSet<QString> used = ids;
+          for(const QJsonValue& kv : kept) {
+            used.insert(idOf(kv));
+          }
+          int suffix = 2;
+          QString newId = QStringLiteral("%1-%2").arg(id).arg(suffix);
+          while(used.contains(newId)) {
+            ++suffix;
+            newId = QStringLiteral("%1-%2").arg(id).arg(suffix);
+          }
+          QJsonObject remoteObj = r.toObject();
+          remoteObj.insert(kId, newId);
+          kept.append(l);
+          kept.append(remoteObj);
+          recordConflict(conflicts, elemPath + QStringLiteral("/id"), b, l.toObject().value(kId), newId);
+        } else {
+          kept.append(lwwOrConflict(elemPath, b, l, r, conflicts));  // both edited / both added
+        }
       }
     } else if(hl && !hr) {
       if(!hb) {

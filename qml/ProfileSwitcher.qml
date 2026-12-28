@@ -341,6 +341,7 @@ Item {
             AppMenuItem {
                 objectName: "sidebar-profile-debug"
                 Layout.fillWidth: true
+                visible: AppController.debugBuild || AppController.hasDebugProfile
                 text: AppController.hasDebugProfile ? I18n.t("debug.menu.open") : I18n.t("debug.menu.create")
                 onTriggered: { picker.close(); AppController.openDebugProfile("light"); }
             }

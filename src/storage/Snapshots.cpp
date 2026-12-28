@@ -245,7 +245,7 @@ QByteArray read(const QString& path, QString* error) {
   QByteArray state;
   if(!decode(f.readAll(), &state)) {
     if(error) {
-      *error = QStringLiteral("not a heap snapshot, or damaged");
+      *error = QStringLiteral("not a Tabless snapshot, or damaged");
     }
     return {};
   }

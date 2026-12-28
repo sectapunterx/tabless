@@ -104,9 +104,10 @@ jobs:
   # 1. clang-format on the changed lines (PR only).
   # Reports instead of committing: the old auto-fix bot pushed to PR branches,
   # which raced the author's own pushes and left the head commit needing
-  # approval to run. Pinned to clang-format 18 so CI and the fix command in
-  # the error agree; only the lines a PR changes are checked, so touching a
-  # legacy file does not mean reformatting all of it.
+  # approval to run. Pinned to clang-format 22 (LLVM 22 APT repo) to match the
+  # local toolchain and the fix command in the error; only the lines a PR
+  # changes are checked, so touching a legacy file does not mean reformatting
+  # all of it.
   # ──────────────────────────────────────────────────────────────────
   format-cpp:
     name: clang-format
@@ -120,22 +121,28 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 2
 
-      - name: Install clang-format 18
+      - name: Install clang-format 22
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format-18
+          sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm-snapshot.gpg
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-22.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-22
 
       - name: Check formatting of the changed lines
         run: |
           set -uo pipefail
           # Exits 1 when it has a diff to show; the case below decides.
-          out=$(git-clang-format-18 --binary clang-format-18 --extensions cpp,h,mm --diff HEAD^1 2>&1) || true
+          out=$(git-clang-format-22 --binary clang-format-22 --extensions cpp,h,mm --diff HEAD^1 2>&1) || true
           case "$out" in
             *"no modified files to format"*|*"did not modify any files"*|"")
               echo "formatting OK" ;;
             *)
               echo "$out"
-              echo "::error::changed lines are not clang-formatted — run: git clang-format --binary clang-format-18 origin/master"
+              echo "::error::changed lines are not clang-formatted — run: git clang-format --binary clang-format-22 origin/master"
               exit 1 ;;
           esac
 
@@ -217,8 +224,8 @@ jobs:
       # Ubuntu 24.04's apt ships Qt 6.4.2, which has a static-QML-module
       # qmlcachegen bug: file-based .qml components ("SideRail is not a type")
       # don't resolve in a downstream Quick Test binary, forcing heap_qml_tests
-      # to be skipped on Linux (HEAP-71). A newer Qt (matching the working local
-      # 6.8/6.9) fixes it, so provision Qt via install-qt-action instead of apt.
+      # to be skipped on Linux (HEAP-71). A newer Qt (6.11.2, matching the local
+      # toolchain and MSYS2/Flatpak) fixes it, so provision Qt via install-qt-action instead of apt.
       - name: Install build tools + system libs (linux)
         if: runner.os == 'Linux'
         run: |
@@ -232,7 +239,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.11.2"
           cache: true
           modules: qtnetworkauth
 
@@ -291,12 +298,12 @@ jobs:
 
       # macOS: build the .app bundle + tests to validate the native bundle,
       # Objective-C++ Carbon hotkey backend, and tray-fallback notifications
-      # (HEAP-68). Qt 6.8.1 to match Linux.
+      # (HEAP-68). Qt 6.11.2 to match Linux and the local toolchain.
       - name: Install Qt6 (macos)
         if: runner.os == 'macOS'
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.11.2"
           cache: true
           modules: qtnetworkauth
 
@@ -483,10 +490,9 @@ jobs:
       # Fails on any finding in a line the PR changed; the rest of a touched
       # file is left alone. readability-identifier-naming stays off: the
       # legacy code predates the naming rules and a changed line that merely
-      # uses an old name would be flagged. Pinned to clang-tidy 18 (on the
-      # runner image), the same as clang-format. It was a job of its own,
-      # which spent three to six minutes generating the moc output this build
-      # already has.
+      # uses an old name would be flagged. Pinned to clang-tidy 22 (LLVM 22 APT
+      # repo), the same as clang-format. It was a job of its own, which spent
+      # three to six minutes generating the moc output this build already has.
       # ──────────────────────────────────────────────────────────────────
       - name: Generate the remaining moc output (linux)
         if: github.event_name == 'pull_request' && runner.os == 'Linux'
@@ -500,8 +506,15 @@ jobs:
         if: github.event_name == 'pull_request' && runner.os == 'Linux'
         run: |
           set -uo pipefail
-          if ! command -v clang-tidy-18 >/dev/null || ! command -v clang-tidy-diff-18.py >/dev/null; then
-            sudo apt-get install -y --no-install-recommends clang-tidy-18
+          if ! command -v clang-tidy-22 >/dev/null || ! command -v clang-tidy-diff-22.py >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+              | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm-snapshot.gpg
+            echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+              | sudo tee /etc/apt/sources.list.d/llvm-22.list > /dev/null
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-tidy-22
           fi
           # clang-tidy-diff exits non-zero on its own findings; the verdict is
           # taken from the log below, so the step must not stop here first.
@@ -509,12 +522,12 @@ jobs:
           # Linux compile database; tidy would only report their system
           # headers as missing, so they are left to their own platforms.
           git diff -U0 HEAD^1 -- '*.cpp' '*.h' \
-            | clang-tidy-diff-18.py -p1 -path build -iregex '(?!.*_win\.cpp$).*\.cpp' \
-                -clang-tidy-binary clang-tidy-18 -j "$(nproc)" -quiet \
+            | clang-tidy-diff-22.py -p1 -path build -iregex '(?!.*_win\.cpp$).*\.cpp' \
+                -clang-tidy-binary clang-tidy-22 -j "$(nproc)" -quiet \
                 -checks='-readability-identifier-naming' -extra-arg=-Wno-error > tidy.log 2>&1 || true
           cat tidy.log
           if grep -qE ': (warning|error): ' tidy.log; then
-            echo "::error::clang-tidy found issues in changed lines (above)"
+            echo "::error::clang-tidy-22 found issues in changed lines (above)"
             exit 1
           fi
 
@@ -644,12 +657,12 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
             libfontconfig1-dev libfreetype-dev libdbus-1-3 libxcb1-dev
 
-      # Qt via install-qt-action (6.8.1) — apt's 6.4.2 can't run heap_qml_tests
+      # Qt via install-qt-action (6.11.2) — apt's 6.4.2 can't run heap_qml_tests
       # (HEAP-71); its own QML modules ship with the install.
       - name: Install Qt6
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.11.2"
           cache: true
           modules: qtnetworkauth
 

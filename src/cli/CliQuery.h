@@ -27,7 +27,7 @@ std::optional<Snapshot> readSnapshot(QString* error);
 QString unusableState();
 
 // Sends the request to the window open on the data dir. Empty when none is.
-std::optional<Response> askWindow(const QByteArray& requestLine);
+std::optional<Response> askWindow(const QByteArray& requestLine, int timeoutMs = 10000);
 
 // Answers help, version, now, list and today and returns the exit code; empty
 // for a verb that changes data or opens the window. Expects the data dir set

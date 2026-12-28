@@ -204,3 +204,20 @@ TEST(JsonMerger, OpaqueArrayBothChangeConflict) {
   EXPECT_FALSE(m.ok);
   EXPECT_EQ(m.merged.value("labels").toArray().size(), 2);  // local kept
 }
+
+TEST(JsonMerger, OfflineIdCollisionWithDifferentUuidsKeepsBoth) {
+  const QJsonObject b = O(R"({"tasks":[]})");
+  const QJsonObject l = O(R"({"tasks":[{"id":"APP-1","uuid":"uuid-local","title":"Local task"}]})");
+  const QJsonObject r = O(R"({"tasks":[{"id":"APP-1","uuid":"uuid-remote","title":"Remote task"}]})");
+  const MergeResult m = JsonMerger::merge(b, l, r);
+  EXPECT_FALSE(m.ok);
+  const QJsonArray tasks = m.merged.value("tasks").toArray();
+  ASSERT_EQ(tasks.size(), 2);
+  QStringList titles;
+  for(const QJsonValue& v : tasks) {
+    titles.append(v.toObject().value("title").toString());
+  }
+  EXPECT_TRUE(titles.contains(QStringLiteral("Local task")));
+  EXPECT_TRUE(titles.contains(QStringLiteral("Remote task")));
+  EXPECT_NE(tasks.at(0).toObject().value("id").toString(), tasks.at(1).toObject().value("id").toString());
+}

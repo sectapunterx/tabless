@@ -632,8 +632,8 @@ Response seenCmd(AppController& c, const Request& req) {
 }
 
 Response syncCmd(AppController& c, const Request& req) {
-  const QVariantMap res = c.runPersonalGitSync();
-  const bool ok = res.value(QStringLiteral("ok")).toBool();
+  QVariantMap res;
+  const bool ok = c.runPersonalGitSyncBlocking(&res);
   if(!ok) {
     return failure(kExitData, res.value(QStringLiteral("error")).toString());
   }
@@ -645,6 +645,161 @@ Response syncCmd(AppController& c, const Request& req) {
     r.out = conflicts > 0 ? QStringLiteral("Synced (%1 conflicts)\n").arg(conflicts) : QStringLiteral("Synced\n");
   }
   return r;
+}
+
+Response moveCmd(AppController& c, const Request& req, const QDateTime& now) {
+  const Snapshot before = snapshotOf(c);
+  QString why;
+  const TaskRef ref = resolveTaskArg(before, req.taskId, req.branch, &why);
+  if(!ref.found()) {
+    return failure(kExitNotFound, why);
+  }
+  const ProfileData& p = before.profiles.at(ref.profile);
+  const Task& t = p.tasks.at(ref.task);
+  const QString target = findStatus(p.statuses, req.value);
+  if(target.isEmpty()) {
+    return failure(kExitNotFound, QStringLiteral("no column '%1' in profile '%2'").arg(req.value, p.name));
+  }
+  const QString id = t.id;
+  QStringList toasts;
+  const QObject guard;
+  QObject::connect(&c, &AppController::toast, &guard, [&toasts](const QString& message, const QString&) {
+    toasts << message;
+  });
+  bool moved = false;
+  {
+    const ProfileScope scope(c, p.id, /*restore=*/true);
+    c.setSoundMuted(true);
+    c.moveTask(id, target);
+    c.setSoundMuted(false);
+    const Snapshot after = snapshotOf(c);
+    const TaskRef movedRef = findTask(after, id, findProfile(after, QString()));
+    moved = movedRef.found() && after.profiles.at(movedRef.profile).tasks.at(movedRef.task).status == target;
+  }
+  if(!moved) {
+    return failure(kExitData,
+                   QStringLiteral("could not move %1 to %2: %3")
+                       .arg(shownKey(t), statusName(p.statuses, target), reasons(toasts, QStringLiteral("refused"))));
+  }
+  return changeResult(c, id, QStringLiteral("Moved %1 → %2").arg(shownKey(t), statusName(p.statuses, target)), true, req.json, now);
+}
+
+Response editCmd(AppController& c, const Request& req, const QDateTime& now) {
+  const Snapshot before = snapshotOf(c);
+  QString why;
+  const TaskRef ref = resolveTaskArg(before, req.taskId, req.branch, &why);
+  if(!ref.found()) {
+    return failure(kExitNotFound, why);
+  }
+  const ProfileData& p = before.profiles.at(ref.profile);
+  const Task& t = p.tasks.at(ref.task);
+  const QString id = t.id;
+  const QString name = shownKey(t);
+  const ProfileScope scope(c, p.id, /*restore=*/true);
+
+  if(req.hasEditTitle || req.hasEditPriority || req.hasEditDesc) {
+    QVariantMap draft = c.taskById(id);
+    if(req.hasEditTitle) {
+      if(req.editTitle.trimmed().isEmpty()) {
+        return failure(kExitUsage, QStringLiteral("--title cannot be empty"));
+      }
+      draft.insert(QStringLiteral("title"), req.editTitle.trimmed());
+    }
+    if(req.hasEditPriority) {
+      const QString pr = req.editPriority.toUpper();
+      if(pr != QLatin1String("P0") && pr != QLatin1String("P1") && pr != QLatin1String("P2") && pr != QLatin1String("P3")) {
+        return failure(kExitUsage, QStringLiteral("priority must be P0, P1, P2 or P3, not '%1'").arg(req.editPriority));
+      }
+      draft.insert(QStringLiteral("priority"), pr);
+    }
+    if(req.hasEditDesc) {
+      draft.insert(QStringLiteral("desc"), req.editDesc);
+    }
+    draft.insert(QStringLiteral("_originalId"), id);
+    QStringList toasts;
+    const QObject guard;
+    QObject::connect(&c, &AppController::toast, &guard, [&toasts](const QString& message, const QString&) {
+      toasts << message;
+    });
+    c.setSoundMuted(true);
+    const bool saved = c.saveTask(draft);
+    c.setSoundMuted(false);
+    if(!saved) {
+      return failure(kExitData, QStringLiteral("could not edit %1: %2").arg(name, reasons(toasts, QStringLiteral("refused"))));
+    }
+  }
+  if(req.hasEditDue) {
+    QDateTime when;
+    bool hasTime = false;
+    if(!isNone(req.editDue) && !readWhen(c, req.editDue, now, &when, &hasTime)) {
+      return failure(kExitUsage, QStringLiteral("could not read due date '%1'").arg(req.editDue));
+    }
+    c.setSoundMuted(true);
+    c.rescheduleTask(id, QStringLiteral("due"), when, hasTime);
+    c.setSoundMuted(false);
+  }
+  if(req.hasEditScheduled) {
+    QDateTime when;
+    bool hasTime = false;
+    if(!isNone(req.editScheduled) && !readWhen(c, req.editScheduled, now, &when, &hasTime)) {
+      return failure(kExitUsage, QStringLiteral("could not read scheduled date '%1'").arg(req.editScheduled));
+    }
+    c.setSoundMuted(true);
+    c.rescheduleTask(id, QStringLiteral("scheduled"), when, hasTime);
+    c.setSoundMuted(false);
+  }
+  return changeResult(c, id, QStringLiteral("Updated %1").arg(name), true, req.json, now);
+}
+
+Response deleteCmd(AppController& c, const Request& req, const QDateTime& now) {
+  const Snapshot before = snapshotOf(c);
+  QString why;
+  const TaskRef ref = resolveTaskArg(before, req.taskId, req.branch, &why);
+  if(!ref.found()) {
+    return failure(kExitNotFound, why);
+  }
+  const ProfileData& p = before.profiles.at(ref.profile);
+  const Task& t = p.tasks.at(ref.task);
+  const QString id = t.id;
+  const QString name = shownKey(t);
+  const ProfileScope scope(c, p.id, /*restore=*/true);
+
+  if(req.confirmDelete && !req.archiveOnly) {
+    c.setSoundMuted(true);
+    c.deleteTask(id);
+    c.setSoundMuted(false);
+    Response r;
+    if(req.json) {
+      r.out = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("deleted"), true}}).toJson(QJsonDocument::Compact)) + QChar('\n');
+    } else {
+      r.out = QStringLiteral("Deleted %1\n").arg(name);
+    }
+    return r;
+  }
+  c.setSoundMuted(true);
+  c.setArchived(id, true);
+  c.setSoundMuted(false);
+  return changeResult(c, id, QStringLiteral("Archived %1 (pass --yes to permanently delete)").arg(name), true, req.json, now);
+}
+
+Response profileCmd(AppController& c, const Request& req, const QDateTime& now) {
+  const Snapshot s = snapshotOf(c);
+  if(req.value == QLatin1String("switch")) {
+    const int pi = findProfile(s, req.text);
+    if(pi < 0) {
+      return failure(kExitNotFound, QStringLiteral("no profile '%1'").arg(req.text));
+    }
+    const ProfileData& target = s.profiles.at(pi);
+    c.setActiveProfileId(target.id);
+    Response r;
+    if(req.json) {
+      r.out = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), target.id}, {QStringLiteral("name"), target.name}}).toJson(QJsonDocument::Compact)) + QChar('\n');
+    } else {
+      r.out = QStringLiteral("Switched to %1 (%2)\n").arg(target.name.isEmpty() ? target.id : target.name, target.id);
+    }
+    return r;
+  }
+  return answer(s, req, now);
 }
 
 }  // namespace
@@ -678,11 +833,21 @@ Response execute(AppController& controller, const Request& request, const QDateT
       return seenCmd(controller, request);
     case Verb::Sync:
       return syncCmd(controller, request);
+    case Verb::Move:
+      return moveCmd(controller, request, now);
+    case Verb::Edit:
+      return editCmd(controller, request, now);
+    case Verb::Delete:
+      return deleteCmd(controller, request, now);
+    case Verb::Profile:
+      return profileCmd(controller, request, now);
     case Verb::Now:
     case Verb::Status:
     case Verb::List:
     case Verb::Today:
     case Verb::Standup:
+    case Verb::Show:
+    case Verb::Search:
       return answer(snapshotOf(controller), request, now);
     case Verb::Help:
     case Verb::Version:

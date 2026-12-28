@@ -17,11 +17,14 @@ namespace heap::cli {
 namespace {
 // How long a command waits for the window to answer (a big list, a slow save).
 constexpr int kRequestTimeoutMs = 10000;
+// Sync runs git network operations; allow enough time before timing out.
+constexpr int kSyncTimeoutMs = 90000;
 }  // namespace
 
 bool changesData(Verb v) {
   return v == Verb::Add || v == Verb::Done || v == Verb::Sched || v == Verb::Due || v == Verb::Est || v == Verb::Someday ||
-         v == Verb::Timer || v == Verb::Focus || v == Verb::Note || v == Verb::Sync;
+         v == Verb::Timer || v == Verb::Focus || v == Verb::Note || v == Verb::Log || v == Verb::Seen || v == Verb::Sync ||
+         v == Verb::Move || v == Verb::Edit || v == Verb::Delete || v == Verb::Profile;
 }
 
 std::optional<Snapshot> readSnapshot(QString* error) {
@@ -62,8 +65,9 @@ QString unusableState() {
   return QStringLiteral("%1 is damaged (%2); open Tabless to recover it").arg(QDir::toNativeSeparators(path), reason);
 }
 
-std::optional<Response> askWindow(const QByteArray& requestLine) {
-  const std::optional<QByteArray> reply = heap::platform::SingleInstance::request(heap::paths::dataDir(), requestLine, kRequestTimeoutMs);
+std::optional<Response> askWindow(const QByteArray& requestLine, int timeoutMs) {
+  const int effectiveTimeout = timeoutMs > 0 ? timeoutMs : kRequestTimeoutMs;
+  const std::optional<QByteArray> reply = heap::platform::SingleInstance::request(heap::paths::dataDir(), requestLine, effectiveTimeout);
   if(!reply) {
     return std::nullopt;
   }
@@ -86,16 +90,29 @@ std::optional<int> runQuery(Request request) {
     write(false, QStringLiteral("tabless %1\n").arg(QStringLiteral(HEAP_VERSION)));
     return kExitOk;
   }
+  if(request.verb == Verb::Profile && request.value == QLatin1String("list")) {
+    // Read-only profile listing works against the live window or state.json.
+    if(const std::optional<Response> r = askWindow(encodeRequest(request))) {
+      return report(*r);
+    }
+    QString error;
+    const std::optional<Snapshot> s = readSnapshot(&error);
+    if(!s) {
+      return report({kExitData, QString(), QStringLiteral("tabless: %1\n").arg(error)});
+    }
+    return report(answer(*s, request, QDateTime::currentDateTime()));
+  }
   if(changesData(request.verb) || request.verb == Verb::Open || request.verb == Verb::Waits || request.verb == Verb::Next) {
     return std::nullopt;
   }
-  if(request.verb == Verb::Now || request.verb == Verb::Status) {
+  if(request.verb == Verb::Now || request.verb == Verb::Status || request.verb == Verb::Log || request.taskId == QLatin1String(".")) {
     // Read where the command runs: the window's own working directory is
     // somewhere else.
     request.branch = branchAt(QDir::currentPath());
   }
   // The window's live models when it is open, else state.json.
-  if(const std::optional<Response> r = askWindow(encodeRequest(request))) {
+  const int timeout = request.verb == Verb::Sync ? kSyncTimeoutMs : kRequestTimeoutMs;
+  if(const std::optional<Response> r = askWindow(encodeRequest(request), timeout)) {
     return report(*r);
   }
   QString error;

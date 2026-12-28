@@ -174,6 +174,11 @@ struct Task {
   // untouched (PLAT-15), the way Profile::extra is. Only filled for a document
   // at the current schema.
   QJsonObject extra;
+  // Stable UUID for collision-free offline Git sync (empty for legacy tasks
+  // until assigned before sync or on creation).
+  QString uuid;
+  // Last local modification timestamp (UTC) for 3-way sync conflict ordering.
+  QDateTime updatedAt;
 
   bool operator==(const Task&) const = default;
 };

@@ -236,7 +236,7 @@ NativeKeys nativeKeysFor(const QString& platformName) {
   if(platformName == QLatin1String("cocoa")) {
     return NativeKeys::Mac;
   }
-  if(platformName == QLatin1String("xcb")) {
+  if(platformName == QLatin1String("xcb") || platformName == QLatin1String("wayland") || platformName == QLatin1String("wayland-egl")) {
     return NativeKeys::X11;
   }
   return NativeKeys::None;

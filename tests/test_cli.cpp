@@ -1088,6 +1088,84 @@ TEST_F(CliHeadlessTest, Cli012BarStatusStandupFocusSync) {
   EXPECT_EQ(execute(c, syncParsed.request, now).exitCode, kExitData);
 }
 
+TEST(CliCrudVerbs, ClassifyAndChangesData) {
+  EXPECT_EQ(classifyArgs({"show", "APP-1"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"move", "APP-1", "done"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"edit", "APP-1", "--title", "x"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"delete", "APP-1", "--yes"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"search", "login"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"profile", "list"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"log", "msg"}), Invocation::Command);
+  EXPECT_EQ(classifyArgs({"seen", "err"}), Invocation::Command);
+
+  EXPECT_TRUE(changesData(Verb::Log));
+  EXPECT_TRUE(changesData(Verb::Seen));
+  EXPECT_TRUE(changesData(Verb::Move));
+  EXPECT_TRUE(changesData(Verb::Edit));
+  EXPECT_TRUE(changesData(Verb::Delete));
+  EXPECT_TRUE(changesData(Verb::Profile));
+  EXPECT_FALSE(changesData(Verb::Show));
+  EXPECT_FALSE(changesData(Verb::Search));
+}
+
+TEST(CliCrudVerbs, ShowSearchProfileListFromSnapshot) {
+  const Snapshot s = twoProfiles();
+  const QDateTime now(QDate(2026, 10, 10), QTime(10, 0));
+
+  const ParsedArgs showP = parseArgs({QStringLiteral("show"), QStringLiteral("APP-1"), QStringLiteral("--json")});
+  ASSERT_TRUE(showP.ok) << qPrintable(showP.error);
+  const Response showR = answer(s, showP.request, now);
+  EXPECT_EQ(showR.exitCode, kExitOk);
+  EXPECT_EQ(QJsonDocument::fromJson(showR.out.toUtf8()).object().value(QStringLiteral("title")).toString(), QStringLiteral("login"));
+
+  const ParsedArgs searchP = parseArgs({QStringLiteral("search"), QStringLiteral("taxes")});
+  ASSERT_TRUE(searchP.ok) << qPrintable(searchP.error);
+  const Response searchR = answer(s, searchP.request, now);
+  EXPECT_EQ(searchR.exitCode, kExitOk);
+  EXPECT_TRUE(searchR.out.contains(QStringLiteral("HOME-1")));
+  EXPECT_FALSE(searchR.out.contains(QStringLiteral("APP-1")));
+
+  const ParsedArgs profP = parseArgs({QStringLiteral("profile"), QStringLiteral("list"), QStringLiteral("--json")});
+  ASSERT_TRUE(profP.ok) << qPrintable(profP.error);
+  const Response profR = answer(s, profP.request, now);
+  EXPECT_EQ(profR.exitCode, kExitOk);
+  EXPECT_EQ(QJsonDocument::fromJson(profR.out.toUtf8()).array().size(), 2);
+}
+
+TEST(CliCrudVerbs, MoveEditDeleteAndProfileSwitchRoundTrip) {
+  const QDateTime now(QDate(2026, 10, 10), QTime(10, 0));
+  AppController c;
+  const ParsedArgs addP = parseArgs({QStringLiteral("add"), QStringLiteral("crud target")});
+  ASSERT_TRUE(addP.ok);
+  ASSERT_EQ(execute(c, addP.request, now).exitCode, kExitOk);
+  const QString id = c.tasks()->items().constLast().id;
+
+  const ParsedArgs editP = parseArgs({QStringLiteral("edit"), id, QStringLiteral("--title"), QStringLiteral("renamed"), QStringLiteral("--priority"), QStringLiteral("p0"), QStringLiteral("--desc"), QStringLiteral("details")});
+  ASSERT_TRUE(editP.ok) << qPrintable(editP.error);
+  EXPECT_EQ(execute(c, editP.request, now).exitCode, kExitOk);
+  EXPECT_EQ(c.taskById(id).value(QStringLiteral("title")).toString(), QStringLiteral("renamed"));
+  EXPECT_EQ(c.taskById(id).value(QStringLiteral("priority")).toString(), QStringLiteral("P0"));
+
+  const ParsedArgs moveP = parseArgs({QStringLiteral("move"), id, QStringLiteral("prog")});
+  ASSERT_TRUE(moveP.ok) << qPrintable(moveP.error);
+  EXPECT_EQ(execute(c, moveP.request, now).exitCode, kExitOk);
+  EXPECT_EQ(c.taskById(id).value(QStringLiteral("status")).toString(), QStringLiteral("prog"));
+
+  const ParsedArgs delArcP = parseArgs({QStringLiteral("delete"), id, QStringLiteral("--archive")});
+  ASSERT_TRUE(delArcP.ok) << qPrintable(delArcP.error);
+  EXPECT_EQ(execute(c, delArcP.request, now).exitCode, kExitOk);
+  EXPECT_TRUE(c.taskById(id).value(QStringLiteral("archived")).toBool());
+
+  const ParsedArgs delYesP = parseArgs({QStringLiteral("delete"), id, QStringLiteral("--yes")});
+  ASSERT_TRUE(delYesP.ok) << qPrintable(delYesP.error);
+  EXPECT_EQ(execute(c, delYesP.request, now).exitCode, kExitOk);
+  EXPECT_TRUE(c.taskById(id).isEmpty());
+
+  const ParsedArgs swP = parseArgs({QStringLiteral("profile"), QStringLiteral("switch"), QStringLiteral("no-such-profile")});
+  ASSERT_TRUE(swP.ok);
+  EXPECT_EQ(execute(c, swP.request, now).exitCode, kExitNotFound);
+}
+
 int main(int argc, char** argv) {
   QStandardPaths::setTestModeEnabled(true);
   const QCoreApplication app(argc, argv);

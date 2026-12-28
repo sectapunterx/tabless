@@ -28,5 +28,16 @@
     <string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Tabless Deep Link</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>tabless</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

@@ -219,9 +219,9 @@ int run(int argc, char** argv) {
     }
   }
 
-  // "." is the task of the branch checked out here (APP-254): read where the
-  // command runs, as for `now`.
-  if(request.taskId == QLatin1String(".")) {
+  // "." is the task of the branch checked out here (APP-254), and `log`
+  // targets the active branch task: read where the command runs, as for `now`.
+  if(request.taskId == QLatin1String(".") || request.verb == Verb::Log) {
     request.branch = branchAt(QDir::currentPath());
   }
 
@@ -237,9 +237,10 @@ int run(int argc, char** argv) {
   // holds the data dir (a window started meanwhile waits for it) and applies
   // them itself.
   const QByteArray line = encodeRequest(request);
+  const int timeoutMs = request.verb == Verb::Sync ? 90000 : 10000;
   const QDeadlineTimer deadline(kWindowWaitMs);
   for(;;) {
-    if(const std::optional<Response> r = askWindow(line)) {
+    if(const std::optional<Response> r = askWindow(line, timeoutMs)) {
       return report(*r);
     }
     if(request.verb == Verb::Open) {

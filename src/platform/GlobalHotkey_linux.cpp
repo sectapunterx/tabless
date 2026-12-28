@@ -205,18 +205,26 @@ constexpr QLatin1String kPortalPath("/org/freedesktop/portal/desktop");
 constexpr QLatin1String kShortcutsInterface("org.freedesktop.portal.GlobalShortcuts");
 constexpr QLatin1String kRequestInterface("org.freedesktop.portal.Request");
 
-// Whether the session bus has a desktop portal that does global shortcuts.
-bool portalAvailable() {
+// Whether the session bus is available without blocking startup.
+// Portal interface availability is verified asynchronously when CreateSession runs.
+bool sessionBusReady() {
   const QDBusConnection bus = QDBusConnection::sessionBus();
-  if(!bus.isConnected() || bus.interface() == nullptr || !bus.interface()->isServiceRegistered(kPortalService).value()) {
-    return false;
+  return bus.isConnected() && bus.interface() != nullptr;
+}
+
+QString portalActionDescription(int id) {
+  switch(id) {
+    case 1:
+      return QStringLiteral("Tabless: quick capture");
+    case 2:
+      return QStringLiteral("Tabless: quick note");
+    case 3:
+      return QStringLiteral("Tabless: companion");
+    case 4:
+      return QStringLiteral("Tabless: dev utilities");
+    default:
+      return QStringLiteral("Tabless: shortcut %1").arg(id);
   }
-  QDBusMessage get =
-      QDBusMessage::createMethodCall(kPortalService, kPortalPath, QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
-  get << QString(kShortcutsInterface) << QStringLiteral("version");
-  constexpr int kTimeoutMs = 1500;
-  const QDBusMessage reply = bus.call(get, QDBus::Block, kTimeoutMs);
-  return reply.type() == QDBusMessage::ReplyMessage;
 }
 
 }  // namespace
@@ -308,11 +316,18 @@ class PortalHotkey : public GlobalHotkey {
     }
   }
 
+  void onBindResponse(uint response, const QVariantMap& /*results*/) {
+    if(response != 0) {
+      // Desktop or user declined the bind request; keep the in-app fallback.
+      return;
+    }
+  }
+
   void onActivated(const QDBusObjectPath& session, const QString& shortcut_id, qulonglong /*timestamp*/, const QVariantMap& /*options*/) {
     if(session.path() != session_) {
       return;
     }
-    const QString prefix = QStringLiteral("heap-");
+    const QString prefix = QStringLiteral("tabless-");
     if(!shortcut_id.startsWith(prefix)) {
       return;
     }
@@ -334,7 +349,7 @@ class PortalHotkey : public GlobalHotkey {
   }
 
   static QString newToken() {
-    return QStringLiteral("heap_") + QUuid::createUuid().toString(QUuid::Id128);
+    return QStringLiteral("tabless_") + QUuid::createUuid().toString(QUuid::Id128);
   }
 
   void ensureSessionThenBind() {
@@ -362,13 +377,20 @@ class PortalHotkey : public GlobalHotkey {
   void bind() {
     QList<PortalShortcut> shortcuts;
     for(auto it = wanted_.constBegin(); it != wanted_.constEnd(); ++it) {
-      shortcuts.append(PortalShortcut{.id = QStringLiteral("heap-%1").arg(it.key()),
-                                      .properties = QVariantMap{{QStringLiteral("description"), QStringLiteral("Tabless: quick capture")},
+      shortcuts.append(PortalShortcut{.id = QStringLiteral("tabless-%1").arg(it.key()),
+                                      .properties = QVariantMap{{QStringLiteral("description"), portalActionDescription(it.key())},
                                                                 {QStringLiteral("preferred_trigger"), it.value()}}});
     }
+    const QString token = newToken();
+    QDBusConnection::sessionBus().connect(kPortalService,
+                                          requestPath(token),
+                                          kRequestInterface,
+                                          QStringLiteral("Response"),
+                                          this,
+                                          SLOT(onBindResponse(uint, QVariantMap)));
     QDBusMessage call = QDBusMessage::createMethodCall(kPortalService, kPortalPath, kShortcutsInterface, QStringLiteral("BindShortcuts"));
     call << QVariant::fromValue(QDBusObjectPath(session_)) << QVariant::fromValue(shortcuts) << QString()
-         << QVariantMap{{QStringLiteral("handle_token"), newToken()}};
+         << QVariantMap{{QStringLiteral("handle_token"), token}};
     QDBusConnection::sessionBus().asyncCall(call);
   }
 
@@ -383,7 +405,7 @@ std::unique_ptr<GlobalHotkey> createLinuxHotkey(QObject* parent) {
     return std::make_unique<X11Hotkey>(connection, parent);
   }
 #endif
-  if(QGuiApplication::platformName().startsWith(QLatin1String("wayland")) && portalAvailable()) {
+  if(QGuiApplication::platformName().startsWith(QLatin1String("wayland")) && sessionBusReady()) {
     return std::make_unique<PortalHotkey>(parent);
   }
   return nullptr;

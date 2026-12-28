@@ -53,19 +53,38 @@ enum class Verb : std::uint8_t {
   Note,
   Log,
   Seen,
-  Sync
+  Sync,
+  Show,
+  Move,
+  Edit,
+  Delete,
+  Search,
+  Profile
 };
 
 struct Request {
   Verb verb = Verb::Help;
-  QString text;     // add: the capture text
-  QString taskId;   // done/open/sched/due/est/someday: the task asked for ("." = the branch's)
-  QString value;    // sched/due: the date words or "none"; est: "2h" or "none"; someday: "" or "off"
+  QString text;     // add/search/log/seen: the text or query
+  QString taskId;   // done/open/sched/due/est/someday/show/move/edit/delete: the task asked for ("." = the branch's)
+  QString value;    // sched/due/est/someday/move/profile: the argument value
   QString profile;  // --profile: a profile name or id ("" = the active one)
   QString status;   // list --status: a column id or name
   QString format;   // now --format
+  // edit flags
+  QString editTitle;
+  QString editPriority;
+  QString editDue;
+  QString editScheduled;
+  QString editDesc;
+  bool hasEditTitle = false;
+  bool hasEditPriority = false;
+  bool hasEditDue = false;
+  bool hasEditScheduled = false;
+  bool hasEditDesc = false;
+  bool confirmDelete = false;  // delete --yes
+  bool archiveOnly = false;    // delete --archive
   bool json = false;
-  // now, and any verb given ".": the branch checked out in the caller's
+  // now, log, and any verb given ".": the branch checked out in the caller's
   // working directory. Read by the caller, because the window's own working
   // directory is somewhere else.
   QString branch;

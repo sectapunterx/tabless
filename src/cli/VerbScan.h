@@ -12,8 +12,8 @@
 // line), so it is plain C++ over any character type.
 namespace heap::cli {
 
-inline constexpr std::array<std::string_view, 20> kVerbs = {
-    "add", "now", "status", "list", "today", "standup", "done", "open", "sched", "due", "est", "someday", "waits", "next", "timer", "focus", "note", "sync", "help", "version"};
+inline constexpr std::array<std::string_view, 28> kVerbs = {
+    "add", "now", "status", "list", "today", "standup", "done", "open", "sched", "due", "est", "someday", "waits", "next", "timer", "focus", "note", "log", "seen", "sync", "show", "move", "edit", "delete", "search", "profile", "help", "version"};
 
 namespace detail {
 
@@ -34,9 +34,13 @@ bool equalsAscii(std::basic_string_view<CharT> arg, std::string_view ascii) {
 // launch may carry. Their value is never the verb.
 template<typename CharT>
 bool takesValue(std::basic_string_view<CharT> arg) {
-  static constexpr std::array<std::string_view, 17> kValued = {
+  static constexpr std::array<std::string_view, 21> kValued = {
       "--data-dir",
       "--title",
+      "--priority",
+      "--due",
+      "--scheduled",
+      "--desc",
       "--view",
       "--profile",
       "--status",

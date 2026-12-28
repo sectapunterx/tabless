@@ -17,12 +17,13 @@ namespace {
 // Base for per-process hotkey ids; the caller id is added so several
 // combinations coexist. Signature tags the ids as ours.
 constexpr UInt32 kHotkeyIdBase = 0xB33F;
-constexpr OSType kHotkeySignature = 'heap';
+constexpr OSType kHotkeySignature = 'tbls';
 
 UInt32 toMacMods(int qtMods) {
   UInt32 m = 0;
+  // On macOS Qt maps ⌘ (Command) to Qt::ControlModifier and ⌃ (Control) to Qt::MetaModifier.
   if(qtMods & Qt::ControlModifier) {
-    m |= controlKey;
+    m |= cmdKey;
   }
   if(qtMods & Qt::ShiftModifier) {
     m |= shiftKey;
@@ -31,7 +32,7 @@ UInt32 toMacMods(int qtMods) {
     m |= optionKey;
   }
   if(qtMods & Qt::MetaModifier) {
-    m |= cmdKey;
+    m |= controlKey;
   }
   return m;
 }

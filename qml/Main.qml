@@ -4889,6 +4889,7 @@ ApplicationWindow {
     HotkeysPanel {
         id: hotkeys
         onHeightChanged: if (opened && parent) win._placePopover(hotkeys, parent)
+        onCheatSheetRequested: { hotkeys.close(); Qt.callLater(function () { cheatSheet.open(); }); }
     }
 
     // ── Profile import / export via JSON file ──────────────────────────

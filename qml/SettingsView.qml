@@ -4250,6 +4250,11 @@ Item {
                     visible: Qt.platform.os === "linux" && AppController.globalHotkeyBackend() === "none"
                     text: I18n.t("settings.shortcuts.captureCommand").arg("tabless --capture")
                 }
+                NoteRow {
+                    objectName: "settings-hotkey-failures-warning"
+                    visible: AppController.globalHotkeyFailures.length > 0
+                    text: I18n.t("settings.shortcuts.registerFailed").arg(AppController.globalHotkeyFailures.join(", "))
+                }
                 SwitchRow {
                     objectName: "settings-shortcut-hints"
                     label: I18n.t("settings.shortcuts.mouseHints")
@@ -5674,6 +5679,10 @@ Item {
                     ]
                     onSelected: (value) => root.set("data", "backupInterval", value)
                 }
+                NoteRow {
+                    objectName: "settings-backups-unified-summary"
+                    text: I18n.t("settings.data.backups.unifiedSummary").arg(AppController.listSnapshots().length).arg(dataRoot.backups.length)
+                }
             }
             SettingsGroup {
                 objectName: "settings-data-transfer-group"
@@ -5706,7 +5715,21 @@ Item {
                 Connections {
                     target: AppController
                     function onGitSyncChanged() { gitSyncGroup._syncRev++; }
+                    function onGitSyncFinished(ok, changed, conflictCount, error) {
+                        if (ok) {
+                            AppController.showToast(conflictCount > 0
+                                ? I18n.t("settings.sync.conflicts").arg(conflictCount)
+                                : I18n.t("settings.sync.ok"));
+                        } else if (String(error || "").length > 0) {
+                            AppController.showToast(I18n.t("settings.sync.failed").arg(error));
+                        }
+                    }
+                    function onGitSyncTestFinished(ok, error) {
+                        if (ok) AppController.showToast(I18n.t("settings.sync.testOk"));
+                        else if (String(error || "").length > 0) AppController.showToast(I18n.t("settings.sync.failed").arg(error));
+                    }
                 }
+                SyncConflictDialog { id: gitConflictDlg }
                 readonly property var syncState: gitSyncGroup._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
                 SettingsTextRow {
                     objectName: "settings-sync-remote"
@@ -5725,24 +5748,24 @@ Item {
                           : (gitSyncGroup.syncState.conflictCount || 0) > 0 ? I18n.t("settings.sync.conflicts").arg(gitSyncGroup.syncState.conflictCount)
                           : String(gitSyncGroup.syncState.lastSyncedAt || "").length > 0 ? I18n.t("settings.sync.last").arg(dataRoot.whenTaken(gitSyncGroup.syncState.lastSyncedAt))
                           : I18n.t("settings.sync.never")
-                    actions: [
+                    actions: (gitSyncGroup.syncState.conflictCount || 0) > 0 ? [
+                        ({ value: "resolve", label: I18n.t("settings.sync.resolveConflicts") }),
+                        ({ value: "test", label: I18n.t("settings.sync.test") }),
+                        ({ value: "sync", label: I18n.t(gitSyncGroup.syncState.syncing ? "settings.sync.syncing" : "settings.sync.now") })
+                    ] : [
                         ({ value: "test", label: I18n.t("settings.sync.test") }),
                         ({ value: "sync", label: I18n.t(gitSyncGroup.syncState.syncing ? "settings.sync.syncing" : "settings.sync.now") })
                     ]
                     onTriggered: (v) => {
-                        if (v === "test") {
-                            const tr = AppController.testGitSyncRemote(String(gitSyncGroup.syncState.remote || ""));
-                            if (tr && tr.ok) AppController.showToast(I18n.t("settings.sync.testOk"));
-                            else if (tr && tr.error) AppController.showToast(I18n.t("settings.sync.failed").arg(tr.error));
+                        if (v === "resolve") {
+                            gitConflictDlg.showGitConflicts(gitSyncGroup.syncState.conflicts || []);
                             return;
                         }
-                        const r = AppController.runPersonalGitSync();
-                        if (r && r.ok) {
-                            const cc = Number(r.conflicts || 0);
-                            AppController.showToast(cc > 0 ? I18n.t("settings.sync.conflicts").arg(cc) : I18n.t("settings.sync.ok"));
-                        } else if (r && r.error) {
-                            AppController.showToast(I18n.t("settings.sync.failed").arg(r.error));
+                        if (v === "test") {
+                            AppController.testGitSyncRemote(String(gitSyncGroup.syncState.remote || ""));
+                            return;
                         }
+                        AppController.runPersonalGitSync();
                     }
                 }
                 SwitchRow {

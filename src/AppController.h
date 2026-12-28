@@ -1810,8 +1810,11 @@ class AppController : public QObject {
   Q_INVOKABLE QVariantMap gitSyncStatus() const;
   Q_INVOKABLE void setGitSyncRemote(const QString& remoteUrl);
   Q_INVOKABLE void setGitAutoSync(bool enabled);
+  Q_INVOKABLE void setGitSyncAuthor(const QString& name, const QString& email);
   Q_INVOKABLE QVariantMap testGitSyncRemote(const QString& remoteUrl = QString());
   Q_INVOKABLE QVariantMap runPersonalGitSync();
+  Q_INVOKABLE QVariantMap resolveGitSyncConflicts(const QVariantMap& choices);
+  bool runPersonalGitSyncBlocking(QVariantMap* outResult);
   // Today's "Ближайшие": how many days after the shown day its deadlines
   // reach, from settings.calendar.deadlineHorizon, snapped to the choices.
   Q_INVOKABLE int deadlineHorizon() const;
@@ -2497,6 +2500,12 @@ class AppController : public QObject {
   // (Windows, macOS), "x11", "portal" (Wayland), or "none" — then Settings
   // says to bind `heap --capture` in the desktop's own keyboard settings.
   Q_INVOKABLE QString globalHotkeyBackend() const;
+  // Non-empty when one or more OS global hotkeys failed to register (e.g.
+  // RegisterHotKey conflict with another application on Windows).
+  Q_PROPERTY(QStringList globalHotkeyFailures READ globalHotkeyFailures NOTIFY globalHotkeyFailuresChanged)
+  QStringList globalHotkeyFailures() const {
+    return m_globalHotkeyFailures;
+  }
 
   // ---- Undo ----
   // Undo/redo the last recorded operation. undoLastDeletion() is the old name,
@@ -3008,6 +3017,9 @@ class AppController : public QObject {
   void deepLinkCaptureRequested(const QString& text);
   void deepLinkShowWindowRequested();
   void gitSyncChanged();
+  void gitSyncFinished(bool ok, bool changed, int conflictCount, const QString& error);
+  void gitSyncTestFinished(bool ok, const QString& error);
+  void globalHotkeyFailuresChanged();
   void gitBranchSwitchPrompt(const QString& taskId, const QString& key, const QString& branch);
   // Raised when the user asks to restore the window from the tray (tray click
   // or the tray menu's "Show" entry). QML un-hides and activates the window.
@@ -3360,6 +3372,7 @@ class AppController : public QObject {
   enum GlobalHotkeyId { HotkeyQuickCapture = 1, HotkeyQuickCaptureNotes = 2, HotkeyCompanion = 3, HotkeyDevTools = 4 };
 
   std::unique_ptr<heap::platform::GlobalHotkey> m_globalHotkey;
+  QStringList m_globalHotkeyFailures;
   void registerGlobalHotkeys();
   void onGlobalHotkey(int id);
 
@@ -3576,7 +3589,20 @@ class AppController : public QObject {
   QString m_gitSyncLastError;
   QVariantList m_gitSyncConflicts;
   bool m_gitSyncRunning = false;
+  bool m_gitSyncTestRunning = false;
   QTimer* m_gitAutoSyncTimer = nullptr;
+  QThread* m_gitSyncThread = nullptr;
+  QThread* m_gitTestThread = nullptr;
+  QVariantMap applyGitSyncResult(bool ok,
+                                 bool changed,
+                                 bool pushed,
+                                 const QString& error,
+                                 const QDateTime& syncedAt,
+                                 const QVector<Profile>& mergedProfiles,
+                                 const QVector<CalEvent>& mergedEvents,
+                                 const QHash<QString, int>& mergedSeq,
+                                 const QVariantList& conflicts);
+  void ensureTaskUuids(QVector<Profile>& profiles);
   // Next number to mint per task id prefix, across every profile (TASKS-1/31).
   QHash<QString, int> m_taskSeq;
   static inline bool s_headless = false;

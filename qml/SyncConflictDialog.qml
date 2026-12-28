@@ -31,21 +31,37 @@ Popup {
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
 
+    property bool gitMode: false
+    property var gitConflicts: []
     property var task: ({})
     readonly property var _ticket: (root.task && root.task.ticket) ? root.task.ticket : ({})
     readonly property string _tracker: {
         const b = AppController.providerBadges[root._ticket.provider || ""] || ({});
         return b.name || root._ticket.provider || "";
     }
-    // field → "mine" | "theirs"; every row starts on the local value.
+    // field/path → "mine" | "theirs" | "both" (gitMode); every row starts on local.
     property var picks: ({})
 
     function showFor(t) {
+        root.gitMode = false;
+        root.gitConflicts = [];
         root.task = t || ({});
         root.picks = ({});
         root.open();
     }
-    function pickOf(field) { return root.picks[field] === "theirs" ? "theirs" : "mine"; }
+    function showGitConflicts(conflicts) {
+        root.gitMode = true;
+        root.task = ({});
+        root.gitConflicts = conflicts || [];
+        root.picks = ({});
+        root.open();
+    }
+    function pickOf(field) {
+        const p = root.picks[field];
+        if (p === "theirs" || p === "remote") return "theirs";
+        if (root.gitMode && p === "both") return "both";
+        return "mine";
+    }
     function setPick(field, side) {
         const p = Object.assign({}, root.picks);
         p[field] = side;
@@ -71,6 +87,7 @@ Popup {
     }
     readonly property string subtitle: {
         if (!root.opened && !root.visible) return "";
+        if (root.gitMode) return I18n.t("conflict.git.pick");
         const theirs = root.when(root._ticket.updatedAt);
         const iso = root.task && root.task.id ? AppController.lastLocalEditAt(root.task.id) : "";
         const mine = iso.length > 0 ? root.when(new Date(iso)) : "";
@@ -81,6 +98,7 @@ Popup {
     }
     // What the choice never touches: the person's own layer.
     readonly property string unchanged: {
+        if (root.gitMode) return I18n.t("conflict.git.hint");
         const t = root.task || ({});
         const parts = [I18n.t("conflict.unchanged.notes")];
         const due = t.dueAt;
@@ -92,8 +110,20 @@ Popup {
         return I18n.t("conflict.unchanged").arg(parts.join(", "));
     }
 
-    // One row per conflicting field: what Tabless has, what the tracker has.
+    // One row per conflicting field: what Tabless has, what the tracker or Git remote has.
     readonly property var rows: {
+        if (root.gitMode) {
+            const list = root.gitConflicts || [];
+            const gout = [];
+            for (let i = 0; i < list.length; ++i) {
+                const c = list[i];
+                const lVal = c.local !== undefined && c.local !== null ? (typeof c.local === "string" ? c.local : JSON.stringify(c.local)) : "—";
+                const rVal = c.remote !== undefined && c.remote !== null ? (typeof c.remote === "string" ? c.remote : JSON.stringify(c.remote)) : "—";
+                gout.push({ field: String(c.path || ""), label: String(c.path || ""),
+                            mine: lVal || "—", theirs: rVal || "—", canKeepBoth: true });
+            }
+            return gout;
+        }
         const t = root.task || ({});
         const k = root._ticket;
         const fields = k.conflicts || [];
@@ -123,6 +153,20 @@ Popup {
     onRowsChanged: if (root.opened && root.rows.length === 0) root.close()
 
     function apply(mode) {
+        if (root.gitMode) {
+            const choices = {};
+            for (const r of root.rows) {
+                let side = mode === "mine" ? "local" : mode === "theirs" ? "remote" : mode === "both" ? "both" : "";
+                if (side === "") {
+                    const pk = root.pickOf(r.field);
+                    side = pk === "theirs" ? "remote" : pk === "both" ? "both" : "local";
+                }
+                choices[r.field] = side;
+            }
+            root.close();
+            AppController.resolveGitSyncConflicts(choices);
+            return;
+        }
         if (!root.task || !root.task.id) return;
         const mine = [], theirs = [];
         for (const r of root.rows) {
@@ -171,7 +215,8 @@ Popup {
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.inset
                 Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                text: I18n.t("conflict.title").arg(root._ticket.key || (root.task ? root.task.id || "" : "")).arg(root._tracker)
+                text: root.gitMode ? I18n.t("conflict.git.title")
+                                   : I18n.t("conflict.title").arg(root._ticket.key || (root.task ? root.task.id || "" : "")).arg(root._tracker)
                 textFormat: Text.PlainText
                 color: Theme.text
                 font.family: Theme.fontUi
@@ -225,7 +270,7 @@ Popup {
                         width: grid.cellW
                         leftPadding: Theme.spMd
                         textFormat: Text.PlainText
-                        text: I18n.t("conflict.theirs").arg(root._tracker)
+                        text: root.gitMode ? I18n.t("conflict.git.remote") : I18n.t("conflict.theirs").arg(root._tracker)
                         color: Theme.textDim
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
@@ -281,6 +326,21 @@ Popup {
                             onChosen: { root._row = row.index; root.setPick(row.modelData.field, "theirs"); }
                         }
                     }
+                    RowLayout {
+                        visible: root.gitMode && !!row.modelData.canKeepBoth
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spXs
+                        Layout.bottomMargin: Theme.spXs
+                        spacing: Theme.spSm
+                        Item { Layout.preferredWidth: grid.labelW }
+                        PillButton {
+                            objectName: "sync-conflict-both-" + row.modelData.field
+                            text: I18n.t("conflict.git.keepBoth")
+                            primary: row.pick === "both"
+                            onClicked: { root._row = row.index; root.setPick(row.modelData.field, "both"); }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
                 }
             }
             Rectangle {
@@ -314,8 +374,14 @@ Popup {
                 }
                 Item { Layout.fillWidth: true }
                 PillButton {
+                    objectName: "sync-conflict-all-both"
+                    visible: root.gitMode
+                    text: I18n.t("conflict.git.keepBoth")
+                    onClicked: root.apply("both")
+                }
+                PillButton {
                     objectName: "sync-conflict-all-theirs"
-                    text: I18n.t("conflict.allTheirs").arg(root._tracker)
+                    text: root.gitMode ? I18n.t("conflict.git.allRemote") : I18n.t("conflict.allTheirs").arg(root._tracker)
                     onClicked: root.apply("theirs")
                 }
                 PillButton {

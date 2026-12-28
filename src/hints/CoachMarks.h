@@ -65,6 +65,27 @@ inline const QStringList& coachMarkIds() {
 // A bulk delete of this many tasks or more tells about the Time Machine.
 inline constexpr int kBulkDeleteHintAt = 5;
 
+// The 8 core hints active by default in "batch" mode. The remaining hints in
+// coachMarkIds() stay known for Settings → Help → Hints and "all" mode so
+// existing installs keep their seen-set and power users can opt in.
+inline const QStringList& defaultCoachMarkIds() {
+  static const QStringList ids{
+      QStringLiteral("captureDates"),
+      QStringLiteral("conflict"),
+      QStringLiteral("timeMachine"),
+      QStringLiteral("branchLink"),
+      QStringLiteral("trackerMove"),
+      QStringLiteral("waitsIntro"),
+      QStringLiteral("ciRed"),
+      QStringLiteral("cheatSheet"),
+  };
+  return ids;
+}
+
+inline bool isDefaultCoachMark(const QString& id) {
+  return defaultCoachMarkIds().contains(id);
+}
+
 inline bool isCoachMark(const QString& id) {
   return coachMarkIds().contains(id);
 }
@@ -244,7 +265,7 @@ inline bool mayOfferCoachMark(const QJsonObject& settings, const QString& id, bo
     return false;
   }
   const bool all = mode == QLatin1String("all");
-  if(!isCoachMark(id) || oneWaiting || (!all && shownThisVisit) || coachMarkSeen(settings, id)) {
+  if(!isCoachMark(id) || (!all && !isDefaultCoachMark(id)) || oneWaiting || (!all && shownThisVisit) || coachMarkSeen(settings, id)) {
     return false;
   }
   const QDate later = snoozedOn(settings, id);
@@ -364,6 +385,7 @@ inline QStringList noteViewVisit(QJsonObject& settings, const QString& view, con
   if(hintsMode(settings) == QLatin1String("off")) {
     return {};
   }
+  const bool all = hintsMode(settings) == QLatin1String("all");
   bool dirty = false;
   QDate since = hintsSince(settings);
   if(!since.isValid()) {
@@ -375,7 +397,7 @@ inline QStringList noteViewVisit(QJsonObject& settings, const QString& view, con
   QStringList due;
   for(const FeatureHintRule& r : featureHintRules()) {
     const QString id = QString::fromLatin1(r.id);
-    if(!ruleWatchesView(r, view) || !ruleInWindow(r, now) || coachMarkSeen(settings, id) ||
+    if((!all && !isDefaultCoachMark(id)) || !ruleWatchesView(r, view) || !ruleInWindow(r, now) || coachMarkSeen(settings, id) ||
        featureUses(settings, QString::fromLatin1(r.feature)) > 0) {
       continue;
     }

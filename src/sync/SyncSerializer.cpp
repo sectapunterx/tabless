@@ -23,7 +23,7 @@ static_assert(heap::meta::fieldCount<Attachment>() == 4,
               "Attachment gained or lost a field. Update attachmentsToJson/attachmentsFromJson here AND in "
               "src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<Task>() == 28,
+static_assert(heap::meta::fieldCount<Task>() == 30,
               "Task gained or lost a field. Update taskToJson/taskFromJson here AND in "
               "src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -215,6 +215,9 @@ QJsonObject SyncSerializer::taskToJson(const Task& t) {
   // The local layer (APP-244): every key, like the rest of this form. Its
   // checklist, tags and links carry ids, so JsonMerger merges them per item.
   o[QStringLiteral("local")] = heap::local::toJson(t.local, /*compact=*/false);
+  // Offline Git sync identity & clock: always emitted for deterministic 3-way merge.
+  o[QStringLiteral("uuid")] = t.uuid;
+  o[QStringLiteral("updatedAt")] = dateTimeToStr(t.updatedAt);
   return o;
 }
 
@@ -286,6 +289,8 @@ Task SyncSerializer::taskFromJson(const QJsonObject& o) {
   t.links = linksFromJson(o.value(QStringLiteral("links")).toArray());
   t.attachments = attachmentsFromJson(o.value(QStringLiteral("attachments")).toArray());
   t.local = heap::local::fromJson(o.value(QStringLiteral("local")).toObject());
+  t.uuid = o.value(QStringLiteral("uuid")).toString();
+  t.updatedAt = dateTimeFromStr(o.value(QStringLiteral("updatedAt")).toString());
   static const QStringList kKnown = {QStringLiteral("id"),
                                      QStringLiteral("title"),
                                      QStringLiteral("desc"),
@@ -313,6 +318,8 @@ Task SyncSerializer::taskFromJson(const QJsonObject& o) {
                                      QStringLiteral("attachments"),
                                      QStringLiteral("externalMeta"),
                                      QStringLiteral("local"),
+                                     QStringLiteral("uuid"),
+                                     QStringLiteral("updatedAt"),
                                      // Read, never written.
                                      QStringLiteral("hasTime"),
                                      QStringLiteral("deadline")};
@@ -465,9 +472,55 @@ QByteArray SyncSerializer::serializeProfile(const Profile& p) {
   }
   root[QStringLiteral("statuses")] = sortedById(statuses);
 
-  // Free-form blobs kept verbatim: lossless and idempotent across round-trips.
-  root[QStringLiteral("docsState")] = p.docsState;
-  root[QStringLiteral("notesState")] = p.notesState;
+  // Split notes and doc pages into id-carrying arrays so editing different
+  // notes/pages on two offline machines merges cleanly without blob conflicts.
+  QJsonArray notesArr;
+  for(const Note& n : p.notes) {
+    QJsonObject no;
+    no[QStringLiteral("id")] = n.id;
+    no[QStringLiteral("title")] = n.title;
+    no[QStringLiteral("folder")] = n.folder;
+    no[QStringLiteral("body")] = n.body;
+    no[QStringLiteral("pinned")] = n.pinned;
+    no[QStringLiteral("createdAt")] = dateTimeToStr(n.created);
+    no[QStringLiteral("updatedAt")] = dateTimeToStr(n.updated);
+    no[QStringLiteral("vaultPath")] = n.vaultPath;
+    no[QStringLiteral("vaultHash")] = n.vaultHash;
+    no[QStringLiteral("frontmatter")] = n.frontmatter;
+    notesArr.append(no);
+  }
+  root[QStringLiteral("notes")] = sortedById(notesArr);
+
+  QJsonArray docPagesArr;
+  for(const DocPage& d : p.docPages) {
+    QJsonObject doj;
+    doj[QStringLiteral("id")] = d.id;
+    doj[QStringLiteral("parentId")] = d.parentId;
+    doj[QStringLiteral("title")] = d.title;
+    doj[QStringLiteral("body")] = d.body;
+    doj[QStringLiteral("rank")] = d.rank;
+    doj[QStringLiteral("createdAt")] = dateTimeToStr(d.created);
+    doj[QStringLiteral("updatedAt")] = dateTimeToStr(d.updated);
+    docPagesArr.append(doj);
+  }
+  root[QStringLiteral("docPages")] = sortedById(docPagesArr);
+
+  // Split docsState when it is a JSON object (links/snippets/contacts), else
+  // keep verbatim for lossless round-trip compatibility.
+  const QJsonDocument docsDoc = QJsonDocument::fromJson(p.docsState.toUtf8());
+  if(!p.docsState.isEmpty() && docsDoc.isObject()) {
+    root[QStringLiteral("docsStateObj")] = docsDoc.object();
+    root[QStringLiteral("docsState")] = QString();
+  } else {
+    root[QStringLiteral("docsState")] = p.docsState;
+  }
+  // Keep notesState only when notes vector is empty (legacy single-blob profile);
+  // when notes are present, notesState is the active note body derived locally.
+  if(p.notes.isEmpty()) {
+    root[QStringLiteral("notesState")] = p.notesState;
+  } else {
+    root[QStringLiteral("notesState")] = QString();
+  }
   // Order is the sidebar's, so not sorted by id; absent when there are none.
   if(!p.savedViews.isEmpty()) {
     root[QStringLiteral("savedViews")] = heap::savedviews::listToJson(p.savedViews);
@@ -497,8 +550,42 @@ std::optional<Profile> SyncSerializer::deserializeProfile(const QByteArray& json
   for(const QJsonValue& v : root.value(QStringLiteral("statuses")).toArray()) {
     p.statuses.append(v.toObject().toVariantMap());
   }
-  p.docsState = root.value(QStringLiteral("docsState")).toString();
+  for(const QJsonValue& v : root.value(QStringLiteral("notes")).toArray()) {
+    const QJsonObject no = v.toObject();
+    Note n;
+    n.id = no.value(QStringLiteral("id")).toString();
+    n.title = no.value(QStringLiteral("title")).toString();
+    n.folder = no.value(QStringLiteral("folder")).toString();
+    n.body = no.value(QStringLiteral("body")).toString();
+    n.pinned = no.value(QStringLiteral("pinned")).toBool();
+    n.created = dateTimeFromStr(no.value(QStringLiteral("createdAt")).toString());
+    n.updated = dateTimeFromStr(no.value(QStringLiteral("updatedAt")).toString());
+    n.vaultPath = no.value(QStringLiteral("vaultPath")).toString();
+    n.vaultHash = no.value(QStringLiteral("vaultHash")).toString();
+    n.frontmatter = no.value(QStringLiteral("frontmatter")).toString();
+    p.notes.append(n);
+  }
+  for(const QJsonValue& v : root.value(QStringLiteral("docPages")).toArray()) {
+    const QJsonObject doj = v.toObject();
+    DocPage d;
+    d.id = doj.value(QStringLiteral("id")).toString();
+    d.parentId = doj.value(QStringLiteral("parentId")).toString();
+    d.title = doj.value(QStringLiteral("title")).toString();
+    d.body = doj.value(QStringLiteral("body")).toString();
+    d.rank = doj.value(QStringLiteral("rank")).toDouble();
+    d.created = dateTimeFromStr(doj.value(QStringLiteral("createdAt")).toString());
+    d.updated = dateTimeFromStr(doj.value(QStringLiteral("updatedAt")).toString());
+    p.docPages.append(d);
+  }
+  if(root.contains(QStringLiteral("docsStateObj")) && root.value(QStringLiteral("docsStateObj")).isObject()) {
+    p.docsState = QString::fromUtf8(QJsonDocument(root.value(QStringLiteral("docsStateObj")).toObject()).toJson(QJsonDocument::Compact));
+  } else {
+    p.docsState = root.value(QStringLiteral("docsState")).toString();
+  }
   p.notesState = root.value(QStringLiteral("notesState")).toString();
+  if(p.notesState.isEmpty() && !p.notes.isEmpty()) {
+    p.notesState = p.notes.first().body;
+  }
   p.savedViews = heap::savedviews::listFromJson(root.value(QStringLiteral("savedViews")).toArray());
   return p;
 }

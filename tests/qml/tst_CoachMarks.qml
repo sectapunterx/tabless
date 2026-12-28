@@ -18,9 +18,10 @@ TestCase {
     Item { id: host; anchors.fill: parent }
 
     function initTestCase() { AppController.setCoachMarksEnabled(true); }
-    function cleanupTestCase() { AppController.setCoachMarksEnabled(false); }
+    function cleanupTestCase() { AppController.hintsMode = "batch"; AppController.setCoachMarksEnabled(false); }
     function init() {
         AppController.forgetCoachMarks("");
+        AppController.hintsMode = "all";
         // The host tests open windows of their own; shortcuts answer only in
         // the active one.
         tc.Window.window.requestActivate();
@@ -140,7 +141,8 @@ TestCase {
         verify(AppController.coachMark.shown);
         w.hostItem.item.close();
         tryVerify(function () { return AppController.coachMarkSeen("weekKeys"); }, 1000);
-        verify(!AppController.offerCoachMark("sprint"), "a second one this session");
+        AppController.hintsMode = "batch";
+        verify(!AppController.offerCoachMark("conflict"), "a second one this session");
     }
 
     function test_host_closing_with_its_anchor_reads_it() {

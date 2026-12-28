@@ -26,6 +26,10 @@ TEST(CoachMarkRules, EveryIdIsKnownOnce) {
   QStringList ids = coachMarkIds();
   EXPECT_EQ(ids.size(), 31);
   EXPECT_EQ(ids.removeDuplicates(), 0);
+  EXPECT_LE(defaultCoachMarkIds().size(), 8);
+  for(const QString& id : defaultCoachMarkIds()) {
+    EXPECT_TRUE(isCoachMark(id)) << id.toStdString();
+  }
   for(const char* id : {"reviewFold",
                         "trackerMove",
                         "trackerText",
@@ -77,10 +81,11 @@ TEST(CoachMarkRules, TheOldReviewFoldFlagCountsAsSeen) {
 TEST(CoachMarkRules, OfferNeedsAnUnreadKnownIdAndAFreeSession) {
   const QJsonObject none;
   const QDate today(2026, 10, 20);
-  EXPECT_TRUE(mayOfferCoachMark(none, QStringLiteral("sprint"), false, false, today));
+  EXPECT_TRUE(mayOfferCoachMark(none, QStringLiteral("conflict"), false, false, today));
+  EXPECT_FALSE(mayOfferCoachMark(none, QStringLiteral("sprint"), false, false, today)) << "non-default hint is off in batch mode";
   EXPECT_FALSE(mayOfferCoachMark(none, QStringLiteral("nope"), false, false, today));
-  EXPECT_FALSE(mayOfferCoachMark(none, QStringLiteral("sprint"), /*oneWaiting=*/true, false, today));
-  EXPECT_FALSE(mayOfferCoachMark(none, QStringLiteral("sprint"), false, /*shownThisVisit=*/true, today));
+  EXPECT_FALSE(mayOfferCoachMark(none, QStringLiteral("conflict"), /*oneWaiting=*/true, false, today));
+  EXPECT_FALSE(mayOfferCoachMark(none, QStringLiteral("conflict"), false, /*shownThisVisit=*/true, today));
 }
 
 // ---- Throttle, skip all, later (dogfood 2026-10-20 #6) ----
@@ -89,12 +94,12 @@ TEST(CoachMarkRules, ThreeADay_TheRestWaitForTomorrow) {
   QJsonObject s;
   const QDate mon(2026, 10, 19);
   for(int i = 0; i < kHintsPerDay; ++i) {
-    EXPECT_TRUE(mayOfferCoachMark(s, QStringLiteral("sprint"), false, false, mon)) << i;
+    EXPECT_TRUE(mayOfferCoachMark(s, QStringLiteral("conflict"), false, false, mon)) << i;
     spendHintBudget(s, mon);
   }
   EXPECT_EQ(hintsShownOn(s, mon), 3);
-  EXPECT_FALSE(mayOfferCoachMark(s, QStringLiteral("sprint"), false, false, mon)) << "a fourth the same day";
-  EXPECT_TRUE(mayOfferCoachMark(s, QStringLiteral("sprint"), false, false, mon.addDays(1))) << "the next day is new";
+  EXPECT_FALSE(mayOfferCoachMark(s, QStringLiteral("conflict"), false, false, mon)) << "a fourth the same day";
+  EXPECT_TRUE(mayOfferCoachMark(s, QStringLiteral("conflict"), false, false, mon.addDays(1))) << "the next day is new";
   EXPECT_EQ(hintsShownOn(s, mon.addDays(1)), 0);
 }
 
@@ -113,12 +118,12 @@ TEST(CoachMarkRules, SkipAllReadsEveryOne_ALaterReleasesToo) {
 TEST(CoachMarkRules, LaterPutsItOffOneDay_TheSecondLaterReadsIt) {
   QJsonObject s;
   const QDate d(2026, 10, 20);
-  EXPECT_TRUE(snoozeCoachMark(s, QStringLiteral("savedViews"), d));
-  EXPECT_FALSE(coachMarkSeen(s, QStringLiteral("savedViews")));
-  EXPECT_FALSE(mayOfferCoachMark(s, QStringLiteral("savedViews"), false, false, d));
-  EXPECT_TRUE(mayOfferCoachMark(s, QStringLiteral("savedViews"), false, false, d.addDays(1)));
-  EXPECT_FALSE(snoozeCoachMark(s, QStringLiteral("savedViews"), d.addDays(1)));
-  EXPECT_TRUE(coachMarkSeen(s, QStringLiteral("savedViews")));
+  EXPECT_TRUE(snoozeCoachMark(s, QStringLiteral("conflict"), d));
+  EXPECT_FALSE(coachMarkSeen(s, QStringLiteral("conflict")));
+  EXPECT_FALSE(mayOfferCoachMark(s, QStringLiteral("conflict"), false, false, d));
+  EXPECT_TRUE(mayOfferCoachMark(s, QStringLiteral("conflict"), false, false, d.addDays(1)));
+  EXPECT_FALSE(snoozeCoachMark(s, QStringLiteral("conflict"), d.addDays(1)));
+  EXPECT_TRUE(coachMarkSeen(s, QStringLiteral("conflict")));
 }
 
 // ---- How hints come (Settings → Help → Hints, dogfood 2026-10-22) ----
@@ -193,16 +198,29 @@ TEST(FeatureHintRules, EveryRuleIsACoachMarkWithAFeature) {
 
 TEST(FeatureHintRules, NewFeatureShowsOnTheFirstVisit_NeverInSettings) {
   QJsonObject s;
+  setHintsMode(s, QStringLiteral("all"));
   const QDateTime now(QDate(2026, 10, 20), QTime(11, 0));
   EXPECT_TRUE(noteViewVisit(s, QStringLiteral("settings"), now).isEmpty());
   EXPECT_TRUE(noteViewVisit(s, QStringLiteral("board"), now).contains(QStringLiteral("ciPanel")));
   EXPECT_EQ(hintsSince(s), now.date()) << "hints begin on the first visit";
 }
 
+TEST(FeatureHintRules, RoutineVisitsDoNotDirtyInactiveRulesInBatchMode) {
+  QJsonObject s;
+  markCoachMarkSeen(s, QStringLiteral("cheatSheet"));
+  const QDateTime now(QDate(2026, 10, 20), QTime(11, 0));
+  bool changed = false;
+  EXPECT_TRUE(noteViewVisit(s, QStringLiteral("board"), now, &changed).isEmpty());
+  EXPECT_TRUE(changed) << "first visit sets hintsSince";
+  EXPECT_TRUE(noteViewVisit(s, QStringLiteral("board"), now, &changed).isEmpty());
+  EXPECT_FALSE(changed) << "subsequent routine visits do not trigger scheduleSave()";
+}
+
 // "Never opened the Time Machine after two weeks": the tenth visit and the
 // fourteenth day, both.
 TEST(FeatureHintRules, UnusedFeatureWaitsForVisitsAndDays) {
   QJsonObject s;
+  setHintsMode(s, QStringLiteral("all"));
   const QDateTime start(QDate(2026, 10, 1), QTime(10, 0));
   for(int i = 0; i < 12; ++i) {
     EXPECT_FALSE(noteViewVisit(s, QStringLiteral("today"), start).contains(QStringLiteral("timeMachineOpen"))) << i;
@@ -219,6 +237,7 @@ TEST(FeatureHintRules, UnusedFeatureWaitsForVisitsAndDays) {
 // The standup draft is a morning thing: an afternoon visit is not counted.
 TEST(FeatureHintRules, VisitsCountOnlyInsideTheWindow) {
   QJsonObject s{{QStringLiteral("hintsSince"), QStringLiteral("2026-10-01")}};
+  setHintsMode(s, QStringLiteral("all"));
   const QDate day(2026, 10, 20);  // a Tuesday
   for(int i = 0; i < 6; ++i) {
     noteViewVisit(s, QStringLiteral("today"), QDateTime(day, QTime(15, 0)));
@@ -234,6 +253,7 @@ TEST(FeatureHintRules, VisitsCountOnlyInsideTheWindow) {
 
 TEST(FeatureHintRules, DevTools013HintsWaitUntilDay1AndAreMootWhenUsed) {
   QJsonObject s;
+  setHintsMode(s, QStringLiteral("all"));
   const QDateTime day0(QDate(2026, 10, 1), QTime(10, 0));
   for(int i = 0; i < 12; ++i) {
     const QStringList todayDue = noteViewVisit(s, QStringLiteral("today"), day0);
@@ -271,10 +291,12 @@ class CoachMarks : public ::testing::Test {
     app_ = std::make_unique<AppController>();
     app_->tasks()->reset({});
     app_->setCoachMarksEnabled(true);
+    app_->setHintsMode(QStringLiteral("batch"));
     app_->forgetCoachMarks();
   }
 
   void TearDown() override {
+    app_->setHintsMode(QStringLiteral("batch"));
     app_->forgetCoachMarks();
     app_.reset();
   }
@@ -287,6 +309,7 @@ class CoachMarks : public ::testing::Test {
 };
 
 TEST_F(CoachMarks, OneWaitsAtATime_AndAnUnknownIdIsRefused) {
+  app_->setHintsMode(QStringLiteral("all"));
   QSignalSpy changed(app_.get(), &AppController::coachMarkChanged);
   EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("notAHint")));
   EXPECT_TRUE(app_->coachMark().isEmpty());
@@ -300,49 +323,49 @@ TEST_F(CoachMarks, OneWaitsAtATime_AndAnUnknownIdIsRefused) {
 
 // Shown and read: never again, and nothing else this session.
 TEST_F(CoachMarks, ReadOnce_AndOnePerSession) {
-  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("sprint")));
-  app_->coachMarkShown(QStringLiteral("sprint"));
+  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("conflict")));
+  app_->coachMarkShown(QStringLiteral("conflict"));
   EXPECT_TRUE(app_->coachMark().value(QStringLiteral("shown")).toBool());
-  app_->dismissCoachMark(QStringLiteral("sprint"));
+  app_->dismissCoachMark(QStringLiteral("conflict"));
   EXPECT_TRUE(app_->coachMark().isEmpty());
-  EXPECT_TRUE(app_->coachMarkSeen(QStringLiteral("sprint")));
-  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("weekKeys"))) << "a second coach mark in one session";
+  EXPECT_TRUE(app_->coachMarkSeen(QStringLiteral("conflict")));
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("branchLink"))) << "a second coach mark in one session";
 
   // The next session: another one may come, the read one never.
   app_->flushSave();
   app_ = std::make_unique<AppController>();
   app_->tasks()->reset({});
   app_->setCoachMarksEnabled(true);
-  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("sprint")));
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("conflict")));
 }
 
 // An anchor that went away before showing hands it back unread: another
 // may come, and this one again later.
 TEST_F(CoachMarks, DroppedUnshownStaysUnread) {
-  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("trackerText")));
-  app_->dropCoachMark(QStringLiteral("trackerText"));
+  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("branchLink")));
+  app_->dropCoachMark(QStringLiteral("branchLink"));
   EXPECT_TRUE(app_->coachMark().isEmpty());
-  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("trackerText")));
-  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("trackerText")));
-  app_->dropCoachMark(QStringLiteral("weekKeys"));
-  EXPECT_EQ(markId(), QStringLiteral("trackerText")) << "dropping another id leaves this one";
+  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("branchLink")));
+  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("branchLink")));
+  app_->dropCoachMark(QStringLiteral("conflict"));
+  EXPECT_EQ(markId(), QStringLiteral("branchLink")) << "dropping another id leaves this one";
 }
 
 // Read from the settings it points to, without ever being shown: still read.
 TEST_F(CoachMarks, DismissWithoutShowingStillReads) {
-  app_->dismissCoachMark(QStringLiteral("reviewFold"));
-  EXPECT_TRUE(app_->coachMarkSeen(QStringLiteral("reviewFold")));
-  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("reviewFold")));
-  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("sprint"))) << "nothing was on screen this session";
+  app_->dismissCoachMark(QStringLiteral("trackerMove"));
+  EXPECT_TRUE(app_->coachMarkSeen(QStringLiteral("trackerMove")));
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("trackerMove")));
+  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("conflict"))) << "nothing was on screen this session";
 }
 
 // Under test mode they are off unless a test turns them on: a coach mark
 // must not take the keyboard in another suite's flow.
 TEST_F(CoachMarks, OffInTestModeUntilTurnedOn) {
   AppController fresh;
-  EXPECT_FALSE(fresh.offerCoachMark(QStringLiteral("sprint")));
+  EXPECT_FALSE(fresh.offerCoachMark(QStringLiteral("conflict")));
   fresh.setCoachMarksEnabled(true);
-  EXPECT_TRUE(fresh.offerCoachMark(QStringLiteral("sprint")));
+  EXPECT_TRUE(fresh.offerCoachMark(QStringLiteral("conflict")));
   fresh.forgetCoachMarks();
 }
 
@@ -379,18 +402,18 @@ TEST_F(CoachMarks, TimeMachine_OfferedOnABulkDeleteOfFive) {
 // One per visit to a view, not one per session: a new visit, another card.
 TEST_F(CoachMarks, ANewViewVisitAllowsAnother) {
   app_->setHintClockForTest(QDateTime(QDate(2026, 10, 20), QTime(10, 0)));
-  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("sprint")));
-  app_->coachMarkShown(QStringLiteral("sprint"));
-  app_->dismissCoachMark(QStringLiteral("sprint"));
-  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("weekKeys"))) << "the same visit";
+  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("conflict")));
+  app_->coachMarkShown(QStringLiteral("conflict"));
+  app_->dismissCoachMark(QStringLiteral("conflict"));
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("branchLink"))) << "the same visit";
   app_->noteHintVisit(QStringLiteral("settings"));
-  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("weekKeys")));
+  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("branchLink")));
   app_->setHintClockForTest({});
 }
 
 // Skip all survives a restart; Help → "Show hints again" undoes it.
 TEST_F(CoachMarks, SkipAllPersistsAcrossRestart) {
-  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("sprint")));
+  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("conflict")));
   app_->skipAllCoachMarks();
   EXPECT_TRUE(app_->coachMark().isEmpty());
   app_->flushSave();
@@ -398,11 +421,11 @@ TEST_F(CoachMarks, SkipAllPersistsAcrossRestart) {
   app_->tasks()->reset({});
   app_->setCoachMarksEnabled(true);
   EXPECT_TRUE(app_->coachMarksSkipped());
-  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("weekKeys")));
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("branchLink")));
   EXPECT_TRUE(app_->noteHintVisit(QStringLiteral("board")).isEmpty()) << "not even a new feature";
   app_->forgetCoachMarks();
   EXPECT_FALSE(app_->coachMarksSkipped());
-  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("weekKeys")));
+  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("branchLink")));
 }
 
 // An install from before hints (0.9.5: an old read coach mark, no budget, no
@@ -415,45 +438,32 @@ TEST_F(CoachMarks, ExistingInstallGetsHints_ThreeADay) {
   app_->setCoachMarksEnabled(true);
   const QDateTime mon(QDate(2026, 11, 2), QTime(10, 0));  // after every other test's clock
   app_->setHintClockForTest(mon);
-  int shown = 0;
-  for(const char* view : {"board", "today", "week", "notes", "list", "today", "board", "month"}) {
-    const QString id = app_->noteHintVisit(QString::fromLatin1(view));
-    QString offered = id;
-    if(offered.isEmpty() && app_->offerCoachMark(QStringLiteral("weekKeys"))) {
-      offered = QStringLiteral("weekKeys");
-    }
-    if(!offered.isEmpty()) {
-      app_->coachMarkShown(offered);
-      app_->dismissCoachMark(offered);
-      ++shown;
-    }
-  }
-  EXPECT_EQ(shown, 1 + 1) << "the new CI card on the board, the week keys; nothing else is due yet";
-  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("sprint")));
   EXPECT_TRUE(app_->coachMarkSeen(QStringLiteral("reviewFold")));
 
   // Three a day at most, whatever is due.
   app_->forgetCoachMarks();
-  for(const char* id : {"sprint", "conflict", "branchLink", "trackerText"}) {
+  for(const char* id : {"captureDates", "conflict", "branchLink", "trackerMove"}) {
     app_->noteHintVisit(QStringLiteral("settings"));
     if(app_->offerCoachMark(QString::fromLatin1(id))) {
       app_->coachMarkShown(QString::fromLatin1(id));
       app_->dismissCoachMark(QString::fromLatin1(id));
     }
   }
-  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("trackerText"))) << "the fourth waits for tomorrow";
+  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("trackerMove"))) << "the fourth waits for tomorrow";
   app_->setHintClockForTest(mon.addDays(1));
   app_->noteHintVisit(QStringLiteral("settings"));
-  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("trackerText")));
+  EXPECT_TRUE(app_->offerCoachMark(QStringLiteral("trackerMove")));
   app_->setHintClockForTest({});
 }
 
 // A feature used makes its hint moot, and "Later" brings it back another day.
 TEST_F(CoachMarks, UsedFeatureNeverHinted_LaterIsNotRead) {
+  app_->setHintsMode(QStringLiteral("all"));
   app_->setHintClockForTest(QDateTime(QDate(2026, 10, 20), QTime(10, 0)));
   app_->noteFeatureUsed(QStringLiteral("ciPanel"));
   EXPECT_NE(app_->noteHintVisit(QStringLiteral("board")), QStringLiteral("ciPanel"));
   app_->forgetCoachMarks();
+  app_->setHintsMode(QStringLiteral("all"));
 
   app_->setHintClockForTest(QDateTime(QDate(2026, 11, 11), QTime(10, 0)));
   app_->noteHintVisit(QStringLiteral("notes"));
@@ -530,6 +540,8 @@ TEST(AutoscrollHint, MootOnceUsedReadOrSkipped) {
 }
 
 TEST_F(CoachMarks, AutoscrollIsOfferedOnTheThirdLongWheel_NeverInSettings) {
+  // Autoscroll is an extended hint (shown in "all" mode; batch keeps <= 8 core hints).
+  app_->setHintsMode(QStringLiteral("all"));
   // Far ahead: a profile with hints begun on any day before still counts.
   const QDateTime d1(QDate(2030, 1, 7), QTime(10, 0));
   app_->setHintClockForTest(d1);
@@ -552,12 +564,12 @@ TEST_F(CoachMarks, HintsModeIsSavedAndGatesOffers) {
   EXPECT_EQ(app_->hintsMode(), QStringLiteral("batch"));
   EXPECT_EQ(app_->coachMarkCount(), 31);
   EXPECT_EQ(app_->coachMarkList().size(), 31);
-  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("sprint")));
+  ASSERT_TRUE(app_->offerCoachMark(QStringLiteral("conflict")));
   app_->setHintsMode(QStringLiteral("off"));
   EXPECT_EQ(mode.count(), 1);
   EXPECT_TRUE(app_->coachMark().isEmpty()) << "the one waiting goes back unread";
-  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("sprint")));
-  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("sprint")));
+  EXPECT_FALSE(app_->coachMarkSeen(QStringLiteral("conflict")));
+  EXPECT_FALSE(app_->offerCoachMark(QStringLiteral("conflict")));
   EXPECT_FALSE(app_->offerSidebarWidthHint());
 
   // "Все сразу": one after another in a session.

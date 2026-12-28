@@ -29,7 +29,7 @@ static_assert(heap::meta::fieldCount<Attachment>() == 4,
               "Attachment gained or lost a field. Update attachmentsToJson/attachmentsFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<Task>() == 28,
+static_assert(heap::meta::fieldCount<Task>() == 30,
               "Task gained or lost a field. Update taskToJson/taskFromJson here AND in "
               "src/sync/SyncSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -335,6 +335,13 @@ QJsonObject taskToJson(const Task& t) {
   if(!heap::local::isEmpty(t.local)) {
     o["local"] = heap::local::toJson(t.local, /*compact=*/true);
   }
+  // Offline Git sync identity & clock (optional for backward compatibility).
+  if(!t.uuid.isEmpty()) {
+    o["uuid"] = t.uuid;
+  }
+  if(t.updatedAt.isValid()) {
+    o["updatedAt"] = dtToStr(t.updatedAt);
+  }
   return o;
 }
 
@@ -413,6 +420,8 @@ Task taskFromJson(const QJsonObject& o) {
   if(const QJsonValue v = o.value(QLatin1StringView("local")); v.isObject()) {
     t.local = heap::local::fromJson(v.toObject());
   }
+  t.uuid = strOf(QLatin1StringView("uuid"));
+  t.updatedAt = dtOf(QLatin1StringView("updatedAt"));
   static const QSet<QString> kKnown = {QStringLiteral("id"),
                                        QStringLiteral("title"),
                                        QStringLiteral("desc"),
@@ -440,6 +449,8 @@ Task taskFromJson(const QJsonObject& o) {
                                        QStringLiteral("links"),
                                        QStringLiteral("attachments"),
                                        QStringLiteral("local"),
+                                       QStringLiteral("uuid"),
+                                       QStringLiteral("updatedAt"),
                                        // Read, never written: schema ≤ 3 and ≤ 9.
                                        QStringLiteral("deadline"),
                                        QStringLiteral("hasTime")};

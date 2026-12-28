@@ -132,6 +132,8 @@ Task makeFullTask() {
   t.local.extra = QJsonObject{{QStringLiteral("futureLocalField"), true}};
   // A key a newer build wrote: it has to come back out as itself (PLAT-15).
   t.extra = QJsonObject{{QStringLiteral("futureTaskField"), QJsonObject{{QStringLiteral("n"), 1}}}};
+  t.uuid = QStringLiteral("550e8400-e29b-41d4-a716-446655440000");
+  t.updatedAt = QDateTime(QDate(2026, 7, 10), QTime(12, 0, 0, 500));
   return t;
 }
 
@@ -355,7 +357,7 @@ constexpr int kCases = 1000;
 // Mirrors the static_asserts inside both serializers. If the struct grows and
 // only one serializer is updated, that serializer's own static_assert fires.
 TEST(FieldCountGuard, TaskAndEventArityIsPinned) {
-  EXPECT_EQ(heap::meta::fieldCount<Task>(), 28u);
+  EXPECT_EQ(heap::meta::fieldCount<Task>(), 30u);
   EXPECT_EQ(heap::meta::fieldCount<TaskLocal>(), 16u);
   EXPECT_EQ(heap::meta::fieldCount<TimerSession>(), 4u);
   EXPECT_EQ(heap::meta::fieldCount<Attachment>(), 4u);
@@ -507,12 +509,12 @@ TEST(RoundTrip, SyncSerializerAlwaysEmitsEveryMetaKey) {
 }
 
 TEST(RoundTrip, MetaTimestampsAreNotNamedLikeHeapsOwnClock) {
-  // JsonMerger reads a task's top-level `updatedAt` as heap's last-write clock
-  // and applies "earlier wins" to any `createdAt` at any depth. A tracker
-  // timestamp under either name would let a device that merely re-pulled
-  // outrank one that actually edited.
+  // JsonMerger reads a task's top-level `updatedAt` as Tabless's own
+  // last-write clock and applies "earlier wins" to any `createdAt` at any depth.
+  // Tracker timestamps live nested under `remote*` names so a device that
+  // merely re-pulled never outranks one that actually edited.
   const QJsonObject o = heap::sync::SyncSerializer::taskToJson(makeFullTask());
-  EXPECT_FALSE(o.contains(QStringLiteral("updatedAt")));
+  EXPECT_TRUE(o.contains(QStringLiteral("updatedAt")));
   EXPECT_FALSE(o.contains(QStringLiteral("createdAt")));
   const QJsonObject meta = o.value(QStringLiteral("externalMeta")).toObject();
   EXPECT_FALSE(meta.contains(QStringLiteral("updatedAt")));

@@ -71,6 +71,9 @@ TEST(KeyChord, NativeCodesWin) {
   in.nativeVirtualKey = 0;
   in.nativeScanCode = 42;  // X keycode of G
   EXPECT_EQ(chordFor(in, NativeKeys::X11, false), QStringLiteral("G"));
+  EXPECT_EQ(nativeKeysFor(QStringLiteral("xcb")), NativeKeys::X11);
+  EXPECT_EQ(nativeKeysFor(QStringLiteral("wayland")), NativeKeys::X11);
+  EXPECT_EQ(nativeKeysFor(QStringLiteral("wayland-egl")), NativeKeys::X11);
   // Russian "." on VK_OEM_2 is "/".
   KeyInput dot;
   dot.key = Qt::Key_Period;

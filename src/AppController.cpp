@@ -1957,6 +1957,16 @@ AppController::~AppController() {
     delete m_outlookThread;
     m_outlookThread = nullptr;
   }
+  if(m_gitSyncThread != nullptr) {
+    m_gitSyncThread->wait();
+    delete m_gitSyncThread;
+    m_gitSyncThread = nullptr;
+  }
+  if(m_gitTestThread != nullptr) {
+    m_gitTestThread->wait();
+    delete m_gitTestThread;
+    m_gitTestThread = nullptr;
+  }
   flushSave();
   if(!m_sessionMarkerPath.isEmpty()) {
     QFile::remove(m_sessionMarkerPath);
@@ -18941,10 +18951,18 @@ void AppController::registerGlobalHotkeys() {
   // in Settings → Hotkeys controls both. RegisterHotKey intercepts the
   // combination even when the window is focused, so the in-app QML Shortcut
   // only fires as a fallback when the OS registration is refused.
-  const auto arm = [this](int id, const QString& catalogId) {
+  QStringList failures;
+  const auto arm = [this, &failures](int id, const QString& catalogId) {
     const QString seq = shortcutFor(catalogId);
-    if(seq.isEmpty() || !m_globalHotkey->registerHotkey(id, seq)) {
+    if(seq.isEmpty()) {
       m_globalHotkey->unregister(id);
+      return;
+    }
+    if(!m_globalHotkey->registerHotkey(id, seq)) {
+      m_globalHotkey->unregister(id);
+      if(m_globalHotkey->backend() != QLatin1String("none")) {
+        failures.append(QStringLiteral("%1 (%2)").arg(shortcutLabel(catalogId), keyText(seq)));
+      }
     }
   };
   arm(HotkeyQuickCapture, QStringLiteral("quick-capture"));
@@ -18954,6 +18972,10 @@ void AppController::registerGlobalHotkeys() {
     arm(HotkeyDevTools, QStringLiteral("devtools.open"));
   } else {
     m_globalHotkey->unregister(HotkeyDevTools);
+  }
+  if(m_globalHotkeyFailures != failures) {
+    m_globalHotkeyFailures = failures;
+    emit globalHotkeyFailuresChanged();
   }
 }
 

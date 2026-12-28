@@ -164,3 +164,43 @@ TEST(SyncSerializer, DeserializeRejectsNonObject) {
   EXPECT_FALSE(SyncSerializer::deserializeProfile(QByteArray("not json")).has_value());
   EXPECT_TRUE(SyncSerializer::deserializeEvents(QByteArray("garbage")).isEmpty());
 }
+
+TEST(SyncSerializer, NotesAndDocPagesSerializePerEntity) {
+  Profile p = makeProfile();
+  Note n1;
+  n1.id = QStringLiteral("n-1");
+  n1.title = QStringLiteral("First note");
+  n1.body = QStringLiteral("hello");
+  Note n2;
+  n2.id = QStringLiteral("n-2");
+  n2.title = QStringLiteral("Second note");
+  n2.body = QStringLiteral("world");
+  p.notes = {n2, n1};
+  DocPage d1;
+  d1.id = QStringLiteral("d-1");
+  d1.title = QStringLiteral("Guide");
+  d1.body = QStringLiteral("body");
+  p.docPages = {d1};
+
+  const QByteArray raw = SyncSerializer::serializeProfile(p);
+  const auto back = SyncSerializer::deserializeProfile(raw);
+  ASSERT_TRUE(back.has_value());
+  ASSERT_EQ(back->notes.size(), 2);
+  EXPECT_EQ(back->notes.at(0).id, QStringLiteral("n-1"));
+  EXPECT_EQ(back->notes.at(1).id, QStringLiteral("n-2"));
+  ASSERT_EQ(back->docPages.size(), 1);
+  EXPECT_EQ(back->docPages.at(0).title, QStringLiteral("Guide"));
+}
+
+TEST(SyncSerializer, TaskUuidAndUpdatedAtRoundTrip) {
+  Profile p = makeProfile();
+  p.tasks[0].uuid = QStringLiteral("11111111-2222-3333-4444-555555555555");
+  p.tasks[0].updatedAt = QDateTime(QDate(2026, 8, 1), QTime(12, 34, 56, 789));
+  const auto back = SyncSerializer::deserializeProfile(SyncSerializer::serializeProfile(p));
+  ASSERT_TRUE(back.has_value());
+  const QString targetId = p.tasks[0].id;
+  auto it = std::find_if(back->tasks.cbegin(), back->tasks.cend(), [&](const Task& t) { return t.id == targetId; });
+  ASSERT_NE(it, back->tasks.cend());
+  EXPECT_EQ(it->uuid, p.tasks[0].uuid);
+  EXPECT_EQ(it->updatedAt, p.tasks[0].updatedAt);
+}

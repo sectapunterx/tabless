@@ -27,10 +27,13 @@ Popup {
     // that was recording is destroyed mid-handler. A per-chip counter was then
     // never decremented ("cancelCapture is not a function") and every global
     // shortcut stayed dead until the panel closed.
+    signal cheatSheetRequested()
+
     property string capturingId: ""
+    property string searchQuery: ""
     readonly property bool isCapturing: capturingId.length > 0
 
-    onClosed: { capturingId = ""; resetAllArmed = false; }
+    onClosed: { capturingId = ""; resetAllArmed = false; searchQuery = ""; }
     // Keyboard in: the first binding takes focus, so Tab / arrows walk the
     // list and Enter or Space starts recording on the focused one.
     onOpened: Qt.callLater(function () {
@@ -76,15 +79,22 @@ Popup {
         if (id.indexOf("profile.") === 0 || id === "person.new") return "profiles";
         return "general";
     }
-    // The catalogue, grouped; the first row of a group carries its heading.
+    // The catalogue, grouped and filtered; the first row of a group carries its heading.
     readonly property var rows: {
         const list = AppController.shortcuts;
+        const q = String(root.searchQuery || "").trim().toLowerCase();
         const out = [];
         for (let g = 0; g < groupOrder.length; g++) {
             let first = true;
             for (let i = 0; i < list.length; i++) {
-                if (groupOf(list[i].id) !== groupOrder[g]) continue;
-                out.push(Object.assign({ group: groupOrder[g], first: first }, list[i]));
+                const item = list[i];
+                if (groupOf(item.id) !== groupOrder[g]) continue;
+                if (q.length > 0) {
+                    const hay = (String(item.label || "") + " " + String(item.description || "") + " "
+                               + String(item.id || "") + " " + String(item.sequence || "")).toLowerCase();
+                    if (hay.indexOf(q) < 0) continue;
+                }
+                out.push(Object.assign({ group: groupOrder[g], first: first }, item));
                 first = false;
             }
         }
@@ -140,15 +150,31 @@ Popup {
                     font.pixelSize: Theme.fsSm
                     font.weight: Theme.fwTitle
                 }
-                // `?` opens this list from anywhere outside a text field.
-                Text {
-                    objectName: "hotkeys-question-hint"
-                    textFormat: Text.PlainText
-                    text: I18n.t("hotkeys.questionHint")
-                    color: Theme.textDim
-                    font.family: Theme.fontUi
-                    font.features: Theme.tabularNums
-                    font.pixelSize: Theme.fsXs
+                // `?` opens the full keyboard cheat sheet.
+                Rectangle {
+                    id: cheatBtn
+                    objectName: "hotkeys-open-cheatsheet"
+                    radius: Theme.radiusSm; height: 22; implicitWidth: cheatT.implicitWidth + 12
+                    color: cheatMA.hovered ? Theme.panel3 : "transparent"
+                    border.width: 1
+                    border.color: Theme.border
+                    Text {
+                        id: cheatT
+                        objectName: "hotkeys-question-hint"
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: I18n.t("hotkeys.questionHint")
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsXs
+                    }
+                    ClickArea {
+                        id: cheatMA
+                        label: I18n.t("hotkeys.questionHint")
+                        showTip: false
+                        onActivated: root.cheatSheetRequested()
+                    }
                 }
                 Item { Layout.fillWidth: true }
                 Rectangle {
@@ -196,6 +222,37 @@ Popup {
         }
 
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+
+        // ── Quick search ─────────────────────────────────────
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 34
+            color: Theme.panel2
+            TextField {
+                id: searchField
+                objectName: "hotkeys-search"
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spMd
+                anchors.rightMargin: Theme.spMd
+                placeholderText: I18n.t("hotkeys.search.placeholder")
+                text: root.searchQuery
+                color: Theme.text
+                placeholderTextColor: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                background: Item {}
+                onTextEdited: root.searchQuery = text
+                Keys.onEscapePressed: {
+                    if (text.length > 0) {
+                        text = "";
+                        root.searchQuery = "";
+                    } else {
+                        root.close();
+                    }
+                }
+            }
+            Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: Theme.border }
+        }
 
         // ── List of bindings ─────────────────────────────────
         ListView {

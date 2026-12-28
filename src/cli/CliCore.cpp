@@ -32,11 +32,12 @@ struct VerbName {
 };
 
 constexpr VerbName kVerbNames[] = {
-    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status}, {"list", Verb::List},   {"today", Verb::Today},
-    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},     {"sched", Verb::Sched}, {"due", Verb::Due},
-    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},   {"next", Verb::Next},   {"timer", Verb::Timer},
-    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},       {"seen", Verb::Seen},   {"sync", Verb::Sync},
-    {"help", Verb::Help},
+    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status},   {"list", Verb::List},     {"today", Verb::Today},
+    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},       {"sched", Verb::Sched},   {"due", Verb::Due},
+    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},     {"next", Verb::Next},     {"timer", Verb::Timer},
+    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},         {"seen", Verb::Seen},     {"sync", Verb::Sync},
+    {"show", Verb::Show},       {"move", Verb::Move},       {"edit", Verb::Edit},       {"delete", Verb::Delete}, {"search", Verb::Search},
+    {"profile", Verb::Profile}, {"help", Verb::Help},
 };
 
 std::optional<Verb> verbFromName(const QString& name) {
@@ -111,6 +112,15 @@ QString helpText() {
              "  log \"<message>\" [--profile <p>] [--json]\n"
              "                                          append a timestamped debug log line to the active task\n"
              "  seen \"<error>\" [--json]                 search past notes, docs and tasks for a similar error\n"
+             "  show <ID> [--json]                      show full details for a task\n"
+             "  move <ID> <status> [--json]             move a task to a column id or name\n"
+             "  edit <ID> [--title <t>] [--priority <p>] [--due <d>] [--scheduled <d>] [--desc <d>] [--json]\n"
+             "                                          edit task fields\n"
+             "  delete <ID> [--archive|--yes] [--json]  archive a task (or permanently delete with --yes)\n"
+             "  search \"<query>\" [--profile <p>] [--json]\n"
+             "                                          search tasks across title, desc, id, branch, labels\n"
+             "  profile list [--json]                   list available profiles\n"
+             "  profile switch <name> [--json]          switch the active profile\n"
              "  sync [--json]                           run personal Git state sync\n"
              "  help                                    this text\n"
              "\n"
@@ -145,12 +155,19 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption json(QStringLiteral("json"), QString());
   const QCommandLineOption fromPipe(QStringLiteral("stdin"), QString());
   const QCommandLineOption title(QStringLiteral("title"), QString(), QStringLiteral("name"));
+  const QCommandLineOption priorityOpt(QStringLiteral("priority"), QString(), QStringLiteral("priority"));
+  const QCommandLineOption dueOpt(QStringLiteral("due"), QString(), QStringLiteral("due"));
+  const QCommandLineOption scheduledOpt(QStringLiteral("scheduled"), QString(), QStringLiteral("scheduled"));
+  const QCommandLineOption descOpt(QStringLiteral("desc"), QString(), QStringLiteral("desc"));
+  const QCommandLineOption yesOpt(QStringLiteral("yes"), QString());
+  const QCommandLineOption archiveOpt(QStringLiteral("archive"), QString());
   // Window-launch switches that may ride along with --help/--version; known
   // here so they are not refused, and otherwise ignored.
   const QCommandLineOption perfLog(QStringLiteral("perf-log"), QString());
   const QCommandLineOption capture(QStringLiteral("capture"), QString());
   const QCommandLineOption minimized(QStringLiteral("minimized"), QString());
-  parser.addOptions({help, version, dataDir, profile, status, format, json, fromPipe, title, perfLog, capture, minimized});
+  parser.addOptions({help, version, dataDir, profile, status, format, json, fromPipe, title, priorityOpt, dueOpt, scheduledOpt, descOpt,
+                     yesOpt, archiveOpt, perfLog, capture, minimized});
 
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
@@ -212,8 +229,14 @@ ParsedArgs parseArgs(const QStringList& args) {
   if(parser.isSet(fromPipe) && r.verb != Verb::Note) {
     return notFor(QStringLiteral("stdin"));
   }
-  if(parser.isSet(title) && !parser.isSet(fromPipe)) {
-    return fail(QStringLiteral("--title requires note --stdin"));
+  if(parser.isSet(title) && !parser.isSet(fromPipe) && r.verb != Verb::Edit) {
+    return fail(QStringLiteral("--title requires note --stdin or edit <ID>"));
+  }
+  if((parser.isSet(priorityOpt) || parser.isSet(dueOpt) || parser.isSet(scheduledOpt) || parser.isSet(descOpt)) && r.verb != Verb::Edit) {
+    return fail(QStringLiteral("--priority/--due/--scheduled/--desc are options of 'edit'"));
+  }
+  if((parser.isSet(yesOpt) || parser.isSet(archiveOpt)) && r.verb != Verb::Delete) {
+    return fail(QStringLiteral("--yes/--archive are options of 'delete'"));
   }
 
   switch(r.verb) {
@@ -446,6 +469,113 @@ ParsedArgs parseArgs(const QStringList& args) {
         return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
       }
       break;
+    case Verb::Show:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(positional.size() != 1 || positional.constFirst().trimmed().isEmpty()) {
+        return fail(QStringLiteral("show needs a task id, e.g. tabless show APP-12"));
+      }
+      r.taskId = positional.constFirst().trimmed();
+      break;
+    case Verb::Move:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(positional.size() < 2 || positional.at(0).trimmed().isEmpty() || positional.at(1).trimmed().isEmpty()) {
+        return fail(QStringLiteral("move needs a task id and status, e.g. tabless move APP-12 done"));
+      }
+      r.taskId = positional.takeFirst().trimmed();
+      r.value = positional.join(QChar(' ')).trimmed();
+      break;
+    case Verb::Edit:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(positional.size() != 1 || positional.constFirst().trimmed().isEmpty()) {
+        return fail(QStringLiteral("edit needs a task id, e.g. tabless edit APP-12 --title \"New title\""));
+      }
+      r.taskId = positional.constFirst().trimmed();
+      r.hasEditTitle = parser.isSet(title);
+      r.editTitle = parser.value(title);
+      r.hasEditPriority = parser.isSet(priorityOpt);
+      r.editPriority = parser.value(priorityOpt).trimmed();
+      r.hasEditDue = parser.isSet(dueOpt);
+      r.editDue = parser.value(dueOpt).trimmed();
+      r.hasEditScheduled = parser.isSet(scheduledOpt);
+      r.editScheduled = parser.value(scheduledOpt).trimmed();
+      r.hasEditDesc = parser.isSet(descOpt);
+      r.editDesc = parser.value(descOpt);
+      if(!r.hasEditTitle && !r.hasEditPriority && !r.hasEditDue && !r.hasEditScheduled && !r.hasEditDesc) {
+        return fail(QStringLiteral("edit needs at least one of --title, --priority, --due, --scheduled, --desc"));
+      }
+      break;
+    case Verb::Delete:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(positional.size() != 1 || positional.constFirst().trimmed().isEmpty()) {
+        return fail(QStringLiteral("delete needs a task id, e.g. tabless delete APP-12 --yes (or --archive)"));
+      }
+      r.taskId = positional.constFirst().trimmed();
+      r.confirmDelete = parser.isSet(yesOpt);
+      r.archiveOnly = parser.isSet(archiveOpt);
+      break;
+    case Verb::Search:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      r.text = positional.join(QChar(' ')).trimmed();
+      if(r.text.isEmpty()) {
+        return fail(QStringLiteral("search needs a query, e.g. tabless search \"login\""));
+      }
+      break;
+    case Verb::Profile:
+      if(refuse(status)) {
+        return notFor(QStringLiteral("status"));
+      }
+      if(refuse(format)) {
+        return notFor(QStringLiteral("format"));
+      }
+      if(refuse(profile)) {
+        return notFor(QStringLiteral("profile"));
+      }
+      if(positional.isEmpty()) {
+        r.value = QStringLiteral("list");
+      } else {
+        const QString sub = positional.takeFirst().trimmed().toLower();
+        if(sub == QLatin1String("list")) {
+          if(!positional.isEmpty()) {
+            return fail(QStringLiteral("unexpected argument '%1'").arg(positional.constFirst()));
+          }
+          r.value = sub;
+        } else if(sub == QLatin1String("switch")) {
+          const QString target = positional.join(QChar(' ')).trimmed();
+          if(target.isEmpty()) {
+            return fail(QStringLiteral("profile switch needs a profile name or id"));
+          }
+          r.value = sub;
+          r.text = target;
+        } else {
+          return fail(QStringLiteral("profile expects 'list' or 'switch <name>', not '%1'").arg(sub));
+        }
+      }
+      break;
     case Verb::Help:
     case Verb::Version:
       break;
@@ -475,6 +605,27 @@ QByteArray encodeRequest(const Request& r) {
   put("branch", r.branch);
   if(r.json) {
     o.insert(QStringLiteral("json"), true);
+  }
+  if(r.hasEditTitle) {
+    o.insert(QStringLiteral("editTitle"), r.editTitle);
+  }
+  if(r.hasEditPriority) {
+    o.insert(QStringLiteral("editPriority"), r.editPriority);
+  }
+  if(r.hasEditDue) {
+    o.insert(QStringLiteral("editDue"), r.editDue);
+  }
+  if(r.hasEditScheduled) {
+    o.insert(QStringLiteral("editScheduled"), r.editScheduled);
+  }
+  if(r.hasEditDesc) {
+    o.insert(QStringLiteral("editDesc"), r.editDesc);
+  }
+  if(r.confirmDelete) {
+    o.insert(QStringLiteral("confirmDelete"), true);
+  }
+  if(r.archiveOnly) {
+    o.insert(QStringLiteral("archiveOnly"), true);
   }
   // Compact JSON escapes control characters, so the request is one line.
   return QJsonDocument(o).toJson(QJsonDocument::Compact);
@@ -506,6 +657,28 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   r.format = o.value(QStringLiteral("format")).toString();
   r.branch = o.value(QStringLiteral("branch")).toString();
   r.json = o.value(QStringLiteral("json")).toBool();
+  if(o.contains(QStringLiteral("editTitle"))) {
+    r.hasEditTitle = true;
+    r.editTitle = o.value(QStringLiteral("editTitle")).toString();
+  }
+  if(o.contains(QStringLiteral("editPriority"))) {
+    r.hasEditPriority = true;
+    r.editPriority = o.value(QStringLiteral("editPriority")).toString();
+  }
+  if(o.contains(QStringLiteral("editDue"))) {
+    r.hasEditDue = true;
+    r.editDue = o.value(QStringLiteral("editDue")).toString();
+  }
+  if(o.contains(QStringLiteral("editScheduled"))) {
+    r.hasEditScheduled = true;
+    r.editScheduled = o.value(QStringLiteral("editScheduled")).toString();
+  }
+  if(o.contains(QStringLiteral("editDesc"))) {
+    r.hasEditDesc = true;
+    r.editDesc = o.value(QStringLiteral("editDesc")).toString();
+  }
+  r.confirmDelete = o.value(QStringLiteral("confirmDelete")).toBool();
+  r.archiveOnly = o.value(QStringLiteral("archiveOnly")).toBool();
   return r;
 }
 
@@ -1180,6 +1353,136 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
         for(qsizetype i = overdue.size(); i < lines.size(); ++i) {
           resp.out += lines.at(i) + QChar('\n');
         }
+      }
+    }
+    return resp;
+  }
+
+  if(r.verb == Verb::Show) {
+    QString why;
+    const TaskRef ref = resolveTaskArg(s, r.taskId, r.branch, &why);
+    if(!ref.found()) {
+      resp.exitCode = kExitNotFound;
+      resp.err = QStringLiteral("tabless: %1\n").arg(why);
+      return resp;
+    }
+    const ProfileData& p = s.profiles.at(ref.profile);
+    const Task& t = p.tasks.at(ref.task);
+    if(r.json) {
+      resp.out = jsonText(QJsonDocument(taskJson(p, t, now)));
+    } else {
+      QStringList lines;
+      lines << QStringLiteral("%1  %2").arg(shownKey(t), t.title);
+      lines << QStringLiteral("Status:   %1").arg(statusName(p.statuses, t.status));
+      lines << QStringLiteral("Priority: %1").arg(heap::local::effectivePriority(t));
+      lines << QStringLiteral("Profile:  %1").arg(p.name.isEmpty() ? p.id : p.name);
+      if(t.scheduledAt.isValid()) {
+        lines << QStringLiteral("Planned:  %1").arg(humanWhen(t.scheduledAt, t.scheduledHasTime));
+      }
+      if(heap::local::effectiveDueAt(t).isValid()) {
+        lines << QStringLiteral("Due:      %1").arg(humanWhen(heap::local::effectiveDueAt(t), heap::local::effectiveDueHasTime(t)));
+      }
+      if(!t.branch.isEmpty()) {
+        lines << QStringLiteral("Branch:   %1").arg(t.branch);
+      }
+      if(!t.labels.isEmpty()) {
+        QStringList lbls;
+        for(const Label& l : t.labels) {
+          lbls << l.id;
+        }
+        lines << QStringLiteral("Labels:   %1").arg(lbls.join(QStringLiteral(", ")));
+      }
+      if(!t.externalUrl.isEmpty()) {
+        lines << QStringLiteral("URL:      %1").arg(t.externalUrl);
+      }
+      if(t.estimateMinutes > 0) {
+        lines << QStringLiteral("Estimate: %1").arg(humanMinutes(t.estimateMinutes, s.language));
+      }
+      if(t.archived) {
+        lines << QStringLiteral("Archived: yes");
+      }
+      if(!t.desc.isEmpty()) {
+        lines << QString() << t.desc;
+      }
+      resp.out = lines.join(QChar('\n')) + QChar('\n');
+    }
+    return resp;
+  }
+
+  if(r.verb == Verb::Search) {
+    if(s.profiles.isEmpty()) {
+      resp.out = r.json ? QStringLiteral("[]\n") : QString();
+      return resp;
+    }
+    const QString needle = r.text.trimmed().toLower();
+    QVector<int> searchProfiles;
+    if(!r.profile.isEmpty()) {
+      const int pi = findProfile(s, r.profile);
+      if(pi < 0) {
+        resp.exitCode = kExitNotFound;
+        resp.err = QStringLiteral("tabless: no profile '%1'\n").arg(r.profile);
+        return resp;
+      }
+      searchProfiles << pi;
+    } else {
+      for(int i = 0; i < s.profiles.size(); ++i) {
+        searchProfiles << i;
+      }
+    }
+    QJsonArray arr;
+    QString out;
+    for(const int pi : searchProfiles) {
+      const ProfileData& p = s.profiles.at(pi);
+      QVector<int> hits;
+      for(qsizetype ti = 0; ti < p.tasks.size(); ++ti) {
+        const Task& t = p.tasks.at(ti);
+        if(t.archived) {
+          continue;
+        }
+        bool match = t.id.toLower().contains(needle) || shownKey(t).toLower().contains(needle) ||
+                     t.title.toLower().contains(needle) || t.desc.toLower().contains(needle) ||
+                     t.branch.toLower().contains(needle);
+        if(!match) {
+          for(const Label& l : t.labels) {
+            if(l.id.toLower().contains(needle)) {
+              match = true;
+              break;
+            }
+          }
+        }
+        if(match) {
+          hits << static_cast<int>(ti);
+        }
+      }
+      sortBoardOrder(p, hits);
+      if(r.json) {
+        for(const int row : hits) {
+          arr.append(taskJson(p, p.tasks.at(row), now));
+        }
+      } else if(!hits.isEmpty()) {
+        out += taskLines(p, hits);
+      }
+    }
+    resp.out = r.json ? jsonText(QJsonDocument(arr)) : out;
+    return resp;
+  }
+
+  if(r.verb == Verb::Profile && r.value == QLatin1String("list")) {
+    if(r.json) {
+      QJsonArray arr;
+      for(const ProfileData& p : s.profiles) {
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), p.id);
+        o.insert(QStringLiteral("name"), p.name);
+        o.insert(QStringLiteral("active"), p.id == s.activeProfileId);
+        o.insert(QStringLiteral("taskCount"), static_cast<int>(p.tasks.size()));
+        arr.append(o);
+      }
+      resp.out = jsonText(QJsonDocument(arr));
+    } else {
+      for(const ProfileData& p : s.profiles) {
+        const QString mark = p.id == s.activeProfileId ? QStringLiteral("* ") : QStringLiteral("  ");
+        resp.out += QStringLiteral("%1%2  (%3)\n").arg(mark, p.name.isEmpty() ? p.id : p.name, p.id);
       }
     }
     return resp;
