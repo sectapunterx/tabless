@@ -79,7 +79,8 @@ QVariantMap AppController::savedViewCounts() const {
     return m_savedViewCounts;
   }
   m_savedViewCounts.clear();
-  const QHash<QString, int> counts = heap::savedviews::countMatches(m_savedViews, m_tasks, m_today, m_statuses);
+  const QHash<QString, int> counts =
+      heap::savedviews::countMatches(m_savedViews, m_tasks, m_today, m_statuses, m_syncNewIds, weekStartDay_());
   for(auto it = counts.constBegin(); it != counts.constEnd(); ++it) {
     m_savedViewCounts.insert(it.key(), it.value());
   }
@@ -151,6 +152,51 @@ bool AppController::updateSavedView(const QString& id, const QVariantMap& state)
   scheduleSave();
   emit undoableToast(tr_(QStringLiteral("savedview.updated")).arg(v.name), 5);
   return true;
+}
+
+bool AppController::editSavedView(const QString& id, const QString& name, const QVariantMap& state) {
+  const int i = heap::savedviews::indexOf(m_savedViews, id);
+  const QString wanted = name.simplified();
+  if(i < 0 || wanted.isEmpty()) {
+    return false;
+  }
+  SavedView v = heap::savedviews::fromState(state);
+  v.id = m_savedViews.at(i).id;
+  v.name = heap::savedviews::uniqueName(m_savedViews, wanted, id);
+  if(v == m_savedViews.at(i)) {
+    return false;
+  }
+  {
+    const UndoScope scope(this, tr_(QStringLiteral("savedview.undo.update")).arg(v.name));
+    QVector<SavedView> next = m_savedViews;
+    next[i] = v;
+    setSavedViews(next);
+  }
+  scheduleSave();
+  emit undoableToast(tr_(QStringLiteral("savedview.updated")).arg(v.name), 5);
+  return true;
+}
+
+int AppController::countMatchingTasks(const QString& query, const QStringList& priorities, bool showArchived) const {
+  heap::savedviews::SavedView v;
+  v.query = query;
+  v.priorities = priorities;
+  v.archived = showArchived;
+  const QDate today = m_today.isValid() ? m_today : QDate::currentDate();
+  heap::savedviews::CompiledView c = heap::savedviews::compile(v, today, m_statuses, m_syncNewIds, weekStartDay_());
+  if(c.query.usesBlocked()) {
+    c.query.setBlockedIds(heap::query::openlyBlockedIds(m_tasks.items(), [&c](const Task& t) {
+      return c.query.isDone(t);
+    }));
+  }
+  int count = 0;
+  const QVector<Task>& items = m_tasks.items();
+  for(int row = 0; row < items.size(); ++row) {
+    if(heap::savedviews::accepts(c, items.at(row), m_tasks.searchTextAt(row))) {
+      ++count;
+    }
+  }
+  return count;
 }
 
 QString AppController::duplicateSavedView(const QString& id) {

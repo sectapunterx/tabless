@@ -10400,7 +10400,7 @@ QString AppController::matchesElsewhere(const QString& text) const {
     if(p.id == m_activeProfileId) {
       continue;
     }
-    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, p.statuses);
+    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, p.statuses, {}, false, weekStartDay_());
     const QString free = q.freeText();
     int n = 0;
     for(const Task& t : p.tasks) {
@@ -10420,11 +10420,11 @@ QString AppController::matchesElsewhere(const QString& text) const {
 }
 
 bool AppController::searchIsQuery(const QString& text) const {
-  return heap::query::TaskQuery::compile(text, m_today, m_statuses).isQuery();
+  return heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, false, weekStartDay_()).isQuery();
 }
 
 QStringList AppController::searchProblems(const QString& text) const {
-  return heap::query::TaskQuery::compile(text, m_today, m_statuses).unknownClauses();
+  return heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, false, weekStartDay_()).unknownClauses();
 }
 
 QVariantMap AppController::commandLine(const QString& text, int limit) const {
@@ -10443,7 +10443,12 @@ QVariantMap AppController::commandLine(const QString& text, int limit) const {
   QVariantList tasks;
   int total = 0;
   if(!cq.commandsOnly && (!cq.tokens.isEmpty() || !cq.text.isEmpty())) {
-    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(cq.query(), m_today, m_statuses, m_syncNewIds);
+    heap::query::TaskQuery q = heap::query::TaskQuery::compile(cq.query(), m_today, m_statuses, m_syncNewIds, false, weekStartDay_());
+    if(q.usesBlocked()) {
+      q.setBlockedIds(heap::query::openlyBlockedIds(m_tasks.items(), [this](const Task& t) {
+        return statusCategory(t.status) == QStringLiteral("done");
+      }));
+    }
     const QString free = q.freeText();
     QString typedId = cq.text.trimmed();
     // "SD-105" alone is a ticket chip, not text: it is still the key asked for.
@@ -17960,8 +17965,8 @@ namespace {
 // The same keys in the other keyboard layout, ЙЦУКЕН ↔ QWERTY: "cjpdjy" is
 // "созвон" typed with the wrong layout on (A4-20). Empty when nothing swaps.
 QString swapKeyboardLayout(const QString& text) {
-  static const QString kLat = QStringLiteral("`qwertyuiop[]asdfghjkl;'zxcvbnm,");
-  static const QString kCyr = QStringLiteral("ёйцукенгшщзхъфывапролджэячсмитьб");
+  static const QString kLat = QStringLiteral("`qwertyuiop[]asdfghjkl;'zxcvbnm,./");
+  static const QString kCyr = QStringLiteral("ёйцукенгшщзхъфывапролджэячсмитьбю.");
   int latin = 0;
   int cyr = 0;
   for(const QChar c : text) {
@@ -18110,11 +18115,10 @@ QVariantList AppController::commandPaletteEntries() const {
     return id;
   };
 
-  // Full-text search (HEAP-80): each entry carries a `body` of the searchable
-  // text that is NOT already in label/sub (task descriptions, note/doc/snippet
-  // bodies, …). The palette scores over label+sub+body and shows a snippet when
-  // the hit is in the body. Kept bounded so rebuilding the list stays cheap.
-  constexpr int kBodyCap = 8000;
+  // Full-text scoring happens in C++ via AppController::searchFullText().
+  // commandPaletteEntries() only carries a compact preview snippet so opening
+  // Ctrl+K never marshals 8KB+ document bodies across the QML boundary.
+  constexpr int kBodyCap = 512;
   const auto cap = [](QString s) {
     if(s.size() > kBodyCap) {
       s.truncate(kBodyCap);

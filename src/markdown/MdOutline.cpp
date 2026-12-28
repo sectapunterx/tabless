@@ -101,7 +101,7 @@ QVector<MdSection> searchSections(const QString& markdown, int bodyCap) {
 
   const auto capped = [bodyCap](QString text) {
     text = text.simplified();
-    if(text.size() > bodyCap) {
+    if(bodyCap > 0 && text.size() > bodyCap) {
       text.truncate(bodyCap);
     }
     return text;

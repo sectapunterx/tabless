@@ -23,6 +23,7 @@ import TodoCpp
 ListView {
     id: view
     property int findRow: -1
+    property var findRows: ({})
 
     // MdDocument instance. Its model drives this view.
     required property var document
@@ -228,10 +229,23 @@ ListView {
     delegate: Item {
         id: rowItem
         Rectangle {
-            visible: view.findRow >= 0 && rowItem.index === view.findRow
+            objectName: rowItem.index === view.findRow ? "mdview-find-current" : "mdview-find-match"
+            visible: (view.findRow >= 0 && rowItem.index === view.findRow)
+                     || (view.findRows && view.findRows[rowItem.index] === true)
             anchors.fill: parent
-            color: Theme.accentSoft
+            color: (view.findRow >= 0 && rowItem.index === view.findRow)
+                   ? Theme.withAlpha(Theme.warning, 0.22)
+                   : Theme.highlightBg
             radius: Theme.radiusSm
+        }
+        Rectangle {
+            visible: view.findRow >= 0 && rowItem.index === view.findRow
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 3
+            radius: 1
+            color: Theme.warning
         }
         width: view.width
         required property int index

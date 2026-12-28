@@ -161,19 +161,12 @@ TEST(TaskQuery, AnUnreadableDateDropsTheClauseRatherThanMatchingNothing) {
 
 // ─── Clauses that parse but do not filter here ───
 
-TEST(TaskQuery, SortAndLimitAreRecognisedWithoutFiltering) {
-  // They belong to a saved view, not to a board filter — but they must not be
-  // substring-matched either, or "sort:deadline" would find nothing.
-  const TaskQuery query = q(QStringLiteral("sort:-deadline limit:20"));
-  EXPECT_TRUE(query.isQuery());
-  EXPECT_TRUE(query.freeText().isEmpty());
-  EXPECT_TRUE(query.matches(mk(QStringLiteral("A"))));
-}
-
-TEST(TaskQuery, ProfileParsesAndIsIgnoredOnASingleProfileView) {
-  const TaskQuery query = q(QStringLiteral("profile:other"));
-  EXPECT_TRUE(query.isQuery());
-  EXPECT_TRUE(query.matches(mk(QStringLiteral("A")))) << "an ignored clause must not filter everything out";
+TEST(TaskQuery, UnimplementedSortLimitAndProfileAreReportedAsUnknown) {
+  const TaskQuery query = q(QStringLiteral("sort:-deadline limit:20 profile:other"));
+  EXPECT_FALSE(query.isQuery());
+  EXPECT_TRUE(query.unknownClauses().contains(QStringLiteral("sort:-deadline")));
+  EXPECT_TRUE(query.unknownClauses().contains(QStringLiteral("limit:20")));
+  EXPECT_TRUE(query.unknownClauses().contains(QStringLiteral("profile:other")));
 }
 
 TEST(TaskQuery, EmptyInputIsNeitherQueryNorFilter) {
@@ -185,11 +178,12 @@ TEST(TaskQuery, EmptyInputIsNeitherQueryNorFilter) {
 
 TEST(TaskQuery, TheFieldListIsWhatTheParserAccepts) {
   const QStringList fields = heap::query::queryFields();
-  for(const char* f : {"status", "priority", "due", "tag", "mention", "profile", "sort", "limit"}) {
+  for(const char* f : {"status", "priority", "due", "tag", "mention", "assignee", "author", "project", "type", "created", "updated"}) {
     EXPECT_TRUE(fields.contains(QLatin1String(f))) << f << " is missing from the advertised field list";
   }
-  // The old name still parses but is not offered (EYE-28).
-  EXPECT_FALSE(fields.contains(QLatin1String("deadline")));
+  for(const char* gone : {"profile", "sort", "limit", "deadline"}) {
+    EXPECT_FALSE(fields.contains(QLatin1String(gone))) << gone << " should not be advertised";
+  }
   EXPECT_TRUE(heap::query::TaskQuery::compile(QStringLiteral("deadline:today"), QDate(2026, 10, 14), {}).unknownClauses().isEmpty());
 }
 

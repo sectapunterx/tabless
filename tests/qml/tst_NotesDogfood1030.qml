@@ -147,8 +147,9 @@ TestCase {
         keyClick(Qt.Key_End);
         keyClick(" ");
         compare(findChild(bar, "note-find-field").text, "sim ");
-        compare(bar.matches, [0, 8, 20]);
+        tryCompare(bar, "matches", [0, 8, 20], 500);
         keyClick(Qt.Key_Backspace);
+        tryVerify(function () { return bar.matches.length === 4; }, 500);
         bar.step(-1);
         const at = bar.matches[bar.current];
         // Esc: closed, the text has the keyboard and the match selected.
@@ -179,7 +180,7 @@ TestCase {
         keyClick("s");
         keyClick("i");
         keyClick("m");
-        compare(bar.matches.length, 2);
+        tryVerify(function () { return bar.matches.length === 2; }, 500);
         compare(bar.current, 0);
         // The cell with the match: tinted quietly while the current one is
         // above the table.
@@ -228,8 +229,7 @@ TestCase {
         verify(filter !== null);
         filter.forceActiveFocus();
         nv.focusSearch();
-        verify(!bar.visible);
-        verify(filter.activeFocus);
+        verify(bar.visible, "Ctrl+F always opens NoteFindBar when a note is open");
         nv.destroy();
     }
 

@@ -1128,24 +1128,37 @@ Item {
         if (r) r.openMenu();
     }
 
-    // Ctrl+F in Notes filters the notes, not the task search in the top bar;
-    // with the keyboard in the note's text it finds in the note (dogfood
-    // 2026-10-30).
+    // Ctrl+F always opens NoteFindBar when a note or doc page is open (even if
+    // the sidebar filter is non-empty); Ctrl+H opens Find & Replace.
     function focusSearch() {
         const blocks = root._shownLive();
-        // While narrowing a list, a second Find continues that filter.
-        if (blocks && (blocks.finding || (!notesList.filter.length
-                && (blocks.editor.activeFocus || (root.docs && blocks.documentFocused))))) {
+        if (blocks) {
             blocks.openFind();
             return;
         }
-        if (root._noteShown && root.viewMode !== "live" && (editor.activeFocus || findBar.hasKeys)) {
+        if (root._noteShown && root.viewMode !== "live") {
             findBar.open();
             return;
         }
         if (root.docs) root._showDocList = true;
         else if (!root._listShown) root._listPref = "shown";
         notesList.focusFilter();
+    }
+    function focusReplace() {
+        const blocks = root._shownLive();
+        if (blocks) {
+            blocks.openReplace();
+            return;
+        }
+        if (root._noteShown && root.viewMode !== "live") {
+            findBar.openReplace();
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+H"
+        context: Qt.WindowShortcut
+        enabled: root.visible && root._noteShown
+        onActivated: root.focusReplace()
     }
 
     // ── Scroll sync between the two panes ────────────────────────────

@@ -79,6 +79,16 @@ Popup {
     property var _matches: []           // the entries of _rows, in order — what ↑↓ walk
     property int _selectedIdx: 0
     property int _previewRev: 0
+    property bool globalSearchMode: false
+    property string kindFilter: ""      // "" | "task" | "note" | "docPage" | "snippet" | "event"
+    property string _actionTaskId: ""   // non-empty when secondary task action menu is open
+    property string _actionSubmenu: ""  // "" | "status" | "priority" | "due"
+    Timer {
+        id: rebuildDebounce
+        interval: 70
+        repeat: false
+        onTriggered: root._rebuild()
+    }
     readonly property var _selectedEntry: root._selectedIdx >= 0 && root._selectedIdx < root._matches.length
                                            ? root._matches[root._selectedIdx] : null
     readonly property bool _showPreview: searchField.text.trim().length > 0 && root._selectedEntry !== null
@@ -249,10 +259,12 @@ Popup {
                            keywords: root._enOf("palette.cmd.column." + cc) });
         out.push({ kind: "command", commandId: "workspace.customize", label: I18n.t("ws.cmd.customize"),
                    sub: "", keywords: root._enOf("ws.cmd.customize") });
-        out.push({ kind: "command", commandId: "debug.light", label: I18n.t("palette.cmd.debugLight"),
-                   sub: "", keywords: root._enOf("palette.cmd.debugLight") });
-        out.push({ kind: "command", commandId: "debug.heavy", label: I18n.t("palette.cmd.debugHeavy"),
-                   sub: "", keywords: root._enOf("palette.cmd.debugHeavy") });
+        if (AppController.isDebugBuild) {
+            out.push({ kind: "command", commandId: "debug.light", label: I18n.t("palette.cmd.debugLight"),
+                       sub: "", keywords: root._enOf("palette.cmd.debugLight") });
+            out.push({ kind: "command", commandId: "debug.heavy", label: I18n.t("palette.cmd.debugHeavy"),
+                       sub: "", keywords: root._enOf("palette.cmd.debugHeavy") });
+        }
         // Integrations health (APP-164) lives at the top of that section.
         out.push({ kind: "setting", commandId: "settings:integrations", label: I18n.t("palette.cmd.integrationsHealth"),
                    sub: I18n.t("health.hint"), keywords: root._enOf("palette.cmd.integrationsHealth") });
@@ -577,6 +589,10 @@ Popup {
 
     // ── The command line ─────────────────────────────────────────────
     function openWith(text) {
+        root.globalSearchMode = false;
+        root.kindFilter = "";
+        root._actionTaskId = "";
+        root._actionSubmenu = "";
         root._initial = text || "";
         if (!root.opened) { root.open(); return; }
         // Already open: the line takes the text as if it had opened with it.
@@ -587,6 +603,39 @@ Popup {
         root._sync = false;
         if (!root.commitTokens(true)) root._rebuild();
         searchField.cursorPosition = searchField.text.length;
+    }
+    function openGlobalSearch(text) {
+        root.globalSearchMode = true;
+        root.kindFilter = "";
+        root._actionTaskId = "";
+        root._actionSubmenu = "";
+        root._initial = text || "";
+        if (!root.opened) { root.open(); return; }
+        root._sync = true;
+        root.chips = [];
+        searchField.text = root._initial;
+        root._initial = "";
+        root._sync = false;
+        root._rebuild();
+        searchField.cursorPosition = searchField.text.length;
+    }
+    function _openTaskActionMenu(taskId) {
+        if (!taskId) return;
+        root._actionTaskId = taskId;
+        root._actionSubmenu = "";
+        root._rebuild();
+    }
+    function _closeTaskActionMenu() {
+        root._actionTaskId = "";
+        root._actionSubmenu = "";
+        root._rebuild();
+    }
+    function _duePresetDate(preset) {
+        const d = new Date();
+        d.setHours(0, 0, 0, 0);
+        if (preset === "tomorrow") d.setDate(d.getDate() + 1);
+        else if (preset === "nextWeek") d.setDate(d.getDate() + 7);
+        return d;
     }
     // Beside a query, a result is one whose name holds every word typed
     // (DG-081): the typo-tolerant match stays for "> commands" and for the
@@ -708,10 +757,86 @@ Popup {
     }
 
     function _rebuild() {
+        rebuildDebounce.stop();
         const raw = searchField.text;
         const rows = [];
         const header = function (label) { rows.push({ header: true, label: label }); };
         const free = raw.trim();
+
+        // Secondary action menu for a selected task (Alt+Enter / Tab / due).
+        if (root._actionTaskId.length > 0) {
+            const tid = root._actionTaskId;
+            const taskObj = AppController.taskById(tid);
+            const tLabel = taskObj && taskObj.id ? ((taskObj.key || taskObj.id) + " · " + taskObj.title) : tid;
+            header(tLabel);
+            if (root._actionSubmenu === "status") {
+                const sts = AppController.statuses || [];
+                for (let si = 0; si < sts.length; si++) {
+                    rows.push({ kind: "action", action: "setStatus", ids: [tid], status: sts[si].id,
+                                label: sts[si].name, keys: "", sub: "" });
+                }
+            } else if (root._actionSubmenu === "priority") {
+                for (const pr of ["P0", "P1", "P2", "P3", ""]) {
+                    rows.push({ kind: "action", action: "setPriority", ids: [tid], priority: pr,
+                                label: pr.length > 0 ? pr : I18n.t("editor.due.clear"), keys: "", sub: "" });
+                }
+            } else if (root._actionSubmenu === "due") {
+                rows.push({ kind: "action", action: "setDue", ids: [tid], preset: "today", label: I18n.t("cmd.due.today"), keys: "", sub: "" });
+                rows.push({ kind: "action", action: "setDue", ids: [tid], preset: "tomorrow", label: I18n.t("cmd.due.tomorrow"), keys: "", sub: "" });
+                rows.push({ kind: "action", action: "setDue", ids: [tid], preset: "nextWeek", label: I18n.t("cmd.due.nextWeek"), keys: "", sub: "" });
+                rows.push({ kind: "action", action: "setDue", ids: [tid], preset: "clear", label: I18n.t("cmd.due.clear"), keys: "", sub: "" });
+            } else {
+                const timing = taskObj && taskObj.isTiming;
+                rows.push({ kind: "action", action: "submenu", submenu: "status", ids: [tid], label: I18n.t("cmd.action.setStatus") + " ›", keys: "", sub: "" });
+                rows.push({ kind: "action", action: "submenu", submenu: "priority", ids: [tid], label: I18n.t("cmd.action.setPriority") + " ›", keys: "", sub: "" });
+                rows.push({ kind: "action", action: "submenu", submenu: "due", ids: [tid], label: I18n.t("cmd.action.setDue") + " ›", keys: "", sub: "" });
+                rows.push({ kind: "action", action: "timer", ids: [tid], label: timing ? I18n.t("cmd.preview.timerStop") : I18n.t("cmd.preview.timerStart"), keys: "Ctrl+T", sub: "" });
+                rows.push({ kind: "action", action: "copyLink", ids: [tid], label: I18n.t("cmd.action.copyLink"), keys: "", sub: "" });
+            }
+            rows.push({ kind: "action", action: "actionBack", ids: [tid], label: "‹ " + I18n.t("cmd.action.back"), keys: "Esc", sub: "" });
+            const matches = [];
+            for (const r of rows) {
+                if (r.header) continue;
+                r._idx = matches.length;
+                matches.push(r);
+            }
+            root._rows = rows;
+            root._matches = matches;
+            root._selectedIdx = 0;
+            return;
+        }
+
+        // Global full-text search mode (Ctrl+Shift+F): backed directly by C++ inverted index.
+        if (root.globalSearchMode) {
+            root._parse = { tokens: [], text: free, tasks: [], total: 0, query: "" };
+            if (free.length > 0) {
+                const fts = AppController.searchFullText(free, 80, root.kindFilter);
+                if (fts && fts.length > 0) {
+                    header(I18n.t("cmd.group.fullText").arg(fts.length));
+                    for (let fi = 0; fi < fts.length; fi++) {
+                        const hit = fts[fi];
+                        const lineSuffix = (hit.line !== undefined && hit.line > 0)
+                            ? " · " + I18n.t("cmd.lineRef").arg(hit.line + 1) : "";
+                        rows.push(Object.assign({}, hit, {
+                            sub: (hit.sub || "") + lineSuffix,
+                            _snippet: hit.snippet || "",
+                            keys: ""
+                        }));
+                    }
+                }
+            }
+            const matches = [];
+            for (const r of rows) {
+                if (r.header) continue;
+                r._idx = matches.length;
+                matches.push(r);
+            }
+            root._rows = rows;
+            root._matches = matches;
+            root._selectedIdx = 0;
+            return;
+        }
+
         if (root._commandsOnly()) {
             const q = free.slice(1).trim();
             root._parse = { tokens: [], text: q, tasks: [], total: 0, query: "" };
@@ -766,7 +891,7 @@ Popup {
             root._parse = p;
             const words = p.text;
             const fastOpts = { skipActiveTasks: true, bodyNotesOnly: true };
-            const scored = words.length > 0 ? root._filterAndScore(words, fastOpts) : [];
+            const scored = words.length > 0 ? root._filterAndScore(words, { skipActiveTasks: true, bodyNotesOnly: false }) : [];
             const isCmd = e => e.kind === "command" || e.kind === "setting";
             let cmds = scored.filter(e => isCmd(e) && root._nameHit(words, e)).slice(0, 8);
             // A command named by the whole line, even when its words also read
@@ -855,35 +980,39 @@ Popup {
             if (restCmds.length + extra.length > 0) header(I18n.t("cmd.group.commands"));
             for (const e of extra) rows.push(e);
             for (const e of restCmds) rows.push(root._cmdRow(e));
+            // C++ full-text search results (inverted index, BM25-like ranking, snippets)
+            const ftsHits = (words.length >= 2) ? AppController.searchFullText(words, 20, root.kindFilter) : [];
             const shownTasks = {};
             for (const e of found) shownTasks[e.taskId] = true;
-            // Only what matches by name (DG-081): a word met somewhere in a
-            // doc's body is not a result of the line.
+            // Combine name hits from commands/profiles/people with C++ full-text hits with snippets.
             const other = scored.filter(e => e.kind !== "command" && e.kind !== "setting" && !e._bodyOnly && root._nameHit(words, e)
                                              && !(e.kind === "task" && (shownTasks[e.taskId]
                                                                         || e.profileId === AppController.activeProfileId)))
-                .slice(0, 20);
-            // Another profile's tasks under a header that says so, not under
-            // "Notes, docs, people" (A1-16).
+                .slice(0, 12);
+            const ftsSeen = {};
+            for (const e of other) ftsSeen[root._key(e)] = true;
+            for (const h of ftsHits) {
+                if (h.kind === "task" && h.profileId === AppController.activeProfileId && shownTasks[h.taskId]) continue;
+                const k = root._key(h);
+                if (ftsSeen[k]) {
+                    // Attach rendered snippet from C++ FTS index to existing row if empty.
+                    for (let oi = 0; oi < other.length; oi++) {
+                        if (root._key(other[oi]) === k && !other[oi]._snippet && h.snippet) {
+                            other[oi] = Object.assign({}, other[oi], { _snippet: h.snippet });
+                        }
+                    }
+                    continue;
+                }
+                ftsSeen[k] = true;
+                const lineSuffix = (h.line !== undefined && h.line > 0) ? " · " + I18n.t("cmd.lineRef").arg(h.line + 1) : "";
+                other.push(Object.assign({}, h, { sub: (h.sub || "") + lineSuffix, _snippet: h.snippet || "", keys: "" }));
+            }
             const elsewhere = other.filter(e => e.kind === "task");
-            // Meetings under their own header, not "Notes, docs, people"
-            // (a-31).
             const meetings = other.filter(e => e.kind === "event");
             const rest = other.filter(e => e.kind !== "task" && e.kind !== "event");
-            // Words met only inside notes: the full text is one Enter away in
-            // the notes list (DG-081), not a junk task (A4-8). It sits in the
-            // same group as a note found by name: one header, not two.
-            const inBodies = scored.filter(e => e._bodyOnly && (e.kind === "note" || e.kind === "docPage")).length;
             const typed = raw.trim();
-            const offerNotes = inBodies > 0 && words.length > 0 && found.length === 0;
-            if (rest.length > 0 || offerNotes) header(I18n.t("cmd.group.other"));
+            if (rest.length > 0) header(I18n.t("cmd.group.other"));
             for (const e of rest) rows.push(Object.assign({}, e, { keys: "" }));
-            if (offerNotes) {
-                rows.push({ kind: "action", action: "searchNotes", text: words, keys: "", sub: "",
-                            label: I18n.t("cmd.searchNotes").arg(words).arg(inBodies) });
-                rows.push({ kind: "action", action: "create", text: typed, keys: "", sub: "",
-                            label: I18n.t("cmd.createRow").arg(typed) });
-            }
             if (meetings.length > 0) header(I18n.t("cmd.group.meetings"));
             for (const e of meetings) rows.push(Object.assign({}, e, { keys: "" }));
             if (elsewhere.length > 0) header(I18n.t("cmd.group.otherProfiles"));
@@ -944,10 +1073,58 @@ Popup {
     function _runAction(e) {
         const ids = e.ids || [];
         switch (e.action) {
+        case "submenu":
+            root._actionSubmenu = e.submenu || "";
+            root._rebuild();
+            return;
+        case "actionBack":
+            if (root._actionSubmenu.length > 0) {
+                root._actionSubmenu = "";
+                root._rebuild();
+            } else {
+                root._closeTaskActionMenu();
+            }
+            return;
+        case "setStatus":
+            for (const id of ids) AppController.moveTaskTo(id, e.status, "");
+            root._closeTaskActionMenu();
+            return;
+        case "setPriority":
+            for (const id of ids) AppController.setTaskPriority(id, e.priority);
+            root._closeTaskActionMenu();
+            return;
+        case "setDue":
+            for (const id of ids) {
+                const t = AppController.taskById(id);
+                if (!t || !t.id) continue;
+                const d = Object.assign({}, t);
+                d._originalId = id;
+                d.dueAt = e.preset === "clear" ? null : root._duePresetDate(e.preset);
+                d.dueHasTime = false;
+                AppController.saveTask(d);
+            }
+            root._closeTaskActionMenu();
+            return;
+        case "copyLink":
+            if (ids.length > 0) {
+                const t = AppController.taskById(ids[0]);
+                const val = (t && t.externalUrl) ? t.externalUrl : ((t && t.key) ? t.key : ids[0]);
+                AppController.copyToClipboard(String(val));
+                AppController.showToast(I18n.t("settings.theme.copied"));
+            }
+            root._closeTaskActionMenu();
+            return;
         case "done": case "doneFound": AppController.toggleDone(ids); break;
         case "unblock": for (const id of ids) AppController.moveTaskTo(id, e.status, ""); break;
         case "schedule": for (const id of ids) AppController.scheduleTaskAtNextFreeSlot(id, AppController.selectedDate); break;
-        case "due": if (ids.length > 0) root.openTask(ids[0]); break;
+        case "due":
+            if (ids.length > 0) {
+                root._actionTaskId = ids[0];
+                root._actionSubmenu = "due";
+                root._rebuild();
+                return;
+            }
+            break;
         case "timer":
             for (const id of ids) {
                 const t = AppController.taskById(id);
@@ -979,6 +1156,12 @@ Popup {
         const e = root._matches[root._selectedIdx];
         if (!e || e.off) return;
         if (e.kind === "action") {
+            if (e.action === "submenu" || e.action === "actionBack" || e.action === "setStatus"
+                    || e.action === "setPriority" || e.action === "setDue" || e.action === "copyLink"
+                    || e.action === "due") {
+                root._runAction(e);
+                return;
+            }
             root.close();
             root._runAction(e);
             return;
@@ -1003,6 +1186,13 @@ Popup {
         root.queryRequested(q, "list");
     }
 
+    onClosed: {
+        rebuildDebounce.stop();
+        root._actionTaskId = "";
+        root._actionSubmenu = "";
+        root.globalSearchMode = false;
+        root.kindFilter = "";
+    }
     onAboutToShow: {
         root._context = root.contextProvider ? root.contextProvider() : [];
         root._entries = AppController.commandPaletteEntries().concat(root._commands());
@@ -1013,7 +1203,7 @@ Popup {
         root._sync = false;
         // A query handed in whole ("статус:заблок p0 оформ") shows as chips
         // the way typing it would (DG-080).
-        if (!root.commitTokens(true)) root._rebuild();
+        if (root.globalSearchMode || !root.commitTokens(true)) root._rebuild();
         root._takeKeyboard();
         Qt.callLater(root._takeKeyboard);
     }
@@ -1121,17 +1311,44 @@ Popup {
                             selectByMouse: true
                             onTextChanged: {
                                 if (root._sync) return;
-                                if (!root.commitTokens(false)) root._rebuild();
+                                if (!root.globalSearchMode && root.commitTokens(false)) return;
+                                rebuildDebounce.restart();
                             }
                             Keys.onDownPressed: root._move(1)
                             Keys.onUpPressed: root._move(-1)
                             Keys.onTabPressed: (event) => {
-                                root.commitTokens(true);
+                                if (!root.globalSearchMode && root.commitTokens(true)) {
+                                    event.accepted = true;
+                                    return;
+                                }
+                                if (root._selectedEntry && root._selectedEntry.kind === "task" && root._actionTaskId.length === 0) {
+                                    root._openTaskActionMenu(root._selectedEntry.taskId);
+                                    event.accepted = true;
+                                    return;
+                                }
                                 event.accepted = true;
+                            }
+                            Keys.onEscapePressed: (event) => {
+                                if (root._actionTaskId.length > 0) {
+                                    if (root._actionSubmenu.length > 0) {
+                                        root._actionSubmenu = "";
+                                        root._rebuild();
+                                    } else {
+                                        root._closeTaskActionMenu();
+                                    }
+                                    event.accepted = true;
+                                    return;
+                                }
+                                event.accepted = false;
                             }
                             Keys.onPressed: (event) => {
                                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-                                if (enter && (event.modifiers & Qt.ControlModifier)) {
+                                if (enter && (event.modifiers & Qt.AltModifier)
+                                        && root._selectedEntry && root._selectedEntry.kind === "task"
+                                        && root._actionTaskId.length === 0) {
+                                    root._openTaskActionMenu(root._selectedEntry.taskId);
+                                    event.accepted = true;
+                                } else if (enter && (event.modifiers & Qt.ControlModifier)) {
                                     root.showAllAsList();
                                     event.accepted = true;
                                 } else if (enter) {
@@ -1158,6 +1375,38 @@ Popup {
                                     event.accepted = true;
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Entity-type filter tabs in Global Search mode (Ctrl+Shift+F)
+            Flow {
+                objectName: "cmd-kind-filters"
+                visible: root.globalSearchMode
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.sp2xl
+                Layout.rightMargin: Theme.sp2xl
+                Layout.topMargin: Theme.spSm
+                spacing: Theme.spXs
+                Repeater {
+                    model: [
+                        { id: "", label: I18n.t("cmd.filter.all") },
+                        { id: "task", label: I18n.t("cmd.filter.task") },
+                        { id: "note", label: I18n.t("cmd.filter.note") },
+                        { id: "docPage", label: I18n.t("cmd.filter.docPage") },
+                        { id: "snippet", label: I18n.t("cmd.filter.snippet") },
+                        { id: "event", label: I18n.t("cmd.filter.event") }
+                    ]
+                    delegate: PillButton {
+                        id: kindBtn
+                        required property var modelData
+                        small: true
+                        selected: root.kindFilter === kindBtn.modelData.id
+                        text: kindBtn.modelData.label
+                        onClicked: {
+                            root.kindFilter = kindBtn.modelData.id;
+                            root._rebuild();
                         }
                     }
                 }
@@ -1196,7 +1445,7 @@ Popup {
                     width: ListView.view.width
                     height: rowItem.modelData.header ? headText.implicitHeight + Theme.spLg + Theme.spXs
                           : rowItem.isCreate ? Theme.px(120) - 2 * Theme.spSm
-                          : Math.max(Theme.px(36), rowLabel.implicitHeight + 2 * Theme.spMd)
+                          : Math.max(Theme.px(36), rowTextCol.implicitHeight + 2 * Theme.spSm)
                     Column {
                         objectName: "cmd-nothing"
                         visible: rowItem.isCreate
@@ -1265,17 +1514,35 @@ Popup {
                             anchors.fill: parent
                             anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                             spacing: Theme.spMd
-                            Text {
-                                id: rowLabel
+                            ColumnLayout {
+                                id: rowTextCol
                                 Layout.fillWidth: true
-                                text: rowItem.modelData.label || ""
-                                textFormat: Text.PlainText
-                                color: rowItem.modelData.off || rowItem.modelData.archived ? Theme.textDim
-                                     : rowItem.selected || !root._quiet ? Theme.text : Theme.textMuted
-                                font.family: Theme.fontUi
-                                font.pixelSize: Theme.fsMd
-                                font.weight: rowItem.modelData.kind === "task" && !root._quiet ? Theme.fwTitle : Theme.fwBody
-                                elide: Text.ElideRight
+                                spacing: 2
+                                Text {
+                                    id: rowLabel
+                                    Layout.fillWidth: true
+                                    text: rowItem.modelData.label || ""
+                                    textFormat: Text.PlainText
+                                    color: rowItem.modelData.off || rowItem.modelData.archived ? Theme.textDim
+                                         : rowItem.selected || !root._quiet ? Theme.text : Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsMd
+                                    font.weight: rowItem.modelData.kind === "task" && !root._quiet ? Theme.fwTitle : Theme.fwBody
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    id: rowSnippet
+                                    objectName: "palette-row-snippet"
+                                    Layout.fillWidth: true
+                                    visible: String(rowItem.modelData._snippet || "").trim().length > 0
+                                    text: rowItem.modelData._snippet || ""
+                                    textFormat: Text.StyledText
+                                    color: Theme.textDim
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                }
                             }
                             Text {
                                 visible: text.length > 0
@@ -1409,7 +1676,13 @@ Popup {
                 }
                 readonly property string noteContent: {
                     void(root._previewRev);
-                    return isNote && entry.noteId ? AppController.noteBody(entry.noteId) : "";
+                    if (!isNote || !entry.noteId) return "";
+                    const full = AppController.noteBody(entry.noteId);
+                    const startLine = entry.line !== undefined && entry.line > 0 ? entry.line : 0;
+                    if (startLine <= 0) return full;
+                    const lines = full.split("\n");
+                    if (startLine >= lines.length) return full;
+                    return lines.slice(startLine).join("\n");
                 }
                 readonly property bool isDone: isTask && taskData.id
                                                ? AppController.statusCategory(taskData.status || "") === "done"

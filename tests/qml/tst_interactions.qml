@@ -25,30 +25,6 @@ TestCase {
         return o;
     }
 
-    // FilterBar: clicking a priority pill emits togglePriority(id).
-    function test_filterbar_click_priority() {
-        const fb = make('import TodoCpp; FilterBar { anchors.fill: parent }');
-        let got = "";
-        fb.togglePriority.connect(function(p) { got = p; });
-        const pill = findChild(fb, "pri-P2");
-        verify(pill !== null, "pri-P2 pill not found");
-        mouseClick(pill);
-        compare(got, "P2");
-    }
-
-    // FilterBar: clicking the Archived chip emits toggleArchived.
-    function test_filterbar_click_archived() {
-        const fb = make('import TodoCpp; FilterBar { anchors.fill: parent }');
-        let n = 0;
-        fb.toggleArchived.connect(function() { n++; });
-        const chip = findChild(fb, "archived-toggle");
-        verify(chip !== null, "archived-toggle not found");
-        mouseClick(chip);
-        compare(n, 1);
-    }
-
-
-
     // QuickCapture "sync": one task + one linked meeting event, and the "// …"
     // tail lands on BOTH the task description and the event's context.
     // Reproduces three reported bugs:

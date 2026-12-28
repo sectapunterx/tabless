@@ -244,9 +244,18 @@ QVariantList AppController::searchErrorMemory(const QString& text, const QString
       if(t.id == excludeTaskId) {
         continue;
       }
+      QString taskText = t.desc;
+      if(!t.local.notes.isEmpty()) {
+        taskText.append(QLatin1Char('\n'));
+        taskText.append(t.local.notes);
+      }
+      if(!t.local.commentDraft.isEmpty()) {
+        taskText.append(QLatin1Char('\n'));
+        taskText.append(t.local.commentDraft);
+      }
       consider(
           QStringLiteral("et:") + p.id,
-          {.kind = QStringLiteral("task"), .id = t.id, .title = t.title, .profileId = p.id, .when = t.statusChangedAt, .text = t.desc});
+          {.kind = QStringLiteral("task"), .id = t.id, .title = t.title, .profileId = p.id, .when = t.statusChangedAt, .text = taskText});
     }
   }
   std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {

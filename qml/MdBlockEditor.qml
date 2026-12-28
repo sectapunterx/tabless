@@ -194,18 +194,45 @@ Item {
     function flush() { root._commit(); }
 
     readonly property bool finding: findLoader.active && !!findLoader.item && (findLoader.item as NoteFindBar).visible
-    function openFind() : void {
-        if (!root.visible || root.readOnly) return;
+    // Cached line-start offsets for O(log N) offset->line lookup instead of substring().split("\n").
+    property var _lineStarts: []
+    property string _lineStartsFor: ""
+    function _ensureLineStarts() {
+        const t = src.text;
+        if (root._lineStartsFor === t && root._lineStarts.length > 0) return root._lineStarts;
+        const starts = [0];
+        for (let i = t.indexOf("\n"); i >= 0; i = t.indexOf("\n", i + 1)) starts.push(i + 1);
+        root._lineStartsFor = t;
+        root._lineStarts = starts;
+        return starts;
+    }
+    function _lineForOffset(offset: int): int {
+        const starts = root._ensureLineStarts();
+        let lo = 0, hi = starts.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (starts[mid] <= offset) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo;
+    }
+    function _openFindInternal(wantReplace: bool) : void {
+        if (!root.visible) return;
         if (!root.finding) {
-            root._commit();
+            if (!root.readOnly) root._commit();
             const start = root.editing ? root._lineStart(src.text, view.editFirst) : 0;
             if (root.editing) src.select(start + field.selectionStart, start + field.selectionEnd);
             else src.cursorPosition = 0;
         }
         findLoader.active = true;
         const bar = findLoader.item as NoteFindBar;
-        if (bar) bar.open();
+        if (bar) {
+            if (wantReplace && !root.readOnly) bar.openReplace();
+            else bar.open();
+        }
     }
+    function openFind() : void { root._openFindInternal(false); }
+    function openReplace() : void { root._openFindInternal(true); }
     onVisibleChanged: if (!visible && findLoader) findLoader.active = false
     Loader {
         id: findLoader
@@ -220,16 +247,39 @@ Item {
             editor: src
             flickable: view
             virtualRows: true
-            onVisibleChanged: if (!visible && view) view.findRow = -1
+            readOnly: root.readOnly
+            onVisibleChanged: {
+                if (!visible && view) {
+                    view.findRow = -1;
+                    view.findRows = ({});
+                }
+            }
+            onMatchesChanged: {
+                if (!view) return;
+                const map = ({});
+                const list = liveFind.matches || [];
+                const cap = Math.min(list.length, 500);
+                for (let i = 0; i < cap; i++) {
+                    const r = doc.rowForLine(root._lineForOffset(list[i]));
+                    if (r >= 0) map[r] = true;
+                }
+                view.findRows = map;
+            }
             onRevealMatch: offset => {
                 if (offset < 0) { view.findRow = -1; return; }
-                const line = src.text.substring(0, offset).split("\n").length - 1;
+                const line = root._lineForOffset(offset);
                 view.findRow = doc.rowForLine(line);
                 if (view.findRow >= 0) view.positionViewAtIndex(view.findRow, ListView.Center);
             }
             onReturnToMatch: (offset, size) => {
                 if (offset < 0) { root.focusDocument(); return; }
-                const line = src.text.substring(0, offset).split("\n").length - 1;
+                const line = root._lineForOffset(offset);
+                if (root.readOnly) {
+                    const r = doc.rowForLine(line);
+                    if (r >= 0) view.positionViewAtIndex(r, ListView.Center);
+                    root.focusDocument();
+                    return;
+                }
                 root.editLine(line, true);
                 const start = offset - root._lineStart(src.text, view.editFirst);
                 if (start >= 0 && start + size <= field.length) field.select(start, start + size);

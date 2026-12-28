@@ -187,9 +187,22 @@ QVariantMap localMarksOf(const Task& t) {
 // box each read one role instead of concatenating four themselves — and so a
 // ticket is findable by its key, its labels and its owner, not just its title.
 QString TaskModel::searchTextOf(const Task& t) {
-  QStringList parts{t.title, t.id, t.desc, externalKeyOf(t), t.assignee, t.externalMeta.project, t.externalMeta.milestone};
+  QStringList parts{t.title,
+                    t.id,
+                    t.desc,
+                    externalKeyOf(t),
+                    t.assignee,
+                    t.externalMeta.author,
+                    t.externalMeta.issueType,
+                    t.externalMeta.project,
+                    t.externalMeta.milestone};
   for(const Label& l : t.labels) {
     parts.append(l.id);
+  }
+  for(const Attachment& a : t.attachments) {
+    if(!a.name.isEmpty()) {
+      parts.append(a.name);
+    }
   }
   // My own layer is findable too (APP-237, 239, 241): the notepad, my tags,
   // the checklist and the comment draft.

@@ -48,7 +48,15 @@ TEST(CommandStatus, ByTheStartOfAWord) {
 }
 
 TEST_F(CommandLine, StatusPriorityAndWords) {
-  const CommandQuery q = p(QStringLiteral("заблок p0 оформ"));
+  // Bare unprefixed words ("заблок", "prog", "don", "work") stay plain words;
+  // explicit prefixes (":заблок", "status:заблок", "статус:заблок") become chips.
+  const CommandQuery bare = p(QStringLiteral("заблок p0 оформ"));
+  ASSERT_EQ(bare.tokens.size(), 1);
+  EXPECT_EQ(bare.tokens[0].kind, QStringLiteral("priority"));
+  EXPECT_EQ(bare.tokens[0].clause, QStringLiteral("priority:P0"));
+  EXPECT_EQ(bare.text, QStringLiteral("заблок оформ"));
+
+  const CommandQuery q = p(QStringLiteral(":заблок p0 оформ"));
   ASSERT_EQ(q.tokens.size(), 2);
   EXPECT_EQ(q.tokens[0].kind, QStringLiteral("status"));
   EXPECT_EQ(q.tokens[0].clause, QStringLiteral("status:blocked"));
@@ -108,7 +116,7 @@ TEST_F(CommandLine, GreaterThanIsCommandsOnly) {
 }
 
 TEST_F(CommandLine, TwoColumnsAreOneClause) {
-  const CommandQuery q = p(QStringLiteral("заблок ревью"));
+  const CommandQuery q = p(QStringLiteral(":заблок :ревью"));
   EXPECT_EQ(q.query(), QStringLiteral("status:blocked,review"));
 }
 

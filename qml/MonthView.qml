@@ -74,8 +74,8 @@ Item {
         return p === "P0" ? Theme.p0 : p === "P1" ? Theme.p1 : p === "P2" ? Theme.p2 : Theme.p3;
     }
     function passesFilter(t) {
-        // Any column of the Done kind, not only "done" (IDIOT-CAL-4).
-        if (AppController.statusCategory(t.status) === "done") return false;
+        // Any column of the Done kind, unless the query explicitly asks is:done (IDIOT-CAL-4).
+        if (!Search.asksDone(root.searchText) && AppController.statusCategory(t.status) === "done") return false;
         // Clauses filter structurally, leftover words stay a substring test.
         if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + AppController.today, t)) return false;
         let any = false;
@@ -163,6 +163,7 @@ Item {
         for (let i = 0; i < occ.length; i++) {
             const e = occ[i];
             if (!e.date || !e.date.getFullYear) continue;
+            if (!Search.matchesEvent(AppController, root.searchText, root.taskRev + ":" + AppController.today, e)) continue;
             const a = Math.max(0, dayOf(e.date));
             const endD = (e.endDate && e.endDate.getFullYear) ? e.endDate : e.date;
             const b = Math.min(n - 1, dayOf(endD));

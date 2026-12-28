@@ -458,6 +458,55 @@ TEST_F(SavedViewsTest, ViewsSavedInOneProfileStayThere) {
   EXPECT_FALSE(names().contains(QStringLiteral("Home")));
 }
 
+TEST_F(SavedViewsTest, SortPreservesIdAndDescModesAndGroupByScopeRoundTrip) {
+  clearViews();
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("id")), QStringLiteral("id"));
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("id-desc")), QStringLiteral("id-desc"));
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("priority-desc")), QStringLiteral("priority-desc"));
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("due-desc")), QStringLiteral("due-desc"));
+  EXPECT_EQ(heap::savedviews::normalizeSort(QStringLiteral("manual-desc")), QStringLiteral("manual"));
+
+  QVariantMap st = state(QStringLiteral("is:open"), QStringList{}, QStringLiteral("list"), QStringLiteral("id-desc"));
+  st.insert(QStringLiteral("groupBy"), QStringLiteral("priority"));
+  st.insert(QStringLiteral("scope"), QStringLiteral("all"));
+  const QString id = app_->saveView(QStringLiteral("Scoped"), st);
+  const QVariantMap saved = app_->savedView(id);
+  EXPECT_EQ(saved.value(QStringLiteral("sort")).toString(), QStringLiteral("id-desc"));
+  EXPECT_EQ(saved.value(QStringLiteral("groupBy")).toString(), QStringLiteral("priority"));
+  EXPECT_EQ(saved.value(QStringLiteral("scope")).toString(), QStringLiteral("all"));
+}
+
+TEST_F(SavedViewsTest, EditSavedViewIsAtomicSingleUndoAndCountsLiveMatches) {
+  clearViews();
+  app_->tasks()->upsert(makeTask(QStringLiteral("T-1"), QStringLiteral("blocked")));
+  app_->tasks()->upsert(makeTask(QStringLiteral("T-2"), QStringLiteral("todo")));
+  const QString id = app_->saveView(QStringLiteral("Initial"), state(QStringLiteral("status:todo")));
+  app_->clearPendingUndo();
+
+  EXPECT_EQ(app_->countMatchingTasks(QStringLiteral("status:blocked")), 1);
+  EXPECT_TRUE(app_->editSavedView(id, QStringLiteral("Renamed Blocked"), state(QStringLiteral("status:blocked"))));
+  EXPECT_EQ(app_->savedView(id).value(QStringLiteral("name")).toString(), QStringLiteral("Renamed Blocked"));
+  EXPECT_EQ(app_->savedView(id).value(QStringLiteral("query")).toString(), QStringLiteral("status:blocked"));
+
+  // Single undo restores BOTH name and query!
+  app_->undo();
+  EXPECT_EQ(app_->savedView(id).value(QStringLiteral("name")).toString(), QStringLiteral("Initial"));
+  EXPECT_EQ(app_->savedView(id).value(QStringLiteral("query")).toString(), QStringLiteral("status:todo"));
+}
+
+TEST_F(SavedViewsTest, CommandLinePopulatesBlockedIdsForIsBlocked) {
+  Task blocker = makeTask(QStringLiteral("B-1"), QStringLiteral("todo"));
+  blocker.links = {TaskLink{QStringLiteral("blocks"), QStringLiteral("B-2")}};
+  Task blocked = makeTask(QStringLiteral("B-2"), QStringLiteral("todo"));
+  app_->tasks()->upsert(blocker);
+  app_->tasks()->upsert(blocked);
+
+  const QVariantMap res = app_->commandLine(QStringLiteral("is:blocked"), 20);
+  const QVariantList tasks = res.value(QStringLiteral("tasks")).toList();
+  ASSERT_EQ(tasks.size(), 1);
+  EXPECT_EQ(tasks.at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("B-2"));
+}
+
 int main(int argc, char** argv) {
   qputenv("QT_QPA_PLATFORM", "offscreen");
   QStandardPaths::setTestModeEnabled(true);

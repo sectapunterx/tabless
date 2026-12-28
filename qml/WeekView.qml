@@ -529,8 +529,8 @@ Item {
     function yToHour(y)   { return root.hoursStart + y / root.hourH; }
     function clampHour(h) { return Math.max(root.hoursStart, Math.min(root.hoursEnd, h)); }
     function passesFilter(t) {
-        // Any column of the Done kind, not only "done" (IDIOT-CAL-4).
-        if (AppController.statusCategory(t.status) === "done") return false;
+        // Any column of the Done kind, unless the query explicitly asks is:done (IDIOT-CAL-4).
+        if (!Search.asksDone(root.searchText) && AppController.statusCategory(t.status) === "done") return false;
         // Clauses filter structurally, leftover words stay a substring test.
         if (!Search.accepts(AppController, root.searchText, root.taskRev + ":" + AppController.today, t)) return false;
         let any = false;
@@ -597,9 +597,13 @@ Item {
         // step or save (TIME-18).
         // The meetings layer off: none on the grid nor in the all-day strip.
         const raw = root.layers.meetings === false ? [] : AppController.eventOccurrences(from, to);
-        const n = raw.length;
-        const out = new Array(n);
-        for (let i = 0; i < n; i++) out[i] = raw[i];
+        const out = [];
+        for (let i = 0; i < raw.length; i++) {
+            const ev = raw[i];
+            if (Search.matchesEvent(AppController, root.searchText, root.taskRev + ":" + AppController.today, ev)) {
+                out.push(ev);
+            }
+        }
         out.weekStart = start;
         return out;
     }
