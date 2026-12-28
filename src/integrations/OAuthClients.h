@@ -11,7 +11,7 @@
 // and HEAP_OAUTH_*_CLIENT_SECRET from the environment and generates
 // OAuthClients.gen.h into the build tree.
 //
-// This is not real secrecy — `strings heap.exe` finds them, the same as for
+// This is not real secrecy — `strings tabless.exe` finds them, the same as for
 // GitHub Desktop or the gh CLI. It only means an attacker has to extract the
 // value rather than read it here, and it lets the secret be rotated without a
 // commit. The credentials are never passed on a command line, so they stay out
@@ -28,17 +28,17 @@
 // Public client IDs, committed. Overridable through the generated header so a
 // fork can point at its own OAuth apps.
 #ifndef HEAP_OAUTH_GITHUB_CLIENT_ID
-// GitHub OAuth App "heap" (owner: sectapunterx), Device Flow enabled. The
+// GitHub OAuth App "Tabless" (owner: sectapunterx), Device Flow enabled. The
 // client ID is public by design for device flow — safe to ship, no secret.
 #define HEAP_OAUTH_GITHUB_CLIENT_ID "Ov23ctU4qrY60Ac7lRy9"
 #endif
 #ifndef HEAP_OAUTH_GITLAB_CLIENT_ID
-// GitLab.com OAuth app "heap" (owner: sectapunterx), Confidential=No → PKCE,
+// GitLab.com OAuth app "Tabless" (owner: sectapunterx), Confidential=No → PKCE,
 // no secret. The Application ID is public by design for PKCE clients.
 #define HEAP_OAUTH_GITLAB_CLIENT_ID "70b8f336ebd850a26e629b82e1388fac9464886befaf85674b402c200fbb9c74"
 #endif
 #ifndef HEAP_OAUTH_SENTRY_CLIENT_ID
-// Sentry API application "heap" (owner: sectapunterx), client type Public —
+// Sentry API application "Tabless" (owner: sectapunterx), client type Public —
 // Sentry stores no secret for it at all, and PKCE takes its place. Committing
 // the ID is what makes Sentry sign-in work in a local build and in a fork.
 #define HEAP_OAUTH_SENTRY_CLIENT_ID "18d5ba57d09c4c278e5d11fbd07c57a7b9a5bd301358a5a2af6021eb696fccd0"

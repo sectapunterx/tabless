@@ -382,7 +382,10 @@ qt_add_library(heap_core STATIC
     src/integrations/TrackerFields.cpp
     src/integrations/TrackerImages.cpp
     src/integrations/GithubProvider.cpp
+    src/AppControllerInbox.cpp
+    src/integrations/InboxStore.cpp
     src/integrations/JiraProvider.cpp
+    src/integrations/LinearProvider.cpp
     src/integrations/SmartChecklist.cpp
     src/integrations/SmartChecklistEdit.cpp
     src/integrations/JiraContentWrite.cpp
@@ -504,6 +507,7 @@ qt_add_qml_module(heap_core
         qml/TrackerPushConfirmDialog.qml
         # errors & sync (0.8.1, R2-035…054)
         qml/TrackerStrip.qml
+        qml/CreateInTrackerDialog.qml
         qml/DamagedFileDialog.qml
         qml/KeychainDialog.qml
         qml/ReportIssueDialog.qml
@@ -744,7 +748,9 @@ qt_add_qml_module(heap_core
         src/integrations/SyncHealth.h
         src/history/TaskHistory.h
         src/integrations/GithubProvider.h
+        src/integrations/InboxStore.h
         src/integrations/JiraProvider.h
+        src/integrations/LinearProvider.h
         src/integrations/GitlabProvider.h
         src/integrations/IntegrationProvider.h
         src/integrations/ProviderDescriptor.h

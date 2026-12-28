@@ -15517,48 +15517,65 @@ void AppController::applyIntegrationSettings() {
     provider->seedProjectStatuses(statusesAt);
   };
 
-  // Build every connected + configured provider from the registry. Generic
-  // trackers run on RestIssueProvider; the awkward few (Jira, Trello) are
-  // bespoke. Adding a provider is a registry entry — no change here.
-  for(const heap::integrations::ProviderDescriptor& d : heap::integrations::providerCatalog()) {
-    const QVariantMap cfg = integrationConfig(d.id);
+  // Build every connected + configured provider (legacy bare ids AND
+  // multi-instance "<type>@<slug>" entries) from the registry.
+  auto buildOne = [&](const QString& instId, const heap::integrations::ProviderDescriptor& d) {
+    const QVariantMap cfg = integrationConfig(instId);
     // A directory has none of the IntegrationProvider verbs, so it is built
     // separately — and unlike a tracker, only when its config actually changed.
     if(d.kind == heap::integrations::ProviderKind::Directory) {
-      directoryClient(d.id);
-      continue;
+      directoryClient(instId);
+      return;
     }
     if(!cfg.value(QStringLiteral("connected"), false).toBool()) {
-      continue;
+      return;
     }
     // Switched off by the user (owner item 7): connected, signed in, and
     // not built — so nothing of it pulls, probes, reads CI or writes.
     if(!cfg.value(QStringLiteral("enabled"), true).toBool()) {
-      continue;
+      return;
     }
     const QByteArray buildKey = providerBuildKey(cfg);
-    if(previousKeys.value(d.id) == buildKey) {
-      if(std::unique_ptr<heap::integrations::IntegrationProvider> kept = takePrevious(d.id)) {
-        kept->setStatusOverrides(statusOverridesFor(d.id));
-        m_syncProviderKeys.insert(d.id, buildKey);
+    if(previousKeys.value(instId) == buildKey) {
+      if(std::unique_ptr<heap::integrations::IntegrationProvider> kept = takePrevious(instId)) {
+        kept->setStatusOverrides(statusOverridesFor(instId));
+        m_syncProviderKeys.insert(instId, buildKey);
         m_syncProviders.push_back(std::move(kept));
-        continue;
+        return;
       }
     }
     std::unique_ptr<heap::integrations::IntegrationProvider> provider;
     if(d.bespoke) {
-      provider = heap::integrations::makeBespokeProvider(d.id, cfg, this);
+      provider = heap::integrations::makeBespokeProvider(instId, cfg, this);
     } else {
       auto rest = std::make_unique<heap::integrations::RestIssueProvider>(d, this);
+      if(instId != d.id) {
+        rest->setInstanceId(instId);
+      }
       rest->setConfig(cfg);
       if(rest->isConfigured()) {
         provider = std::move(rest);
       }
     }
     if(provider) {
-      wire(provider.get(), d.id + QStringLiteral("-"), d.displayName);
-      m_syncProviderKeys.insert(d.id, buildKey);
+      const QString customLabel = cfg.value(QStringLiteral("instanceLabel")).toString().trimmed();
+      const QString shownLabel = customLabel.isEmpty() ? d.displayName : (d.displayName + QStringLiteral(" (") + customLabel + QLatin1Char(')'));
+      wire(provider.get(), instId + QStringLiteral("-"), shownLabel);
+      m_syncProviderKeys.insert(instId, buildKey);
       m_syncProviders.push_back(std::move(provider));
+    }
+  };
+
+  for(const heap::integrations::ProviderDescriptor& d : heap::integrations::providerCatalog()) {
+    buildOne(d.id, d);
+  }
+  for(auto it = integrations.constBegin(); it != integrations.constEnd(); ++it) {
+    const QString instId = it.key();
+    if(!instId.contains(QLatin1Char('@'))) {
+      continue;
+    }
+    if(const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(instId)) {
+      buildOne(instId, *d);
     }
   }
 
@@ -15590,9 +15607,12 @@ void AppController::applyIntegrationSettings() {
     old.release()->deleteLater();
   }
 
-  // Optional periodic auto-sync (integrations.autoSyncMinutes: 0 = off, up
-  // to a month). The timer only checks; autoSyncTickAt decides.
-  const int mins = qBound(0, integrations.value(QStringLiteral("autoSyncMinutes")).toInt(), heap::integrations::kMaxAutoSyncMinutes);
+  // Optional periodic auto-sync (integrations.autoSyncMinutes: default 5 min
+  // for connected trackers, 0 = manual/off, up to a month).
+  const int rawMins = integrations.contains(QStringLiteral("autoSyncMinutes"))
+                          ? integrations.value(QStringLiteral("autoSyncMinutes")).toInt()
+                          : 5;
+  const int mins = qBound(0, rawMins, heap::integrations::kMaxAutoSyncMinutes);
   if(m_syncTimer) {
     if(mins > 0 && !m_syncProviders.empty()) {
       const int check = heap::integrations::autoSyncCheckMinutes(mins) * 60 * 1000;
@@ -16291,6 +16311,8 @@ void AppController::fetchTicketComments(const QString& taskId) {
                     m_tasks.upsert(t);
                     scheduleSave();
                   }
+                  evaluateLocalTicketWaits();
+                  emit inboxChanged();
                 }
                 QVariantList out;
                 out.reserve(comments.size());
@@ -16370,6 +16392,12 @@ QVariantList AppController::integrationCatalog() const {
     m.insert(QStringLiteral("directory"), d.kind == heap::integrations::ProviderKind::Directory);
     // Whether the card offers "change the status in …" (APP-243).
     m.insert(QStringLiteral("writesStatus"), heap::integrations::writesStatus(d));
+    m.insert(QStringLiteral("flagship"), d.flagship);
+    m.insert(QStringLiteral("writesComments"), !d.postCommentPathTemplate.isEmpty() || d.bespokeCommentWrite);
+    m.insert(QStringLiteral("createsIssues"), !d.createIssuePathTemplate.isEmpty() || d.bespokeCreateIssue);
+    m.insert(QStringLiteral("hasInbox"), !d.inboxStyle.isEmpty());
+    m.insert(QStringLiteral("writesWorklog"), d.id == QLatin1String("jira"));
+    m.insert(QStringLiteral("writesAttachments"), d.id == QLatin1String("jira"));
     // Whether the pull reads the CI of open MRs / PRs (the card's CI switch).
     m.insert(QStringLiteral("hasCi"), !d.ciStyle.isEmpty());
     // Merge / pull requests (APP-242): the config keys the card's switches
@@ -17299,6 +17327,7 @@ void AppController::connectOAuth(const QString& providerId) {
   p.clientIdParam = d->oauth.clientIdParam;
   p.redirectParam = d->oauth.redirectParam;
   p.redirectHost = d->oauth.redirectHost;
+  p.allowDynamicPortFallback = d->oauth.dynamicLoopbackPort;
   const bool deviceFlow = p.flow == heap::integrations::OAuthFlow::Device;
   // Device flow: authUrl is the device authorization endpoint (no loopback).
   p.authUrl = expandHost(deviceFlow ? d->oauth.deviceAuthUrl : d->oauth.authUrl);
@@ -21886,9 +21915,11 @@ void AppController::saveLastTrackerSync() const {
 }
 
 void AppController::autoSyncTickAt(const QDateTime& now) {
-  const int mins = qBound(0,
-                          settingsMap().value(QStringLiteral("integrations")).toMap().value(QStringLiteral("autoSyncMinutes")).toInt(),
-                          heap::integrations::kMaxAutoSyncMinutes);
+  const QVariantMap integrations = settingsMap().value(QStringLiteral("integrations")).toMap();
+  const int rawMins = integrations.contains(QStringLiteral("autoSyncMinutes"))
+                          ? integrations.value(QStringLiteral("autoSyncMinutes")).toInt()
+                          : 5;
+  const int mins = qBound(0, rawMins, heap::integrations::kMaxAutoSyncMinutes);
   if(m_syncProviders.empty() || !heap::integrations::autoSyncDue(m_lastTrackerSync, now, mins)) {
     return;
   }

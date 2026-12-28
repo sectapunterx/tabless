@@ -10,6 +10,8 @@
 #include <QNetworkRequest>
 #include <QUrl>
 
+#include <memory>
+
 namespace heap::integrations {
 
 namespace {
@@ -421,6 +423,62 @@ void MattermostClient::resolveUserBatch(const QStringList& ids, int offset, cons
          }
          resolveUserBatch(ids, end, all);
        });
+}
+
+void MattermostClient::fetchMentions() {
+  if(!isConfigured()) {
+    emit mentionsFetched({}, QStringLiteral("Mattermost is not configured"));
+    return;
+  }
+  send("GET", QStringLiteral("/users/me"), {}, [this](const ApiResult& r) {
+    if(!r.ok) {
+      emit mentionsFetched({}, r.error);
+      return;
+    }
+    const QJsonObject me = QJsonDocument::fromJson(r.body).object();
+    const QString myId = me.value(QStringLiteral("id")).toString();
+    const QString username = me.value(QStringLiteral("username")).toString().trimmed();
+    if(username.isEmpty()) {
+      emit mentionsFetched({}, QString());
+      return;
+    }
+    send("GET", QStringLiteral("/users/me/teams"), {}, [this, myId, username](const ApiResult& tr) {
+      if(!tr.ok) {
+        emit mentionsFetched({}, tr.error);
+        return;
+      }
+      const QJsonArray teams = QJsonDocument::fromJson(tr.body).array();
+      if(teams.isEmpty()) {
+        emit mentionsFetched({}, QString());
+        return;
+      }
+      auto collected = std::make_shared<QVector<InboxItem>>();
+      auto pending = std::make_shared<int>(static_cast<int>(teams.size()));
+      for(const QJsonValue& tv : teams) {
+        const QJsonObject team = tv.toObject();
+        const QString teamId = team.value(QStringLiteral("id")).toString();
+        const QString teamName = team.value(QStringLiteral("name")).toString();
+        if(teamId.isEmpty()) {
+          if(--(*pending) == 0) {
+            emit mentionsFetched(*collected, QString());
+          }
+          continue;
+        }
+        const QJsonObject body{{QStringLiteral("terms"), QLatin1Char('@') + username}, {QStringLiteral("is_or_search"), false}};
+        send("POST",
+             QStringLiteral("/teams/%1/posts/search").arg(teamId),
+             QJsonDocument(body).toJson(QJsonDocument::Compact),
+             [this, teamName, myId, collected, pending](const ApiResult& sr) {
+               if(sr.ok) {
+                 *collected += parseMattermostMentions(sr.body, m_host, teamName, myId);
+               }
+               if(--(*pending) == 0) {
+                 emit mentionsFetched(*collected, QString());
+               }
+             });
+      }
+    });
+  });
 }
 
 }  // namespace heap::integrations

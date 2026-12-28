@@ -167,7 +167,7 @@ Item {
         integrations: {
             // Tokens/keys are NOT stored here — they live in the OS keychain via
             // AppController.setIntegrationSecret. Only non-secret config persists.
-            autoSyncMinutes: 0,
+            autoSyncMinutes: 5,
             // Live updates (dogfood 2026-10-19): reads only, so on by default.
             liveUpdates: true,
             jira:   ({ connected: false, baseUrl: "", email: "", jql: "" }),
@@ -4300,13 +4300,49 @@ Item {
             spacing: 0
 
             readonly property var catalog: AppController.integrationCatalog()
-            // The picked tracker: the first connected one, else the first.
+            // Ordered flagship trackers first, weaker pull-only trackers in a
+            // collapsible "Other (read-only)" group (collapsed by default).
+            readonly property var flagshipOrder: ["jira", "gitlab", "github", "linear", "gitea", "forgejo", "sentry", "mattermost"]
+            readonly property var flagshipCatalog: {
+                const byId = {};
+                for (let i = 0; i < intSection.catalog.length; i++) byId[String(intSection.catalog[i].id)] = intSection.catalog[i];
+                const out = [];
+                for (let i = 0; i < intSection.flagshipOrder.length; i++) {
+                    const id = intSection.flagshipOrder[i];
+                    if (byId[id]) out.push(byId[id]);
+                }
+                for (let i = 0; i < intSection.catalog.length; i++) {
+                    const d = intSection.catalog[i];
+                    if (d.flagship === true && intSection.flagshipOrder.indexOf(String(d.id)) < 0) out.push(d);
+                }
+                return out;
+            }
+            readonly property var otherCatalog: {
+                const out = [];
+                for (let i = 0; i < intSection.catalog.length; i++) {
+                    const d = intSection.catalog[i];
+                    if (d.flagship !== true) out.push(d);
+                }
+                return out;
+            }
+            property bool showOtherTrackers: false
+            readonly property bool otherExpanded: {
+                if (intSection.showOtherTrackers) return true;
+                for (let i = 0; i < intSection.otherCatalog.length; i++) {
+                    const id = String(intSection.otherCatalog[i].id);
+                    const c = (root.settings.integrations || {})[id] || {};
+                    if (c.connected === true || intSection.current === id) return true;
+                }
+                return false;
+            }
+            // The picked tracker: the first connected one, else Jira / first flagship.
             readonly property string current: {
                 if (root.pickedTracker.length > 0) return root.pickedTracker;
                 for (let i = 0; i < intSection.catalog.length; i++) {
                     const c = (root.settings.integrations || {})[intSection.catalog[i].id] || {};
                     if (c.connected === true) return intSection.catalog[i].id;
                 }
+                if (intSection.flagshipCatalog.length > 0) return intSection.flagshipCatalog[0].id;
                 return intSection.catalog.length > 0 ? intSection.catalog[0].id : "";
             }
             // The health of the connected ones (APP-164), by id; re-read each
@@ -4382,7 +4418,7 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     spacing: 0
                     Repeater {
-                        model: intSection.catalog
+                        model: intSection.flagshipCatalog
                         delegate: Item {
                             id: trk
                             required property var modelData
@@ -4399,8 +4435,6 @@ Item {
                                 anchors.fill: parent
                                 anchors.leftMargin: Theme.spMd
                                 spacing: Theme.spMd
-                                // The state as a dot: filled when connected
-                                // (red when the sign-in fails), a ring when not.
                                 Rectangle {
                                     Layout.preferredWidth: Theme.px(6); Layout.preferredHeight: Theme.px(6)
                                     radius: width / 2
@@ -4445,6 +4479,84 @@ Item {
                                 checkable: true
                                 checked: trk.sel
                                 onActivated: root.pickedTracker = trk.tid
+                            }
+                        }
+                    }
+                    // Collapsible "Other (read-only)" section for pull-only trackers.
+                    Item {
+                        objectName: "int-others-toggle"
+                        visible: intSection.otherCatalog.length > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spMd
+                        implicitHeight: Theme.px(30)
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spMd
+                            spacing: Theme.spXs
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: (intSection.otherExpanded ? "▾ " : "▸ ") + I18n.t("settings.trk.otherGroup")
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                elide: Text.ElideRight
+                            }
+                        }
+                        ClickArea {
+                            label: I18n.t("settings.trk.otherGroup")
+                            showTip: false
+                            checkable: true
+                            checked: intSection.otherExpanded
+                            onActivated: intSection.showOtherTrackers = !intSection.showOtherTrackers
+                        }
+                    }
+                    Repeater {
+                        model: intSection.otherExpanded ? intSection.otherCatalog : []
+                        delegate: Item {
+                            id: otrk
+                            required property var modelData
+                            readonly property string tid: String(otrk.modelData.id)
+                            readonly property var conf: (root.settings.integrations && root.settings.integrations[otrk.tid]) || ({})
+                            readonly property bool isConn: otrk.conf.connected === true
+                            readonly property var h: intSection.health[otrk.tid] || ({})
+                            readonly property bool failing: otrk.isConn && (otrk.h.failing === true || otrk.h.offline === true)
+                            readonly property bool sel: intSection.current === otrk.tid
+                            objectName: "int-list-" + otrk.tid
+                            Layout.fillWidth: true
+                            implicitHeight: Theme.px(32)
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spLg
+                                spacing: Theme.spMd
+                                Rectangle {
+                                    Layout.preferredWidth: Theme.px(6); Layout.preferredHeight: Theme.px(6)
+                                    radius: width / 2
+                                    color: !otrk.isConn ? "transparent"
+                                         : otrk.failing ? (root.quiet ? "transparent" : Theme.danger)
+                                         : (root.quiet ? Theme.textMuted : Theme.success)
+                                    border.width: 1
+                                    border.color: !otrk.isConn ? Theme.textDim
+                                                : otrk.failing ? (root.quiet ? Theme.text : Theme.danger)
+                                                : (root.quiet ? Theme.textMuted : Theme.success)
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: otrk.modelData.name
+                                    color: otrk.sel ? Theme.text : Theme.textMuted
+                                    font.pixelSize: Theme.fsSm
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            ClickArea {
+                                objectName: "int-list-" + otrk.tid + "-click"
+                                label: otrk.modelData.name
+                                showTip: false
+                                role: Accessible.PageTab
+                                checkable: true
+                                checked: otrk.sel
+                                onActivated: root.pickedTracker = otrk.tid
                             }
                         }
                     }
@@ -4927,6 +5039,92 @@ Item {
                                     value: intCard.conf.writeForge === true ? "on" : "off"
                                     options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
                                     onSelected: (v) => AppController.setForgeWriteEnabled(intCard.intKey, v === "on")
+                                }
+                                // Opt-in comment posting (read-only by default).
+                                SegRow {
+                                    objectName: "int-write-comments-" + intCard.intKey
+                                    visible: intCard.modelData.writesComments === true
+                                    label: I18n.t("settings.trk.writeComments")
+                                    hint: I18n.t("settings.trk.writeComments.hint")
+                                    value: intCard.conf.writeComments === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setTrackerCommentWriteEnabled(intCard.intKey, v === "on")
+                                }
+                                // Opt-in issue / subtask creation.
+                                SegRow {
+                                    objectName: "int-write-create-" + intCard.intKey
+                                    visible: intCard.modelData.createsIssues === true
+                                    label: I18n.t("settings.trk.writeCreate")
+                                    hint: I18n.t("settings.trk.writeCreate.hint")
+                                    value: intCard.conf.writeCreate === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setTrackerCreateIssueEnabled(intCard.intKey, v === "on")
+                                }
+                                // Opt-in remote mark-as-read / done for inbox items.
+                                SegRow {
+                                    objectName: "int-write-inbox-read-" + intCard.intKey
+                                    visible: intCard.intKey === "gitlab" || intCard.intKey === "github"
+                                    label: I18n.t("settings.trk.writeInboxRead")
+                                    hint: I18n.t("settings.trk.writeInboxRead.hint")
+                                    value: intCard.conf.writeInboxRead === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setTrackerInboxReadWriteEnabled(intCard.intKey, v === "on")
+                                }
+                                // Jira-only: opt-in worklog push and attachment upload.
+                                SegRow {
+                                    objectName: "int-write-worklog-" + intCard.intKey
+                                    visible: intCard.modelData.writesWorklog === true
+                                    label: I18n.t("settings.trk.writeWorklog")
+                                    hint: I18n.t("settings.trk.writeWorklog.hint")
+                                    value: intCard.conf.writeWorklog === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setTrackerWorklogWriteEnabled(intCard.intKey, v === "on")
+                                }
+                                SegRow {
+                                    objectName: "int-write-attachments-" + intCard.intKey
+                                    visible: intCard.modelData.writesAttachments === true
+                                    label: I18n.t("settings.trk.writeAttachments")
+                                    hint: I18n.t("settings.trk.writeAttachments.hint")
+                                    value: intCard.conf.writeAttachments === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setTrackerAttachmentWriteEnabled(intCard.intKey, v === "on")
+                                }
+                                // Jira quick JQL presets.
+                                SettingsRow {
+                                    objectName: "int-jql-presets-" + intCard.intKey
+                                    visible: intCard.intKey === "jira"
+                                    label: I18n.t("settings.trk.jqlPresets")
+                                    hint: I18n.t("settings.trk.jqlPresets.hint")
+                                    ValueMenu {
+                                        name: "int-jql-presets"
+                                        accessibleName: I18n.t("settings.trk.jqlPresets")
+                                        value: "assigned"
+                                        options: [
+                                            ({ value: "assigned", label: I18n.t("settings.trk.jql.assigned") }),
+                                            ({ value: "watching", label: I18n.t("settings.trk.jql.watching") }),
+                                            ({ value: "reported", label: I18n.t("settings.trk.jql.reported") }),
+                                            ({ value: "sprint", label: I18n.t("settings.trk.jql.sprint") })
+                                        ]
+                                        onPicked: (v) => {
+                                            const map = {
+                                                assigned: "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+                                                watching: "watcher = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+                                                reported: "reporter = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+                                                sprint: "sprint in openSprints() AND assignee = currentUser() ORDER BY updated DESC"
+                                            };
+                                            if (map[v]) AppController.setIntegrationField(intCard.intKey, "jql", map[v]);
+                                        }
+                                    }
+                                }
+                                // Mattermost opt-in @mentions polling.
+                                SegRow {
+                                    objectName: "int-mm-mentions-" + intCard.intKey
+                                    visible: intCard.intKey === "mattermost"
+                                    label: I18n.t("settings.trk.mmMentions")
+                                    hint: I18n.t("settings.trk.mmMentions.hint")
+                                    value: intCard.conf.pollMentions === true ? "on" : "off"
+                                    options: [ ({ value: "off", label: I18n.t("settings.trk.writeOff") }), ({ value: "on", label: I18n.t("settings.trk.writeOn") }) ]
+                                    onSelected: (v) => AppController.setIntegrationField(intCard.intKey, "pollMentions", v === "on")
                                 }
                                 // Jira Server / Data Center wiki markup: shown
                                 // as markdown or as it is (APP-313).

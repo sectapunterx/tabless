@@ -1,4 +1,5 @@
 #include "integrations/FetchBackoff.h"
+#include "integrations/InboxStore.h"
 #include "integrations/JiraContentWrite.h"
 #include "integrations/JiraProvider.h"
 #include "integrations/LiveSync.h"
@@ -10,6 +11,10 @@
 #include "net/Network.h"
 
 #include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
+#include <QHttpMultiPart>
+#include <QHttpPart>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2162,7 +2167,13 @@ void JiraProvider::editContent(const ContentEdit& edit) {
                      QStringLiteral("description"),
                      QStringLiteral("duedate"),
                      QStringLiteral("assignee"),
+                     QStringLiteral("priority"),
+                     QStringLiteral("labels"),
                      QStringLiteral("updated")};
+  const QString sprintField = m_sprintField.isEmpty() ? siteCache(m_baseUrl).sprintField : m_sprintField;
+  if(!sprintField.isEmpty()) {
+    fields.append(sprintField);
+  }
   const QStringList checklistFields = m_checklistFields.isEmpty() ? siteCache(m_baseUrl).checklistFields : m_checklistFields;
   fields += checklistFields;
   QString query = QStringLiteral("?fields=") + fields.join(QLatin1Char(','));
@@ -2277,6 +2288,50 @@ void JiraProvider::editLoaded(const ContentEdit& edit, const QByteArray& issueJs
     const QJsonValue value = who.isEmpty() ? QJsonValue(QJsonValue::Null)
                                            : QJsonValue(QJsonObject{{server ? QStringLiteral("name") : QStringLiteral("accountId"), who}});
     putEdit(edit, path, fieldsBody(QStringLiteral("assignee"), value), who, {});
+    return;
+  }
+  if(edit.field == QLatin1String("priority")) {
+    if(cur.priority != edit.base) {
+      conflict(cur.priority);
+      return;
+    }
+    const QString prio = edit.value.trimmed();
+    const QJsonValue value = prio.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                            : QJsonValue(QJsonObject{{QStringLiteral("name"), prio}});
+    putEdit(edit, path, fieldsBody(QStringLiteral("priority"), value), prio, {});
+    return;
+  }
+  if(edit.field == QLatin1String("labels")) {
+    const QString curLabels = cur.labels.join(QLatin1Char(','));
+    if(!edit.base.isEmpty() && curLabels != edit.base) {
+      conflict(curLabels);
+      return;
+    }
+    QJsonArray arr;
+    for(const QString& part : edit.value.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+      const QString trimmed = part.trimmed();
+      if(!trimmed.isEmpty()) {
+        arr.append(trimmed);
+      }
+    }
+    QStringList outList;
+    for(const QJsonValue& v : arr) {
+      outList.append(v.toString());
+    }
+    putEdit(edit, path, fieldsBody(QStringLiteral("labels"), arr), outList.join(QLatin1Char(',')), {});
+    return;
+  }
+  if(edit.field == QLatin1String("sprint")) {
+    const QString sprintField = m_sprintField.isEmpty() ? siteCache(m_baseUrl).sprintField : m_sprintField;
+    if(sprintField.isEmpty()) {
+      refuse(QStringLiteral("noSprintField"));
+      return;
+    }
+    bool okId = false;
+    const qlonglong sprintId = edit.value.trimmed().toLongLong(&okId);
+    const QJsonValue value = edit.value.trimmed().isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                            : (okId ? QJsonValue(sprintId) : QJsonValue(edit.value.trimmed()));
+    putEdit(edit, path, fieldsBody(sprintField, value), edit.value.trimmed(), {});
     return;
   }
   if(edit.field == QLatin1String("checklist")) {
@@ -2406,6 +2461,217 @@ void JiraProvider::searchAssignableUsers(const QString& externalId, const QStrin
        [this, externalId, query, server](const ApiResult& r) {
          emit assignableUsersFound(externalId, query, r.ok ? parseJiraAssignableUsers(r.body, server) : QVariantList{}, r.error);
        });
+}
+
+void JiraProvider::postComment(const QString& externalId, const QString& project, const QString& body) {
+  if(!isConfigured() || externalId.isEmpty() || body.trimmed().isEmpty()) {
+    emit commentPosted(externalId, project, false, QStringLiteral("invalid comment"), {});
+    return;
+  }
+  if(m_deployment == JiraDeployment::Unknown) {
+    ensureDeployment([this, externalId, project, body]() {
+      postComment(externalId, project, body);
+    });
+    return;
+  }
+  const bool server = m_deployment == JiraDeployment::Server;
+  QJsonObject payload;
+  if(server) {
+    payload.insert(QStringLiteral("body"), markdownToJiraWiki(body));
+  } else {
+    payload.insert(QStringLiteral("body"), markdownToAdf(body));
+  }
+  const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+  send("POST", QStringLiteral("/issue/") + externalId + QStringLiteral("/comment"), json, [this, externalId, project, body](const ApiResult& r) {
+    if(!r.ok) {
+      emit commentPosted(externalId, project, false, r.error, {});
+      return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(r.body).object();
+    const QJsonObject author = o.value(QStringLiteral("author")).toObject();
+    ExternalComment c;
+    c.author = author.value(QStringLiteral("displayName")).toString();
+    c.login = author.value(QStringLiteral("name")).toString();
+    c.email = author.value(QStringLiteral("emailAddress")).toString();
+    c.mine = true;
+    c.body = body;
+    c.createdAt = parseTrackerTimestamp(o.value(QStringLiteral("created")));
+    if(!c.createdAt.isValid()) {
+      c.createdAt = QDateTime::currentDateTimeUtc();
+    }
+    const QString cid = o.value(QStringLiteral("id")).toVariant().toString();
+    if(!cid.isEmpty()) {
+      c.anchor = QStringLiteral("?focusedCommentId=%1").arg(cid);
+    }
+    emit commentPosted(externalId, project, true, QString(), c);
+  });
+}
+
+void JiraProvider::createIssue(const QString& project,
+                               const QString& title,
+                               const QString& body,
+                               const QString& parentId,
+                               const QStringList& labels,
+                               const QString& priority) {
+  if(!isConfigured() || project.trimmed().isEmpty() || title.trimmed().isEmpty()) {
+    emit issueCreated(project, false, QStringLiteral("project key and title are required"), QString(), QString());
+    return;
+  }
+  if(m_deployment == JiraDeployment::Unknown) {
+    ensureDeployment([this, project, title, body, parentId, labels, priority]() {
+      createIssue(project, title, body, parentId, labels, priority);
+    });
+    return;
+  }
+  const bool server = m_deployment == JiraDeployment::Server;
+  QJsonObject fields;
+  fields.insert(QStringLiteral("project"), QJsonObject{{QStringLiteral("key"), project.trimmed().toUpper()}});
+  fields.insert(QStringLiteral("summary"), title.trimmed());
+  fields.insert(QStringLiteral("issuetype"), QJsonObject{{QStringLiteral("name"), parentId.trimmed().isEmpty() ? QStringLiteral("Task") : QStringLiteral("Sub-task")}});
+  if(!parentId.trimmed().isEmpty()) {
+    fields.insert(QStringLiteral("parent"), QJsonObject{{QStringLiteral("key"), parentId.trimmed().toUpper()}});
+  }
+  if(!body.isEmpty()) {
+    fields.insert(QStringLiteral("description"), server ? QJsonValue(markdownToJiraWiki(body)) : QJsonValue(markdownToAdf(body)));
+  }
+  if(!labels.isEmpty()) {
+    QJsonArray arr;
+    for(const QString& l : labels) {
+      if(!l.trimmed().isEmpty()) {
+        arr.append(l.trimmed());
+      }
+    }
+    fields.insert(QStringLiteral("labels"), arr);
+  }
+  if(!priority.trimmed().isEmpty()) {
+    fields.insert(QStringLiteral("priority"), QJsonObject{{QStringLiteral("name"), priority.trimmed()}});
+  }
+  const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("fields"), fields}}).toJson(QJsonDocument::Compact);
+  send("POST", QStringLiteral("/issue"), payload, [this, project](const ApiResult& r) {
+    if(!r.ok) {
+      emit issueCreated(project, false, r.error, QString(), QString());
+      return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(r.body).object();
+    const QString key = o.value(QStringLiteral("key")).toString();
+    const QString url = (!m_baseUrl.isEmpty() && !key.isEmpty()) ? (m_baseUrl + QStringLiteral("/browse/") + key) : QString();
+    emit issueCreated(project, true, QString(), key, url);
+  });
+}
+
+void JiraProvider::logWork(const QString& externalId, qint64 seconds, const QDateTime& startedAt, const QString& comment) {
+  if(!isConfigured() || externalId.isEmpty() || seconds < 60) {
+    emit workLogged(externalId, false, QStringLiteral("worklog must be at least 1 minute"));
+    return;
+  }
+  if(m_deployment == JiraDeployment::Unknown) {
+    ensureDeployment([this, externalId, seconds, startedAt, comment]() {
+      logWork(externalId, seconds, startedAt, comment);
+    });
+    return;
+  }
+  const bool server = m_deployment == JiraDeployment::Server;
+  QJsonObject payload;
+  payload.insert(QStringLiteral("timeSpentSeconds"), seconds);
+  const QDateTime start = startedAt.isValid() ? startedAt.toUTC() : QDateTime::currentDateTimeUtc();
+  // Jira expects ISO-8601 with explicit +0000 offset (no colon).
+  payload.insert(QStringLiteral("started"), start.toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzz+0000")));
+  if(!comment.trimmed().isEmpty()) {
+    payload.insert(QStringLiteral("comment"), server ? QJsonValue(comment.trimmed()) : QJsonValue(markdownToAdf(comment.trimmed())));
+  }
+  const QByteArray body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+  send("POST", QStringLiteral("/issue/") + externalId + QStringLiteral("/worklog"), body, [this, externalId](const ApiResult& r) {
+    emit workLogged(externalId, r.ok, r.ok ? QString() : r.error);
+  });
+}
+
+void JiraProvider::uploadAttachment(const QString& externalId, const QString& filePath, const QString& fileName) {
+  if(!isConfigured() || externalId.isEmpty() || filePath.isEmpty()) {
+    emit attachmentUploaded(externalId, false, QStringLiteral("not configured or missing file"), {});
+    return;
+  }
+  if(m_deployment == JiraDeployment::Unknown) {
+    ensureDeployment([this, externalId, filePath, fileName]() {
+      uploadAttachment(externalId, filePath, fileName);
+    });
+    return;
+  }
+  auto* file = new QFile(filePath);
+  if(!file->open(QIODevice::ReadOnly)) {
+    delete file;
+    emit attachmentUploaded(externalId, false, QStringLiteral("cannot read file"), {});
+    return;
+  }
+  const QString shownName = fileName.trimmed().isEmpty() ? QFileInfo(filePath).fileName() : fileName.trimmed();
+  auto* multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+  QHttpPart part;
+  part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                 QStringLiteral("form-data; name=\"file\"; filename=\"%1\"").arg(shownName));
+  part.setBodyDevice(file);
+  file->setParent(multi);
+  multi->append(part);
+
+  const QString url = m_apiBase + apiRoot() + QStringLiteral("/issue/") + externalId + QStringLiteral("/attachments");
+  QNetworkRequest req{QUrl(url)};
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+  req.setRawHeader("X-Atlassian-Token", "no-check");
+  req.setRawHeader("Accept", "application/json");
+  req.setRawHeader("User-Agent", "tabless-sync");
+  if(m_oauth || m_email.isEmpty()) {
+    req.setRawHeader("Authorization", QByteArrayLiteral("Bearer ") + m_token.toUtf8());
+  } else {
+    const QByteArray creds = (m_email + QLatin1Char(':') + m_token).toUtf8().toBase64();
+    req.setRawHeader("Authorization", QByteArrayLiteral("Basic ") + creds);
+  }
+  QNetworkReply* reply = m_nam->post(req, multi);
+  multi->setParent(reply);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId]() {
+    reply->deleteLater();
+    const int status = replyHttpStatus(reply);
+    const QByteArray body = reply->readAll();
+    if(reply->error() != QNetworkReply::NoError) {
+      emit attachmentUploaded(externalId, false, describeHttpError(status, body, reply->errorString()), {});
+      return;
+    }
+    const QJsonArray arr = QJsonDocument::fromJson(body).array();
+    emit attachmentUploaded(externalId, true, QString(), arr.isEmpty() ? QJsonObject{} : arr.first().toObject());
+  });
+}
+
+void JiraProvider::fetchInbox() {
+  if(!isConfigured()) {
+    emit inboxFetched({}, QStringLiteral("not configured"));
+    return;
+  }
+  if(m_deployment == JiraDeployment::Unknown) {
+    ensureDeployment([this]() {
+      fetchInbox();
+    });
+    return;
+  }
+  // Secondary lightweight query for @mentions, watched/commented issues, and
+  // recently updated assigned tickets — even outside the main board JQL.
+  const QString jql = QStringLiteral(
+      "(comment ~ currentUser() OR watcher = currentUser() OR assignee = currentUser()) "
+      "AND updated >= -14d ORDER BY updated DESC");
+  const QStringList handles = {m_email, m_email.section(QLatin1Char('@'), 0, 0)};
+  const bool server = m_deployment == JiraDeployment::Server;
+  QJsonObject body;
+  body.insert(QStringLiteral("jql"), jql);
+  body.insert(QStringLiteral("maxResults"), 30);
+  body.insert(QStringLiteral("fields"), QJsonArray{QStringLiteral("summary"),
+                                                   QStringLiteral("assignee"),
+                                                   QStringLiteral("project"),
+                                                   QStringLiteral("updated"),
+                                                   QStringLiteral("comment")});
+  const QString searchPath = server ? QStringLiteral("/search") : QStringLiteral("/search/jql");
+  send("POST", searchPath, QJsonDocument(body).toJson(QJsonDocument::Compact), [this, handles](const ApiResult& r) {
+    if(!r.ok) {
+      emit inboxFetched({}, r.error);
+      return;
+    }
+    emit inboxFetched(parseJiraInboxIssues(r.body, m_baseUrl, handles, id()), QString());
+  });
 }
 
 }  // namespace heap::integrations

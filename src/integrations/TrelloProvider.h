@@ -39,6 +39,10 @@ class TrelloProvider : public IntegrationProvider {
   bool isConfigured() const;
 
   QString id() const override {
+    return effectiveId(QStringLiteral("trello"));
+  }
+
+  QString providerType() const override {
     return QStringLiteral("trello");
   }
 

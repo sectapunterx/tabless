@@ -205,6 +205,10 @@ class JiraProvider : public IntegrationProvider {
   }
 
   QString id() const override {
+    return effectiveId(QStringLiteral("jira"));
+  }
+
+  QString providerType() const override {
     return QStringLiteral("jira");
   }
 
@@ -277,6 +281,36 @@ class JiraProvider : public IntegrationProvider {
   // GET /user/assignable/search?issueKey=…&query=… (Cloud) or &username=…
   // (Server/DC), at most 20.
   void searchAssignableUsers(const QString& externalId, const QString& query) override;
+
+  bool canPostComments() const override {
+    return true;
+  }
+  void postComment(const QString& externalId, const QString& project, const QString& body) override;
+
+  bool canCreateIssue() const override {
+    return true;
+  }
+  void createIssue(const QString& project,
+                   const QString& title,
+                   const QString& body,
+                   const QString& parentId,
+                   const QStringList& labels,
+                   const QString& priority) override;
+
+  bool canLogWork() const override {
+    return true;
+  }
+  void logWork(const QString& externalId, qint64 seconds, const QDateTime& startedAt, const QString& comment) override;
+
+  bool canUploadAttachment() const override {
+    return true;
+  }
+  void uploadAttachment(const QString& externalId, const QString& filePath, const QString& fileName) override;
+
+  bool canFetchInbox() const override {
+    return true;
+  }
+  void fetchInbox() override;
 
  private:
   void editLoaded(const ContentEdit& edit, const QByteArray& issueJson);

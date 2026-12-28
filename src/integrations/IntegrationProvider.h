@@ -1,5 +1,6 @@
 #pragma once
 
+#include "integrations/InboxStore.h"
 #include "integrations/IntegrationTypes.h"
 
 #include <QDateTime>
@@ -24,8 +25,17 @@ class IntegrationProvider : public QObject {
  public:
   ~IntegrationProvider() override = default;
 
-  virtual QString id() const = 0;  // "jira" | "github" | "gitlab"
+  virtual QString id() const = 0;  // "jira" | "github" | "gitlab" (or instanceId e.g. "jira@work")
+  virtual QString providerType() const {
+    return id();
+  }
   virtual QString displayName() const = 0;
+  void setInstanceId(const QString& instanceId) {
+    m_instanceId = instanceId;
+  }
+  QString effectiveId(const QString& defaultId) const {
+    return m_instanceId.isEmpty() ? defaultId : m_instanceId;
+  }
 
   // Validate credentials. Emits connectionTested.
   virtual void testConnection() = 0;
@@ -160,6 +170,55 @@ class IntegrationProvider : public QObject {
     emit changesProbed(false, 0, 0, QDateTime(), QStringLiteral("unsupported"));
   }
 
+  // ── Opt-in write-back (gated by explicit per-tracker switches in AppController) ──
+  virtual bool canPostComments() const {
+    return false;
+  }
+  virtual void postComment(const QString& externalId, const QString& project, const QString& /*body*/) {
+    emit commentPosted(externalId, project, false, QStringLiteral("unsupported"), {});
+  }
+
+  virtual bool canCreateIssue() const {
+    return false;
+  }
+  virtual void createIssue(const QString& project,
+                           const QString& /*title*/,
+                           const QString& /*body*/,
+                           const QString& /*parentId*/,
+                           const QStringList& /*labels*/,
+                           const QString& /*priority*/) {
+    emit issueCreated(project, false, QStringLiteral("unsupported"), QString(), QString());
+  }
+
+  virtual bool canLogWork() const {
+    return false;
+  }
+  virtual void logWork(const QString& externalId, qint64 /*seconds*/, const QDateTime& /*startedAt*/, const QString& /*comment*/) {
+    emit workLogged(externalId, false, QStringLiteral("unsupported"));
+  }
+
+  virtual bool canUploadAttachment() const {
+    return false;
+  }
+  virtual void uploadAttachment(const QString& externalId, const QString& /*filePath*/, const QString& /*fileName*/) {
+    emit attachmentUploaded(externalId, false, QStringLiteral("unsupported"), {});
+  }
+
+  // ── Unified tracker inbox (notifications, @mentions, todos) ──
+  virtual bool canFetchInbox() const {
+    return false;
+  }
+  virtual void fetchInbox() {
+    emit inboxFetched({}, QStringLiteral("unsupported"));
+  }
+
+  virtual bool canMarkInboxRead() const {
+    return false;
+  }
+  virtual void markInboxRead(const QString& itemId, const QString& /*sourceKind*/) {
+    emit inboxItemMarkedRead(itemId, false, QStringLiteral("unsupported"));
+  }
+
   // The user's status → column choices, which a push must honour when it
   // picks a target status. The default provider pushes by column name alone.
   virtual void setStatusOverrides(const QHash<QString, QString>& /*overrides*/) {
@@ -233,6 +292,16 @@ class IntegrationProvider : public QObject {
                     const QString& error,
                     const QString& remoteStatus,
                     int filterMatch);
+  void commentPosted(const QString& externalId,
+                     const QString& project,
+                     bool ok,
+                     const QString& error,
+                     const heap::integrations::ExternalComment& comment);
+  void issueCreated(const QString& project, bool ok, const QString& error, const QString& externalId, const QString& url);
+  void workLogged(const QString& externalId, bool ok, const QString& error);
+  void attachmentUploaded(const QString& externalId, bool ok, const QString& error, const QJsonObject& attachment);
+  void inboxFetched(const QVector<heap::integrations::InboxItem>& items, const QString& error);
+  void inboxItemMarkedRead(const QString& itemId, bool ok, const QString& error);
 
  public:
   // Taken out of the app's provider list (switched off, signed out, or
@@ -270,6 +339,7 @@ class IntegrationProvider : public QObject {
   int m_lastCommentTotal = -1;
   int m_lastRetryAfterSecs = 0;
   bool m_retired = false;
+  QString m_instanceId;
 };
 
 }  // namespace heap::integrations

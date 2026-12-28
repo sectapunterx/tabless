@@ -40,6 +40,10 @@ class RestIssueProvider : public IntegrationProvider {
   bool isConfigured() const;
 
   QString id() const override {
+    return effectiveId(m_desc.id);
+  }
+
+  QString providerType() const override {
     return m_desc.id;
   }
 
@@ -57,6 +61,29 @@ class RestIssueProvider : public IntegrationProvider {
   void checkIssue(const QString& externalId, const QString& project) override;
   void fetchCiJobs(const QString& externalId, const QString& project, const QString& ref) override;
   void fetchCiLog(const QString& externalId, const QString& project, const QString& jobId) override;
+
+  bool canLookUpIssues() const override;
+  void lookUpIssues(const QStringList& externalIds) override;
+
+  bool canProbeChanges() const override;
+  void probeChanges(int withinMinutes) override;
+
+  bool canPostComments() const override;
+  void postComment(const QString& externalId, const QString& project, const QString& body) override;
+
+  bool canCreateIssue() const override;
+  void createIssue(const QString& project,
+                   const QString& title,
+                   const QString& body,
+                   const QString& parentId,
+                   const QStringList& labels,
+                   const QString& priority) override;
+
+  bool canFetchInbox() const override;
+  void fetchInbox() override;
+
+  bool canMarkInboxRead() const override;
+  void markInboxRead(const QString& itemId, const QString& sourceKind) override;
 
  private:
   // The signed-in user's login, fetched once. `done(login, httpStatus, error)`.
@@ -133,6 +160,10 @@ class RestIssueProvider : public IntegrationProvider {
   QVariantMap m_cfg;
   QNetworkAccessManager* m_nam = nullptr;
   Pull m_pull;
+  // Conditional-request validators for LiveSync probes & GitHub notifications.
+  QByteArray m_probeEtag;
+  QByteArray m_inboxLastModified;
+  QDateTime m_inboxNextPollAt;
 };
 
 // The headers every authenticated call of this provider carries: its extra

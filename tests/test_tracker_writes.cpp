@@ -210,7 +210,8 @@ TEST_F(TrackerWrites, EveryTrackerStartsWithWritesOff) {
                          QStringLiteral("gitea"),
                          QStringLiteral("github"),
                          QStringLiteral("gitlab"),
-                         QStringLiteral("jira")}));
+                         QStringLiteral("jira"),
+                         QStringLiteral("linear")}));
   // A pull-only tracker cannot be switched on by a hand-edited setting.
   writeConfig(QStringLiteral("trello"), QJsonObject{{QStringLiteral("writeStatus"), true}});
   EXPECT_FALSE(app_->trackerWriteEnabled(QStringLiteral("trello")));

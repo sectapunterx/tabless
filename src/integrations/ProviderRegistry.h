@@ -19,8 +19,11 @@ namespace heap::integrations {
 // built via makeBespokeProvider.
 const QVector<ProviderDescriptor>& providerCatalog();
 
-// Look up one descriptor by id; returns nullptr if unknown.
+// Look up one descriptor by id (or instanceId like "jira@work"); returns nullptr if unknown.
 const ProviderDescriptor* findDescriptor(const QString& id);
+
+// Extract base provider type from a legacy id ("jira") or multi-instance id ("jira@work").
+QString providerTypeOf(const QString& instanceId);
 
 // Whether heap can change an issue's status in this tracker at all (APP-243).
 // Only these trackers get a "change the status in …" switch, and the switch is
