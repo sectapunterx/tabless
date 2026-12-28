@@ -79,7 +79,6 @@ TestCase {
     }
 
     function popup(prefix) {
-        if (prefix === "TaskEditor") return tc.win.ensureTaskEditor();
         const cd = tc.win.contentData;
         for (let i = 0; i < cd.length; i++) {
             const o = cd[i];
@@ -90,26 +89,20 @@ TestCase {
 
     // The dialogs and panels, open, the same way.
     function test_dialogs_name_every_tab_stop_data() {
-        return ["TaskEditor", "CommandPalette", "HotkeysPanel", "QuickCapturePopup"]
+        return ["CommandPalette", "HotkeysPanel", "QuickCapturePopup"]
             .map(function (p) { return { tag: p, prefix: p }; });
     }
     function test_dialogs_name_every_tab_stop(data) {
         AppController.currentView = "board";
         const p = popup(data.prefix);
         verify(p !== null, "no " + data.prefix + " in Main");
-        if (data.prefix === "TaskEditor") p.showFor(AppController.newTaskDraft("todo"));
-        else p.open();
+        p.open();
         tryCompare(p, "opened", true);
         wait(200);
         const out = [];
         walk(p.contentItem, out, data.prefix);
         p.close();
         tryCompare(p, "opened", false);
-        if (data.prefix === "TaskEditor") {
-            // A new draft's editor asks before it throws an edit away.
-            const cd = tc.win.contentData;
-            for (let i = 0; i < cd.length; i++) if (cd[i] && cd[i].opened === true && cd[i].close) cd[i].close();
-        }
         compare(out.length, 0, data.prefix + ": unnamed tab stops:\n" + out.join("\n"));
     }
 

@@ -194,7 +194,7 @@ TestCase {
         compare(d.dayRows.length, 5, "Monday to Friday, no empty weekend");
         verify(findChild(d.contentItem, "recap-task-APP-3") !== null);
         compare(findChild(d.contentItem, "recap-task-APP-4"), null, "only the first three");
-        compare(findChild(d.contentItem, "recap-more").text, I18n.t("recap.more").arg(2));
+        compare(findChild(d.contentItem, "recap-more").text, I18n.t("recap.moreAll").arg(2));
         verify(d.markdown().indexOf("- APP-5 five") >= 0);
         if (I18n.lang === "ru") compare(d.rangeText(), "5 – 11 октября");
         d.close();

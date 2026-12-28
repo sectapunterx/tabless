@@ -1,5 +1,7 @@
 #include "board/ColumnCategory.h"
 #include "devtools/CycleTime.h"
+#include "local/Effective.h"
+#include "local/Sessions.h"
 #include "recap/PeriodRetro.h"
 
 #include <QHash>
@@ -101,6 +103,7 @@ QString fmtHours(int seconds, bool ru) {
 QVariantMap taskItemToMap(const RetroTaskItem& t) {
   return {
       {QStringLiteral("id"), t.id},
+      {QStringLiteral("profileId"), t.profileId},
       {QStringLiteral("key"), t.key},
       {QStringLiteral("title"), t.title},
       {QStringLiteral("priority"), t.priority},
@@ -163,6 +166,24 @@ RetroReport buildRetro(const RetroInput& input) {
     for(const Task& t : prof.tasks) {
       const auto events = input.history.events(prof.id, t.id);
 
+      // Tracked session time aggregated onto the actual dates sessions ran.
+      qint64 datedTotalSecs = 0;
+      for(const TimerSession& s : t.local.sessions) {
+        if(!s.start.isValid() || !s.end.isValid() || s.end <= s.start) {
+          continue;
+        }
+        datedTotalSecs += heap::local::sessions::lengthOf(s);
+        const QDate sFirst = qMax(s.start.toLocalTime().date(), rep.fromDate);
+        const QDate sLast = qMin(s.end.toLocalTime().date(), rep.toDate);
+        for(QDate d = sFirst; d <= sLast; d = d.addDays(1)) {
+          const int daySecs = static_cast<int>(heap::local::sessions::overlapOn(s.start.toLocalTime(), s.end.toLocalTime(), d));
+          if(daySecs > 0) {
+            trackedSecsByDay[d] += daySecs;
+            rep.focusSeconds += daySecs;
+          }
+        }
+      }
+
       // Created in range
       QDateTime createdAt = t.externalMeta.createdAt;
       if(!createdAt.isValid()) {
@@ -188,13 +209,22 @@ RetroReport buildRetro(const RetroInput& input) {
         continue;
       }
 
+      // Legacy undated seconds (before timer sessions existed) fall back to closedDate.
+      const int undatedSecs = static_cast<int>(qMax<qint64>(0, static_cast<qint64>(t.trackedSeconds) - datedTotalSecs));
+      if(undatedSecs > 0) {
+        trackedSecsByDay[closedDate] += undatedSecs;
+        rep.focusSeconds += undatedSecs;
+      }
+
       const int cyc = heap::devtools::cycleTimeSeconds(t, events, doingIds, doneIds);
       const QString cycLabel = heap::devtools::formatCycleTime(cyc, rep.ru);
-      const QString prio = t.priority.isEmpty() ? QStringLiteral("P2") : t.priority;
+      const QString effPrio = heap::local::effectivePriority(t);
+      const QString prio = effPrio.isEmpty() ? QStringLiteral("P2") : effPrio;
       const QString issueType = t.externalMeta.issueType.isEmpty() ? QStringLiteral("local") : t.externalMeta.issueType;
 
       RetroTaskItem item;
       item.id = t.id;
+      item.profileId = prof.id;
       item.key = displayKeyOf(t);
       item.title = t.title;
       item.priority = prio;
@@ -213,13 +243,19 @@ RetroReport buildRetro(const RetroInput& input) {
       typeCounts[issueType] += 1;
       profileCounts[prof.name] += 1;
       closedByDay[closedDate] += 1;
-      trackedSecsByDay[closedDate] += t.trackedSeconds;
-      rep.focusSeconds += t.trackedSeconds;
       weekdayCount[closedDate.dayOfWeek()] += 1;
 
+      QSet<QString> seenLabels;
       for(const Label& lbl : t.labels) {
-        if(!lbl.id.isEmpty()) {
+        if(!lbl.id.isEmpty() && !seenLabels.contains(lbl.id)) {
+          seenLabels.insert(lbl.id);
           labelCounts[lbl.id] += 1;
+        }
+      }
+      for(const LocalTag& tag : t.local.tags) {
+        if(!tag.id.isEmpty() && !seenLabels.contains(tag.id)) {
+          seenLabels.insert(tag.id);
+          labelCounts[tag.id] += 1;
         }
       }
 
@@ -228,13 +264,11 @@ RetroReport buildRetro(const RetroInput& input) {
         const double estS = t.estimateMinutes * 60.0;
         totalEstSecs += estS;
         totalActForEstSecs += t.trackedSeconds;
-        for(const Label& lbl : t.labels) {
-          if(!lbl.id.isEmpty()) {
-            LabelEstAcc& acc = estByLabel[lbl.id];
-            ++acc.count;
-            acc.estSecs += estS;
-            acc.actSecs += t.trackedSeconds;
-          }
+        for(const QString& lid : seenLabels) {
+          LabelEstAcc& acc = estByLabel[lid];
+          ++acc.count;
+          acc.estSecs += estS;
+          acc.actSecs += t.trackedSeconds;
         }
       }
 

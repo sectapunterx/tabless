@@ -386,6 +386,15 @@ TEST(CaptureAcceptance, TheZoneSaidIsNamed) {
       << "15:00 in New York in October (EDT) is 19:00 UTC";
   EXPECT_EQ(at(QStringLiteral("call tue 15:00 UTC-5"), now).whenZone, QStringLiteral("UTC-05:00"));
   EXPECT_EQ(at(QStringLiteral("review tomorrow 3pm PT"), now).whenZone, QStringLiteral("America/Los_Angeles"));
+  // Profile sigil after a URL's "//" must still be parsed.
+  const heap::capture::ProfileSigil sig =
+      heap::capture::findProfileSigil(QStringLiteral("check https://example.com/a +Work"), {QStringLiteral("Work")});
+  EXPECT_EQ(sig.index, 0);
+  EXPECT_EQ(sig.text, QStringLiteral("+Work"));
+  // Real inline comment "//" preceded by space still stops parsing.
+  const heap::capture::ProfileSigil commented =
+      heap::capture::findProfileSigil(QStringLiteral("check task // +Work"), {QStringLiteral("Work")});
+  EXPECT_EQ(commented.index, -1);
   Parsed r = at(QStringLiteral("sync tomorrow 10:00 New York"), now);
   EXPECT_EQ(r.title, QStringLiteral("sync"));
   EXPECT_EQ(r.whenZone, QStringLiteral("America/New_York"));

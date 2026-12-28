@@ -15,15 +15,35 @@ Window {
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     transientParent: null
     color: "transparent"
-    width: Theme.px(440)
-    height: Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + Theme.sp2xl))
+    width: root.isPill
+           ? Math.max(Theme.px(360), Math.min(Theme.px(680), pillRow.implicitWidth + 2 * Theme.spLg))
+           : Theme.px(440)
+    height: root.isPill
+            ? (root.pillChecklistOpen && root.checklist.length > 0
+               ? Theme.px(44) + pillCkCol.implicitHeight + Theme.spMd
+               : Theme.px(44))
+            : Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + Theme.sp2xl))
     visible: false
     title: Brand.name
 
     property var hostScreen: null
+    property string mode: "panel" // "panel" | "pill"
+    readonly property bool isPill: root.mode === "pill"
     property string activeTab: "now" // "now" | "scratchpad"
-    property int _rev: 0
+    property bool pillChecklistOpen: false
     property bool _wasActive: false
+
+    // Reactive snapshot (refreshed on model signals, actions, and 60s timer — NEVER 1Hz!).
+    property var stateData: ({})
+    property int _baseElapsedSec: 0
+    property double _lastRefreshMs: 0
+    property int _clockTick: 0
+
+    // Timebox / Pomodoro settings (persisted under appSettings.focus).
+    property int timeboxMinutes: 0
+    property int breakMinutes: 5
+    property double timeboxStartedMs: 0
+    property bool timeboxAlerted: false
 
     signal openMainRequested()
     signal openTaskRequested(string taskId)
@@ -31,6 +51,51 @@ Window {
     signal openMeetingNoteRequested(string eventId, var date)
     signal openNotesRequested()
     signal captured(string title, string body, string taskId)
+    signal expandRequested()
+    signal exitRequested()
+
+    function _loadFocusSettings() {
+        const s = AppController.appSettings || ({});
+        const f = s.focus || ({});
+        if (root.timeboxMinutes === 0 && Number(f.timeboxMinutes || 0) > 0)
+            root.timeboxMinutes = Number(f.timeboxMinutes);
+        if (Number(f.breakMinutes || 0) > 0)
+            root.breakMinutes = Number(f.breakMinutes);
+    }
+    function _saveFocusSettings() {
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        const f = Object.assign({}, s.focus || {});
+        f.timeboxMinutes = root.timeboxMinutes;
+        f.breakMinutes = root.breakMinutes;
+        s.focus = f;
+        AppController.appSettingsJson = JSON.stringify(s);
+    }
+    function startTimebox(mins) {
+        root.timeboxMinutes = Math.max(0, Number(mins) || 0);
+        root.timeboxStartedMs = root.timeboxMinutes > 0 ? Date.now() : 0;
+        root.timeboxAlerted = false;
+        root._saveFocusSettings();
+    }
+    function extendTimebox(extraMins) {
+        if (root.timeboxMinutes <= 0) {
+            root.startTimebox(extraMins);
+            return;
+        }
+        root.timeboxMinutes += extraMins;
+        root.timeboxAlerted = false;
+        root._saveFocusSettings();
+    }
+
+    function _refreshData() {
+        if (!root.visible) return;
+        const d = AppController.companionData();
+        root.stateData = d || ({});
+        const at = root.stateData.activeTask || null;
+        root._baseElapsedSec = at ? (Number(at.elapsed) || 0) : 0;
+        root._lastRefreshMs = Date.now();
+        root._clockTick++;
+    }
 
     function _switchCandidates() {
         const out = [];
@@ -52,38 +117,62 @@ Window {
         return out;
     }
 
-    readonly property bool _timerRunning: {
-        void(root._rev);
-        const rt = AppController.runningTimer();
-        return !!(rt && rt.id);
+    readonly property var activeTask: root.stateData.activeTask || null
+    readonly property var checklist: root.activeTask && root.activeTask.checklist ? root.activeTask.checklist : []
+    readonly property int ckDone: root.checklist.filter(x => !!x.done).length
+    readonly property var nextMeeting: root.stateData.nextMeeting || null
+    readonly property bool nextSoon: !!root.nextMeeting && (!!root.nextMeeting.ongoing || Number(root.nextMeeting.inMinutes || 999) <= 15)
+    readonly property var waits: root.stateData.waits || []
+    readonly property bool _timerRunning: !!(root.activeTask && root.activeTask.isTiming)
+    readonly property int liveElapsedSec: {
+        void(root._clockTick);
+        if (!root._timerRunning || root._lastRefreshMs <= 0) return root._baseElapsedSec;
+        return root._baseElapsedSec + Math.max(0, Math.floor((Date.now() - root._lastRefreshMs) / 1000));
     }
+    readonly property int timeboxElapsedSec: {
+        void(root._clockTick);
+        if (root.timeboxMinutes <= 0 || root.timeboxStartedMs <= 0) return 0;
+        return Math.max(0, Math.round((Date.now() - root.timeboxStartedMs) / 1000));
+    }
+    readonly property bool timeboxFinished: root.timeboxMinutes > 0 && root.timeboxElapsedSec >= root.timeboxMinutes * 60
+
+    // Lightweight 1Hz local clock tick (NO companionData() call!).
     Timer {
-        interval: root._timerRunning ? 1000 : 30000
+        interval: 1000
+        repeat: true
+        running: root.visible && (root._timerRunning || root.timeboxMinutes > 0)
+        onTriggered: {
+            root._clockTick++;
+            if (root.timeboxFinished && !root.timeboxAlerted) {
+                root.timeboxAlerted = true;
+                const title = root.activeTask ? (root.activeTask.title || root.activeTask.id) : Brand.name;
+                AppController.notify(I18n.t("focus.timebox.done"), title, "timebox");
+                AppController.playNotificationSound("chime");
+            }
+        }
+    }
+    // Periodic meeting / waits refresh every 60s (instead of 1Hz!).
+    Timer {
+        interval: 60000
         repeat: true
         running: root.visible && root.visibility !== Window.Minimized
-        onTriggered: root._rev++
+        onTriggered: root._refreshData()
     }
     Connections {
         target: AppController.tasks
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
+        function onDataChanged() { root._refreshData(); }
+        function onModelReset() { root._refreshData(); }
     }
     Connections {
         target: AppController.events
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
+        function onDataChanged() { root._refreshData(); }
+        function onModelReset() { root._refreshData(); }
     }
     Connections {
         target: AppController
-        function onMrThreadsChanged() { root._rev++; }
-        function onFocusedGitChanged() { root._rev++; }
+        function onMrThreadsChanged() { root._refreshData(); }
+        function onFocusedGitChanged() { root._refreshData(); }
     }
-
-    readonly property var stateData: root._rev >= 0 && root.visible ? AppController.companionData() : ({})
-    readonly property var activeTask: root.stateData.activeTask || null
-    readonly property var checklist: root.activeTask && root.activeTask.checklist ? root.activeTask.checklist : []
-    readonly property var nextMeeting: root.stateData.nextMeeting || null
-    readonly property var waits: root.stateData.waits || []
 
     function _syncScratch() {
         const txt = AppController.scratchpadText();
@@ -97,28 +186,52 @@ Window {
         return h > 0 ? h + ":" + p2(m) + ":" + p2(r) : m + ":" + p2(r);
     }
 
-    function summon() {
-        root._rev++;
-        if (root.visible && root.active) {
-            root.hide();
-            return;
-        }
+    function _positionOnScreen(nearTop) {
         let g = Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height);
         if (root.hostScreen && root.hostScreen.availableGeometry) {
             root.screen = root.hostScreen;
             g = root.hostScreen.availableGeometry;
         }
         root.x = g.x + Math.round((g.width - root.width) / 2);
-        root.y = g.y + Math.round(g.height * 0.14);
+        root.y = nearTop ? (g.y + Theme.spXl) : (g.y + Math.round(g.height * 0.14));
+    }
+    function summon() {
+        root._loadFocusSettings();
+        if (root.visible && !root.isPill && root.active) {
+            root.hide();
+            return;
+        }
+        root.mode = "panel";
+        root._positionOnScreen(false);
         root._wasActive = false;
         root.show();
         root.raise();
         root.requestActivate();
+        root._refreshData();
         if (root.activeTab === "scratchpad") {
             root._syncScratch();
             scratchField.forceActiveFocus();
         } else {
             quickField.forceActiveFocus();
+        }
+    }
+    function showNearTop() {
+        root._loadFocusSettings();
+        root.mode = "pill";
+        root._positionOnScreen(true);
+        root._wasActive = false;
+        root.show();
+        root.raise();
+        root._refreshData();
+    }
+    function togglePillMode() {
+        if (root.isPill) {
+            root.mode = "panel";
+            root._positionOnScreen(false);
+            root.requestActivate();
+        } else {
+            root.mode = "pill";
+            root._positionOnScreen(true);
         }
     }
 
@@ -129,12 +242,13 @@ Window {
         if (String(draft.title || "").trim().length === 0) return;
         if (AppController.saveTask(draft)) {
             quickField.text = "";
-            root._rev++;
+            root._refreshData();
             root.captured(I18n.t("capture.done").arg(draft.id), draft.title, draft.id);
         }
     }
 
     onActiveChanged: {
+        if (root.isPill) return; // Pinned pill stays visible over IDE!
         if (root.active) { root._wasActive = true; return; }
         if (root._wasActive && root.visible) {
             if (root.activeTab === "scratchpad") AppController.setScratchpadText(scratchField.text);
@@ -142,7 +256,188 @@ Window {
         }
     }
 
+    // ── Pinned Pill Mode (merged from FocusPillWindow) ──
     Rectangle {
+        visible: root.isPill
+        objectName: "focus-pill-surface"
+        anchors.fill: parent
+        radius: root.pillChecklistOpen && root.checklist.length > 0 ? Theme.radiusLg : height / 2
+        color: Theme.bg
+        border.width: 1
+        border.color: root.timeboxFinished ? Theme.signalNow : Theme.borderStrong
+
+        DragHandler {
+            target: null
+            onActiveChanged: if (active) root.startSystemMove()
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.px(42)
+                RowLayout {
+                    id: pillRow
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spLg
+                    anchors.rightMargin: Theme.spMd
+                    spacing: Theme.spMd
+
+                    StatusRing { category: "prog" }
+
+                    Text {
+                        Layout.maximumWidth: Theme.px(200)
+                        textFormat: Text.PlainText
+                        text: {
+                            if (root.activeTask) return root.activeTask.title || root.activeTask.id;
+                            const h = I18n.t("immersion.head");
+                            return h.length > 0 ? h.charAt(0).toUpperCase() + h.slice(1) : h;
+                        }
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                        font.weight: Theme.fwTitle
+                    }
+
+                    Text {
+                        visible: root.checklist.length > 0
+                        textFormat: Text.PlainText
+                        text: root.ckDone + "/" + root.checklist.length
+                        color: pillCkCA.hovered ? Theme.text : Theme.textDim
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsXs
+                        ClickArea {
+                            id: pillCkCA
+                            label: I18n.t("focus.pill.checklist")
+                            onActivated: root.pillChecklistOpen = !root.pillChecklistOpen
+                        }
+                    }
+
+                    Text {
+                        visible: !!root.nextMeeting && !root.nextSoon
+                        textFormat: Text.PlainText
+                        text: root.nextMeeting ? I18n.t("focus.pill.nextIn").arg(I18n.fmtMinutes(Number(root.nextMeeting.inMinutes || 0))) : ""
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+
+                    PillButton {
+                        visible: root.nextSoon && !!root.nextMeeting && String(root.nextMeeting.url || "").length > 0
+                        small: true
+                        primary: true
+                        solid: Style.fills
+                        text: I18n.t("today.join")
+                        onClicked: if (root.nextMeeting && root.nextMeeting.url) AppController.openExternalLink(root.nextMeeting.url)
+                    }
+
+                    Text {
+                        objectName: "focus-pill-clock"
+                        textFormat: Text.PlainText
+                        text: root._fmtClock(root.liveElapsedSec)
+                        color: Theme.signalNow
+                        font.family: Theme.fontMono
+                        font.features: Theme.tabularNums
+                        font.pixelSize: Theme.fsSm
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-extend"
+                        visible: root.timeboxMinutes > 0
+                        small: true
+                        text: I18n.t("companion.timebox.extend")
+                        onClicked: root.extendTimebox(10)
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-timer"
+                        visible: !!root.activeTask
+                        text: root.activeTask && root.activeTask.isTiming ? "⏸" : "▶"
+                        onClicked: {
+                            if (!root.activeTask) return;
+                            if (root.activeTask.isTiming) AppController.stopTaskTimer(root.activeTask.id);
+                            else AppController.startTaskTimer(root.activeTask.id);
+                            root._refreshData();
+                        }
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-expand"
+                        text: "⤢"
+                        QQC.ToolTip.visible: hovered
+                        QQC.ToolTip.text: I18n.t("companion.expandPanel")
+                        onClicked: {
+                            if (AppController.immersion) root.expandRequested();
+                            else root.togglePillMode();
+                        }
+                    }
+
+                    PillButton {
+                        objectName: "focus-pill-exit"
+                        text: "×"
+                        onClicked: {
+                            if (AppController.immersion) root.exitRequested();
+                            else root.hide();
+                        }
+                    }
+                }
+            }
+
+            ColumnLayout {
+                id: pillCkCol
+                visible: root.pillChecklistOpen && root.checklist.length > 0
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
+                Layout.bottomMargin: Theme.spSm
+                spacing: Theme.sp2xs
+                Repeater {
+                    model: root.checklist.slice(0, 5)
+                    delegate: Item {
+                        id: pCk
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: Theme.px(22)
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: pCk.modelData.done ? "☑" : "☐"
+                                color: pCk.modelData.done ? Theme.accent : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: pCk.modelData.text || pCk.modelData.title || ""
+                                elide: Text.ElideRight
+                                color: pCk.modelData.done ? Theme.textDim : Theme.text
+                                font.strikeout: !!pCk.modelData.done
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                        }
+                        ClickArea {
+                            label: pCk.modelData.text || ""
+                            onActivated: {
+                                if (!root.activeTask) return;
+                                AppController.toggleChecklistItem(root.activeTask.id, pCk.modelData.id);
+                                root._refreshData();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Expanded Panel Mode ──
+    Rectangle {
+        visible: !root.isPill
         anchors.fill: parent
         radius: Theme.radiusXl
         color: Theme.bg
@@ -262,6 +557,13 @@ Window {
                 }
                 Item { Layout.fillWidth: true }
                 PillButton {
+                    objectName: "companion-pin-pill"
+                    text: "▁"
+                    QQC.ToolTip.visible: hovered
+                    QQC.ToolTip.text: I18n.t("companion.pinPill")
+                    onClicked: root.togglePillMode()
+                }
+                PillButton {
                     objectName: "companion-cmd"
                     text: "Ctrl K"
                     onClicked: { root.hide(); root.openCommandLineRequested(); }
@@ -305,9 +607,9 @@ Window {
                             }
                             Item { Layout.fillWidth: true }
                             Text {
-                                visible: !!root.activeTask && (root.activeTask.elapsed > 0 || root.activeTask.isTiming)
+                                visible: !!root.activeTask && (root.liveElapsedSec > 0 || root.activeTask.isTiming)
                                 textFormat: Text.PlainText
-                                text: root.activeTask ? root._fmtClock(root.activeTask.elapsed) : ""
+                                text: root.activeTask ? root._fmtClock(root.liveElapsedSec) : ""
                                 color: root.activeTask && root.activeTask.isTiming ? Theme.signalNow : Theme.textMuted
                                 font.family: Theme.fontMono
                                 font.pixelSize: Theme.fsXs
@@ -319,7 +621,7 @@ Window {
                                 onClicked: {
                                     if (!root.activeTask) return;
                                     AppController.toggleDone([root.activeTask.id]);
-                                    root._rev++;
+                                    root._refreshData();
                                 }
                             }
                             PillButton {
@@ -338,7 +640,7 @@ Window {
                                     if (!root.activeTask) return;
                                     if (root.activeTask.isTiming) AppController.stopTaskTimer(root.activeTask.id);
                                     else AppController.startTaskTimer(root.activeTask.id);
-                                    root._rev++;
+                                    root._refreshData();
                                 }
                             }
                         }
@@ -386,6 +688,34 @@ Window {
                                 font.pixelSize: Theme.fsXs
                             }
                         }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spXs
+                            Text {
+                                textFormat: Text.PlainText
+                                text: I18n.t("companion.timebox")
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Repeater {
+                                model: [0, 25, 45, 60]
+                                delegate: PillButton {
+                                    required property int modelData
+                                    small: true
+                                    selected: root.timeboxMinutes === modelData
+                                    text: modelData === 0 ? I18n.t("companion.timebox.off") : (modelData + "m")
+                                    onClicked: root.startTimebox(modelData)
+                                }
+                            }
+                            PillButton {
+                                visible: root.timeboxMinutes > 0
+                                small: true
+                                text: I18n.t("companion.timebox.extend")
+                                onClicked: root.extendTimebox(10)
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
                         // Inline clickable checklist (up to 4 open/recent items)
                         Repeater {
                             model: root.checklist.slice(0, 4)
@@ -421,7 +751,7 @@ Window {
                                     onActivated: {
                                         if (!root.activeTask) return;
                                         AppController.toggleChecklistItem(root.activeTask.id, ckItem.modelData.id);
-                                        root._rev++;
+                                        root._refreshData();
                                     }
                                 }
                             }
@@ -657,7 +987,7 @@ Window {
                             const nid = AppController.scratchpadNoteId();
                             const n = AppController.extractNoteActionItems(nid);
                             root._syncScratch();
-                            root._rev++;
+                            root._refreshData();
                             AppController.showToast(n > 0 ? I18n.t("companion.extracted").arg(n) : I18n.t("companion.extractNone"));
                         }
                     }
@@ -742,7 +1072,7 @@ Window {
                         label: swRow.modelData.title
                         onActivated: {
                             AppController.startTaskTimer(swRow.modelData.id);
-                            root._rev++;
+                            root._refreshData();
                             switchTaskPopup.close();
                         }
                     }

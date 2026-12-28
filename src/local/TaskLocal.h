@@ -56,6 +56,7 @@ struct TimerSession {
   QDateTime start;
   QDateTime end;
   int seconds = 0;
+  QString note;
 
   bool operator==(const TimerSession&) const = default;
 };

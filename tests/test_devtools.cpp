@@ -193,6 +193,65 @@ TEST(PeriodRetroTest, BuildsHeatmapCalibrationAndBragDoc) {
   EXPECT_TRUE(ruDoc.contains(QStringLiteral("Итоги периода")));
 }
 
+TEST(PeriodRetroTest, AggregatesSessionsOnActualDatesAndUsesEffectivePriorityAndLocalTags) {
+  Profile p;
+  p.id = QStringLiteral("work");
+  p.name = QStringLiteral("Work");
+  p.statuses = {
+      QVariantMap{{QStringLiteral("id"), QStringLiteral("todo")}, {QStringLiteral("category"), QStringLiteral("todo")}},
+      QVariantMap{{QStringLiteral("id"), QStringLiteral("done")}, {QStringLiteral("category"), QStringLiteral("done")}},
+  };
+  Task t;
+  t.id = QStringLiteral("T-99");
+  t.title = QStringLiteral("Retro accuracy task");
+  t.status = QStringLiteral("done");
+  t.priority = QStringLiteral("P3");
+  t.local.myPriority = QStringLiteral("P0");
+  t.local.tags = {LocalTag{QStringLiteral("mytag"), QStringLiteral("#ff0000")}};
+  // Session ran on Dec 2, task closed on Dec 15.
+  t.local.sessions = {
+      TimerSession{QStringLiteral("s1"),
+                   QDateTime(QDate(2026, 12, 2), QTime(10, 0)),
+                   QDateTime(QDate(2026, 12, 2), QTime(12, 0)),
+                   0,
+                   QStringLiteral("deep work")}};
+  t.trackedSeconds = 7200;
+  t.statusChangedAt = QDateTime(QDate(2026, 12, 15), QTime(16, 0));
+  p.tasks = {t};
+
+  heap::recap::RetroInput in;
+  in.profiles = {p};
+  in.fromDate = QDate(2026, 12, 1);
+  in.toDate = QDate(2026, 12, 31);
+  in.activeProfileId = p.id;
+  in.preset = QStringLiteral("quarter");
+
+  const auto rep = heap::recap::buildRetro(in);
+  EXPECT_EQ(rep.byPriority.value(QStringLiteral("P0")), 1);
+  EXPECT_EQ(rep.byPriority.value(QStringLiteral("P3")), 0);
+  ASSERT_EQ(rep.closedTasks.size(), 1);
+  EXPECT_EQ(rep.closedTasks[0].profileId, QStringLiteral("work"));
+  bool sawMyTag = false;
+  for(const auto& c : rep.topLabels) {
+    if(c.key == QStringLiteral("mytag") && c.count == 1) {
+      sawMyTag = true;
+    }
+  }
+  EXPECT_TRUE(sawMyTag);
+  // 120 minutes must be on Dec 2, NOT Dec 15!
+  int dec2Mins = -1;
+  int dec15Mins = -1;
+  for(const auto& d : rep.heatmap) {
+    if(d.date == QDate(2026, 12, 2)) {
+      dec2Mins = d.trackedMinutes;
+    } else if(d.date == QDate(2026, 12, 15)) {
+      dec15Mins = d.trackedMinutes;
+    }
+  }
+  EXPECT_EQ(dec2Mins, 120);
+  EXPECT_EQ(dec15Mins, 0);
+}
+
 TEST(BranchTodoScannerTest, ParsesAddedTodosOnly) {
   const QString diff = QStringLiteral(
       "diff --git a/src/auth.cpp b/src/auth.cpp\n"

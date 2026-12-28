@@ -354,6 +354,7 @@ class AppController : public QObject {
   // Settings → Sound: the "done" sound once at `volume` (0–100), so the user
   // hears what the slider set. Asked for, so quiet hours do not hold it.
   Q_INVOKABLE void previewSound(int volume);
+  Q_INVOKABLE void playNotificationSound(const QString& cue = QStringLiteral("done"));
 
   Q_INVOKABLE void flushSave();
 
@@ -1258,12 +1259,23 @@ class AppController : public QObject {
   // with no estimate are a count of their own, not zero minutes.
   Q_INVOKABLE QVariantMap estimateSummary(const QStringList& ids) const;
 
-  // Timer sessions (APP-251): [{id, start, end, seconds, undated}], newest
+  // Timer sessions (APP-251): [{id, start, end, seconds, undated, note}], newest
   // first. Edits recompute the task's total.
   Q_INVOKABLE QVariantList taskSessions(const QString& id) const;
-  Q_INVOKABLE bool addTaskSession(const QString& id, const QDateTime& start, const QDateTime& end);
-  Q_INVOKABLE bool updateTaskSession(const QString& id, const QString& sessionId, const QDateTime& start, const QDateTime& end);
+  Q_INVOKABLE bool addTaskSession(const QString& id, const QDateTime& start, const QDateTime& end, const QString& note = QString());
+  Q_INVOKABLE bool updateTaskSession(const QString& id,
+                                     const QString& sessionId,
+                                     const QDateTime& start,
+                                     const QDateTime& end,
+                                     const QString& note = QString());
   Q_INVOKABLE void removeTaskSession(const QString& id, const QString& sessionId);
+  // Idle/sleep recovery for a running timer: "keep" | "discard" | "split".
+  Q_INVOKABLE bool resolveTimerIdle(const QString& id, const QString& action, const QDateTime& idleStart, const QDateTime& resumeAt);
+  // Timesheet export across tasks ("csv" | "markdown").
+  Q_INVOKABLE QString exportTimesheet(const QString& format,
+                                      const QDate& fromDate,
+                                      const QDate& toDate,
+                                      bool allProfiles = false) const;
   // Seconds on the timer on `day` across the profile, a running timer
   // included up to now.
   Q_INVOKABLE int trackedSecondsOn(const QDate& day) const;
@@ -1333,7 +1345,8 @@ class AppController : public QObject {
   Q_INVOKABLE QVariantList taskListRows(const QString& query,
                                         const QStringList& priorities,
                                         bool showArchived,
-                                        const QString& groupBy) const;
+                                        const QString& groupBy,
+                                        const QString& sortBy = QString()) const;
 
   QStringList blockedStuckIds() const {
     return m_blockedStuckIds.values();
@@ -4478,7 +4491,8 @@ class AppController : public QObject {
   // working day's column moves, commits and timer, today's work and meetings,
   // and the blocked cards. Text for the user to edit; nothing is sent.
   Q_INVOKABLE QString standupDraft();
-  QString standupDraftFor(const QDate& today);
+  Q_INVOKABLE QString standupDraftFormatted(const QDate& day, const QString& format = QStringLiteral("plain"));
+  QString standupDraftFor(const QDate& today, const QString& format = QStringLiteral("plain"));
   // The day's summary (APP-190) for the end-of-day dialog: { date,
   // closed: [{id, title}], carryOver: [{id, title}], timers: [{id, title,
   // since}] }. Closed today and still-open work dated today or earlier come
@@ -4486,6 +4500,7 @@ class AppController : public QObject {
   // reads. The *At form takes `now`, for tests.
   Q_INVOKABLE QVariantMap endOfDaySummary() const;
   Q_INVOKABLE QVariantMap endOfDaySummaryAt(const QDateTime& now) const;
+  Q_INVOKABLE void refreshEndOfDayFindings();
   // What the end-of-day check reads from the workspace at `now`; the
   // repository part is filled in by git, asynchronously.
   heap::safety::EndOfDayFacts endOfDayFacts() const;
@@ -4495,6 +4510,12 @@ class AppController : public QObject {
  signals:
   // A safety-net notice for the in-app toast. `taskIds` are the tasks its
   // "Show" opens the board on (may be empty).
+  void timerIdleDetected(const QString& taskId,
+                         const QString& taskTitle,
+                         const QDateTime& idleStart,
+                         const QDateTime& resumeAt,
+                         int idleMinutes);
+  void endOfDayFindingsUpdated();
   void safetyNotice(const QString& kind, const QString& title, const QString& body, const QStringList& taskIds);
   // Bring the board up narrowed to these tasks (a notice was clicked).
   void safetyOpenTasksRequested(const QStringList& taskIds);
@@ -4514,6 +4535,8 @@ class AppController : public QObject {
   // An end-of-day check waiting for git's answer about m_eodPendingRepo.
   QDateTime m_eodPendingAt;
   QString m_eodPendingRepo;
+  heap::safety::RepoDirt m_lastRepoDirt;
+  bool m_eodDialogRefresh = false;
   // Task id → the newest commit naming it, from the watcher's log.
   QHash<QString, QDateTime> m_lastCommitAt;
   // The active profile's waiting-on links (the others' are in m_profiles).
@@ -4526,6 +4549,9 @@ class AppController : public QObject {
   QString m_immersionTaskId;
   bool m_immersionStartedTimer = false;
   QVector<HeldNotification> m_immersionHeld;
+  // Idle/sleep jump detection for a running timer.
+  void checkTimerIdleAt(const QDateTime& now);
+  QDateTime m_lastTimerTickAt;
   // Task id → its recent commits ({sha, subject, at}) from the watcher.
   QHash<QString, QVariantList> m_taskCommits;
   // Holds `n` when focus mode says so; true when it did.

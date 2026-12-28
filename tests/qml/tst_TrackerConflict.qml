@@ -68,53 +68,6 @@ TestCase {
         card.destroy();
     }
 
-    function test_editor_offers_the_tracker_version() {
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(ticketTask());
-        const panel = findChild(te, "te-ticket-conflict");
-        verify(panel !== null, "no conflict panel in the editor");
-        verify(panel.visible, "the editor hides the conflict");
-        compare(te._conflictRows.length, 2);
-        compare(te._conflictRows[0].value, "theirs");
-        compare(te._conflictRows[1].value, "P3");
-
-        findChild(te, "te-conflict-use-tracker").clicked();
-        verify(!panel.visible, "the panel stayed after picking a side");
-    }
-
-    function test_use_tracker_version_fills_the_fields() {
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(ticketTask());
-        te._takeTrackerVersion();
-        // The title field is the first TextField holding the draft title.
-        let found = false;
-        const walk = (item) => {
-            if (!item || found) return;
-            if (item.text === "theirs" && item.placeholderText !== undefined) found = true;
-            for (let i = 0; i < (item.children ? item.children.length : 0); ++i) walk(item.children[i]);
-            if (item.contentItem) walk(item.contentItem);
-        };
-        walk(te.contentItem || te);
-        verify(found, "the tracker's title did not reach the title field");
-    }
-
-    function test_keep_mine_hides_the_panel_and_keeps_fields() {
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(ticketTask());
-        findChild(te, "te-conflict-keep-mine").clicked();
-        verify(!findChild(te, "te-ticket-conflict").visible);
-        compare(te._conflictResolved, true);
-        // A fresh open of another card starts unresolved again.
-        te.showFor(ticketTask());
-        verify(findChild(te, "te-ticket-conflict").visible);
-    }
-
-    function test_no_panel_without_a_conflict() {
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(ticketTask({ conflict: false, conflicts: [] }));
-        verify(!findChild(te, "te-ticket-conflict").visible);
-    }
-
     // A3-8: the task document says the ticket is in conflict, with the
     // tracker's version and the same two ways out the editor has.
     function test_document_shows_the_conflict() {

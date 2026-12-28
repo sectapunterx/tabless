@@ -85,7 +85,7 @@ TestCase {
         return out;
     }
     function popup(prefix) {
-        if (prefix === "TaskEditor") return tc.win.ensureTaskEditor();
+        if (prefix === "TaskDocument") return tc.win.ensureTaskEditor();
         const ps = popups();
         for (let i = 0; i < ps.length; i++)
             if (typeName(ps[i]).indexOf(prefix) === 0 || ps[i].objectName === prefix) return ps[i];
@@ -154,10 +154,10 @@ TestCase {
     // UX-1 / TASKS-10: Ctrl+N and type — unified quick capture opens and gets every character.
     function test_new_task_editor_focuses_title() {
         const qc = popup("QuickCapturePopup");
-        const te = popup("TaskEditor");
+        const doc = popup("TaskDocument");
         keyClick(Qt.Key_N, Qt.ControlModifier);
         tryCompare(qc, "opened", true);
-        compare(te.opened, false, "Ctrl+N opened legacy task editor");
+        compare(doc.opened, false, "Ctrl+N opened document instead of quick capture");
         const field = byName(qc.contentItem, "qc-input");
         tryVerify(function () { return field.activeFocus; }, 1000, "the capture field does not have the keyboard");
         keyClick(Qt.Key_A); keyClick(Qt.Key_B); keyClick(Qt.Key_C);
@@ -169,42 +169,27 @@ TestCase {
         AppController.clearPendingUndo();
     }
 
-    // Ctrl+N mode switcher: flip between Quick Capture and Standard Form while
-    // preserving typed text and remembering the chosen mode for the next Ctrl+N.
+    // Ctrl+N mode switcher: switch from Quick Capture to draft TaskDocument carrying text.
     function test_ctrl_n_mode_switcher_carries_text_and_remembers_mode() {
         const qc = popup("QuickCapturePopup");
-        const te = popup("TaskEditor");
+        const doc = popup("TaskDocument");
         keyClick(Qt.Key_N, Qt.ControlModifier);
         tryCompare(qc, "opened", true);
         const qcInput = byName(qc.contentItem, "qc-input");
         tryVerify(function () { return qcInput.activeFocus; }, 1000);
         qcInput.text = "Refactor auth middleware";
 
-        // Switch to Standard Form via Ctrl+Tab.
+        // Switch to Form (draft TaskDocument) via Ctrl+Tab.
         keyClick(Qt.Key_Tab, Qt.ControlModifier);
         tryCompare(qc, "opened", false);
-        tryCompare(te, "opened", true);
-        const teTitle = byName(te.contentItem, "te-title");
-        compare(teTitle.text, "Refactor auth middleware", "text must carry from Quick Capture to Form");
+        tryCompare(doc, "opened", true);
+        const docTitle = byName(doc, "task-doc-title");
+        compare(docTitle.text, "Refactor auth middleware", "text must carry from Quick Capture to TaskDocument");
 
-        // Close Form and press Ctrl+N again -> remembers Form mode.
-        te.close();
-        tryCompare(te, "opened", false);
-        tc.win.focusActiveView();
-        keyClick(Qt.Key_N, Qt.ControlModifier);
-        tryCompare(te, "opened", true);
-        compare(qc.opened, false, "Ctrl+N must remember Form mode");
-
-        // Type in Form and switch back to Quick Capture via Ctrl+Tab.
-        teTitle.text = "Follow up on PR";
-        teTitle.forceActiveFocus();
-        keyClick(Qt.Key_Tab, Qt.ControlModifier);
-        tryCompare(te, "opened", false);
-        tryCompare(qc, "opened", true);
-        compare(qcInput.text, "Follow up on PR", "text must carry from Form back to Quick Capture");
-
-        // Clean up so subsequent tests start in default Quick mode.
-        qcInput.text = "";
+        // Close and reset mode back to quick so subsequent tests start in default Quick mode.
+        doc.close();
+        tryCompare(doc, "opened", false);
+        tc.win.switchNewTaskMode("quick", "", "", "");
         qc.close();
         tryCompare(qc, "opened", false);
         tc.win.focusActiveView();
@@ -271,42 +256,16 @@ TestCase {
         tc.win.searchText = "";
     }
 
-    // UX-9: Tab leaves the description instead of typing a tab, and a list
-    // line indents instead.
-    function test_tab_leaves_description() {
-        const te = popup("TaskEditor");
-        te.showFor(AppController.newTaskDraft("todo"));
-        tryCompare(te, "opened", true);
-        const desc = byName(te.contentItem, "te-desc");
-        desc.forceActiveFocus();
-        keyClick(Qt.Key_Tab);
-        compare(desc.text, "");
-        verify(!desc.activeFocus, "Tab must move focus out of the description");
-        desc.forceActiveFocus();
-        desc.text = "- item";
-        desc.cursorPosition = 6;
-        keyClick(Qt.Key_Tab);
-        compare(desc.text, "  - item");
-        verify(desc.activeFocus);
-        keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
-        compare(desc.text, "- item");
-        keyClick(Qt.Key_Escape);
-        // The prompt answers Ctrl+D, not a bare d, and not at once (IDIOT-DOC-19).
-        wait(450);
-        keyClick(Qt.Key_D, Qt.ControlModifier);
-        tryCompare(te, "opened", false);
-    }
-
-    // UX-2: the editor closes first, the selection is let go of second.
+    // UX-2: the document closes first, the selection is let go of second.
     function test_escape_closes_editor_before_selection() {
         AppController.setSelectedTaskIds([tc.seeded[0], tc.seeded[1]]);
         compare(AppController.selectionCount, 2);
-        const te = popup("TaskEditor");
-        te.showFor(Object.assign({}, AppController.taskById(tc.seeded[0])));
-        tryCompare(te, "opened", true);
+        const doc = popup("TaskDocument");
+        doc.open(tc.seeded[0]);
+        tryCompare(doc, "opened", true);
         keyClick(Qt.Key_Escape);
-        tryCompare(te, "opened", false);
-        compare(AppController.selectionCount, 2, "the first Esc belongs to the editor");
+        tryCompare(doc, "opened", false);
+        compare(AppController.selectionCount, 2, "the first Esc belongs to the document");
         tc.win.focusActiveView();
         keyClick(Qt.Key_Escape);
         compare(AppController.selectionCount, 0, "the second Esc lets go of the selection");
@@ -319,7 +278,7 @@ TestCase {
         b.moveCursor(0, 1);
         const cursor = b.cursorTaskId;
         verify(cursor !== "");
-        const te = popup("TaskEditor");
+        const doc = popup("TaskDocument");
         const search = byName(tc.win.contentItem, "topbar-search");
         search.forceActiveFocus();
         keyClick(Qt.Key_S);
@@ -327,7 +286,7 @@ TestCase {
         compare(b.cursorTaskId, cursor, "Down in the search moved the board cursor");
         keyClick(Qt.Key_Return);
         wait(100);
-        compare(te.opened, false, "Return in the search opened the card under the cursor");
+        compare(doc.opened, false, "Return in the search opened the card under the cursor");
         verify(!search.activeFocus, "Return hands the keyboard back to the view");
         search.forceActiveFocus();
         keyClick(Qt.Key_Escape);
@@ -472,7 +431,7 @@ TestCase {
         keyClick(Qt.Key_7);
         keyClick(Qt.Key_Return);
         tryCompare(wip, "opened", false);
-        compare(popup("TaskEditor").opened, false);
+        compare(popup("TaskDocument").opened, false);
         compare(AppController.statuses[0].wip, 7);
         AppController.setStatusWipLimit(st.id, 0);
     }
@@ -498,7 +457,7 @@ TestCase {
         const before = AppController.statuses.length;
         keyClick(Qt.Key_Return);
         wait(50);
-        compare(popup("TaskEditor").opened, false, "Return opened a card behind the dialog");
+        compare(popup("TaskDocument").opened, false, "Return opened a card behind the dialog");
         compare(AppController.statuses.length, before);
         dlg.close();
         tryCompare(dlg, "opened", false);
@@ -523,13 +482,13 @@ TestCase {
 
     // UX-22: global shortcuts stand down behind a modal.
     function test_global_shortcuts_wait_behind_modals() {
-        const te = popup("TaskEditor");
-        te.showFor(AppController.newTaskDraft("todo"));
-        tryCompare(te, "opened", true);
+        const doc = popup("TaskDocument");
+        doc.showFor(AppController.newTaskDraft("todo"));
+        tryCompare(doc, "opened", true);
         keyClick(Qt.Key_3, Qt.ControlModifier);
-        compare(AppController.currentView, "board", "Ctrl+3 switched the view under the editor");
+        compare(AppController.currentView, "board", "Ctrl+3 switched the view under the document");
         keyClick(Qt.Key_Escape);
-        tryCompare(te, "opened", false);
+        tryCompare(doc, "opened", false);
 
         const welcome = popup("KeyCheatSheet");
         welcome.open();

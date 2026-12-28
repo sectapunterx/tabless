@@ -91,6 +91,7 @@ Popup {
         root._serials = {};
         root.cursor = 0;
         root._read();
+        AppController.refreshEndOfDayFindings();
         root._sessionRows = root.summary.carryOver || [];
         carryFlick.contentY = 0;
         root.open();
@@ -119,7 +120,22 @@ Popup {
             return;
         }
     }
-    readonly property var _keyModes: ({ "t": "tomorrow", "w": "window", "s": "someday", "c": "clear" })
+    readonly property var _keyModes: ({ "t": "tomorrow", "w": "window", "s": "someday", "c": "clear", "d": "done" })
+    function markDone(id) {
+        if (root.carried[id]) return;
+        const before = AppController.undoSerialForToast();
+        AppController.toggleDone([id]);
+        const serial = AppController.undoSerialForToast();
+        const c = Object.assign({}, root.carried);
+        c[id] = "done";
+        root.carried = c;
+        const serials = Object.assign({}, root._serials);
+        serials[id] = serial !== before ? serial : 0;
+        root._serials = serials;
+        root._read();
+        const next = root.carryRows.findIndex((r, i) => i > root.cursor && !root.carried[r.id]);
+        root.selectRow(next >= 0 ? next : root.carryRows.findIndex(r => !root.carried[r.id]));
+    }
     function _keyOf(e) {
         if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return "";
         return KeyRules.latinOf(e.text);
@@ -161,7 +177,12 @@ Popup {
             if (e.key === Qt.Key_Up || AppController.keyMatches("board.cursorUp", e.key, e.modifiers, e.text, e.nativeScanCode)) { root.moveCursor(-1); e.accepted = true; return; }
             const row = root.carryRows[root.cursor];
             if (!row || root.carried[row.id]) return;
-            if (k.length === 1 && root._keyModes[k] !== undefined) { root.carry(row.id, root._keyModes[k]); e.accepted = true; return; }
+            if (k.length === 1 && root._keyModes[k] !== undefined) {
+                if (k === "d") root.markDone(row.id);
+                else root.carry(row.id, root._keyModes[k]);
+                e.accepted = true;
+                return;
+            }
             if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
                 root.openTask(row.id);
                 e.accepted = true;
@@ -349,7 +370,7 @@ Popup {
                                 Layout.fillWidth: true
                                 spacing: Theme.spSm
                                 Repeater {
-                                    model: taskRow.current ? ["tomorrow", "window", "someday", "clear"] : []
+                                    model: taskRow.current ? ["tomorrow", "window", "someday", "clear", "done"] : []
                                     delegate: PillButton {
                                         required property string modelData
                                         required property int index
@@ -357,11 +378,11 @@ Popup {
                                         small: true
                                         solid: modelData === "tomorrow"
                                         text: I18n.t(({ tomorrow: "common.tomorrow", window: "eod.window",
-                                                        someday: "editor.someday", clear: "eod.clear" })[modelData])
+                                                        someday: "editor.someday", clear: "eod.clear", done: "taskmenu.done" })[modelData])
                                         ToolTip.visible: hovered
                                         ToolTip.delay: 500
-                                        ToolTip.text: text + "  " + ["T", "W", "S", "C"][index]
-                                        onClicked: root.carry(taskRow.modelData.id, modelData)
+                                        ToolTip.text: text + "  " + ["T", "W", "S", "C", "D"][index]
+                                        onClicked: modelData === "done" ? root.markDone(taskRow.modelData.id) : root.carry(taskRow.modelData.id, modelData)
                                         onActiveFocusChanged: if (activeFocus) root.reveal(this)
                                     }
                                 }
@@ -378,11 +399,93 @@ Popup {
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t(AppController.keymapScheme === "vim" ? "eod.keysHint" : "eod.keysHint.classic")
+            text: I18n.t(AppController.keymapScheme === "vim" ? "eod.keysHint" : "eod.keysHint.classic") + " · " + I18n.t("eod.keysHint.done")
             color: Theme.textDim
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
             wrapMode: Text.WordWrap
+        }
+
+        // Embedded EndOfDayFindings (git dirt, stashes, stale WIP tasks)
+        ColumnLayout {
+            objectName: "end-of-day-findings"
+            readonly property var findings: root.summary.findings || ({})
+            readonly property bool hasGit: (Number(findings.changedFiles || 0) > 0) || (Number(findings.stashes || 0) > 0)
+            readonly property var stale: findings.staleTasks || []
+            visible: hasGit || stale.length > 0
+            Layout.topMargin: Theme.spMd
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.fillWidth: true
+            spacing: Theme.spXs
+            Text {
+                textFormat: Text.PlainText
+                text: I18n.t("eod.findings.title")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+            }
+            Text {
+                objectName: "end-of-day-findings-git"
+                visible: parent.hasGit
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("eod.findings.git")
+                          .arg(parent.findings.repo || "git")
+                          .arg(Number(parent.findings.changedFiles || 0))
+                          .arg(Number(parent.findings.stashes || 0))
+                color: Theme.warning
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+            }
+            Text {
+                objectName: "end-of-day-findings-stale"
+                visible: parent.stale.length > 0
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("eod.findings.stale")
+                          .arg(Number(parent.findings.staleDays || 3))
+                          .arg(parent.stale.map(s => s.title || s.id).join(", "))
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+                ClickArea {
+                    label: I18n.t("taskmenu.open")
+                    onActivated: {
+                        const first = parent.parent.stale[0];
+                        if (first && first.id) root.openTask(first.id);
+                    }
+                }
+            }
+        }
+
+        // Tomorrow capacity preview
+        Text {
+            objectName: "end-of-day-tomorrow-cap"
+            readonly property var cap: root.summary.tomorrowCapacity || ({})
+            visible: !!root.summary.tomorrowCapacity
+            Layout.topMargin: Theme.spSm
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: I18n.t("eod.tomorrow.title")
+                      .arg(Number(cap.taskCount || 0))
+                      .arg(I18n.fmtMinutes(Number(cap.estimateMinutes || 0)))
+                      .arg(I18n.fmtMinutes(Number(cap.meetingMinutes || 0)))
+                      .arg(I18n.fmtMinutes(Number(cap.freeMinutes || 0)))
+            color: Theme.textDim
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+            wrapMode: Text.Wrap
+        }
+
+        Connections {
+            target: AppController
+            function onEndOfDayFindingsUpdated() {
+                if (root.opened) root._read();
+            }
         }
 
         // A running timer, as a question with its answer one click away.

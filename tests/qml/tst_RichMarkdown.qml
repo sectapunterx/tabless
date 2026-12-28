@@ -174,21 +174,4 @@ TestCase {
         doc.close();
     }
 
-    function test_the_task_dialog_draws_its_description() {
-        const id = mkTask("dialog probe", "a **bold** line");
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor {}', host);
-        verify(te !== null);
-        te.showFor(AppController.taskById(id));
-        const desc = findChild(te, "te-desc");
-        tryCompare(desc, "text", "a **bold** line");
-        verify(findChild(te, "desc-mode-preview") === null, "Text / Preview tabs are still there");
-        verify(findChild(te, "md-live-decorations") !== null, "the description is not drawn");
-        // Enter goes on with the list, as in a note.
-        desc.text = "- one";
-        desc.forceActiveFocus();
-        desc.cursorPosition = desc.length;
-        keyClick(Qt.Key_Return);
-        compare(desc.text, "- one\n- ");
-        te.close();
-    }
 }

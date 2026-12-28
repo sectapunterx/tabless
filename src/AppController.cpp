@@ -3857,6 +3857,38 @@ void AppController::meetingChimesAt(const QDateTime& now) {
   playSound_(static_cast<int>(cue), now);
 }
 
+void AppController::playNotificationSound(const QString& cue) {
+  using heap::platform::SoundCue;
+  SoundCue c = SoundCue::Done;
+  if(cue == QLatin1String("chime") || cue == QLatin1String("meet")) {
+    c = SoundCue::MeetChords;
+  } else if(cue == QLatin1String("rise")) {
+    c = SoundCue::MeetRise;
+  }
+  playSound_(static_cast<int>(c));
+}
+
+void AppController::checkTimerIdleAt(const QDateTime& now) {
+  if(!now.isValid()) {
+    return;
+  }
+  const QDateTime prev = m_lastTimerTickAt;
+  m_lastTimerTickAt = now;
+  if(!prev.isValid()) {
+    return;
+  }
+  const qint64 gapSecs = prev.secsTo(now);
+  if(gapSecs <= 600) {
+    return;
+  }
+  for(const Task& t : m_tasks.items()) {
+    if(t.timerStartedAt.isValid() && t.timerStartedAt <= prev) {
+      emit timerIdleDetected(t.id, t.title, prev, now, static_cast<int>(gapSecs / 60));
+      return;
+    }
+  }
+}
+
 void AppController::playSound_(int cue, const QDateTime& at) {
   using heap::platform::SoundCue;
   if(s_headless || m_soundMuted) {
@@ -21802,6 +21834,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
   meetingChimesAt(now);
 
   // 6. The safety net (APP-157…): each off unless switched on.
+  checkTimerIdleAt(now);
   checkEndOfDayAt(now);
   checkWaitingAt(now);
   checkPingsAt(now);

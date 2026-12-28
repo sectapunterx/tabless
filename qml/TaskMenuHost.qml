@@ -266,11 +266,9 @@ Item {
             listProvider: () => host.priorityMenu()
             onTriggered: taskMenu._openNext = "priority"
         }
-        // A tracker's column follows the tracker; its sheet has no move or
-        // timer rows (the board's drag and the t key still do both).
         AppMenuItem {
             objectName: "tc-menu-status"
-            visible: !host._isTicket
+            visible: true
             height: visible ? implicitHeight : 0
             text: I18n.t("taskmenu.move")
             listProvider: () => host.statusMenu()
@@ -278,7 +276,7 @@ Item {
         }
         AppMenuItem {
             objectName: "tc-menu-timer"
-            visible: !host._isTicket
+            visible: true
             height: visible ? implicitHeight : 0
             shortcutId: "task.timer"
             text: host._t && host._t.isTiming ? I18n.t("taskcard.stopTimer") : I18n.t("taskcard.startTimer")
@@ -328,10 +326,10 @@ Item {
             text: I18n.t("taskcard.discardPush")
             onTriggered: taskMenu.pushActionRequested(false)
         }
-        AppMenuSeparator { visible: !host._isTicket }
+        AppMenuSeparator {}
         AppMenuItem {
             objectName: "tc-menu-copyid"
-            visible: !host._isTicket
+            visible: true
             height: visible ? implicitHeight : 0
             shortcutId: "task.copyId"
             text: I18n.t("taskcard.copyId")
@@ -339,7 +337,7 @@ Item {
         }
         AppMenuItem {
             objectName: "tc-menu-branch"
-            visible: !host._isTicket
+            visible: true
             height: visible ? implicitHeight : 0
             shortcutId: "task.createBranch"
             text: I18n.t("taskmenu.createBranch")
@@ -355,7 +353,7 @@ Item {
         }
         AppMenuItem {
             objectName: "tc-menu-copybranch"
-            visible: !host._isTicket
+            visible: true
             height: visible ? implicitHeight : 0
             readonly property bool _has: !!(host._t && host._t.branch && String(host._t.branch).length > 0)
             shortcutId: _has ? "task.copyBranch" : ""
@@ -381,7 +379,7 @@ Item {
         }
         AppMenuItem {
             objectName: "tc-menu-archive"
-            visible: !host._isTicket
+            visible: true
             height: visible ? implicitHeight : 0
             text: host._isArchived ? I18n.t("taskcard.unarchive") : I18n.t("taskcard.archive")
             shortcutId: taskMenu.archiveKey

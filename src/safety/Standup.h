@@ -15,8 +15,15 @@
 // tested without a clock or a workspace.
 namespace heap::safety {
 
+enum class StandupFormat {
+  Plain,
+  Markdown,
+  Slack,
+};
+
 struct StandupTask {
   QString id;
+  QString key;  // external tracker key if present, else empty (falls back to id)
   QString title;
   QString status;
   bool doing = false;  // an in-progress column
@@ -25,6 +32,9 @@ struct StandupTask {
   bool archived = false;
   QDateTime scheduledAt;
   QDateTime timerStartedAt;
+  int previousDaySeconds = 0;  // completed sessions (+ running timer) on previousDay
+  QStringList blockedBy;       // keys/ids blocking this task
+  QString waitingOn;           // person name if waiting on someone
 };
 
 struct StandupMove {
@@ -83,6 +93,6 @@ QDate previousWorkDay(const QDate& today, IsWorkDay isWorkDay) {
 //
 // An empty section says so ("—") rather than vanishing, so the shape the team
 // expects is always there to fill in.
-QString buildStandup(const StandupFacts& facts, bool ru);
+QString buildStandup(const StandupFacts& facts, bool ru, StandupFormat format = StandupFormat::Plain);
 
 }  // namespace heap::safety

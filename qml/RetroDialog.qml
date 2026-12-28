@@ -26,7 +26,7 @@ QQC.Popup {
     property bool allProfiles: false
     property var report: ({})
 
-    signal taskActivated(string id)
+    signal taskActivated(string id, string profileId)
     signal noteCreated(string noteId)
 
     function showNow(p) {
@@ -360,12 +360,20 @@ QQC.Popup {
                             readonly property real cellSize: Theme.px(10)
                             readonly property real cellGap: Theme.px(3)
                             readonly property real step: heatWrap.cellSize + heatWrap.cellGap
-                            readonly property int cols: Math.max(1, Math.floor((heatWrap.width + heatWrap.cellGap) / heatWrap.step))
-                            readonly property int rows: Math.max(1, Math.ceil(heatWrap.cells.length / heatWrap.cols))
+                            readonly property real labelW: Theme.px(24)
+                            readonly property int rows: 7 // Mon (0) .. Sun (6)
+                            // Day-of-week index (Mon=0 .. Sun=6) of cells[0]
+                            readonly property int startDow: {
+                                if (heatWrap.cells.length === 0) return 0;
+                                const d = new Date(String(heatWrap.cells[0].date) + "T12:00:00");
+                                if (isNaN(d.getTime())) return 0;
+                                return (d.getDay() + 6) % 7;
+                            }
+                            readonly property int totalCols: heatWrap.cells.length > 0
+                                                             ? Math.ceil((heatWrap.startDow + heatWrap.cells.length) / 7)
+                                                             : 1
                             property int hoveredIdx: -1
-                            implicitHeight: heatWrap.cells.length > 0
-                                            ? heatWrap.rows * heatWrap.cellSize + (heatWrap.rows - 1) * heatWrap.cellGap
-                                            : heatWrap.cellSize
+                            implicitHeight: heatWrap.rows * heatWrap.cellSize + (heatWrap.rows - 1) * heatWrap.cellGap
 
                             onCellsChanged: {
                                 heatWrap.hoveredIdx = -1;
@@ -373,64 +381,98 @@ QQC.Popup {
                             }
                             onWidthChanged: heatCanvas.requestPaint()
 
-                            Canvas {
-                                id: heatCanvas
-                                objectName: "retro-heatmap-canvas"
-                                anchors.fill: parent
-                                readonly property bool darkMode: Theme.dark
-                                readonly property color accentColor: Theme.accent
-                                readonly property color borderColor: Theme.border
-                                onDarkModeChanged: requestPaint()
-                                onAccentColorChanged: requestPaint()
-                                onBorderColorChanged: requestPaint()
-                                onPaint: {
-                                    const ctx = getContext("2d");
-                                    ctx.reset();
-                                    const cells = heatWrap.cells;
-                                    const n = cells.length;
-                                    if (n === 0) return;
-                                    const sz = heatWrap.cellSize;
-                                    const step = heatWrap.step;
-                                    const cols = heatWrap.cols;
-                                    const rad = Math.min(Theme.px(2), sz * 0.25);
-                                    const colors = [
-                                        root._heatColor(0),
-                                        root._heatColor(1),
-                                        root._heatColor(2),
-                                        root._heatColor(3),
-                                        root._heatColor(4)
-                                    ];
-                                    for (let i = 0; i < n; i++) {
-                                        const c = i % cols;
-                                        const r = Math.floor(i / cols);
-                                        const x = c * step;
-                                        const y = r * step;
-                                        const lvl = Math.max(0, Math.min(4, Number(cells[i].level || 0)));
-                                        ctx.fillStyle = colors[lvl];
-                                        ctx.beginPath();
-                                        ctx.roundedRect(x, y, sz, sz, rad, rad);
-                                        ctx.fill();
+                            Column {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                width: heatWrap.labelW
+                                spacing: heatWrap.cellGap
+                                Repeater {
+                                    model: [1, 2, 3, 4, 5, 6, 7]
+                                    delegate: Text {
+                                        required property int modelData
+                                        height: heatWrap.cellSize
+                                        verticalAlignment: Text.AlignVCenter
+                                        textFormat: Text.PlainText
+                                        text: (modelData === 1 || modelData === 3 || modelData === 5) ? root._weekdayName(modelData) : ""
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Math.max(8, Theme.fsXs - 2)
                                     }
                                 }
                             }
 
-                            HoverHandler {
-                                id: heatHover
-                                onPointChanged: {
-                                    const col = Math.floor(heatHover.point.position.x / heatWrap.step);
-                                    const row = Math.floor(heatHover.point.position.y / heatWrap.step);
-                                    const rx = heatHover.point.position.x - col * heatWrap.step;
-                                    const ry = heatHover.point.position.y - row * heatWrap.step;
-                                    const idx = row * heatWrap.cols + col;
-                                    if (col >= 0 && col < heatWrap.cols && row >= 0
-                                            && rx <= heatWrap.cellSize && ry <= heatWrap.cellSize
-                                            && idx >= 0 && idx < heatWrap.cells.length) {
-                                        heatWrap.hoveredIdx = idx;
-                                    } else {
-                                        heatWrap.hoveredIdx = -1;
+                            Flickable {
+                                id: heatFlick
+                                anchors.left: parent.left
+                                anchors.leftMargin: heatWrap.labelW + Theme.spXs
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                clip: true
+                                contentWidth: Math.max(width, heatWrap.totalCols * heatWrap.step)
+                                boundsBehavior: Flickable.StopAtBounds
+
+                                Canvas {
+                                    id: heatCanvas
+                                    objectName: "retro-heatmap-canvas"
+                                    width: Math.max(heatFlick.width, heatWrap.totalCols * heatWrap.step)
+                                    height: heatWrap.implicitHeight
+                                    readonly property bool darkMode: Theme.dark
+                                    readonly property color accentColor: Theme.accent
+                                    readonly property color borderColor: Theme.border
+                                    onDarkModeChanged: requestPaint()
+                                    onAccentColorChanged: requestPaint()
+                                    onBorderColorChanged: requestPaint()
+                                    onPaint: {
+                                        const ctx = getContext("2d");
+                                        ctx.reset();
+                                        const cells = heatWrap.cells;
+                                        const n = cells.length;
+                                        if (n === 0) return;
+                                        const sz = heatWrap.cellSize;
+                                        const step = heatWrap.step;
+                                        const startDow = heatWrap.startDow;
+                                        const rad = Math.min(Theme.px(2), sz * 0.25);
+                                        const colors = [
+                                            root._heatColor(0),
+                                            root._heatColor(1),
+                                            root._heatColor(2),
+                                            root._heatColor(3),
+                                            root._heatColor(4)
+                                        ];
+                                        for (let i = 0; i < n; i++) {
+                                            const slot = startDow + i;
+                                            const c = Math.floor(slot / 7);
+                                            const r = slot % 7;
+                                            const x = c * step;
+                                            const y = r * step;
+                                            const lvl = Math.max(0, Math.min(4, Number(cells[i].level || 0)));
+                                            ctx.fillStyle = colors[lvl];
+                                            ctx.beginPath();
+                                            ctx.roundedRect(x, y, sz, sz, rad, rad);
+                                            ctx.fill();
+                                        }
                                     }
                                 }
-                                onHoveredChanged: if (!heatHover.hovered) heatWrap.hoveredIdx = -1
+
+                                HoverHandler {
+                                    id: heatHover
+                                    onPointChanged: {
+                                        const col = Math.floor(heatHover.point.position.x / heatWrap.step);
+                                        const row = Math.floor(heatHover.point.position.y / heatWrap.step);
+                                        const rx = heatHover.point.position.x - col * heatWrap.step;
+                                        const ry = heatHover.point.position.y - row * heatWrap.step;
+                                        const idx = col * 7 + row - heatWrap.startDow;
+                                        if (col >= 0 && row >= 0 && row < 7
+                                                && rx <= heatWrap.cellSize && ry <= heatWrap.cellSize
+                                                && idx >= 0 && idx < heatWrap.cells.length) {
+                                            heatWrap.hoveredIdx = idx;
+                                        } else {
+                                            heatWrap.hoveredIdx = -1;
+                                        }
+                                    }
+                                    onHoveredChanged: if (!heatHover.hovered) heatWrap.hoveredIdx = -1
+                                }
                             }
 
                             QQC.ToolTip.visible: heatHover.hovered && heatWrap.hoveredIdx >= 0 && heatWrap.hoveredIdx < heatWrap.cells.length
@@ -676,7 +718,7 @@ QQC.Popup {
                                 showTip: false
                                 onActivated: {
                                     root.close();
-                                    root.taskActivated(taskRow.modelData.id);
+                                    root.taskActivated(taskRow.modelData.id, taskRow.modelData.profileId || "");
                                 }
                             }
                         }

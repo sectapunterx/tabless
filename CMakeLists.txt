@@ -598,7 +598,6 @@ qt_add_qml_module(heap_core
         qml/UndatedTray.qml
         qml/MonthView.qml
         qml/DatePickerPopup.qml
-        qml/TaskEditor.qml
         qml/EventEditor.qml
         qml/PersonEditor.qml
         qml/PersonPicker.qml
@@ -668,7 +667,6 @@ qt_add_qml_module(heap_core
         qml/ReminderCapture.qml
         qml/CaptureWindow.qml
         qml/CompanionWindow.qml
-        qml/FocusPillWindow.qml
         qml/QuickCaptureNotesPopup.qml
         qml/MentionAutocomplete.qml
         qml/DocsStarter.js

@@ -23,10 +23,22 @@ Popup {
     width: Math.min(Theme.px(620), parent ? parent.width - 2 * Theme.spLg : Theme.px(620))
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-    function showNow() {
-        draftField.text = AppController.standupDraft();
+    property string format: "plain" // "plain" | "markdown" | "slack"
+    property date targetDay: new Date()
+
+    function _refreshDraft() {
+        draftField.text = AppController.standupDraftFormatted(root.targetDay, root.format);
         draftField.cursorPosition = 0;
         draftScroll.contentItem.contentY = 0;
+    }
+    function _shiftDay(delta) {
+        const d = new Date(root.targetDay.getFullYear(), root.targetDay.getMonth(), root.targetDay.getDate() + delta);
+        root.targetDay = d;
+        root._refreshDraft();
+    }
+    function showNow() {
+        root.targetDay = new Date();
+        root._refreshDraft();
         root.open();
     }
     function copy() {
@@ -60,6 +72,55 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsMd
             wrapMode: Text.Wrap
+        }
+        RowLayout {
+            Layout.topMargin: Theme.spMd
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.fillWidth: true
+            spacing: Theme.spSm
+            Repeater {
+                model: [
+                    { id: "plain", label: I18n.t("standup.format.plain") },
+                    { id: "markdown", label: I18n.t("standup.format.markdown") },
+                    { id: "slack", label: I18n.t("standup.format.slack") }
+                ]
+                delegate: PillButton {
+                    required property var modelData
+                    objectName: "standup-fmt-" + modelData.id
+                    small: true
+                    selected: root.format === modelData.id
+                    text: modelData.label
+                    onClicked: {
+                        root.format = modelData.id;
+                        root._refreshDraft();
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            PillButton {
+                objectName: "standup-day-prev"
+                small: true
+                text: "←"
+                ToolTip.visible: hovered
+                ToolTip.text: I18n.t("standup.day.prev")
+                onClicked: root._shiftDay(-1)
+            }
+            Text {
+                objectName: "standup-day-label"
+                textFormat: Text.PlainText
+                text: I18n.fmtDate(root.targetDay, "weekdayDay")
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+            PillButton {
+                objectName: "standup-day-next"
+                small: true
+                text: "→"
+                ToolTip.visible: hovered
+                ToolTip.text: I18n.t("standup.day.next")
+                onClicked: root._shiftDay(1)
+            }
         }
         ScrollView {
             id: draftScroll

@@ -254,7 +254,7 @@ ApplicationWindow {
         if (statusId && statusId.length > 0) quickCapture.openIn(statusId);
         else quickCapture.open();
     }
-    readonly property TaskEditor _taskEditor: taskEditorLoader.item as TaskEditor
+    readonly property TaskDocument _taskEditor: taskDoc
     readonly property RetroDialog _retroDialog: retroDialogLoader.item as RetroDialog
     readonly property ContextBreadcrumbPopup _contextBreadcrumb: contextBreadcrumbLoader.item as ContextBreadcrumbPopup
     readonly property StandupDraftDialog _standupDraft: standupDraftLoader.item as StandupDraftDialog
@@ -265,17 +265,16 @@ ApplicationWindow {
         if (!ldr.active) ldr.active = true;
         return ldr.item;
     }
-    function ensureTaskEditor() { return win._ensureDialog(taskEditorLoader); }
+    function ensureTaskEditor() { return taskDoc; }
     function ensureEventLog() { return win._ensureDialog(eventLogLoader); }
     function _openTimeMachine() { win._ensureDialog(timeMachineLoader).showNow(); }
     function _openReportIssue() { win._ensureDialog(reportIssueLoader).showNow(); }
     function _settleTaskEditor(fn) {
-        const te = win._taskEditor;
-        if (te && te.opened) te.settleThen(fn);
+        if (taskDoc.opened) taskDoc.settleThen(fn);
         else fn();
     }
     function newTaskFull(statusId) {
-        win._ensureDialog(taskEditorLoader).showFor(AppController.newTaskDraft(statusId || ""));
+        taskDoc.showFor(AppController.newTaskDraft(statusId || ""));
     }
     function switchNewTaskMode(targetMode, carryText, statusId, pickedProfileId) {
         win._setNewTaskMode(targetMode);
@@ -291,7 +290,7 @@ ApplicationWindow {
                     draft.title = raw;
                 }
             }
-            win._ensureDialog(taskEditorLoader).showFor(draft, pickedProfileId || "");
+            taskDoc.showFor(draft, pickedProfileId || "");
         } else {
             quickCapture.openWithCarry(carryText || "", statusId || "", pickedProfileId || "");
         }
@@ -931,7 +930,7 @@ ApplicationWindow {
     // stand down then: Qt only protects a focused text field, so a picker's
     // type-ahead or a read-only Text would otherwise swallow the keystroke or
     // let the shortcut fire over the dialog (HEAP-117).
-    readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
+    readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened && win._taskEditor.isNew) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened
         || hotkeys.opened || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
@@ -1148,7 +1147,7 @@ ApplicationWindow {
     // behind a modal: Ctrl+3 used to switch the view under an open task
     // editor, Ctrl+K opened the palette over a dialog. The side-rail
     // popovers are not modal and keep them.
-    readonly property bool _modalOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
+    readonly property bool _modalOpen: Boolean(win._taskEditor && win._taskEditor.opened && win._taskEditor.isNew) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened || cheatSheet.opened
         || closeAsk.opened || goToDatePopup.opened || Boolean(win._eventLog && win._eventLog.opened) || profileMoveDialog.opened
@@ -1293,7 +1292,6 @@ ApplicationWindow {
     }
     function _immersionTaskId() {
         if (taskDoc.opened && taskDoc.taskId) return taskDoc.taskId;
-        if (win._taskEditor && win._taskEditor.opened && win._taskEditor._originalId) return win._taskEditor._originalId;
         if (AppController.selectionCount === 1) return AppController.selectedTaskIds[0];
         const cur = win._cursorTaskId();
         if (cur) return cur;
@@ -2125,6 +2123,7 @@ ApplicationWindow {
                         target: listLoader.item as TaskListView
                         ignoreUnknownSignals: true
                         function onTaskClicked(id) { win.showTask(AppController.taskById(id)); }
+                        function onOtherProfileTaskClicked(id, profileId) { win.openInProfile(id, profileId); }
                     }
 
                     // Today's day hands its clicks up here, where the editors are.
@@ -2382,23 +2381,6 @@ ApplicationWindow {
     }
 
     Loader {
-        id: taskEditorLoader
-        active: false
-        sourceComponent: TaskEditor {
-            objectName: "task-editor"
-            canSwitchToQuick: true
-        }
-    }
-    Connections {
-        target: taskEditorLoader.item
-        ignoreUnknownSignals: true
-        function onSwitchToQuickRequested(text, statusId, pickedProfileId) {
-            win.switchNewTaskMode("quick", text, statusId, pickedProfileId);
-        }
-        function onSeenBeforeActivated(hit) { win.openSeenBefore(hit); }
-        function onDescLinkActivated(kind, target) { win.followMdLink(kind, target); }
-    }
-    Loader {
         id: peopleDialogLoader
         active: false
         sourceComponent: PeopleDialog {}
@@ -2553,34 +2535,104 @@ ApplicationWindow {
         function onOpenMeetingNoteRequested(eventId, date) { win._summon(); AppController.openOrCreateMeetingNote(eventId, date); }
         function onOpenNotesRequested() { win._summon(); win.showOriginal("notes"); }
         function onCaptured(title, body, taskId) { AppController.notifyCapture(taskId, title, body); }
-    }
-    Loader {
-        id: focusPillLoader
-        active: AppController.immersion && immersionView.compactMode
-        sourceComponent: FocusPillWindow {}
-        onLoaded: {
-            const fp = focusPillLoader.item as FocusPillWindow;
-            if (fp) {
-                fp.hostScreen = win.screen;
-                fp.timeboxMinutes = immersionView.timeboxMinutes;
-                fp.timeboxStartedMs = immersionView.timeboxStartedMs;
-                fp.timeboxAlerted = immersionView.timeboxAlerted;
-                fp.showNearTop();
-            }
-        }
-    }
-    Connections {
-        target: focusPillLoader.item
-        ignoreUnknownSignals: true
         function onExpandRequested() {
-            const fp = focusPillLoader.item as FocusPillWindow;
-            if (fp) immersionView.timeboxAlerted = fp.timeboxAlerted;
+            const cw = companionLoader.item as CompanionWindow;
+            if (cw) immersionView.timeboxAlerted = cw.timeboxAlerted;
             immersionView.compactMode = false;
             win._summon();
         }
         function onExitRequested() {
             immersionView.compactMode = false;
             AppController.stopImmersion();
+        }
+    }
+    // Merged Focus Pill mode: reuse CompanionWindow instead of separate FocusPillWindow.
+    Connections {
+        target: AppController
+        function onImmersionChanged() {
+            if (AppController.immersion && immersionView.compactMode) win._showFocusPill();
+            else if (!AppController.immersion && companionLoader.item && companionLoader.item.isPill) companionLoader.item.hide();
+        }
+        function onTimerIdleDetected(taskId, taskTitle, idleStart, resumeAt, idleMinutes) {
+            timerIdleDialog.showFor(taskId, taskTitle, idleStart, resumeAt, idleMinutes);
+        }
+    }
+    Connections {
+        target: immersionView
+        function onCompactModeChanged() {
+            if (AppController.immersion && immersionView.compactMode) win._showFocusPill();
+            else if (companionLoader.item && companionLoader.item.isPill) companionLoader.item.hide();
+        }
+    }
+    function _showFocusPill() {
+        companionLoader.active = true;
+        const cw = companionLoader.item as CompanionWindow;
+        if (!cw) return;
+        cw.hostScreen = win.screen;
+        if (immersionView.timeboxMinutes > 0) {
+            cw.timeboxMinutes = immersionView.timeboxMinutes;
+            cw.timeboxStartedMs = immersionView.timeboxStartedMs;
+            cw.timeboxAlerted = immersionView.timeboxAlerted;
+        }
+        cw.showNearTop();
+    }
+    QQC.Popup {
+        id: timerIdleDialog
+        objectName: "timer-idle-dialog"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        parent: Overlay.overlay
+        padding: Theme.inset
+        width: Theme.px(420)
+        property string _taskId: ""
+        property string _taskTitle: ""
+        property var _idleStart: null
+        property var _resumeAt: null
+        property int _idleMin: 0
+        function showFor(taskId, taskTitle, idleStart, resumeAt, idleMinutes) {
+            _taskId = taskId; _taskTitle = taskTitle;
+            _idleStart = idleStart; _resumeAt = resumeAt; _idleMin = idleMinutes;
+            open();
+        }
+        background: ModalSurface {}
+        contentItem: ColumnLayout {
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                text: I18n.t("timer.idle.title").arg(timerIdleDialog._idleMin)
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                font.weight: Theme.fwHeading
+            }
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: timerIdleDialog._taskTitle
+                color: Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    text: I18n.t("timer.idle.keep")
+                    onClicked: { AppController.resolveTimerIdle(timerIdleDialog._taskId, "keep", timerIdleDialog._idleStart, timerIdleDialog._resumeAt); timerIdleDialog.close(); }
+                }
+                PillButton {
+                    text: I18n.t("timer.idle.discard")
+                    onClicked: { AppController.resolveTimerIdle(timerIdleDialog._taskId, "discard", timerIdleDialog._idleStart, timerIdleDialog._resumeAt); timerIdleDialog.close(); }
+                }
+                PillButton {
+                    primary: true
+                    text: I18n.t("timer.idle.split")
+                    onClicked: { AppController.resolveTimerIdle(timerIdleDialog._taskId, "split", timerIdleDialog._idleStart, timerIdleDialog._resumeAt); timerIdleDialog.close(); }
+                }
+            }
         }
     }
     Loader {
@@ -2666,7 +2718,7 @@ ApplicationWindow {
         if (t._isNew) {
             const d = Object.assign({}, t);
             if (String(d.title || "").trim().length === 0 || !AppController.saveTask(d)) {
-                win._ensureDialog(taskEditorLoader).showFor(d);
+                taskDoc.showFor(d);
                 return;
             }
             t = d;
@@ -4428,7 +4480,12 @@ ApplicationWindow {
     Connections {
         target: retroDialogLoader.item
         ignoreUnknownSignals: true
-        function onTaskActivated(id) { win.showTask(AppController.taskById(id)); }
+        function onTaskActivated(id, profileId) {
+            if (profileId && profileId.length > 0 && profileId !== AppController.activeProfileId)
+                win.openInProfile(id, profileId);
+            else
+                win.showTask(AppController.taskById(id));
+        }
     }
     Loader {
         id: contextBreadcrumbLoader
@@ -5045,7 +5102,7 @@ ApplicationWindow {
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
         // Dim passive info toasts while a modal popup is open so they don't
         // obscure dialog footers or buttons.
-        opacity: (Boolean(win._taskEditor && win._taskEditor.opened) || quickCapture.opened || cmdPalette.opened)
+        opacity: (Boolean(win._taskEditor && win._taskEditor.opened && win._taskEditor.isNew) || quickCapture.opened || cmdPalette.opened)
                  && toast.kind === "info" && toast.actionLabel.length === 0 ? 0.15 : 1.0
         Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         z: 100

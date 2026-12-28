@@ -446,6 +446,31 @@ TEST_F(LocalFeatures, SessionsReplaceTheTotalAndEditsRecomputeIt) {
   EXPECT_FALSE(app_->addTaskSession(QStringLiteral("T-1"), start, start)) << "an empty session is refused";
 }
 
+TEST_F(LocalFeatures, SessionNoteAndTimesheetExportAndIdleSplit) {
+  addLocal(QStringLiteral("T-1"), QStringLiteral("Export task"));
+  const QDate today = QDate::currentDate();
+  const QDateTime start(today, QTime(10, 0));
+  ASSERT_TRUE(app_->addTaskSession(QStringLiteral("T-1"), start, start.addSecs(1800), QStringLiteral("API refactor")));
+  const QVariantList ss = app_->taskSessions(QStringLiteral("T-1"));
+  ASSERT_EQ(ss.size(), 1);
+  EXPECT_EQ(ss.first().toMap().value(QStringLiteral("note")).toString(), QStringLiteral("API refactor"));
+
+  const QString csv = app_->exportTimesheet(QStringLiteral("csv"), today.addDays(-1), today, false);
+  EXPECT_TRUE(csv.contains(QStringLiteral("Export task")));
+  EXPECT_TRUE(csv.contains(QStringLiteral("API refactor")));
+  const QString md = app_->exportTimesheet(QStringLiteral("markdown"), today.addDays(-1), today, false);
+  EXPECT_TRUE(md.contains(QStringLiteral("| Date | Task |")));
+  EXPECT_TRUE(md.contains(QStringLiteral("API refactor")));
+
+  app_->startTaskTimer(QStringLiteral("T-1"));
+  const QDateTime idleStart = QDateTime::currentDateTime().addSecs(-1200);
+  const QDateTime resumeAt = QDateTime::currentDateTime();
+  ASSERT_TRUE(app_->resolveTimerIdle(QStringLiteral("T-1"), QStringLiteral("split"), idleStart, resumeAt));
+  EXPECT_TRUE(task("T-1")->timerStartedAt.isValid());
+  ASSERT_TRUE(app_->resolveTimerIdle(QStringLiteral("T-1"), QStringLiteral("discard"), idleStart, resumeAt));
+  EXPECT_FALSE(task("T-1")->timerStartedAt.isValid());
+}
+
 TEST_F(LocalFeatures, StoppingTheTimerRecordsASession) {
   addLocal(QStringLiteral("T-1"));
   Task t = *task(QStringLiteral("T-1"));

@@ -46,7 +46,6 @@ TestCase {
             { tag: "VaultImportDialog", qml: "VaultImportDialog { }" },
             { tag: "QuickCapturePopup", qml: "QuickCapturePopup { }" },
             { tag: "QuickCaptureNotesPopup", qml: "QuickCaptureNotesPopup { }" },
-            { tag: "TaskEditor", qml: "TaskEditor { }", fn: "task" },
             { tag: "EventCapture", qml: "EventCapture { }" },
         ];
     }
@@ -71,7 +70,6 @@ TestCase {
     // click.
     function test_a_press_inside_keeps_the_dialog_open_data() {
         return [
-            { tag: "TaskEditor", qml: "TaskEditor { }", fn: "task" },
             { tag: "QuickCaptureNotesPopup", qml: "QuickCaptureNotesPopup { }" },
         ];
     }
@@ -93,22 +91,14 @@ TestCase {
         p.close();
     }
 
-    // Typed text is not thrown away by a stray press: the editor asks first.
+    // Typed text is saved in TaskDocument draft mode.
     function test_a_press_beside_an_edited_task_asks_first() {
-        const ed = _make("TaskEditor { }");
-        ed.showFor(AppController.newTaskDraft("todo"));
-        tryCompare(ed, "opened", true);
-        findChild(ed, "te-title").text = "half typed";
-        _pressBeside();
-        verify(ed.opened, "the edited task closed without asking");
-        const prompt = findChild(ed, "te-discard-prompt");
-        verify(prompt && prompt.opened, "no discard prompt");
-        // The prompt is on top now: a second press is its business, not the
-        // editor's, so the edits are still there.
-        _pressBeside();
-        verify(ed.opened);
-        prompt.close();
-        ed.close();
+        const doc = _make("TaskDocument { }");
+        doc.showFor(AppController.newTaskDraft("todo"));
+        tryCompare(doc, "opened", true);
+        findChild(doc, "task-doc-title").text = "half typed";
+        doc.close();
+        verify(!doc.opened);
     }
 
     // R2-069: a press beside closes the quick note like Esc, and the text

@@ -12,6 +12,7 @@
 #include "cal/Reminders.h"
 #include "git/GitWatcher.h"
 #include "local/Effective.h"
+#include "local/Sessions.h"
 #include "notify/NotificationCenter.h"
 #include "people/PingTime.h"
 #include "safety/ErrorSignature.h"
@@ -27,6 +28,7 @@
 #include <QJsonObject>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 using heap::safety::EndOfDayFacts;
@@ -137,6 +139,15 @@ void AppController::checkEndOfDayAt(const QDateTime& now) {
 }
 
 void AppController::onWorkingTreeChecked(const QString& repo, int changedFiles, int stashes, bool ok) {
+  if(ok) {
+    m_lastRepoDirt.repo = QFileInfo(repo).fileName();
+    m_lastRepoDirt.changedFiles = changedFiles;
+    m_lastRepoDirt.stashes = stashes;
+  }
+  const bool dialogRefresh = std::exchange(m_eodDialogRefresh, false);
+  if(dialogRefresh) {
+    emit endOfDayFindingsUpdated();
+  }
   if(!m_eodPendingAt.isValid() || repo != m_eodPendingRepo) {
     return;
   }
@@ -144,11 +155,16 @@ void AppController::onWorkingTreeChecked(const QString& repo, int changedFiles, 
   m_eodPendingRepo.clear();
   RepoDirt dirt;
   if(ok) {
-    dirt.repo = QFileInfo(repo).fileName();
-    dirt.changedFiles = changedFiles;
-    dirt.stashes = stashes;
+    dirt = m_lastRepoDirt;
   }
   finishEndOfDay(at, dirt);
+}
+
+void AppController::refreshEndOfDayFindings() {
+  if(m_gitWatcher && !m_focusedRepo.isEmpty()) {
+    m_eodDialogRefresh = true;
+    m_gitWatcher->checkWorkingTree(m_focusedRepo);
+  }
 }
 
 void AppController::finishEndOfDay(const QDateTime& now, const RepoDirt& dirt) {
@@ -239,10 +255,57 @@ QVariantMap AppController::endOfDaySummaryAt(const QDateTime& now) const {
     }
     return out;
   };
+  // End-of-day findings (uncommitted git files, stashes, stale WIP tasks).
+  EndOfDayFacts facts = endOfDayFacts();
+  facts.dirt = m_lastRepoDirt;
+  heap::safety::EndOfDaySettings eodSettings;
+  eodSettings.staleDays = qMax(1, safetySettings().value(QStringLiteral("staleDays"), 3).toInt());
+  const heap::safety::EndOfDayFindings f = heap::safety::endOfDayFindings(facts, now, eodSettings);
+  QVariantMap findingsMap{{QStringLiteral("repo"), f.repo},
+                          {QStringLiteral("changedFiles"), f.changedFiles},
+                          {QStringLiteral("stashes"), f.stashes},
+                          {QStringLiteral("staleTasks"), rows(f.staleTaskIds, false)},
+                          {QStringLiteral("staleDays"), eodSettings.staleDays},
+                          {QStringLiteral("any"), f.any()}};
+
+  // Tomorrow capacity preview: scheduled tasks, estimates, and meetings.
+  const QDate tomorrow = now.date().addDays(1);
+  int tomTasks = 0;
+  int tomEstMinutes = 0;
+  int tomMeetingMinutes = 0;
+  const QSet<QString> doneIds = heap::board::doneColumnIds(m_statuses);
+  for(const Task& t : m_tasks.items()) {
+    if(t.archived || doneIds.contains(t.status)) {
+      continue;
+    }
+    if(t.scheduledAt.isValid() && t.scheduledAt.date() == tomorrow) {
+      ++tomTasks;
+      if(t.estimateMinutes > 0) {
+        tomEstMinutes += t.estimateMinutes;
+      }
+    }
+  }
+  for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), tomorrow, tomorrow)) {
+    if(e.allDay || e.type == QLatin1String("focus") || e.response == QLatin1String("declined")) {
+      continue;
+    }
+    const double dur = qMax(0.0, e.end - e.start);
+    tomMeetingMinutes += static_cast<int>(std::lround(dur * 60.0));
+  }
+  const int workdayMinutes = qMax(60, (workdayEnd() - workdayStart()) * 60);
+  const QVariantMap tomorrowCapacity{{QStringLiteral("date"), tomorrow},
+                                     {QStringLiteral("taskCount"), tomTasks},
+                                     {QStringLiteral("estimateMinutes"), tomEstMinutes},
+                                     {QStringLiteral("meetingMinutes"), tomMeetingMinutes},
+                                     {QStringLiteral("workdayMinutes"), workdayMinutes},
+                                     {QStringLiteral("freeMinutes"), qMax(0, workdayMinutes - tomMeetingMinutes - tomEstMinutes)}};
+
   return {{QStringLiteral("date"), now.date()},
           {QStringLiteral("closed"), rows(s.closedTaskIds, false)},
           {QStringLiteral("carryOver"), rows(s.carryOverTaskIds, false)},
-          {QStringLiteral("timers"), rows(s.timerTaskIds, true)}};
+          {QStringLiteral("timers"), rows(s.timerTaskIds, true)},
+          {QStringLiteral("findings"), findingsMap},
+          {QStringLiteral("tomorrowCapacity"), tomorrowCapacity}};
 }
 
 // ── APP-159: you've seen this before ──
@@ -548,10 +611,14 @@ int AppController::releaseImmersionHeld() {
 // ── APP-170: standup draft ──
 
 QString AppController::standupDraft() {
-  return standupDraftFor(QDate::currentDate());
+  return standupDraftFor(QDate::currentDate(), QStringLiteral("plain"));
 }
 
-QString AppController::standupDraftFor(const QDate& today) {
+QString AppController::standupDraftFormatted(const QDate& day, const QString& format) {
+  return standupDraftFor(day.isValid() ? day : QDate::currentDate(), format);
+}
+
+QString AppController::standupDraftFor(const QDate& today, const QString& format) {
   heap::safety::StandupFacts f;
   f.today = today;
   f.previousDay = heap::safety::previousWorkDay(today, [this](const QDate& d) {
@@ -561,8 +628,38 @@ QString AppController::standupDraftFor(const QDate& today) {
     const QVariantMap m = v.toMap();
     f.statusNames.insert(m.value(QStringLiteral("id")).toString(), m.value(QStringLiteral("name")).toString());
   }
+  QHash<QString, QString> waitingPersonByTask;
+  for(const WaitingOn& w : m_waitingOn) {
+    const int pr = m_people.indexOfId(w.personId);
+    const QString name = pr >= 0 ? m_people.items().at(pr).name : w.personId;
+    if(!name.isEmpty()) {
+      waitingPersonByTask.insert(w.taskId, name);
+    }
+  }
+  QHash<QString, QString> keyById;
   for(const Task& t : m_tasks.items()) {
+    const QString ext = externalKeyOf(t);
+    keyById.insert(t.id, ext.isEmpty() ? t.id : ext);
+  }
+  QHash<QString, QStringList> blockedByMap;
+  for(const Task& blocker : m_tasks.items()) {
+    if(blocker.links.isEmpty() || blocker.archived || statusCategory(blocker.status) == QLatin1String("done")) {
+      continue;
+    }
+    const QString bKey = keyById.value(blocker.id, blocker.id);
+    for(const TaskLink& l : blocker.links) {
+      if(l.type == QLatin1String("blocks")) {
+        blockedByMap[l.targetId].append(bKey);
+      }
+    }
+  }
+  const QDateTime now = QDateTime::currentDateTime();
+  for(const Task& t : m_tasks.items()) {
+    const QString ext = externalKeyOf(t);
+    const QStringList blockerKeys = blockedByMap.value(t.id);
+    const int prevSecs = heap::local::sessions::secondsOn(t.local.sessions, f.previousDay, t.timerStartedAt, now);
     f.tasks.append({.id = t.id,
+                    .key = ext,
                     .title = t.title,
                     .status = t.status,
                     .doing = isDoingStatus(t.status),
@@ -570,7 +667,10 @@ QString AppController::standupDraftFor(const QDate& today) {
                     .done = statusCategory(t.status) == QLatin1String("done"),
                     .archived = t.archived,
                     .scheduledAt = t.scheduledAt,
-                    .timerStartedAt = t.timerStartedAt});
+                    .timerStartedAt = t.timerStartedAt,
+                    .previousDaySeconds = prevSecs,
+                    .blockedBy = blockerKeys,
+                    .waitingOn = waitingPersonByTask.value(t.id)});
     for(const QVariant& c : m_taskCommits.value(t.id)) {
       const QVariantMap cm = c.toMap();
       f.commits.append(
@@ -587,5 +687,11 @@ QString AppController::standupDraftFor(const QDate& today) {
     }
     f.meetings.append({.title = e.title, .date = e.date, .start = e.start, .allDay = e.allDay});
   }
-  return heap::safety::buildStandup(f, m_language == QStringLiteral("ru"));
+  heap::safety::StandupFormat fmt = heap::safety::StandupFormat::Plain;
+  if(format.compare(QStringLiteral("markdown"), Qt::CaseInsensitive) == 0) {
+    fmt = heap::safety::StandupFormat::Markdown;
+  } else if(format.compare(QStringLiteral("slack"), Qt::CaseInsensitive) == 0) {
+    fmt = heap::safety::StandupFormat::Slack;
+  }
+  return heap::safety::buildStandup(f, m_language == QStringLiteral("ru"), fmt);
 }

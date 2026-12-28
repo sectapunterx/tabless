@@ -365,6 +365,38 @@ TEST(Immersion, WholeMinutes) {
   EXPECT_EQ(immersionMinutes((25 * 60) + 59), 25);
 }
 
+TEST(StandupDraft, IncludesSessionsExternalKeyWaitingAndFormats) {
+  StandupFacts f;
+  f.today = QDate(2026, 5, 20);
+  f.previousDay = QDate(2026, 5, 19);
+  StandupTask t1;
+  t1.id = QStringLiteral("T-42");
+  t1.key = QStringLiteral("PROJ-42");
+  t1.title = QStringLiteral("Fix cache");
+  t1.status = QStringLiteral("prog");
+  t1.doing = true;
+  t1.previousDaySeconds = 3600;
+  StandupTask t2;
+  t2.id = QStringLiteral("T-9");
+  t2.key = QStringLiteral("PROJ-9");
+  t2.title = QStringLiteral("Await review");
+  t2.status = QStringLiteral("todo");
+  t2.waitingOn = QStringLiteral("Oleg");
+  t2.blockedBy = {QStringLiteral("PROJ-42")};
+  f.tasks = {t1, t2};
+
+  const QString md = buildStandup(f, false, StandupFormat::Markdown);
+  EXPECT_TRUE(md.contains(QStringLiteral("### ")));
+  EXPECT_TRUE(md.contains(QStringLiteral("**PROJ-42**")));
+  EXPECT_FALSE(md.contains(QStringLiteral("T-42")));
+  EXPECT_TRUE(md.contains(QStringLiteral("1h")));
+  EXPECT_TRUE(md.contains(QStringLiteral("waiting on Oleg")));
+  EXPECT_TRUE(md.contains(QStringLiteral("blocked by PROJ-42")));
+
+  const QString slack = buildStandup(f, false, StandupFormat::Slack);
+  EXPECT_TRUE(slack.contains(QStringLiteral("`PROJ-42`")));
+}
+
 // ── APP-170: standup draft ──
 
 namespace {

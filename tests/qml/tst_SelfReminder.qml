@@ -221,27 +221,6 @@ TestCase {
         qc.close();
     }
 
-    function test_ctrl_n_editor_makes_a_reminder_too() {
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(AppController.newTaskDraft(""));
-        tryVerify(() => te.opened);
-        const title = findChild(te, "te-title");
-        title.forceActiveFocus();
-        const id = AppController.newQuickTaskDraft().id;
-        title.text = "напомни мне проверить пайплайн selfrem через 20 минут";
-        const rc = findChild(te, "reminder-capture");
-        tryVerify(() => rc.visible, 1000, "no reminder preview in the editor");
-        verify(!findChild(te, "te-title-read").visible);
-        keyClick(Qt.Key_Return);
-        tryVerify(() => !te.opened);
-        tc.made.push(id);
-        const t = AppController.taskById(id);
-        compare(t.title, "проверить пайплайн selfrem");
-        verify(t.reminder);
-        const mins = (new Date(t.remindAt).getTime() - Date.now()) / 60000;
-        verify(mins > 15 && mins <= 21, "not in 20 minutes: " + mins);
-    }
-
     function test_today_lists_them_with_a_bell() {
         AppController.selectedDate = AppController.today;
         const now = new Date();
