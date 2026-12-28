@@ -26,23 +26,94 @@ QQC.Popup {
     property bool allProfiles: false
     property var report: ({})
 
-    signal taskActivated(string id)
+    property string owner: ""
+    readonly property alias draft: reviewDialog
+    property string detailKind: ""
+    property string detailDate: ""
+    readonly property var detailRows: {
+        if (!root.detailKind) return [];
+        const rows = root.report.details || [];
+        if (root.detailKind === "date") return rows.filter(x => x.date === root.detailDate);
+        if (root.detailKind === "plan") return rows.filter(x => x.kind === "focus" || x.kind === "scheduled");
+        return rows.filter(x => x.kind === root.detailKind);
+    }
+    readonly property var closedRows: {
+        const rows = root.report.closedTasks || [];
+        if (root.detailKind === "date") return rows.filter(x => x.closedDate === root.detailDate);
+        return rows;
+    }
+    signal taskActivated(string id, string profileId)
+    signal eventActivated(var occurrence)
     signal noteCreated(string noteId)
 
     function showNow(p) {
         if (p) root.preset = p;
+        root.allProfiles = false;
+        root.owner = AppController.activeProfileId;
         root.refresh();
         root.open();
     }
 
     function refresh() {
+        root.detailKind = "";
+        root.detailDate = "";
         root.report = AppController.periodRetrospective(root.preset, "", "", root.allProfiles);
+        detailsScroll.contentItem.contentY = 0;
     }
 
     function _fmtHours(secs) {
-        const h = (Number(secs) || 0) / 3600.0;
-        const val = h >= 10 ? Math.round(h).toString() : h.toFixed(1);
-        return I18n.lang === "ru" ? (val + " ч") : (val + "h");
+        const total = Math.floor(Number(secs || 0) / 60);
+        const h = Math.floor(total / 60);
+        const m = total % 60;
+        const ru = I18n.lang === "ru";
+        if (!total && secs > 0) return ru ? "<1 мин" : "<1m";
+        return (h > 0 ? h + (ru ? " ч" : "h") : "")
+                + (m > 0 || !h ? (h > 0 ? " " : "") + m + (ru ? " мин" : "m") : "");
+    }
+
+    function showDay(iso) {
+        root.detailDate = iso;
+        root.detailKind = "date";
+    }
+
+    function openRow(row) {
+        if (!row || !row.id || root.owner !== AppController.activeProfileId) return;
+        if (row.kind === "meeting" || row.kind === "focus") {
+            const matches = AppController.eventOccurrences(row.start, row.start).filter(o =>
+                o.id === row.id && (o.profileId || "") === (row.profileId || "")
+                && Qt.formatDate(o.occurrenceDate, "yyyy-MM-dd") === Qt.formatDate(row.occurrence, "yyyy-MM-dd"));
+            if (matches.length !== 1) {
+                AppController.showToast(I18n.t("retro.missing"));
+                root.refresh();
+                return;
+            }
+            root.close();
+            root.eventActivated(matches[0]);
+        } else if (row.profileId && AppController.profileById(row.profileId).id) {
+            root.close();
+            root.taskActivated(row.id, row.profileId);
+        } else {
+            AppController.showToast(I18n.t("retro.missing"));
+            root.refresh();
+        }
+    }
+
+    function review() {
+        if (root.owner !== AppController.activeProfileId) return;
+        const title = I18n.t("retro.noteTitle").arg(root.report.fromDate || "").arg(root.report.toDate || "");
+        reviewDialog.showReport(title, root.report.bragMarkdown || "", root.owner, false, title);
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { if (root.visible) root.close(); }
+    }
+    StandupDraftDialog {
+        id: reviewDialog
+        objectName: "retro-draft"
+        onNoteCreated: (id) => {
+            root.close();
+            root.noteCreated(id);
+        }
     }
 
     function _weekdayName(day) {
@@ -122,7 +193,16 @@ QQC.Popup {
             Layout.leftMargin: Theme.inset
             Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.spMd
-            visible: (AppController.profiles || []).length > 1
+            Text {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: root.report.scope || ""
+                color: Theme.text
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.weight: Theme.fwTitle
+            }
             spacing: Theme.spMd
             QQC.CheckBox {
                 id: allProfCheck
@@ -134,7 +214,12 @@ QQC.Popup {
                     root.refresh();
                 }
             }
-            Item { Layout.fillWidth: true }
+            PillButton {
+                objectName: "retro-refresh"
+                small: true
+                text: I18n.t("retro.refresh")
+                onClicked: root.refresh()
+            }
         }
 
         Rectangle {
@@ -144,6 +229,7 @@ QQC.Popup {
         }
 
         QQC.ScrollView {
+            id: detailsScroll
             Layout.fillWidth: true
             Layout.maximumHeight: root.bodyMax
             Layout.preferredHeight: Math.min(root.bodyMax, retroBody.implicitHeight + Theme.spXl)
@@ -160,7 +246,7 @@ QQC.Popup {
                 // KPI cards
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 4
+                    columns: width < Theme.px(715) ? 2 : 4
                     columnSpacing: Theme.spMd
                     rowSpacing: Theme.spMd
 
@@ -201,7 +287,7 @@ QQC.Popup {
                         }
                     }
 
-                    // Focus vs Meetings
+                    // Timer and scheduled work
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: Theme.px(78)
@@ -222,7 +308,10 @@ QQC.Popup {
                             }
                             Text {
                                 textFormat: Text.PlainText
-                                text: root._fmtHours(root.report.focusSeconds) + " / " + root._fmtHours(root.report.meetingSeconds)
+                                text: root._fmtHours(root.report.focusSeconds)
+                                Layout.fillWidth: true
+                                minimumPixelSize: Theme.fsMd
+                                fontSizeMode: Text.HorizontalFit
                                 color: Theme.text
                                 font.family: Theme.fontDisplay
                                 font.pixelSize: Theme.fsXl
@@ -230,7 +319,7 @@ QQC.Popup {
                             }
                             Text {
                                 textFormat: Text.PlainText
-                                text: I18n.t("retro.kpi.zeroMeetingDays").arg(root.report.zeroMeetingWorkdays || 0)
+                                text: I18n.t("retro.plan").arg(root._fmtHours(root.report.plannedSeconds))
                                 color: Theme.textDim
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsXs
@@ -334,7 +423,9 @@ QQC.Popup {
                             Layout.fillWidth: true
                             Text {
                                 textFormat: Text.PlainText
-                                text: I18n.t("retro.heatmap.title")
+                                text: I18n.t("retro.heatmap.title") + ((root.report.heatmap || []).length
+                                      && root.report.heatmap[0].date !== root.report.fromDate
+                                      ? " · " + I18n.t("retro.from").arg(root.report.heatmap[0].date) : "")
                                 color: Theme.text
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsSm
@@ -433,15 +524,135 @@ QQC.Popup {
                                 onHoveredChanged: if (!heatHover.hovered) heatWrap.hoveredIdx = -1
                             }
 
+                            TapHandler {
+                                onTapped: (point) => {
+                                    const col = Math.floor(point.position.x / heatWrap.step);
+                                    const row = Math.floor(point.position.y / heatWrap.step);
+                                    const idx = row * heatWrap.cols + col;
+                                    if (idx >= 0 && idx < heatWrap.cells.length && col < heatWrap.cols)
+                                        root.showDay(heatWrap.cells[idx].date);
+                                }
+                            }
                             QQC.ToolTip.visible: heatHover.hovered && heatWrap.hoveredIdx >= 0 && heatWrap.hoveredIdx < heatWrap.cells.length
                             QQC.ToolTip.text: {
                                 const idx = heatWrap.hoveredIdx;
                                 if (idx < 0 || idx >= heatWrap.cells.length) return "";
                                 const d = heatWrap.cells[idx];
+                                if (!d.recorded) return d.date + " · " + I18n.t("retro.noData");
                                 return d.date + " · "
                                        + I18n.t("retro.heatmap.tip")
                                          .arg(d.closedCount || 0)
                                          .arg(d.trackedMinutes || 0);
+                            }
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spXs
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        Repeater {
+                            model: [
+                                {kind: "timer", label: I18n.t("retro.timer").arg(root._fmtHours(root.report.focusSeconds))},
+                                {kind: "plan", label: I18n.t("retro.plan").arg(root._fmtHours(root.report.plannedSeconds))},
+                                {kind: "meeting", label: I18n.t("retro.meetings").arg(root.report.meetingCount || 0)
+                                                                    .arg(root._fmtHours(root.report.meetingSeconds))}
+                            ]
+                            delegate: PillButton {
+                                required property var modelData
+                                objectName: "retro-detail-" + modelData.kind
+                                text: modelData.label
+                                selected: root.detailKind === modelData.kind
+                                onClicked: root.detailKind = selected ? "" : modelData.kind
+                            }
+                        }
+                        PillButton {
+                            visible: root.detailKind === "date"
+                            text: root.detailDate + " ×"
+                            selected: true
+                            onClicked: root.detailKind = ""
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: (root.report.recordedWorkdays > 0
+                               ? I18n.t("retro.kpi.zeroMeetingDays").arg(root.report.zeroMeetingWorkdays || 0)
+                                                                     .arg(root.report.recordedWorkdays)
+                               : I18n.t("retro.noWorkdays"))
+                              + (root.report.undatedSeconds > 0 ? " · " + I18n.t("retro.undated")
+                                  .arg(root._fmtHours(root.report.undatedSeconds)) : "")
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+                    Text {
+                        visible: root.detailKind.length > 0 && !root.detailRows.length
+                                && (root.detailKind !== "date" || !root.closedRows.length)
+                        text: I18n.t("retro.noData")
+                        color: Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsSm
+                    }
+                    ListView {
+                        id: detailList
+                        objectName: "retro-details"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(count, 5) * Theme.px(38)
+                        visible: count > 0
+                        clip: true
+                        model: root.detailRows
+                        QQC.ScrollBar.vertical: QQC.ScrollBar {}
+                        delegate: Rectangle {
+                            id: entry
+                            required property var modelData
+                            width: detailList.width
+                            height: Theme.px(38)
+                            radius: Theme.radiusSm
+                            color: detailClick.hovered || activeFocus ? Theme.panel3 : "transparent"
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spSm
+                                anchors.rightMargin: Theme.spLg
+                                spacing: Theme.spSm
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: I18n.fmtDateTime(entry.modelData.start, "dayMonthYear")
+                                          + "–" + (entry.modelData.running ? I18n.t("retro.running")
+                                              : Qt.formatDate(entry.modelData.end, "yyyy-MM-dd") === entry.modelData.date
+                                                ? I18n.fmtTime(entry.modelData.end) : Theme.fmtHour(24))
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: Theme.fsXs
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    text: (root.allProfiles ? (entry.modelData.profileName || I18n.t("retro.shared")) + " · " : "")
+                                          + (entry.modelData.title || entry.modelData.id)
+                                    color: Theme.text
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsSm
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: I18n.t(entry.modelData.kind === "meeting" ? "retro.meeting"
+                                                   : entry.modelData.kind === "timer" ? "retro.tracked" : "retro.planned")
+                                          + " · " + root._fmtHours(entry.modelData.seconds)
+                                    color: Theme.accent
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                }
+                            }
+                            ClickArea {
+                                id: detailClick
+                                label: entry.modelData.title || entry.modelData.id
+                                onActivated: root.openRow(entry.modelData)
                             }
                         }
                     }
@@ -615,22 +826,29 @@ QQC.Popup {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spXs
-                    visible: (root.report.closedTasks || []).length > 0
+                    visible: root.closedRows.length > 0
                     Text {
                         textFormat: Text.PlainText
-                        text: I18n.t("retro.shipped.title")
+                        text: I18n.t("retro.shipped.title") + " · " + root.closedRows.length
+                              + (root.detailKind === "date" ? " · " + root.detailDate : "")
                         color: Theme.text
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsSm
                         font.weight: Theme.fwTitle
                     }
-                    Repeater {
-                        model: (root.report.closedTasks || []).slice(0, 12)
+                    ListView {
+                        id: closedList
+                        objectName: "retro-closed"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(count, 12) * Theme.px(32)
+                        clip: true
+                        QQC.ScrollBar.vertical: QQC.ScrollBar {}
+                        model: root.closedRows
                         delegate: Rectangle {
                             id: taskRow
                             required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.px(32)
+                            width: closedList.width
+                            height: Theme.px(32)
                             radius: Theme.radiusSm
                             color: rowMA.hovered ? Theme.panel3 : "transparent"
                             RowLayout {
@@ -656,7 +874,8 @@ QQC.Popup {
                                     Layout.fillWidth: true
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
-                                    text: taskRow.modelData.title || ""
+                                    text: (root.allProfiles ? (taskRow.modelData.profileName || "") + " · " : "")
+                                          + (taskRow.modelData.title || "")
                                     color: Theme.text
                                     font.family: Theme.fontUi
                                     font.pixelSize: Theme.fsSm
@@ -674,10 +893,7 @@ QQC.Popup {
                                 id: rowMA
                                 label: taskRow.modelData.title || ""
                                 showTip: false
-                                onActivated: {
-                                    root.close();
-                                    root.taskActivated(taskRow.modelData.id);
-                                }
+                                onActivated: root.openRow(taskRow.modelData)
                             }
                         }
                     }
@@ -698,24 +914,11 @@ QQC.Popup {
             spacing: Theme.spMd
 
             PillButton {
-                objectName: "retro-copy-brag"
-                text: I18n.t("retro.copyBrag")
+                objectName: "retro-review"
+                text: I18n.t("retro.review")
                 primary: true
-                onClicked: { AppController.copyToClipboard(root.report.bragMarkdown || ""); AppController.showToast(I18n.t("settings.theme.copied")); }
-            }
-            PillButton {
-                objectName: "retro-save-note"
-                text: I18n.t("retro.saveNote")
-                onClicked: {
-                    const title = I18n.t("retro.noteTitle")
-                                  .arg(root.report.fromDate || "")
-                                  .arg(root.report.toDate || "");
-                    const id = AppController.saveBragDocumentNote(title, root.report.bragMarkdown || "");
-                    if (id && id.length > 0) {
-                        root.close();
-                        root.noteCreated(id);
-                    }
-                }
+                enabled: root.owner === AppController.activeProfileId
+                onClicked: root.review()
             }
             Item { Layout.fillWidth: true }
             PillButton {

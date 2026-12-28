@@ -1,6 +1,7 @@
 // The task as a document (APP-265): edited from the keyboard, saved by
 // itself, Esc back; the body edited block by block where it is drawn.
 import QtQuick
+import QtQuick.Controls.Basic
 import QtTest
 import TodoCpp
 
@@ -34,6 +35,34 @@ TestCase {
         return doc;
     }
     function typeText(s) { for (let i = 0; i < s.length; i++) keyClick(s[i]); }
+
+    SignalSpy { id: requested; target: AppController; signalName: "openTaskRequested" }
+    function test_repeat_action_confirms_one_new_local_task_and_keeps_private_content() {
+        const id = mkTask("Support pass", "Store this only on the original");
+        const menu = createTemporaryQmlObject("import TodoCpp; TaskMenuHost {}", host);
+        menu.taskId = id;
+        requested.clear();
+        menu.repeatPlan();
+        const overlay = tc.Overlay.overlay;
+        tryVerify(() => !!findChild(overlay, "repeat-task-title"));
+        const field = findChild(overlay, "repeat-task-title");
+        tryCompare(field, "activeFocus", true);
+        compare(field.text, "Support pass");
+        const description = findChild(overlay, "repeat-task-description");
+        verify(description && description.visible && !description.checked);
+        field.text = "Support next";
+        keyClick(Qt.Key_Return);
+        tryCompare(requested, "count", 1);
+        const created = requested.signalArguments[0][0];
+        tc.made.push(created);
+        verify(created && created !== id);
+        compare(AppController.taskById(created).title, "Support next");
+        compare(AppController.taskById(created).desc, "");
+        compare(AppController.taskById(id).desc, "Store this only on the original");
+        AppController.undo();
+        verify(!AppController.taskById(created).id);
+        compare(AppController.taskById(id).title, "Support pass");
+    }
 
     function test_title_saves_by_itself() {
         const id = mkTask("doc probe");
@@ -114,8 +143,30 @@ TestCase {
         doc.open(id);
         verify(!findChild(doc, "task-doc-due").visible, "an empty due date was shown");
         verify(!findChild(doc, "task-doc-estimate").visible);
+        verify(!findChild(doc, "te-waiting").visible);
         verify(findChild(doc, "task-doc-add").visible, "no + property");
         verify(findChild(doc, "task-doc-status").visible);
+    }
+
+    function test_request_a_reply_from_the_properties_menu_and_dismiss_without_changes() {
+        const id = mkTask("reply probe");
+        const doc = make();
+        doc.open(id);
+        const add = findChild(doc, "task-doc-add");
+        tryVerify(() => add.visible);
+        add.clicked();
+        const menu = findChild(doc, "task-doc-add-menu");
+        tryVerify(() => menu.opened);
+        const entry = findChild(menu, "task-doc-add-waiting");
+        verify(!!entry && entry.visible);
+        mouseClick(entry);
+        const picker = findChild(doc, "te-waiting-picker");
+        tryVerify(() => picker.opened);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !picker.visible);
+        verify(doc.opened);
+        verify(!findChild(doc, "te-waiting").visible);
+        verify(!AppController.waitingOn[id]);
     }
 
     function test_a_deleted_task_closes_the_document() {

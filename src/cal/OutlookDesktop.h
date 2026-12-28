@@ -4,22 +4,18 @@
 
 #include "cal/EventSpan.h"
 #include "cal/IcsSubscription.h"
+#include "cal/MeetingLinks.h"
 #include "integrations/LiveSync.h"
 
 #include <QDateTime>
 #include <QRegularExpression>
+#include <QSet>
 #include <QString>
+#include <QVariantMap>
 #include <QVector>
 
-// Meetings read from the Outlook installed on this computer (APP-118, the
-// Exchange case). A corporate Exchange usually forbids publishing a calendar
-// as a link, but the desktop Outlook already holds every meeting; on Windows
-// heap asks it through COM — read-only, nothing is changed in Outlook — and
-// shows them as a calendar subscription like any other ("sub:<id>:…").
-//
-// The COM side (OutlookDesktop_win.cpp) only copies fields out of Outlook;
-// everything heap decides about them is the pure code below, so it is tested
-// on every platform.
+// Read-only by default. Write targets live in memory only, and the COM
+// worker rechecks folder, item, occurrence and version before one action.
 namespace heap::cal {
 
 // One appointment occurrence, as Outlook reports it. Times are local.
@@ -36,6 +32,10 @@ struct OutlookItem {
   // AppointmentItem.ResponseStatus (OlResponseStatus): 0 none, 1 organized,
   // 2 tentative, 3 accepted, 4 declined, 5 not responded.
   int responseStatus = 0;
+  QString organizer;
+  QString attendees;
+  // Never serialized with the event. Invalidated at the next read.
+  QVariantMap target;
 };
 
 // OlResponseStatus as CalEvent::response.
@@ -55,6 +55,70 @@ inline QString outlookResponse(int status) {
   }
 }
 
+inline int outlookResponseCode(const QString& action) {
+  if(action == "accepted") {
+    return 3;
+  }
+  if(action == "declined") {
+    return 4;
+  }
+  if(action == "tentative") {
+    return 2;
+  }
+  return 0;
+}
+
+inline bool outlookCanChangeAlarm(const QVariantMap& target) {
+  const int current = target.value("outlookReminder", CalEvent::kReminderDefault).toInt();
+  return (current == CalEvent::kReminderOff || current >= 0) && !target.value("allDay").toBool() && target.value("response").toInt() != 4;
+}
+
+inline bool validOutlookAlarm(const QVariantMap& target, int minutes) {
+  return outlookCanChangeAlarm(target) && (minutes == CalEvent::kReminderOff || (minutes >= 0 && minutes <= 1440)) &&
+         target.value("outlookReminder").toInt() != minutes;
+}
+
+inline QStringList outlookAllowedActions(const QVariantMap& target) {
+  for(const char* field : {"store", "folder", "entry", "global", "account"}) {
+    if(target.value(field).toString().isEmpty()) {
+      return {};
+    }
+  }
+  if(!target.value("modified").toDateTime().isValid() || !target.value("start").toDateTime().isValid() ||
+     target.value("end").toDateTime() <= target.value("start").toDateTime() ||
+     !QSet<int>{0, 2, 3}.contains(target.value("recurrence", -1).toInt())) {
+    return {};
+  }
+  const int status = target.value("status", -1).toInt();
+  const int response = target.value("response", -1).toInt();
+  if(status == 3 && response >= 2 && response <= 5 && !target.value("organizer").toString().isEmpty()) {
+    QStringList options{"accepted", "tentative", "declined"};
+    options.removeAll(outlookResponse(response));
+    if(outlookCanChangeAlarm(target)) {
+      options.append("alarm");
+    }
+    return options;
+  }
+  if((status == 0 && response == 0) || (status == 1 && response == 1)) {
+    QStringList options{"cancel"};
+    if(!target.value("allDay").toBool()) {
+      options.prepend("move");
+    }
+    if(outlookCanChangeAlarm(target)) {
+      options.append("alarm");
+    }
+    return options;
+  }
+  return {};
+}
+
+struct OutlookChange {
+  QVariantMap target;
+  QString action;
+  QDateTime start;
+  int alarm = CalEvent::kReminderDefault;
+};
+
 struct OutlookRead {
   bool ok = false;
   QVector<OutlookItem> items;
@@ -68,7 +132,7 @@ bool outlookDesktopAvailable();
 // The default calendar's occurrences overlapping [from, to), recurring series
 // expanded. Blocking — Outlook can take seconds — so call it off the GUI
 // thread. Starts Outlook in the background if it is not running.
-OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to);
+OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to, const OutlookChange& change = {});
 
 // ── Refresh cadence and live updates (dogfood 2026-10-19, items 13–14) ──
 //
@@ -112,23 +176,6 @@ inline int desktopDebounceMs(const QDateTime& firstChange, const QDateTime& now)
   return static_cast<int>(heap::integrations::live::boundTo64(0, qMin<qint64>(kDesktopQuietMs, left), kDesktopQuietMs));
 }
 
-// The link to join a meeting: the first http(s) URL in its location, else in
-// its body. Talk, Zoom, Teams and Meet invitations all carry one.
-inline QString firstMeetingUrl(const QString& location, const QString& body) {
-  static const QRegularExpression kUrl(QStringLiteral(R"(https?://[^\s<>"'\]\)]+)"), QRegularExpression::CaseInsensitiveOption);
-  for(const QString* text : {&location, &body}) {
-    const QRegularExpressionMatch m = kUrl.match(*text);
-    if(m.hasMatch()) {
-      QString url = m.captured(0);
-      while(url.endsWith(QLatin1Char('.')) || url.endsWith(QLatin1Char(',')) || url.endsWith(QLatin1Char(';'))) {
-        url.chop(1);
-      }
-      return url;
-    }
-  }
-  return {};
-}
-
 inline double hourOf(const QDateTime& dt) {
   return dt.time().hour() + (dt.time().minute() / 60.0);
 }
@@ -153,6 +200,10 @@ inline QVector<CalEvent> outlookEvents(const QVector<OutlookItem>& items, const 
     e.notes = it.body.trimmed().left(4000);
     e.url = firstMeetingUrl(it.location, it.body);
     e.response = outlookResponse(it.responseStatus);
+    e.attendees = it.attendees;
+    if(!it.organizer.isEmpty()) {
+      e.invitation["organizer"] = QStringLiteral("ORGANIZER:") + it.organizer;
+    }
     QDate endDate = it.end.date();
     double end = hourOf(it.end);
     if(it.allDay && endDate > it.start.date() && it.end.time() == QTime(0, 0)) {

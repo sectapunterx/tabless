@@ -11,9 +11,12 @@ SmallDialog {
 
     property string profileId: ""
     property string profileName: ""
+    property string ownerId: ""
+    property string createdAt: ""
     property int taskCount: 0
     property int noteCount: 0
-    readonly property bool confirmed: confirmField.text.trim() === root.profileName.trim()
+    readonly property bool confirmed: root.profileName.trim().length > 0
+                                      && confirmField.text.trim() === root.profileName.trim()
 
     title: I18n.t("profile.delete.title").arg(root.profileName)
     fact: I18n.t("profile.delete.fact").arg(I18n.count(root.taskCount, "profile.delete.tasks"))
@@ -23,6 +26,8 @@ SmallDialog {
         const p = (AppController.profiles || []).find(x => x.id === id);
         if (!p) return;
         root.profileId = p.id;
+        root.ownerId = AppController.activeProfileId;
+        root.createdAt = String(p.createdAt || "");
         root.profileName = p.name || "";
         root.taskCount = p.tasks || 0;
         root.noteCount = p.notes || 0;
@@ -32,7 +37,16 @@ SmallDialog {
     }
 
     function submit() {
-        if (!root.confirmed) return;
+        if (!root.opened || !root.confirmed) return;
+        const all = AppController.profiles;
+        const p = all.find((item) => item.id === root.profileId);
+        if (all.length < 2 || !p || root.ownerId !== AppController.activeProfileId
+                || p.name !== root.profileName || String(p.createdAt || "") !== root.createdAt
+                || p.tasks !== root.taskCount || p.notes !== root.noteCount) {
+            root.close();
+            AppController.showToast(I18n.t("profile.err.changed"));
+            return;
+        }
         root.close();
         AppController.deleteProfile(root.profileId);
     }

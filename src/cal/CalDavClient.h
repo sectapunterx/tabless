@@ -47,7 +47,16 @@ class CalDavClient : public QObject {
              const QString& password,
              const QDateTime& from,
              const QDateTime& to,
-             const QList<QUrl>& known = {});
+             const QList<QUrl>& known = {},
+             bool discoverWrites = false);
+
+  // One confirmed action. No redirects, retries or blind replacements.
+  void submit(const QUrl& address,
+              const QString& user,
+              const QString& password,
+              const QVariantMap& target,
+              const QString& action,
+              const QDateTime& localStart);
 
   static constexpr qint64 kMaxBytes = 20LL * 1024 * 1024;
   static constexpr int kMaxHops = 4;  // address → principal → home → calendars
@@ -57,10 +66,18 @@ class CalDavClient : public QObject {
 
  private:
   using Done = std::function<void(int status, const QByteArray& body, const QUrl& finalUrl)>;
-  void send(const QByteArray& verb, const QUrl& url, int depth, const QByteArray& body, const Done& done, int redirects = 0);
+  void send(const QByteArray& verb,
+            const QUrl& url,
+            int depth,
+            const QByteArray& body,
+            const Done& done,
+            int redirects = 0,
+            bool challenged = false,
+            bool basic = false);
   void discover(const QUrl& url, int hops);
   void listHome(const QUrl& home);
   void queryNext();
+  void discoverScheduling(const QUrl& cal, const QUrl& principal, qsizetype first);
   void finish(bool ok, const QString& error = {});
 
   QNetworkAccessManager* m_nam = nullptr;
@@ -73,6 +90,11 @@ class CalDavClient : public QObject {
   FetchResult m_result;
   qint64 m_bytes = 0;
   bool m_done = false;
+  bool m_discoverWrites = false;
+  bool m_autoSchedule = false;
+  bool m_writing = false;
+  QByteArray m_ifMatch;
+  QString m_etag;
 };
 
 }  // namespace heap::cal::dav

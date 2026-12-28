@@ -16,6 +16,7 @@ Item {
     property string text: ""
     property string excludeTaskId: ""
     property var hit: ({})
+    property string request: ""
     readonly property bool shown: !!(root.hit && root.hit.id)
     readonly property bool enabledInSettings: !!(AppController.safety && AppController.safety.seenBefore)
 
@@ -25,8 +26,19 @@ Item {
     implicitWidth: line.implicitWidth
     implicitHeight: root.shown ? line.implicitHeight : 0
 
-    onTextChanged: lookup.restart()
-    onEnabledInSettingsChanged: lookup.restart()
+    onTextChanged: root.queueLookup()
+    onExcludeTaskIdChanged: root.queueLookup()
+    onEnabledInSettingsChanged: root.queueLookup()
+    Component.onDestruction: root.cancel()
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root.cancel(); }
+        function onErrorMemoryReady(token: string, page: var) {
+            if (token !== root.request) return;
+            root.request = "";
+            root.hit = root.enabledInSettings && page.rows && page.rows.length ? page.rows[0] : ({});
+        }
+    }
 
     Timer {
         id: lookup
@@ -34,12 +46,20 @@ Item {
         onTriggered: root.refresh()
     }
 
+    function cancel() {
+        lookup.stop();
+        if (root.request) AppController.cancelErrorMemory(root.request);
+        root.request = "";
+        root.hit = ({});
+    }
+    function queueLookup() {
+        root.cancel();
+        if (root.enabledInSettings && root.text.length >= 8) lookup.restart();
+    }
     function refresh() {
-        if (!root.enabledInSettings || root.text.length < 8) {
-            root.hit = ({});
-            return;
-        }
-        root.hit = AppController.seenBefore(root.text, root.excludeTaskId);
+        root.cancel();
+        if (root.enabledInSettings && root.text.length >= 8)
+            root.request = AppController.requestErrorMemory(root.text, root.excludeTaskId, 0, 1, false, true);
     }
 
     function _date(d) {
@@ -54,7 +74,8 @@ Item {
             if (!root.shown) return "";
             const when = root._date(root.hit.date);
             const base = I18n.t("seen.hint").arg(root.hit.title);
-            return when.length > 0 ? base + " · " + when : base;
+            return [base, root.hit.profileName, root.hit.location, root.hit.line >= 0 ? "L" + (root.hit.line + 1) : "", when]
+                .filter(Boolean).join(" · ");
         }
         textFormat: Text.PlainText
         color: hintArea.hovered ? Theme.accentStrong : Theme.textMuted
@@ -65,8 +86,8 @@ Item {
         ClickArea {
             id: hintArea
             objectName: "seen-before-open"
-            label: I18n.t("seen.open")
-            showTip: false
+            label: root.shown ? [I18n.t("seen.open"), line.text, root.hit.basis, root.hit.excerpt].filter(Boolean).join("\n")
+                              : I18n.t("seen.open")
             onActivated: root.activated(root.hit)
         }
     }

@@ -60,6 +60,26 @@ TestCase {
         return AppController.taskById(id);
     }
 
+    function test_a_reminder_to_write_can_be_kept_in_people_at_the_selected_time() {
+        const qc = openCapture();
+        const spy = spyOn(qc);
+        const before = AppController.people.rowCount();
+        const tasks = AppController.tasks.rowCount();
+        type(qc, "напомни написать @qctester про миграцию завтра в 15:00");
+        const mode = findChild(qc, "qc-contact-mode");
+        tryVerify(() => mode.visible);
+        verify(!qc._asPing);
+        mode.clicked();
+        verify(qc._asPing);
+        qc._submitFromKey(false);
+        tryCompare(spy, "count", 1);
+        verify(spy.signalArguments[0][0].includes(I18n.fmtTime(new Date(2026, 11, 25, 15, 0))));
+        compare(AppController.tasks.rowCount(), tasks);
+        compare(AppController.people.rowCount(), before + 1);
+        AppController.undo();
+        compare(AppController.people.rowCount(), before);
+    }
+
     function test_a_time_said_shows_the_chip_and_enter_makes_the_reminder() {
         const qc = openCapture();
         const spy = spyOn(qc);
@@ -174,20 +194,87 @@ TestCase {
         compare(new Date(t.remindAt).getTime(), pick.at.getTime());
     }
 
-    function test_tab_makes_an_ordinary_task() {
+    function test_waking_from_sleep_rechecks_the_moment_even_when_the_selected_key_is_unchanged() {
+        const qc = openCapture();
+        const rc = findChild(qc, "reminder-capture");
+        type(qc, "remind me to call selfrem");
+        const morning = new Date(2026, 9, 20, 10, 0);
+        const later = new Date(2026, 9, 20, 14, 0);
+        rc.refresh(morning);
+        rc.restoreChoice("hour");
+        compare(rc.choiceKey(), "hour");
+        verify(rc.confirmPreview());
+        rc.refresh(later);
+        rc.refresh(later); // a separate popup refresh must not clear the warning
+        compare(rc.choiceKey(), "hour");
+        verify(!rc.confirmPreview());
+        verify(rc.confirmPreview());
+        compare(rc.draft().remindAt.getHours(), 15);
+        type(qc, "напомни мне позвонить selfrem завтра в 09:00");
+        rc.refresh(morning);
+        verify(rc.info.timed);
+        rc.confirmPreview();
+        rc.refresh(new Date(2026, 9, 21, 10, 0));
+        verify(!rc.confirmPreview());
+        verify(rc.confirmPreview());
+        compare(rc.draft().remindAt.getDate(), 22);
+        findChild(qc, "qc-input").clear();
+        qc.close();
+    }
+
+    function test_tab_keeps_type_and_explicit_toggle_is_reversible() {
         const qc = openCapture();
         const spy = spyOn(qc);
         type(qc, "напомни Антону про ревью selfrem");
         const rc = findChild(qc, "reminder-capture");
         verify(rc.visible);
         keyClick(Qt.Key_Tab);
-        verify(!rc.visible, "Tab left the reminder on");
+        verify(rc.active, "Tab changed the capture type");
         verify(qc.opened, "Tab left the capture");
+        const toggle = findChild(rc, "reminder-type");
+        const clicks = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "clicked" }', host);
+        clicks.target = toggle;
+        // The centered popup changes height when the options row disappears.
+        // Use the rendered coordinates of the button after each layout pass.
+        for (let i = 1; i <= 3; ++i) {
+            tryVerify(() => toggle.visible && toggle.enabled && toggle.width > 0 && toggle.height > 0);
+            waitForRendering(toggle);
+            mouseClick(toggle);
+            tryCompare(clicks, "count", i);
+            compare(rc.dismissed, i % 2 !== 0);
+            compare(rc.active, i % 2 === 0);
+        }
+        findChild(qc, "qc-input").forceActiveFocus();
         keyClick(Qt.Key_Return);
         tryVerify(() => spy.count === 1);
         const t = madeTask(spy, 0);
         verify(!t.reminder, "Tab still made a reminder");
         verify(t.title.indexOf("напомни") === 0, "the phrase left the title: " + t.title);
+    }
+
+    function test_dismissed_reminder_and_chip_corrections_survive_esc() {
+        const qc = openCapture();
+        const raw = "remind me selfrem check tomorrow";
+        type(qc, raw);
+        const rc = findChild(qc, "reminder-capture");
+        const toggle = findChild(rc, "reminder-type");
+        waitForRendering(toggle);
+        mouseClick(toggle);
+        verify(rc.dismissed);
+        qc._rejected = ["tomorrow"];
+        qc._overridePriority = "P1";
+        qc.close();
+        tryVerify(() => !qc.visible);
+        const restored = openCapture();
+        const field = findChild(restored, "qc-input");
+        compare(field.text, raw);
+        compare(restored._rejected[0], "tomorrow");
+        compare(restored._overridePriority, "P1");
+        verify(!findChild(restored, "reminder-capture").active);
+        field.clear();
+        restored.close();
+        tryVerify(() => !restored.visible);
+        verify(!AppController.captureDraftFor(AppController.activeProfileId).text);
     }
 
     function test_enter_spam_makes_one() {

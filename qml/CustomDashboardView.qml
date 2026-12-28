@@ -26,10 +26,16 @@ FocusScope {
     property real _menuDropX: -1
     property real _menuDropY: -1
     property string _menuWidgetId: ""
+    property string _menuPageId: ""
 
     signal openTaskRequested(string taskId)
     signal openEventRequested(string eventId, var occurrence)
     signal openNoteRequested(string noteId)
+    signal switchProfileRequested(string profileId)
+    signal reviewCaptureRequested(var request)
+    signal taskCaptured(string title, string taskId)
+    signal personEditRequested(string id)
+    signal personAddRequested()
     signal openCustomizerRequested()
     signal originalRequested()
     readonly property string scrollKey: JSON.stringify([AppController.activeProfileId, root.pageId])
@@ -44,7 +50,7 @@ FocusScope {
         Workspace.screenOffsets[root.scrollKey] = Math.max(0, gridScroll.viewport.contentY);
     }
     onScrollKeyChanged: Qt.callLater(root.restoreScroll)
-    onVisibleChanged: if (visible) Qt.callLater(root.restoreScroll)
+    onVisibleChanged: if (visible) { root.refreshSoon(); Qt.callLater(root.restoreScroll); }
     Component.onCompleted: Qt.callLater(root.restoreScroll)
     Connections {
         target: gridScroll.viewport
@@ -62,31 +68,49 @@ FocusScope {
     signal openCustomPageRequested(string pageId)
     signal addElementAtRequested(real dropX, real dropY)
 
+    // Coalesce model notifications from bulk updates. Static pages do
+    // no background work, even when the editor leaves them instantiated.
+    readonly property bool needsSummary: visible && Array.prototype.some.call(widgets, w => ["pulse","progressRing","gitStatus"].includes(w.type))
+    readonly property bool timeDependent: needsSummary || (visible && Array.prototype.some.call(widgets, w => ["dayPlan","waits"].includes(w.type)))
+    readonly property var summary: {
+        void(_rev);
+        return needsSummary ? AppController.widgetTaskPage({type:"summary"},0,0) : ({});
+    }
+    function refreshSoon() {
+        if (visible && !refresh.running) refresh.start();
+    }
     Timer {
-        interval: 30000
+        id: refresh
+        interval: 32
+        onTriggered: if (root.visible) root._rev++
+    }
+    Timer {
+        interval: 60000
         repeat: true
-        running: root.visible
-        onTriggered: root._rev++
+        running: root.timeDependent && AppController.appActive
+        onTriggered: root.refreshSoon()
     }
-    Connections {
-        target: AppController.tasks
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
+    component ModelWatcher: Connections {
+        enabled: root.visible
+        function onDataChanged() { root.refreshSoon(); }
+        function onModelReset() { root.refreshSoon(); }
+        function onRowsInserted() { root.refreshSoon(); }
+        function onRowsRemoved() { root.refreshSoon(); }
+        function onRowsMoved() { root.refreshSoon(); }
     }
-    Connections {
-        target: AppController.events
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
-    }
-    Connections {
-        target: AppController.notes
-        function onDataChanged() { root._rev++; }
-        function onModelReset() { root._rev++; }
-    }
+    ModelWatcher { target: AppController.tasks }
+    ModelWatcher { target: AppController.events }
+    ModelWatcher { target: AppController.notes }
+    ModelWatcher { target: AppController.people }
     Connections {
         target: AppController
-        function onMrThreadsChanged() { root._rev++; }
-        function onStatusesChanged() { root._rev++; }
+        function onMrThreadsChanged() { root.refreshSoon(); }
+        function onStatusesChanged() { root.refreshSoon(); }
+        function onGitSyncChanged() { root.refreshSoon(); }
+        function onTimerStateChanged() { root.refreshSoon(); }
+        function onActiveProfileChanged() { root.refreshSoon(); }
+        function onTodayChanged() { root.refreshSoon(); }
+        function onAppActiveChanged() { if (AppController.appActive) root.refreshSoon(); }
     }
 
     readonly property var page: Workspace.customPageById(root.pageId)
@@ -102,8 +126,8 @@ FocusScope {
         return offsets;
     }
 
-    function revealWidget() : void {
-        const w = root.selectedWidget;
+    function revealWidget() : void { root.revealItem(root.selectedWidget); }
+    function revealItem(w) : void {
         if (!w || !Workspace.editMode || !gridScroll.viewport) return;
         const top = gridScroll.viewport.contentY;
         if (w.y < top || w.y + w.h > top + gridScroll.height)
@@ -323,7 +347,7 @@ FocusScope {
         const w = root.selectedWidget;
         if (!w || !Workspace.editMode) return;
         const st = w.style || WP.DEFAULT_WIDGET_STYLE;
-        if (st.locked && !resizeMode) return;
+        if (st.locked) return;
         const gw = root.gridW;
         const curX = Number(w.x || 0) * gw;
         const curW = Number(w.w || 0.333) * gw;
@@ -341,8 +365,26 @@ FocusScope {
         }
     }
 
+    function showWidgetMenu(card, x, y) {
+        if (!card || !Workspace.editMode) return;
+        root._menuPageId = root.pageId;
+        root._menuWidgetId = card.wId;
+        Workspace.selectWidget(card.wId);
+        widgetCtxMenu.popup(card, x, y);
+    }
+    function menuKey(e) {
+        return e.key === Qt.Key_Menu || (e.key === Qt.Key_F10 && (e.modifiers & Qt.ShiftModifier));
+    }
     Keys.onPressed: (e) => {
         if (!Workspace.editMode || !root.selectedWidget) return;
+        const focused = root.Window.window ? root.Window.window.activeFocusItem : null;
+        if (focused && focused !== root && focused.objectName.indexOf("ws-card-select-") !== 0) return;
+        if (root.menuKey(e)) {
+            const index = root.widgets.findIndex((w) => w.id === Workspace.selectedWidgetId);
+            if (index >= 0) root.showWidgetMenu(widgetCards.itemAt(index), Theme.spSm, Theme.spSm);
+            e.accepted = true;
+            return;
+        }
         const shift = (e.modifiers & Qt.ShiftModifier) !== 0;
         const ctrl = (e.modifiers & Qt.ControlModifier) !== 0;
         const step = shift ? 24 : 8;
@@ -351,10 +393,10 @@ FocusScope {
         else if (e.key === Qt.Key_Up) { root._nudgeSelected(0, -step, shift); e.accepted = true; }
         else if (e.key === Qt.Key_Down) { root._nudgeSelected(0, step, shift); e.accepted = true; }
         else if (e.key === Qt.Key_Delete || e.key === Qt.Key_Backspace) {
-            Workspace.removeWidget(root.pageId, String(root.selectedWidget.id));
+            if (!e.isAutoRepeat) Workspace.removeWidget(root.pageId, String(root.selectedWidget.id));
             e.accepted = true;
         } else if (ctrl && e.key === Qt.Key_D) {
-            Workspace.duplicateWidget(root.pageId, String(root.selectedWidget.id));
+            if (!e.isAutoRepeat) Workspace.duplicateWidget(root.pageId, String(root.selectedWidget.id));
             e.accepted = true;
         }
     }
@@ -469,39 +511,43 @@ FocusScope {
     AppMenu {
         id: widgetCtxMenu
         objectName: "ws-widget-context-menu"
+        readonly property var targetWidget: root._menuPageId === root.pageId && Workspace.editMode
+                                            ? root.widgets.find((w) => w.id === root._menuWidgetId) : null
+        onTargetWidgetChanged: if (!targetWidget && visible) close()
         AppMenuItem {
+            objectName: "ws-menu-duplicate"
             text: I18n.t("ws.menu.duplicate")
-            onTriggered: if (root._menuWidgetId.length) Workspace.duplicateWidget(root.pageId, root._menuWidgetId)
+            onTriggered: if (widgetCtxMenu.targetWidget) Workspace.duplicateWidget(root._menuPageId, root._menuWidgetId)
         }
         AppMenuItem {
             text: I18n.t("ws.menu.bringFront")
-            onTriggered: if (root._menuWidgetId.length) Workspace.setWidgetLayer(root.pageId, root._menuWidgetId, "front")
+            onTriggered: if (widgetCtxMenu.targetWidget) Workspace.setWidgetLayer(root._menuPageId, root._menuWidgetId, "front")
         }
         AppMenuItem {
             text: I18n.t("ws.menu.sendBack")
-            onTriggered: if (root._menuWidgetId.length) Workspace.setWidgetLayer(root.pageId, root._menuWidgetId, "back")
+            onTriggered: if (widgetCtxMenu.targetWidget) Workspace.setWidgetLayer(root._menuPageId, root._menuWidgetId, "back")
         }
         AppMenuItem {
             text: I18n.t("ws.menu.toggleLock")
             onTriggered: {
-                if (!root._menuWidgetId.length) return;
-                const w = Workspace.selectedWidget(root.pageId);
+                const w = widgetCtxMenu.targetWidget;
+                if (!w) return;
                 const locked = !!(w && w.style && w.style.locked);
                 Workspace.updateWidgetStyle(root.pageId, root._menuWidgetId, { locked: !locked });
             }
         }
         AppMenuItem {
             text: I18n.t("ws.menu.surfaceGlass")
-            onTriggered: if (root._menuWidgetId.length) Workspace.updateWidgetStyle(root.pageId, root._menuWidgetId, { surface: "glass" })
+            onTriggered: if (widgetCtxMenu.targetWidget) Workspace.updateWidgetStyle(root._menuPageId, root._menuWidgetId, { surface: "glass" })
         }
         AppMenuItem {
             text: I18n.t("ws.menu.surfaceTransparent")
-            onTriggered: if (root._menuWidgetId.length) Workspace.updateWidgetStyle(root.pageId, root._menuWidgetId, { surface: "transparent" })
+            onTriggered: if (widgetCtxMenu.targetWidget) Workspace.updateWidgetStyle(root._menuPageId, root._menuWidgetId, { surface: "transparent" })
         }
         AppMenuItem {
             text: I18n.t("ws.menu.deleteWidget")
             danger: true
-            onTriggered: if (root._menuWidgetId.length) Workspace.removeWidget(root.pageId, root._menuWidgetId)
+            onTriggered: if (widgetCtxMenu.targetWidget) Workspace.removeWidget(root._menuPageId, root._menuWidgetId)
         }
     }
 
@@ -770,6 +816,7 @@ FocusScope {
 
                 // Placed widgets (free normalized X/W + pixel Y/H + 8-handle resize + ПКМ)
                 Repeater {
+                    id: widgetCards
                     model: root.singleCol ? root.sortedWidgets : root.widgets
                     delegate: Rectangle {
                         id: card
@@ -894,25 +941,36 @@ FocusScope {
                                         visible: !Workspace.editMode && card.wData.type === "statusColumn" && card.wCfg.showQuickAdd !== false
                                         small: true
                                         text: "+"
+                                        actionHint: I18n.t("sidebar.newTask")
+                                        enabled: Array.prototype.some.call(AppController.statuses, status => String(status.id) === String(card.wCfg.statusId || "prog"))
                                         onClicked: root.newTaskInStatusRequested(String(card.wCfg.statusId || "prog"))
                                     }
                                 }
 
                                 StudioWidgetBody {
+                                    // The pointer is intercepted by the edit surface. Do the
+                                    // same for keyboard and assistive actions underneath.
+                                    enabled: !Workspace.editMode
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     pageId: root.pageId
                                     widget: card.wData
                                     rev: root._rev
+                                    suppliedSummary: root.summary
                                     fontScale: root._fontScaleVal(card.wStyle)
                                     widgetAccent: card.effAccent
                                     onOpenTaskRequested: (tid) => root.openTaskRequested(tid)
                                     onOpenEventRequested: (eid, occ) => root.openEventRequested(eid, occ)
                                     onOpenNoteRequested: (nid) => root.openNoteRequested(nid)
+                                    onSwitchProfileRequested: (profileId) => root.switchProfileRequested(profileId)
+                                    onReviewCaptureRequested: (request) => root.reviewCaptureRequested(request)
+                                    onTaskCaptured: (title, taskId) => root.taskCaptured(title, taskId)
+                                    onPersonEditRequested: id => root.personEditRequested(id)
+                                    onPersonAddRequested: root.personAddRequested()
                                     onNewTaskInStatusRequested: (sid) => root.newTaskInStatusRequested(sid)
                                     onRunCommandRequested: (cmd) => root.runCommandRequested(cmd)
                                     onOpenCustomPageRequested: (pid) => root.openCustomPageRequested(pid)
-                                    onRevBump: root._rev++
+                                    onRevBump: root.refreshSoon()
                                 }
                             }
                         }
@@ -921,6 +979,25 @@ FocusScope {
                         MouseArea {
                             id: selectDragMA
                             objectName: "ws-card-select-" + card.wData.type
+                            activeFocusOnTab: visible
+                            Accessible.role: Accessible.Button
+                            Accessible.name: card.wStyle.title || I18n.t("ws.widget." + card.wData.type)
+                            Accessible.onPressAction: Workspace.selectWidget(card.wId)
+                            onActiveFocusChanged: if (activeFocus) root.revealItem(card.wData)
+                            FocusRing { target: selectDragMA }
+                            Keys.onPressed: (e) => {
+                                if (root.menuKey(e)) {
+                                    root.showWidgetMenu(card, Theme.spSm, Theme.spSm);
+                                    e.accepted = true;
+                                } else if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) {
+                                    if (!e.isAutoRepeat) Workspace.selectWidget(card.wId);
+                                    e.accepted = true;
+                                } else if (!card.isSelected) {
+                                    // Never move or delete the previously selected card.
+                                    e.accepted = [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+                                                  Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_D].indexOf(e.key) >= 0;
+                                }
+                            }
                             anchors.fill: parent
                             z: 20
                             visible: Workspace.editMode
@@ -936,9 +1013,7 @@ FocusScope {
                             onPressed: (m) => {
                                 root.forceActiveFocus();
                                 if (m.button === Qt.RightButton) {
-                                    Workspace.selectWidget(card.wId);
-                                    root._menuWidgetId = card.wId;
-                                    widgetCtxMenu.popup(card, m.x, m.y);
+                                    root.showWidgetMenu(card, m.x, m.y);
                                     return;
                                 }
                                 const pt = selectDragMA.mapToItem(gridCanvas, m.x, m.y);

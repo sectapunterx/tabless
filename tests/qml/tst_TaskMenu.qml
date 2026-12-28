@@ -65,11 +65,32 @@ TestCase {
             if (it && it.objectName && it.visible && it.height > 0 && String(it.objectName).indexOf("Sep") < 0) shown.push(it.objectName);
         }
         compare(shown, ["tc-menu-edit", "tc-menu-open", "tc-menu-done", "tc-menu-priority", "tc-menu-due",
-                        "tc-menu-schedule", "tc-menu-copylink", "tc-menu-refresh", "tc-menu-delete", "tc-menu-delete-off"]);
+                        "tc-menu-schedule", "tc-menu-status", "tc-menu-timer", "tc-menu-copylink", "tc-menu-refresh",
+                        "tc-menu-branch", "tc-menu-copybranch", "tc-menu-repeat", "tc-menu-delete", "tc-menu-delete-off"]);
         let off = null;
         for (let i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "tc-menu-delete-off") off = m.itemAt(i);
         verify(!off.enabled);
         m.close();
+    }
+    function test_issue_keeps_personal_moves_and_read_only_reviews_show_the_reason() {
+        const h = createTemporaryQmlObject('import TodoCpp; TaskMenuHost {}', host);
+        h.anchorItem = host;
+        h.task = { id: "corp-1", title: "Check CI", status: "todo", priority: "P2",
+            ticket: { provider: "jira", key: "CORP-1", remoteStatus: "On Hold" } };
+        const menu = h.contextMenu();
+        const items = Array.from({ length: menu.count }, (_, i) => menu.itemAt(i));
+        const move = items.find(it => it && it.objectName === "tc-menu-status");
+        const timer = items.find(it => it && it.objectName === "tc-menu-timer");
+        verify(move.enabled);
+        verify(timer.enabled);
+        compare(move.text, I18n.t("ticket.myColumn"));
+        compare(move.note, I18n.t("taskmenu.localOnly"));
+        verify(move.noteTip.indexOf("On Hold") >= 0);
+        h.task = { id: "pr-1", title: "Review", status: "todo",
+            ticket: { provider: "github", key: "#1", review: true } };
+        verify(!move.enabled);
+        compare(move.noteTip, I18n.t("ticket.lockReview"));
+        verify(timer.enabled);
     }
     // R3-044: the Done-stage column is last, after a separator, with d.
     function test_status_list_puts_done_last() {

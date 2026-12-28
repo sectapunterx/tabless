@@ -31,8 +31,8 @@ using heap::testing::FakeHttpServer;
 const QByteArray kProject = "/api/v4/projects/group%2Fapp";
 
 void routeMr(FakeHttpServer& server, const QByteArray& author, const QByteArray& state) {
-  const QByteArray mr = R"({"iid":7,"state":")" + state +
-                        R"(","web_url":"https://gitlab.company.ru/group/app/-/merge_requests/7","title":"Fix","target_branch":"main",
+  const QByteArray mr = R"({"iid":7,"state":")" + state + R"(","web_url":")" + server.base().toUtf8() +
+                        R"(/group/app/-/merge_requests/7","title":"Fix","target_branch":"main",
       "author":{"username":")" +
                         author + R"("},"reviewers":[{"username":"bob"}]})";
   server.route("GET /api/v4/user", {200, R"({"username":"fin"})", {}});
@@ -65,7 +65,9 @@ class ForgeTickets : public ::testing::Test {
     app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
   }
 
+  QString origin = QStringLiteral("https://gitlab.company.ru");
   void connectForge(const QString& id, const FakeHttpServer& server) {
+    origin = server.base();
     app_->setIntegrationSecret(id, QStringLiteral("token"), QStringLiteral("tok-") + id);
     writeSettings([&](QJsonObject& s) {
       QJsonObject integrations = s.value(QStringLiteral("integrations")).toObject();
@@ -82,7 +84,7 @@ class ForgeTickets : public ::testing::Test {
     t.status = QStringLiteral("review");
     t.externalProvider = QStringLiteral("gitlab");
     t.externalId = QStringLiteral("!7");
-    t.externalUrl = QStringLiteral("https://gitlab.company.ru/group/app/-/merge_requests/7");
+    t.externalUrl = origin + QStringLiteral("/group/app/-/merge_requests/7");
     t.externalMeta.project = QStringLiteral("group/app");
     t.externalMeta.author = QStringLiteral("fin");
     t.externalMeta.details = QJsonObject{{QStringLiteral("kind"), QStringLiteral("mr")},
@@ -193,19 +195,30 @@ TEST_F(ForgeTickets, TheSettingOffIsTheReason) {
   EXPECT_TRUE(server.seen().isEmpty()) << "off means nothing is asked";
 }
 
-TEST_F(ForgeTickets, AnIssueWithAFoldedGithubPrUsesTheOnlyGithubConnected) {
+TEST_F(ForgeTickets, ACardFromAnotherInstanceDoesNotTryTheOnlyConnectedServer) {
+  FakeHttpServer server;
+  connectForge(QStringLiteral("gitlab"), server);
+  origin = QStringLiteral("https://other.invalid");
+  addMrCard(QStringLiteral("gitlab-MR7"));
+  app_->refreshGitForTaskBranch(QStringLiteral("gitlab-MR7"));
+  const auto report = ownersSoon(QStringLiteral("gitlab-MR7"), "reason");
+  EXPECT_EQ(report.value("reason").toString(), QStringLiteral("noAccess"));
+  EXPECT_TRUE(server.seen().isEmpty());
+}
+
+TEST_F(ForgeTickets, AnIssueWithAFoldedGithubPrUsesTheMatchingEnterpriseInstance) {
   FakeHttpServer server;
   const QByteArray r = "/api/v3/repos/team/app";
   server.route("GET /api/v3/user", {200, R"({"login":"fin"})", {}});
   server.route("GET " + r + "/pulls/12",
                {200,
-                R"({"number":12,"state":"open","html_url":"https://github.com/team/app/pull/12",
+                R"({"number":12,"state":"open","html_url":")" + server.base().toUtf8() + R"(/team/app/pull/12",
       "base":{"ref":"main"},"user":{"login":"fin"}})",
                 {}});
   server.route("GET " + r + "/pulls/12/reviews", {200, "[]", {}});
   server.route("GET " + r + "/pulls/12/files", {200, R"([{"filename":"web/x.ts"}])", {}});
   server.route("GET " + r + "/contents/CODEOWNERS", {200, "web/ @frontend\n", {}});
-  // An Enterprise-style host on the integration; the PR link says github.com.
+  // The PR and integration must share the same Enterprise instance.
   connectForge(QStringLiteral("github"), server);
   Task t;
   t.id = QStringLiteral("jira-ACM-3");
@@ -216,7 +229,7 @@ TEST_F(ForgeTickets, AnIssueWithAFoldedGithubPrUsesTheOnlyGithubConnected) {
   app_->tasks()->setGitInfoForId(t.id,
                                  {{QStringLiteral("prState"), QStringLiteral("open")},
                                   {QStringLiteral("prNumber"), 12},
-                                  {QStringLiteral("prUrl"), QStringLiteral("https://github.com/team/app/pull/12")}});
+                                  {QStringLiteral("prUrl"), server.base() + QStringLiteral("/team/app/pull/12")}});
   app_->refreshGitForTaskBranch(t.id);
   const QVariantMap rep = ownersSoon(t.id, "found");
   ASSERT_TRUE(rep.value(QStringLiteral("found")).toBool()) << server.seen().join('\n').toStdString();

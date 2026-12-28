@@ -1,4 +1,5 @@
 import type { DesktopOS } from './os';
+import { RELEASES_URL } from './site';
 
 export interface Asset {
   name: string;
@@ -6,67 +7,58 @@ export interface Asset {
   url: string;
 }
 
+export type AssetKind = 'installer' | 'portable' | 'dmg' | 'appimage';
+export type Package = Asset & { kind: AssetKind };
+
 export interface Release {
   tag: string;
-  name: string;
   date: string;
-  body: string;
   url: string;
-  prerelease: boolean;
-  assets: Asset[];
+  packages: Record<DesktopOS, Package[]>;
+  sums: Asset;
+  sbom: Asset | null;
 }
 
-/** Which kind of download a release file is; the page names it in its own language. */
-export type AssetKind = 'installer' | 'portable' | 'dmg' | 'appimage';
+const packages = [
+  ['windows', 'installer', 'windows-setup.exe'],
+  ['windows', 'portable', 'windows-portable.zip'],
+  ['macos', 'dmg', 'macos.dmg'],
+  ['linux', 'appimage', 'linux-x86_64.AppImage'],
+] as const;
 
-export interface ClassifiedAsset extends Asset {
-  os: DesktopOS;
-  kind: AssetKind;
-  /** Lower comes first within an OS. */
-  rank: number;
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
 }
 
-// By suffix, so the heap-* files of 0.7.x, the lowkey-* files of 0.8.x and the tabless-* files after
-// them are all found.
-// Releases up to 0.5.1 also carried a .deb and a tarball built against Qt 6.4, on which the UI
-// does not run; they are deliberately not offered. Checksums and the SBOM are not downloads.
-const KINDS: Array<{ test: RegExp; os: DesktopOS; kind: AssetKind; rank: number }> = [
-  { test: /windows-setup\.exe$/i, os: 'windows', kind: 'installer', rank: 0 },
-  { test: /windows-portable\.zip$/i, os: 'windows', kind: 'portable', rank: 1 },
-  { test: /\.dmg$/i, os: 'macos', kind: 'dmg', rank: 0 },
-  { test: /\.appimage$/i, os: 'linux', kind: 'appimage', rank: 0 },
-];
+// Releases can also contain experimental builds, older names and auxiliary assets.
+// Only present a complete stable set with a matching checksums file. A partially
+// uploaded release is still reachable on GitHub, where its status can change.
+export function stableRelease(raw: unknown): Release | null {
+  if (!record(raw) || raw.draft !== false || raw.prerelease !== false) return null;
+  const { tag_name: tag, published_at: date, html_url: url, assets } = raw;
+  if (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+$/.test(tag) ||
+      typeof date !== 'string' || !Number.isFinite(Date.parse(date)) ||
+      typeof url !== 'string' || url !== `${RELEASES_URL}/tag/${tag}` || !Array.isArray(assets)) return null;
 
-export function classifyAsset(asset: Asset): ClassifiedAsset | null {
-  const k = KINDS.find((x) => x.test.test(asset.name));
-  return k ? { ...asset, os: k.os, kind: k.kind, rank: k.rank } : null;
-}
-
-// The names the app has shipped under, newest first. A release made during a rename also carries
-// copies under the previous name for the old updater (heap-* next to lowkey-* from 0.8.0); the page
-// offers only the files under the newest name the release has.
-const NAMES = ['tabless', 'lowkey', 'heap'];
-
-// The latest release also carries the feature build (tabless-v0.9.2-feature-<sha>-…), which the app
-// downloads for those who ask; the site offers only the release itself.
-const CHANNEL_BUILD = /-v?\d+\.\d+\.\d+-(?:feature|unstable)-/i;
-
-function prefixOf(name: string): string | undefined {
-  return NAMES.find((n) => name.toLowerCase().startsWith(`${n}-`));
-}
-
-export function assetsByOS(release: Release): Record<DesktopOS, ClassifiedAsset[]> {
-  const out: Record<DesktopOS, ClassifiedAsset[]> = { windows: [], macos: [], linux: [] };
-  const newest = NAMES.find((n) => release.assets.some((a) => prefixOf(a.name) === n));
-  for (const a of release.assets) {
-    if (CHANNEL_BUILD.test(a.name)) continue;
-    const p = prefixOf(a.name);
-    if (newest && p && p !== newest) continue;
-    const c = classifyAsset(a);
-    if (c) out[c.os].push(c);
+  function findFile(name: string): Asset | null {
+    const matches = (assets as unknown[]).filter((a) => record(a) && a.name === name);
+    const file = matches[0];
+    const expected = `${RELEASES_URL}/download/${tag}/${name}`;
+    if (matches.length !== 1 || !record(file) || file.browser_download_url !== expected ||
+        file.state !== 'uploaded' || typeof file.size !== 'number' ||
+        !Number.isSafeInteger(file.size) || file.size < 1) return null;
+    return { name, url: expected, size: file.size };
   }
-  for (const list of Object.values(out)) list.sort((a, b) => a.rank - b.rank);
-  return out;
+
+  const sums = findFile('SHA256SUMS');
+  if (!sums) return null;
+  const files: Release['packages'] = { windows: [], macos: [], linux: [] };
+  for (const [os, kind, suffix] of packages) {
+    const file = findFile(`tabless-${tag}-${suffix}`);
+    if (!file) return null;
+    files[os].push({ ...file, kind });
+  }
+  return { tag, date, url, packages: files, sums, sbom: findFile(`tabless-${tag}-sbom.spdx.json`) };
 }
 
 /** Megabytes the way the page prints them: 39 715 428 bytes → "39.7". */
@@ -80,15 +72,4 @@ export function versionOf(tag: string): string {
 
 export function formatDate(iso: string, lang: 'ru' | 'en'): string {
   return new Date(iso).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-}
-
-/** The file the big download button offers on each platform. */
-export function primaryAssets(release: Release): Partial<Record<DesktopOS, { url: string; name: string }>> {
-  const by = assetsByOS(release);
-  const out: Partial<Record<DesktopOS, { url: string; name: string }>> = {};
-  for (const os of ['windows', 'macos', 'linux'] as const) {
-    const a = by[os][0];
-    if (a) out[os] = { url: a.url, name: a.name };
-  }
-  return out;
 }

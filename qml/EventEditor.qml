@@ -6,6 +6,7 @@ import QtQuick.Controls
 import TodoCpp
 import "Attendees.js" as Attendees
 import "EventRule.js" as EventRule
+import "ArmGuard.js" as ArmGuard
 
 // A meeting (X-Dlg-Event, DG-120): the same panel on the right as the task
 // document, saving on its own; Esc goes back.
@@ -28,7 +29,7 @@ import "EventRule.js" as EventRule
 // For a series, moving it, changing its rule or deleting asks "this one,
 // this and following, or all" (SeriesScopeDialog); the words of a series —
 // title, agenda, people, call, reminder — belong to the whole series.
-// A meeting from a subscribed calendar is shown read-only, with its link.
+// Source changes require a separate confirmation against the reviewed version.
 FocusScope {
     id: root
     objectName: "event-panel"
@@ -47,9 +48,51 @@ FocusScope {
     readonly property string sourceCalendar: root.opened
         ? AppController.subscriptionNameOf(root.eventId.length > 0 ? root.eventId : root.masterId) : ""
     readonly property bool readOnly: root.sourceCalendar.length > 0
+    property int _sourceRevision: 0
+    readonly property var external: {
+        const revision = root._sourceRevision;
+        return root.readOnly ? AppController.calendarActions(root.eventId) : ({});
+    }
+    readonly property bool canChange: !!(root.external.actions && root.external.actions.length)
+    property string pendingAction: ""
+    property string pendingVersion: ""
+    property double reviewedAt: 0
+    function reviewStillCurrent(source) {
+        return !!root.pendingAction && !!root.pendingVersion && source.version === root.pendingVersion
+            && source.writeEnabled === true && !source.busy && !source.error
+            && !!source.actions && source.actions.indexOf(root.pendingAction) >= 0;
+    }
+    property int pendingOutlookLead: -1
+    function outlookLeadLabel(minutes) {
+        return minutes > 0 ? I18n.t("event.reminder.before").arg(minutes) : root.reminderLabel(minutes);
+    }
+    onEventIdChanged: pendingAction = ""
+    // Another calendar refreshing must not interrupt typing. Losing rights
+    // or a new revision of this calendar invalidates the review immediately.
+    onExternalChanged: {
+        if (root.pendingAction && !root.reviewStillCurrent(root.external)) root.pendingAction = "";
+    }
+    function changeLabel(action) {
+        return I18n.t("event.change." + (root.external.personal && action === "cancel" ? "remove" : action));
+    }
+    function refreshExternal() {
+        const old = root.external;
+        root._sourceRevision++;
+        if (!root.readOnly || root.external.busy || old.version === root.external.version) return;
+        const id = root.eventId;
+        if (root._occGenerated || root.masterId) {
+            const current = AppController.resolveEventOccurrence(id, root.originalDate);
+            if (current.id) root.showForOccurrence(current);
+            else root.close();
+        } else {
+            const current = AppController.eventById(id);
+            if (current && current.id) root._load(current);
+            else root.close();
+        }
+    }
 
     signal closed(string eventId)
-    signal taskRequested(string taskId)
+    signal taskRequested(string taskId, string owner)
 
     // ── the meeting's fields ──
     property string type: "none"
@@ -64,6 +107,21 @@ FocusScope {
     property string context: ""
     property string location: ""
     property int reminderMinutes: -1
+    property int _localAlarm: -1
+    readonly property bool personalAlarm: root.readOnly && !root._isDraft && !root.allDay
+        && (!root.rule || !!root.originalDate) && root._stored.response !== "declined"
+    readonly property bool alertsEnabled: !AppController.appSettings.notifications
+        || AppController.appSettings.notifications.meetingReminders !== false
+    function _alarmKeyDate() { return root.originalDate || root._stored.date; }
+    function _chooseAlarm(minutes) {
+        if (root.readOnly) {
+            if (root.personalAlarm && AppController.setLocalCalendarAlarm(root.eventId, root._alarmKeyDate(), minutes))
+                root._localAlarm = minutes;
+            return;
+        }
+        root.reminderMinutes = minutes;
+        root._save("text");
+    }
     // The zone the meeting is kept in (A6-7): "" floats (local time). The
     // fields above stay on the viewer's clock; the zone row says the start
     // there ("10:00 New York", A6-4) and picks another one.
@@ -90,13 +148,23 @@ FocusScope {
         zonePicker.openFor(root.tz, root.pickedDate, root.startHour);
     }
     // Another zone: the same moment, kept on that zone's clock from now on.
-    // The zone is the series' like its title (no "this one or all?").
+    // Changing the zone of an occurrence needs the same scope as changing its time.
     function setZone(tz) {
         if (root.readOnly || tz === root.tz) return;
+        if (!root._isDraft && !root.masterId && root.rule) {
+            const master = AppController.eventSeriesMaster(root.eventId);
+            if (master && master.rrule) {
+                root.masterId = root.eventId;
+                root.originalDate = master.date;
+                root._occGenerated = true;
+            }
+        }
         root.tz = tz;
-        root._save("text");
+        root._save("time");
     }
     property var _stored: ({})
+    readonly property bool _separatePage: !!(root._stored.imported || root._stored.conferenceUrl)
+    property string _confirmedJoin: ""
     readonly property bool repeating: root.masterId.length > 0 || root.rule.length > 0
     // An occurrence the series generated (not a stored override of it). Told
     // by the occurrence itself (IDIOT-CAL-2): a generated one carries the
@@ -120,12 +188,12 @@ FocusScope {
         return lead >= 0 ? lead : -1;
     }
     function applyRemindAt(text) {
+        if (root.readOnly && !root.personalAlarm) return;
         const lead = root.remindLeadFor(text);
         if (lead < 0) { root._remindAtBad = true; return; }
         root._remindAtEditing = false;
         root._remindAtBad = false;
-        root.reminderMinutes = lead;
-        root._save("text");
+        root._chooseAlarm(lead);
     }
     readonly property int defaultLead: {
         const s = AppController.appSettings;
@@ -140,8 +208,11 @@ FocusScope {
 
     // ── opening and closing ──
     function _load(src) {
+        root.pendingAction = "";
         root._loading = true;
         root._stored = src;
+        root._remindAtEditing = false;
+        attSuggest.dismiss();
         titleField.text = src.title || "";
         root.type = root.types.indexOf(src.type) >= 0 ? src.type : "none";
         root.pickedDate = src.date;
@@ -150,14 +221,25 @@ FocusScope {
         root.endHour = Number(src.end) || 0;
         root.allDay = !!src.allDay;
         attField.text = src.attendees || "";
-        callField.text = src.url || "";
+        root._confirmedJoin = src.joinUrl || (!src.imported && /^https?:\/\//i.test(src.url || "") ? src.url : "");
+        pageField.text = root._separatePage ? src.url || "" : "";
+        // Imported URL is often an agenda. Show the real join destination
+        // next to Join and keep its editable override separate from the page.
+        const subscribed = src.id && AppController.isSubscriptionEvent(src.id);
+        callField.text = subscribed ? root._confirmedJoin
+                       : root._separatePage ? src.conferenceUrl || "" : src.url || "";
         root.location = src.location || "";
         agenda.text = src.notes || "";
+        changeProfile.close();
+        taskInput.visible = false;
+        taskInput.text = "";
         root.taskId = src.taskId || "";
         root.profileId = src.profileId || "";
         root.context = src.context || "";
         root.tz = src.tz || "";
         root.reminderMinutes = src.reminderMinutes === undefined || src.reminderMinutes === null ? -1 : Number(src.reminderMinutes);
+        root._localAlarm = src.id && src.date && AppController.isSubscriptionEvent(src.id)
+            ? AppController.localCalendarAlarm(src.id, src.occurrenceDate || src.originalDate || src.date) : -1;
         root._error = "";
         root._customOpen = false;
         root._savedShown = true;
@@ -215,6 +297,7 @@ FocusScope {
         root._opened();
     }
     function close() {
+        changeProfile.close();
         if (!root.opened) return;
         root.flush();
         const id = root.eventId;
@@ -288,6 +371,7 @@ FocusScope {
     }
     // What was typed into "Когда". Returns "" or why it was not understood.
     function applyWhen(text) {
+        if (root.readOnly) return "";
         let t = String(text || "").trim();
         if (t.length === 0 || t === root.whenLabel()) return "";
         const allDayRe = /(весь день|целый день|all[- ]day)/i;
@@ -402,7 +486,45 @@ FocusScope {
     function profileName(id) {
         if (!id) return I18n.t("event.profile.all");
         const p = AppController.profileById(id);
-        return p && p.name ? p.name : I18n.t("event.profile.all");
+        return p && p.name ? p.name : id;
+    }
+    function selectProfile(id) {
+        if (root.readOnly || !root.opened || id === root.profileId) return;
+        if (root.taskId) {
+            changeProfile.nextId = id;
+            changeProfile.open();
+            return;
+        }
+        root.profileId = id;
+        root._save("text");
+    }
+    SmallDialog {
+        id: changeProfile
+        objectName: "event-confirm-profile"
+        property string nextId: ""
+        title: I18n.t("event.profile.detach")
+        fact: I18n.t("event.profile.transfer").arg(taskLink.text).arg(root.profileName(nextId))
+        onOpened: keepProfile.forceActiveFocus(Qt.TabFocusReason)
+        buttons: [
+            PillButton {
+                id: keepProfile
+                text: I18n.t("common.cancel")
+                primary: true
+                onClicked: changeProfile.close()
+            },
+            PillButton {
+                objectName: "event-confirm-unlink"
+                text: I18n.t("event.task.unlink")
+                enabled: !changeProfile.nextId || !!AppController.profileById(changeProfile.nextId).id
+                onClicked: {
+                    if (!changeProfile.opened || !root.opened || root.readOnly) return;
+                    changeProfile.close();
+                    root.taskId = "";
+                    root.profileId = changeProfile.nextId;
+                    root._save("text");
+                }
+            }
+        ]
     }
 
     // ── saving ──
@@ -416,7 +538,7 @@ FocusScope {
             type: root.type,
             start: root.startHour,
             end: root.endHour,
-            attendees: root._cleanAttendees(attField.text),
+            attendees: attField.text === root._stored.attendees ? attField.text : root._cleanAttendees(attField.text),
             date: root.pickedDate,
             endDate: root.pickedEndDate,
             allDay: root.allDay,
@@ -427,7 +549,8 @@ FocusScope {
             profileId: root.profileId,
             context: root.context,
             location: root.location,
-            url: callField.text.trim(),
+            url: root._separatePage ? pageField.text.trim() : callField.text.trim(),
+            conferenceUrl: root._separatePage ? callField.text.trim() : "",
             notes: agenda.text,
             reminderMinutes: root.reminderMinutes,
             tz: root.allDay ? "" : root.tz
@@ -441,9 +564,10 @@ FocusScope {
         if (d.title.length === 0) return;   // nothing is made without a name
         if (root._generated && (kind === "time" || kind === "rule")) {
             const fromText = root._scopeFact();
-            scopePrompt.ask(kind === "rule" ? "save" : "move", (scope) => {
-                AppController.saveOccurrence(d, scope);
-                root._refind(d);
+            scopePrompt.review(d, d.date, d.start, d.end, kind === "rule" ? "save" : "move", (scope) => {
+                const savedId = AppController.saveOccurrence(d, scope);
+                if (!savedId) { root._reload(); return; }
+                root._refind(d, savedId);
                 root._markSaved();
             }, () => root._reload(), fromText);
             return;
@@ -459,7 +583,10 @@ FocusScope {
         }
         root._markSaved();
     }
-    function _markSaved() { root._savedShown = true; }
+    function _markSaved() {
+        root._confirmedJoin = AppController.meetingJoinUrl(root.eventId);
+        root._savedShown = true;
+    }
     // «1:1 с Олегом», пт 11:00 → пт 14:00
     function _scopeFact() {
         const s = root._stored;
@@ -468,17 +595,16 @@ FocusScope {
         const after = I18n.dayName(root.pickedDate.getDay()) + " " + AppController.eventHourLabel(root.startHour);
         return I18n.t("event.scope.fact").arg(titleField.text.trim()).arg(before).arg(after);
     }
-    // After a scoped save the occurrence on screen may be a new override or
-    // a new series: found again by its day, name and hour.
-    function _refind(d) {
+    // An override or split may have a new id. Two events can have
+    // identical titles and start times; never bind the editor by title.
+    function _refind(d, savedId) {
         const day = d.date;
-        const occ = AppController.eventOccurrences(day, day);
-        let best = null;
-        for (let i = 0; i < occ.length; i++) {
-            if (String(occ[i].title) !== d.title) continue;
-            if (!best || Math.abs(Number(occ[i].start) - d.start) < Math.abs(Number(best.start) - d.start)) best = occ[i];
+        const matches = AppController.eventOccurrences(day, day).filter(o => o.id === savedId);
+        if (matches.length !== 1) {
+            root.showForId(savedId);
+            return;
         }
-        if (!best) return;
+        const best = matches[0];
         root.eventId = best.id;
         root._occGenerated = !!best.generated;
         root.masterId = best.masterId || "";
@@ -496,6 +622,7 @@ FocusScope {
         root.startHour = Number(s.start) || 0;
         root.endHour = Number(s.end) || 0;
         root.allDay = !!s.allDay;
+        root.tz = s.tz || "";
         const master = root.masterId.length > 0 ? AppController.eventSeriesMaster(root.masterId) : null;
         root.rule = master && master.rrule ? master.rrule : String(s.rrule || "");
         root._loading = false;
@@ -531,6 +658,8 @@ FocusScope {
     Connections {
         target: AppController
         function onFlushEditorsRequested() { root.flush(); }
+        function onCalendarSubscriptionsChanged() { if (root.readOnly) root.refreshExternal(); }
+        function onActiveProfileChanged() { if (root.readOnly) root.close(); }
     }
 
     SeriesScopeDialog { id: scopePrompt }
@@ -538,6 +667,7 @@ FocusScope {
 
     Keys.onEscapePressed: (e) => {
         if (attSuggest.isOpen) { attSuggest.dismiss(); e.accepted = true; return; }
+        if (root.pendingAction) { root.pendingAction = ""; e.accepted = true; return; }
         root.close();
         e.accepted = true;
     }
@@ -577,6 +707,7 @@ FocusScope {
     component ValueLink: Text {
         id: vl
         signal activated()
+        enabled: !root.readOnly
         property bool add: false
         Layout.fillWidth: true
         color: vl.add || linkCA.hovered ? (linkCA.hovered ? Theme.text : Theme.textMuted) : Theme.text
@@ -586,7 +717,7 @@ FocusScope {
         elide: Text.ElideRight
         ClickArea {
             id: linkCA
-            enabled: !root.readOnly
+            enabled: vl.enabled
             label: vl.text
             onActivated: vl.activated()
         }
@@ -658,7 +789,8 @@ FocusScope {
                 Text {
                     objectName: "event-saved"
                     textFormat: Text.PlainText
-                    text: root.readOnly ? I18n.t("event.readOnlyFrom").arg(root.sourceCalendar)
+                    text: root.readOnly ? I18n.t(root.canChange && root.external.writeEnabled
+                        ? "event.change.source" : "event.readOnlyFrom").arg(root.sourceCalendar)
                         : root._savedShown ? I18n.t("event.saved") : ""
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -768,6 +900,15 @@ FocusScope {
                 Keys.onEscapePressed: (e) => { root._customOpen = false; e.accepted = true; }
             }
             FieldRow {
+                visible: !!root._stored.organizer
+                RowLabel { text: I18n.t("event.organizer") }
+                ValueField {
+                    objectName: "event-organizer"
+                    readOnly: true
+                    text: root._stored.organizer || ""
+                }
+            }
+            FieldRow {
                 RowLabel { text: I18n.t("event.row.people") }
                 ValueField {
                     id: attField
@@ -777,10 +918,10 @@ FocusScope {
                     onCursorPositionChanged: if (attField.activeFocus) attSuggest.refresh()
                     onActiveFocusChanged: attField.activeFocus ? attSuggest.refresh() : attSuggest.dismiss()
                     Keys.onPressed: (e) => {
-                        if (!attSuggest.isOpen) return;
+                        if (root.readOnly || !attSuggest.isOpen) return;
                         if (e.key === Qt.Key_Down) { attSuggest.move(+1); e.accepted = true; }
                         else if (e.key === Qt.Key_Up) { attSuggest.move(-1); e.accepted = true; }
-                        else if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Tab)
+                        else if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter)
                                  && !(e.modifiers & Qt.ControlModifier)) {
                             attSuggest.accept();
                             e.accepted = true;
@@ -807,6 +948,10 @@ FocusScope {
 
                         function refresh() {
                             const tok = Attendees.tokenAt(attField.text, attField.cursorPosition);
+                            if (root._loading || root.readOnly || attField.text === root._stored.attendees || !tok.query.trim().length) {
+                                attSuggest.dismiss();
+                                return;
+                            }
                             attSuggest.items = Attendees.suggest(AppController.pingCandidates(), tok.query,
                                                                  Attendees.listed(attField.text, tok.start), 6,
                                                                  (q, n, h) => AppController.personMatchRank(q, n, h));
@@ -815,9 +960,9 @@ FocusScope {
                         function dismiss() { attSuggest.items = []; }
                         function move(d) { attSuggest.sel = Math.max(0, Math.min(attSuggest.items.length - 1, attSuggest.sel + d)); }
                         function accept() {
-                            if (!attSuggest.isOpen) return;
+                            if (root.readOnly || !attSuggest.isOpen) return;
                             const tok = Attendees.tokenAt(attField.text, attField.cursorPosition);
-                            const r = Attendees.apply(attField.text, tok, String(attSuggest.items[attSuggest.sel].name).trim());
+                            const r = Attendees.apply(attField.text, tok, attSuggest.items[attSuggest.sel].token);
                             attField.text = r.text;
                             attField.cursorPosition = r.caret;
                             dismiss();
@@ -843,7 +988,7 @@ FocusScope {
                                     spacing: Theme.spMd
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: sugRow.modelData.name
+                                        text: sugRow.modelData.display
                                         color: Theme.text; font.pixelSize: Theme.fsSm
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
@@ -859,8 +1004,7 @@ FocusScope {
                                 }
                                 ClickArea {
                                     id: sugMA
-                                    label: sugRow.modelData.name
-                                    showTip: false
+                                    label: sugRow.modelData.display
                                     onActivated: {
                                         attSuggest.sel = sugRow.index;
                                         attSuggest.accept();
@@ -872,18 +1016,197 @@ FocusScope {
                     }
                 }
             }
+            TextArea {
+                objectName: "event-guests"
+                Layout.fillWidth: true
+                visible: !!root._stored.guestDetails && attField.text === root._stored.attendees
+                text: visible ? root._stored.guestDetails : ""
+                wrapMode: Text.Wrap
+                readOnly: true
+                selectByMouse: true
+                background: null
+                color: Theme.textMuted
+                font.pixelSize: Theme.fsSm
+                font.family: Theme.fontUi
+            }
             FieldRow {
+                visible: !!root._stored.response
+                RowLabel { text: I18n.t("event.rsvp") }
+                ValueField {
+                    objectName: "event-response"
+                    readOnly: true
+                    text: root._stored.response ? I18n.t("event.response." + root._stored.response) : ""
+                }
+            }
+            ColumnLayout {
+                objectName: "event-external"
+                Layout.fillWidth: true
+                visible: root.readOnly
+                spacing: Theme.spSm
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    font.pixelSize: Theme.fsSm
+                    color: root.external.error ? Theme.danger : Theme.textMuted
+                    text: !parent.visible ? "" : root.external.busy ? I18n.t("event.change.checking")
+                        : root.external.error || (root.external.kind === "link" ? I18n.t("event.change.link")
+                        : root.external.canDiscover ? I18n.t("event.change.discover")
+                        : !root.canChange ? I18n.t("event.change." + (root.external.reason || "noRights"))
+                        : root.external.account + " · " + I18n.t(root.external.writeEnabled ? "event.change.on" : "event.change.off"))
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spXs
+                    PillButton {
+                        objectName: "event-source-refresh"
+                        small: true
+                        text: I18n.t("calsub.refresh")
+                        enabled: !!root.external.id && !root.external.busy
+                        onClicked: AppController.refreshCalendarSubscription(root.external.id)
+                    }
+                    PillButton {
+                        objectName: "event-source-permission"
+                        small: true
+                        visible: root.canChange || !!root.external.canDiscover || !!root.external.writeEnabled
+                        enabled: !root.external.busy
+                        text: I18n.t(root.external.writeEnabled ? "event.change.disable" : "event.change.enable")
+                        onClicked: AppController.setCalendarWriteEnabled(root.external.id, !root.external.writeEnabled)
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spXs
+                    visible: root.canChange && !!root.external.writeEnabled && !root.pendingAction
+                    Repeater {
+                        model: root.external.actions || []
+                        delegate: PillButton {
+                            required property string modelData
+                            objectName: "event-action-" + modelData
+                            small: true
+                            danger: modelData === "declined" || modelData === "cancel"
+                            text: root.changeLabel(modelData)
+                            onClicked: {
+                                root.pendingVersion = root.external.version;
+                                root.reviewedAt = Date.now();
+                                root.pendingAction = modelData;
+                                if (modelData === "alarm") {
+                                    root.pendingOutlookLead = root.external.outlookReminder;
+                                    outlookAlarm.forceActiveFocus();
+                                } else if (modelData === "move") {
+                                    movedStart.text = Qt.formatDate(root.pickedDate, "yyyy-MM-dd") + " "
+                                        + String(Math.floor(root.startHour)).padStart(2, "0") + ":"
+                                        + String(Math.round(root.startHour * 60) % 60).padStart(2, "0");
+                                    movedStart.forceActiveFocus();
+                                    movedStart.selectAll();
+                                } else {
+                                    cancelChange.forceActiveFocus();
+                                }
+                            }
+                        }
+                    }
+                }
+                PillButton {
+                    id: outlookAlarm
+                    small: true
+                    objectName: "event-outlook-alarm"
+                    visible: root.pendingAction === "alarm"
+                    text: visible ? root.outlookLeadLabel(root.pendingOutlookLead) + " ▾" : ""
+                    onClicked: outlookLeads.popup(outlookAlarm, 0, outlookAlarm.height)
+                    AppMenu {
+                        id: outlookLeads
+                        Repeater {
+                            model: root.reminderChoices.filter(v => v !== -1)
+                            delegate: AppMenuItem {
+                                required property int modelData
+                                text: root.outlookLeadLabel(modelData)
+                                marked: modelData === root.pendingOutlookLead
+                                onTriggered: root.pendingOutlookLead = modelData
+                            }
+                        }
+                    }
+                }
+                TextField {
+                    id: movedStart
+                    objectName: "event-source-start"
+                    Layout.fillWidth: true
+                    visible: root.pendingAction === "move"
+                    placeholderText: "YYYY-MM-DD HH:mm"
+                    Accessible.name: I18n.t("event.change.localTime")
+                    ContextMenu.menu: TextEditMenu { editor: movedStart }
+                    onAccepted: if (confirmChange.enabled) confirmChange.forceActiveFocus()
+                    selectByMouse: true
+                    color: Theme.text
+                    background: FieldFrame {}
+                }
+                Text {
+                    Layout.fillWidth: true
+                    visible: root.pendingAction.length > 0
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    font.pixelSize: Theme.fsSm
+                    color: Theme.text
+                    text: !visible ? "" : root.changeLabel(root.pendingAction) + " · " + root.external.account
+                        + "\n" + titleField.text + " · " + root.whenLabel()
+                        + (root.pendingAction === "move" ? "\n" + I18n.t("event.change.localTime") + " " + movedStart.text : "")
+                        + (root.pendingAction === "alarm" ? "\n" + root.outlookLeadLabel(root.external.outlookReminder)
+                           + " → " + root.outlookLeadLabel(root.pendingOutlookLead) : "")
+                        + (root.external.series ? "\n" + I18n.t("event.change.series") : "")
+                        + (root.external.recurring ? "\n" + I18n.t("event.change.single") : "")
+                        + "\n" + I18n.t(root.pendingAction === "alarm" ? "event.change.alarmNote"
+                            : root.external.personal ? "event.change.personal"
+                            : (root.pendingAction === "move" || root.pendingAction === "cancel") ? "event.change.notify" : "event.change.reply")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.spSm
+                    visible: root.pendingAction.length > 0
+                    PillButton {
+                        id: cancelChange
+                        text: I18n.t("common.cancel")
+                        onClicked: root.pendingAction = ""
+                    }
+                    PillButton {
+                        id: confirmChange
+                        objectName: "event-source-confirm"
+                        primary: true
+                        enabled: root.reviewStillCurrent(root.external)
+                            && (root.pendingAction !== "move" || !!movedStart.text.trim())
+                            && (root.pendingAction !== "alarm" || root.pendingOutlookLead !== root.external.outlookReminder)
+                        text: I18n.t(root.external.personal || root.pendingAction === "alarm" ? "event.change.apply" : "event.change.send")
+                        onClicked: {
+                            if (ArmGuard.tooSoon(root.reviewedAt) || !root.reviewStillCurrent(root.external)) return;
+                            if (AppController.submitCalendarAction(root.eventId, root.pendingVersion,
+                                                               root.pendingAction, root.pendingAction === "alarm"
+                                                                   ? String(root.pendingOutlookLead) : movedStart.text)) root.pendingAction = "";
+                        }
+                    }
+                }
+            }
+            FieldRow {
+                visible: !root.readOnly || root.location.length > 0
+                RowLabel { text: I18n.t("event.location") }
+                ValueField {
+                    objectName: "event-location"
+                    text: root.location
+                    onTextEdited: { root.location = text; root._textEdited(); }
+                }
+            }
+            FieldRow {
+                visible: !root.readOnly || !!root._confirmedJoin
                 RowLabel { text: I18n.t("event.row.call") }
                 ValueField {
                     id: callField
                     objectName: "event-call"
-                    placeholderText: root.location.length > 0 ? root.location : I18n.t("event.ph.call")
+                    placeholderText: root._confirmedJoin || I18n.t("event.ph.call")
+                    Accessible.name: I18n.t("event.row.call")
                     onTextChanged: root._textEdited()
                 }
                 Text {
                     id: joinText
                     objectName: "event-join"
-                    visible: callField.text.trim().length > 0
+                    readonly property string target: root._savedShown ? root._confirmedJoin : ""
+                    visible: target.length > 0
                     textFormat: Text.PlainText
                     text: "· " + I18n.t("event.join").toLowerCase()
                     color: joinCA.hovered ? Theme.text : Theme.textMuted
@@ -891,23 +1214,48 @@ FocusScope {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                     font.underline: joinCA.hovered
+                    ToolTip.visible: joinCA.hovered
+                    ToolTip.text: joinText.target
                     ClickArea {
                         id: joinCA
                         label: I18n.t("event.join")
                         onActivated: {
-                            const u = callField.text.trim();
+                            const u = joinText.target;
                             AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
                         }
                     }
                 }
             }
             FieldRow {
-                RowLabel { text: I18n.t("event.row.reminder") }
+                visible: root._separatePage && (!root.readOnly || (!!pageField.text && pageField.text !== root._confirmedJoin))
+                RowLabel { text: I18n.t("event.page") }
+                ValueField {
+                    id: pageField
+                    objectName: "event-page-url"
+                    Accessible.name: I18n.t("event.page")
+                    placeholderText: "https://"
+                    onTextChanged: root._textEdited()
+                }
+                PillButton {
+                    objectName: "event-document"
+                    visible: /^https?:\/\//i.test(pageField.text.trim()) && pageField.text.trim() !== root._confirmedJoin
+                    small: true
+                    text: I18n.t("reminder.open")
+                    actionHint: I18n.t("event.openUrl") + " · " + pageField.text.trim()
+                    onClicked: AppController.openExternalLink(pageField.text.trim())
+                }
+            }
+            FieldRow {
+                visible: !root.allDay
+                RowLabel { text: I18n.t(root.personalAlarm ? "event.reminder.personal" : "event.row.reminder") }
                 ValueLink {
                     id: reminderLink
                     objectName: "event-reminder"
                     activeFocusOnTab: true
-                    text: root.reminderLabel(root.reminderMinutes)
+                    enabled: !root.readOnly || root.personalAlarm
+                    text: !root.personalAlarm ? root.reminderLabel(root.reminderMinutes)
+                        : root._localAlarm === -1 ? I18n.t("event.reminder.inherit").arg(root.reminderLabel(root.reminderMinutes))
+                        : root.reminderLabel(root._localAlarm)
                     onActivated: reminderMenu.popup(reminderLink, 0, reminderLink.height)
                     Keys.onReturnPressed: reminderMenu.popup(reminderLink, 0, reminderLink.height)
                     AppMenu {
@@ -916,9 +1264,11 @@ FocusScope {
                             model: root.reminderChoices
                             delegate: AppMenuItem {
                                 required property int modelData
-                                text: root.reminderLabel(modelData)
-                                marked: root.reminderMinutes === modelData
-                                onTriggered: { root.reminderMinutes = modelData; root._save("text"); }
+                                text: root.personalAlarm && modelData === -1
+                                    ? I18n.t("event.reminder.inherit").arg(root.reminderLabel(root.reminderMinutes))
+                                    : root.reminderLabel(modelData)
+                                marked: (root.personalAlarm ? root._localAlarm : root.reminderMinutes) === modelData
+                                onTriggered: root._chooseAlarm(modelData)
                             }
                         }
                         AppMenuItem {
@@ -932,6 +1282,7 @@ FocusScope {
                 }
                 ValueField {
                     id: remindAtField
+                    readOnly: root.readOnly && !root.personalAlarm
                     objectName: "event-reminder-at-field"
                     visible: root._remindAtEditing
                     Layout.fillWidth: false
@@ -947,6 +1298,14 @@ FocusScope {
                     ToolTip.text: I18n.t("event.reminder.atBad")
                 }
             }
+            Text {
+                Layout.fillWidth: true
+                visible: root.personalAlarm || (!root.allDay && !root.alertsEnabled)
+                color: root.alertsEnabled ? Theme.textMuted : Theme.warning
+                font.pixelSize: Theme.fsSm
+                wrapMode: Text.Wrap
+                text: I18n.t(root.alertsEnabled ? "event.reminder.localOnly" : "event.reminder.disabled")
+            }
             FieldRow {
                 RowLabel { text: I18n.t("event.row.task") }
                 ValueLink {
@@ -954,17 +1313,29 @@ FocusScope {
                     objectName: "event-task"
                     visible: !taskInput.visible
                     activeFocusOnTab: true
-                    readonly property var task: root.taskId.length > 0 ? AppController.taskById(root.taskId) : ({})
+                    readonly property var task: root.taskId.length > 0
+                        ? (AppController.profiles, AppController.eventTaskTarget(root.taskId, root.profileId, true)) : ({})
                     add: root.taskId.length === 0
                     text: root.taskId.length === 0 ? "+ " + I18n.t("event.task.link")
-                        : root.taskId + (taskLink.task && taskLink.task.title ? " " + taskLink.task.title : "")
+                        : taskLink.task.ambiguous ? I18n.t("event.task.ambiguous").arg(root.taskId)
+                        : taskLink.task.id ? taskLink.task.key + " " + taskLink.task.title
+                        : I18n.t("event.task.notFound").arg(root.taskId)
                     onActivated: {
                         if (root.taskId.length === 0) { taskInput.visible = true; taskInput.forceActiveFocus(); }
                         else taskMenu.popup(taskLink, 0, taskLink.height);
                     }
                     AppMenu {
                         id: taskMenu
-                        AppMenuItem { text: I18n.t("event.task.open"); onTriggered: root.taskRequested(root.taskId) }
+                        AppMenuItem {
+                            objectName: "event-task-open"
+                            text: I18n.t("event.task.open")
+                            enabled: !!taskLink.task.id
+                            onTriggered: {
+                                const target = AppController.eventTaskTarget(root.taskId, root.profileId, true);
+                                if (target.id) root.taskRequested(target.id, target.profileId);
+                                else root._error = I18n.t(target.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(root.taskId);
+                            }
+                        }
                         AppMenuItem { text: I18n.t("event.task.unlink"); onTriggered: { root.taskId = ""; root._save("text"); } }
                     }
                 }
@@ -972,12 +1343,16 @@ FocusScope {
                     id: taskInput
                     objectName: "event-task-input"
                     visible: false
-                    placeholderText: I18n.t("event.task.ph")
+                    placeholderText: I18n.t("event.task.ph") + " · " + root.profileName(root.profileId || AppController.activeProfileId)
                     onAccepted: {
-                        const id = taskInput.text.trim().toUpperCase();
-                        const t = AppController.taskById(id);
-                        if (!t || !t.id) { root._error = I18n.t("event.task.notFound").arg(taskInput.text.trim()); return; }
+                        const ref = taskInput.text.trim();
+                        const t = AppController.eventTaskTarget(ref, root.profileId || AppController.activeProfileId, false);
+                        if (!t.id) {
+                            root._error = I18n.t(t.ambiguous ? "event.task.ambiguous" : "event.task.notFound").arg(ref);
+                            return;
+                        }
                         root._error = "";
+                        root.profileId = t.profileId;
                         root.taskId = t.id;
                         taskInput.text = "";
                         taskInput.visible = false;
@@ -1001,7 +1376,7 @@ FocusScope {
                         AppMenuItem {
                             text: I18n.t("event.profile.all")
                             marked: root.profileId.length === 0
-                            onTriggered: { root.profileId = ""; root._save("text"); }
+                            onTriggered: root.selectProfile("")
                         }
                         Repeater {
                             model: AppController.profiles
@@ -1009,7 +1384,7 @@ FocusScope {
                                 required property var modelData
                                 text: modelData.name
                                 marked: root.profileId === modelData.id
-                                onTriggered: { root.profileId = modelData.id; root._save("text"); }
+                                onTriggered: root.selectProfile(modelData.id)
                             }
                         }
                     }

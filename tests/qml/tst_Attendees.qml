@@ -17,6 +17,21 @@ TestCase {
     ]
     function names(list) { return list.map(c => c.name); }
 
+    function test_identical_names_remain_distinguishable_by_login() {
+        const people = [{key: "p:one", name: "Alex Gray", handle: "@frontend", role: "UI"},
+                        {key: "p:two", name: "Alex Gray", handle: "@backend", role: "API"},
+                        {key: "p:clone", name: "Alex Gray", handle: "@copy", questionCopy: true}];
+        const rows = Attendees.suggest(people, "alex", [], 6);
+        compare(rows.length, 2);
+        compare(rows[0].token, "@frontend");
+        compare(rows[1].token, "@backend");
+        verify(rows[1].display.includes("@backend"));
+        const selected = Attendees.suggest(people, "@back", [], 6);
+        compare(selected.length, 1);
+        compare(selected[0].token, "@backend");
+        compare(Attendees.suggest(people, "alex", ["@frontend"], 6).length, 1);
+    }
+
     function test_token_at_caret() {
         compare(Attendees.tokenAt("", 0).query, "");
         const t = Attendees.tokenAt("Oleg, vi", 8);

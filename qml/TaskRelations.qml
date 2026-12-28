@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // Links drawn by hand (APP-240), in the document's side column: related
@@ -28,7 +27,12 @@ ColumnLayout {
     property string _adding: ""
     // An epic's issues past the first eight, shown on "ещё N".
     property bool _allEpic: false
-    onTaskIdChanged: root._allEpic = false
+    onTaskIdChanged: {
+        root._allEpic = false;
+        root._adding = "";
+        root._pick = -1;
+        refField.text = "";
+    }
 
     // Not in the sheets' meta column (DG-061): drawn only while there are
     // links or one is being added ("+ свойство → Связь" starts it); the add
@@ -114,7 +118,8 @@ ColumnLayout {
     function startAdding(kind) {
         root._adding = kind || "related";
         refField.text = "";
-        Qt.callLater(() => refField.forceActiveFocus());
+        const owner = root.taskId;
+        Qt.callLater(() => { if (root.taskId === owner && root._adding) refField.forceActiveFocus(); });
     }
     HoverHandler { id: relHover }
 
@@ -364,6 +369,7 @@ ColumnLayout {
         leftPadding: Theme.spSm
         background: Rectangle { radius: Theme.radiusMd; color: Theme.panel2; border.width: 1; border.color: refField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border }
         onAccepted: {
+            if (!root.taskId || !root._adding) return;
             const ref = refField.text.trim();
             if (ref.length === 0) { root._adding = ""; return; }
             let ok = false;

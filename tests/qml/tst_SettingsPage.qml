@@ -40,9 +40,6 @@ TestCase {
     function make() {
         const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { anchors.fill: parent }', host);
         verify(sv !== null);
-        // Sections past the first screen are built a moment later; these
-        // cases read them at once.
-        sv.loadAllSections();
         return sv;
     }
     function block(sv, id) { return findChild(sv, "settings-block-" + id); }
@@ -330,6 +327,7 @@ TestCase {
         AppController.theme = "light";
         AppController.density = "compact";
         const sv = make();
+        sv.openSection("appearance");
         compare(findChild(sv, "settings-theme").value, "light");
         compare(findChild(sv, "settings-density").value, "compact");
         compare(findChild(sv, "settings-motion").value, "min");
@@ -341,15 +339,16 @@ TestCase {
 
     function test_theme_accent_density_motion_apply_at_once() {
         const sv = make();
+        sv.openSection("appearance");
         findChild(sv, "settings-theme").selected("system");
         compare(AppController.theme, "system");
         verify(Theme.slot === "dark" || Theme.slot === "light");
         findChild(sv, "settings-accent").selected("ink");
         compare(Theme.accentTone, "ink");
         verify(Theme.cursorColorPick.length > 0);
-        findChild(sv, "settings-accent").selected("lavender");
-        compare(Theme.accentTone, "lavender");
-        compare(Theme.cursorColorPick, Theme.dark ? "#b1a7f0" : "#5a4fb3", "lavender is the logo's, on any theme");
+        findChild(sv, "settings-accent").selected("theme");
+        compare(Theme.accentTone, "theme");
+        compare(Theme.cursorColorPick, String(Theme.accent));
         findChild(sv, "settings-density").selected("spacious");
         compare(AppController.density, "spacious");
         verify(Theme.spacious);
@@ -412,6 +411,12 @@ TestCase {
         verify(list.items.every(m => m.body.length > 0 && m.body.indexOf("coach.") !== 0), "a text is missing");
         const lv = findChild(list.contentItem, "hints-list-view");
         verify(lv !== null);
+        tryVerify(() => lv.currentItem !== null && findChild(lv.currentItem, "hints-list-open").activeFocus);
+        keyClick(Qt.Key_End);
+        tryCompare(lv, "currentIndex", lv.count - 1);
+        tryVerify(() => findChild(lv.currentItem, "hints-list-open").activeFocus);
+        keyClick(Qt.Key_Home);
+        tryCompare(lv, "currentIndex", 0);
         const waitsIdx = list.items.findIndex(m => m.id === "waitsIntro");
         verify(waitsIdx >= 0);
         wait(50);  // let HintsListPopup's onOpened Qt.callLater(_focusFirst) settle at row 0 first
@@ -421,13 +426,19 @@ TestCase {
         compare(list.openId, "waitsIntro");
         compare(findChild(list.contentItem, "hints-list-title").text, I18n.t("coach.waits.title1"));
         verify(findChild(list.contentItem, "hints-list-body").text.indexOf(I18n.t("coach.waits.body1")) === 0);
-        verify(!findChild(list.contentItem, "hints-list-go").visible, "the sidebar has no view to go to");
+        verify(findChild(list.contentItem, "hints-list-go").visible);
+        compare(list.current.hintCommand, "people.open");
         findChild(list.contentItem, "hints-list-back").clicked();
         compare(list.openId, "");
         list.show("ciRed");
         verify(findChild(list.contentItem, "hints-list-go").visible, "the board is a place to go");
-        list.close();
+        const actions = [];
+        sv.actionRequested.connect((id) => actions.push(id));
+        list.show("weekRecap");
+        findChild(list.contentItem, "hints-list-go").clicked();
         tryVerify(() => !list.visible, 1000);
+        tryVerify(() => actions.length === 1);
+        compare(actions[0], "recap.open");
         AppController.hintsMode = was;
     }
 }

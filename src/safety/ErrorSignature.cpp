@@ -1,9 +1,11 @@
+#include "notes/FindMatches.h"
 #include "safety/ErrorSignature.h"
 
 #include <QRegularExpression>
 #include <QSet>
+#include <QStringTokenizer>
 
-#include <cmath>
+#include <algorithm>
 
 namespace heap::safety {
 
@@ -16,7 +18,7 @@ const QRegularExpression& strongRx() {
   static const QRegularExpression rx(
       QStringLiteral(R"((\b[A-Za-z_][\w.$]*(?:Exception|Error)\b\s*[:(])|(^\s*Traceback \(most recent call last\))|(\bpanic:)|)"
                      R"((\b(?:fatal )?error(?:\[[A-Z]?\d+\])?:\s)|(\bsegfault\b|\bsegmentation fault\b|\bSIG(?:SEGV|ABRT|BUS|ILL)\b)|)"
-                     R"((\bUnhandled (?:exception|rejection)\b))"),
+                     R"((\bUnhandled (?:exception|rejection)\b)|(?-i:\bERROR\b\]?[ \t]+\S))"),
       QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
   return rx;
 }
@@ -24,7 +26,7 @@ const QRegularExpression& strongRx() {
 // Lines that only look like part of one: stack frames, file:line, addresses.
 const QRegularExpression& weakRx() {
   static const QRegularExpression rx(
-      QStringLiteral(R"((^\s*at\s+\S+.*[:(]\d+)|(^\s*File "[^"]+", line \d+)|(\S+\.[A-Za-z]{1,5}:\d+(?::\d+)?\b)|)"
+      QStringLiteral(R"((^\s*at\s+\S+.*[:(]\d+)|(^\s*File "[^"]+", line \d+)|((?<![^\s.])[^\s.]+\.[A-Za-z]{1,5}:\d+(?::\d+)?\b)|)"
                      R"((\b0x[0-9a-fA-F]{6,}\b)|(^\s*#\d+\s+0x))"),
       QRegularExpression::MultilineOption);
   return rx;
@@ -108,31 +110,25 @@ ErrorSignature signatureOf(const QString& text) {
   }
   // The headline: the first line that is an error on its own; failing that,
   // the first line with any text.
-  const QStringList lines = text.split(QLatin1Char('\n'));
-  QString headline;
-  for(const QString& l : lines) {
-    if(strongRx().match(l).hasMatch()) {
-      headline = l;
+  QStringView line;
+  for(const QStringView l : QStringView(text).tokenize(QLatin1Char('\n'))) {
+    if(strongRx().match(l.toString()).hasMatch()) {
+      line = l;
       break;
+    }
+    if(line.isEmpty() && !l.trimmed().isEmpty()) {
+      line = l;
     }
   }
   // A Python traceback names the error last: "ValueError: bad value".
-  if(headline.trimmed().startsWith(QStringLiteral("Traceback"), Qt::CaseInsensitive)) {
-    for(qsizetype i = lines.size() - 1; i >= 0; --i) {
-      if(typedRx().match(lines.at(i)).hasMatch()) {
-        headline = lines.at(i);
-        break;
+  if(line.trimmed().startsWith(QStringLiteral("Traceback"), Qt::CaseInsensitive)) {
+    for(const QStringView l : QStringView(text).tokenize(QLatin1Char('\n'))) {
+      if(typedRx().match(l.toString()).hasMatch()) {
+        line = l;
       }
     }
   }
-  if(headline.isEmpty()) {
-    for(const QString& l : lines) {
-      if(!l.trimmed().isEmpty()) {
-        headline = l;
-        break;
-      }
-    }
-  }
+  const QString headline = line.toString();
   QString message = headline;
   QRegularExpressionMatch typed = typedRx().match(headline);
   if(!typed.hasMatch()) {
@@ -154,7 +150,9 @@ ErrorSignature signatureOf(const QString& text) {
       message = k.captured(2);
     }
   }
-  sig.words = normalizedWords(message);
+  // Signatures use the leading words only. Avoid tokenizing an entire payload
+  // (e.g. a one-line JSON dump) just to select a dozen words.
+  sig.words = normalizedWords(message.left(4096));
   // Enough to tell two failures apart; the tail of a long message is mostly
   // the specifics that change.
   constexpr qsizetype kMaxWords = 12;
@@ -164,53 +162,117 @@ ErrorSignature signatureOf(const QString& text) {
   return sig;
 }
 
-double matchScore(const ErrorSignature& sig, const QString& text) {
-  if(sig.isEmpty() || text.isEmpty()) {
-    return 0.0;
+QVector<IncidentMatch> rankIncidents(const ErrorSignature& sig,
+                                     const QString& query,
+                                     const QVector<SeenCandidate>& candidates,
+                                     bool hint,
+                                     const std::atomic_bool* cancelled) {
+  QVector<IncidentMatch> hits;
+  if((query.isEmpty() && sig.isEmpty()) || (hint && sig.words.isEmpty())) {
+    return hits;
   }
-  if(!sig.type.isEmpty() && !text.contains(sig.type, Qt::CaseInsensitive)) {
-    return 0.0;
-  }
-  if(sig.words.isEmpty()) {
-    return 0.5;  // the type alone: something, not much
-  }
-  const QStringList have = normalizedWords(text);
-  const QSet<QString> haveSet(have.cbegin(), have.cend());
-  qsizetype found = 0;
-  for(const QString& w : sig.words) {
-    found += haveSet.contains(w) ? 1 : 0;
-  }
-  return static_cast<double>(found) / static_cast<double>(sig.words.size());
-}
-
-qsizetype bestSeenMatch(const ErrorSignature& sig, const QVector<SeenCandidate>& candidates) {
-  if(sig.isEmpty()) {
-    return -1;
-  }
-  // Most of the message, and never on one common word: a two-word message
-  // must match both, a longer one at least 60% and three words.
-  const qsizetype n = sig.words.size();
-  const double need = n <= 2 ? 1.0 : 0.6;
-  if(n == 0 && sig.type.isEmpty()) {
-    return -1;
-  }
-  qsizetype best = -1;
-  double bestScore = 0.0;
-  for(qsizetype i = 0; i < candidates.size(); ++i) {
-    const SeenCandidate& c = candidates.at(i);
-    const double score = matchScore(sig, c.title + QLatin1Char('\n') + c.text);
-    // A bare type ("TypeError" and no message) is too common to say "seen".
-    if(n == 0 || score + 1e-9 < need || (n > 2 && (score * static_cast<double>(n)) + 1e-9 < 3.0)) {
+  notes::LiteralSearch literal;
+  literal.reset(query, Qt::CaseInsensitive);
+  const auto stopped = [cancelled]() {
+    return cancelled && cancelled->load(std::memory_order_relaxed);
+  };
+  const auto typeAt = [&sig](QStringView text) {
+    auto offset = text.indexOf(sig.type, 0, Qt::CaseInsensitive);
+    if(offset < 0 && sig.type == QLatin1String("segfault")) {
+      offset = text.indexOf(QLatin1String("segmentation fault"), 0, Qt::CaseInsensitive);
+      if(offset < 0) {
+        offset = text.indexOf(QLatin1String("SIGSEGV"), 0, Qt::CaseInsensitive);
+      }
+    }
+    return offset;
+  };
+  for(qsizetype index = 0; index < candidates.size(); ++index) {
+    if(stopped()) {
+      return {};
+    }
+    const auto& c = candidates.at(index);
+    const QStringView title = c.section == QLatin1String("localNotes") ? QStringView{} : QStringView(c.title);
+    IncidentMatch best{.candidate = index};
+    if(!query.isEmpty()) {
+      best.offset = literal.indexIn(c.text);
+      if(best.offset >= 0 || literal.indexIn(title) >= 0) {
+        best.exact = true;
+        best.score = 1.0;
+        hits.append(best);
+        continue;
+      }
+    }
+    if(sig.isEmpty() || (!sig.type.isEmpty() && typeAt(c.text) < 0 && typeAt(title) < 0)) {
       continue;
     }
-    const bool better = score > bestScore + 1e-9 || (std::abs(score - bestScore) <= 1e-9 && best >= 0 && c.when.isValid() &&
-                                                     (!candidates.at(best).when.isValid() || c.when > candidates.at(best).when));
-    if(best < 0 || better) {
-      best = i;
-      bestScore = score;
+    // A type in one incident and common words in another do not constitute
+    // a match. Rank each line independently, including the end of long logs.
+    const auto rank = [&](QStringView line, qsizetype offset) {
+      qsizetype pos = sig.type.isEmpty() ? -1 : typeAt(line);
+      if(!sig.type.isEmpty() && pos < 0) {
+        return;
+      }
+      int found = 0;
+      for(const auto& word : sig.words) {
+        qsizetype i = 0;
+        while((i = line.indexOf(word, i, Qt::CaseInsensitive)) >= 0) {
+          const auto isLetter = [&](qsizetype j) {
+            return j >= 0 && j < line.size() && (line.at(j).isLetter() || line.at(j) == QLatin1Char('_'));
+          };
+          if(!isLetter(i - 1) && !isLetter(i + word.size())) {
+            ++found;
+            if(pos < 0) {
+              pos = i;
+            }
+            break;
+          }
+          i += word.size();
+        }
+      }
+      const double score = sig.words.isEmpty() ? 0.5 : static_cast<double>(found) / static_cast<double>(sig.words.size());
+      if(score >= 0.45 && score > best.score && pos >= 0) {
+        best.score = score;
+        best.offset = offset < 0 ? -1 : offset + pos;
+        best.words = found;
+      }
+    };
+    qsizetype offset = 0;
+    for(const QStringView line : QStringView(c.text).tokenize(QLatin1Char('\n'))) {
+      if(stopped()) {
+        return {};
+      }
+      rank(line, offset);
+      if(best.score >= 1.0) {
+        break;
+      }
+      offset += line.size() + 1;
+    }
+    if(best.score < 1.0) {
+      rank(title, -1);
+    }
+    const bool enough = sig.words.size() <= 2 ? best.score >= 1.0 : best.score >= 0.6 && best.words >= 3;
+    if(best.score > 0 && (!hint || enough)) {
+      hits.append(best);
     }
   }
-  return best;
+  std::stable_sort(hits.begin(), hits.end(), [&candidates](const IncidentMatch& a, const IncidentMatch& b) {
+    if(a.exact != b.exact) {
+      return a.exact;
+    }
+    if(a.score != b.score) {
+      return a.score > b.score;
+    }
+    const auto report = [](const SeenCandidate& c) {
+      return c.kind == QLatin1String("note") && c.text.endsWith(QStringLiteral("#postmortem #error-memory\n"));
+    };
+    const auto& first = candidates.at(a.candidate);
+    const auto& second = candidates.at(b.candidate);
+    if(report(first) != report(second)) {
+      return report(first);
+    }
+    return first.when > second.when;
+  });
+  return hits;
 }
 
 }  // namespace heap::safety

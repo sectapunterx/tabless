@@ -71,6 +71,7 @@ struct RepoState {
   int ahead = 0;
   int behind = 0;
   PrInfo pr;
+  QDateTime checkedAt;
   bool remote = false;  // on an SSH dev server
   QString error;        // a remote repo's last failure: remoteFailureKey()
 
@@ -79,6 +80,7 @@ struct RepoState {
     m["repoPath"] = repoPath;
     m["remote"] = remote;
     m["error"] = error;
+    m["checkedAt"] = checkedAt;
     m["branch"] = branch;
     m["headSha"] = headSha;
     m["upstream"] = upstream;

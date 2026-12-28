@@ -1,7 +1,9 @@
 #include "git/BranchTaskMatcher.h"
 #include "git/BranchTaskResolve.h"
 
+#include <QCryptographicHash>
 #include <QRegularExpression>
+#include <QSettings>
 
 #include <algorithm>
 
@@ -41,18 +43,16 @@ QString taskIdForBranchMatch(const QString& matchedId, const QVector<Task>& task
   // Rule 1 answers with the key it found in the branch. For a local task that
   // is already the task id; for a mirrored issue the id is prefixed with the
   // provider, so resolve through the tracker key instead.
-  const bool local = std::any_of(tasks.cbegin(), tasks.cend(), [&matchedId](const Task& t) {
-    return t.id == matchedId;
-  });
-  if(local) {
-    return matchedId;
-  }
+  QString result;
   for(const Task& t : tasks) {
-    if(!t.externalId.isEmpty() && externalKeyOf(t).compare(matchedId, Qt::CaseInsensitive) == 0) {
-      return t.id;
+    if(matchesTaskAddress(t, matchedId)) {
+      if(!result.isEmpty()) {
+        return {};
+      }
+      result = t.id;
     }
   }
-  return matchedId;
+  return result.isEmpty() ? matchedId : result;
 }
 
 QString taskIdForBranch(const QString& branch, const QString& idPrefix, const QVector<Task>& tasks) {
@@ -69,6 +69,77 @@ QString taskIdForBranch(const QString& branch, const QString& idPrefix, const QV
     return t.id == id;
   });
   return exists ? id : QString();
+}
+
+QString worktreeForTaskKey(const QString& profile, const QString& id, const QString& branch) {
+  const auto address = profile + QLatin1Char('\0') + id + QLatin1Char('\0') + branch;
+  return QString::fromLatin1(QCryptographicHash::hash(address.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+QString worktreeLinkKey(const QString& profile, const QString& tree, const QString& branch) {
+  return QStringLiteral("tree/") + worktreeForTaskKey(profile, tree, branch);
+}
+
+QString worktreeTicketFingerprint(const Task& task) {
+  return worktreeForTaskKey(task.id, task.externalProvider, task.externalUrl);
+}
+
+QString taskIdForWorktree(const QString& dataDir,
+                          const QString& profile,
+                          const QString& tree,
+                          const QString& branch,
+                          const QString& idPrefix,
+                          const QVector<Task>& tasks) {
+  if(branch.isEmpty() || branch == QLatin1String("HEAD") || branch == QLatin1String("(detached HEAD)")) {
+    return {};
+  }
+  if(tree.isEmpty() || profile.isEmpty() || dataDir.isEmpty()) {
+    return taskIdForBranch(branch, idPrefix, tasks);
+  }
+  const QSettings links(dataDir + QStringLiteral("/git-worktrees.ini"), QSettings::IniFormat);
+  const auto bound = [&](const QString& id) {
+    return links.value(worktreeForTaskKey(profile, id, branch)).toString();
+  };
+  const auto choice = links.value(worktreeLinkKey(profile, tree, branch)).toStringList();
+  if(links.status() != QSettings::NoError) {
+    return {};
+  }
+  if(!choice.isEmpty()) {
+    // A previous binding can outlive a removed ticket, a move to a new
+    // checkout, or a tracker reconnect. Never fall through to a coincidental
+    // prefix on a different ticket in that case.
+    for(const Task& task : tasks) {
+      if(task.id == choice.first() && task.branch == branch && bound(task.id) == tree &&
+         choice.value(1) == worktreeTicketFingerprint(task)) {
+        return task.id;
+      }
+    }
+    return {};
+  }
+  QString candidate;
+  for(const Task& task : tasks) {
+    if(task.branch != branch) {
+      continue;
+    }
+    const auto owner = bound(task.id);
+    if(!owner.isEmpty() && owner != tree) {
+      continue;
+    }
+    if(!candidate.isEmpty()) {
+      return {};
+    }
+    candidate = task.id;
+  }
+  if(!candidate.isEmpty()) {
+    return candidate;
+  }
+  const auto match = BranchTaskMatcher(branchPrefixes(idPrefix, tasks)).extract(branch);
+  if(!match.matched) {
+    return {};
+  }
+  candidate = taskIdForBranchMatch(match.taskId, tasks);
+  const auto owner = bound(candidate);
+  return owner.isEmpty() || owner == tree ? candidate : QString();
 }
 
 }  // namespace heap::git

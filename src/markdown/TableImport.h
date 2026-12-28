@@ -23,11 +23,12 @@ struct TextTableOptions {
   QChar custom;                  // the character for Custom
   bool skipLinesWithout = true;  // a line with one cell is not a row
   bool collapseRepeats = false;  // "a;;b" is two cells, not three
+  bool padRows = true;           // the importer pads only the cells currently shown
 };
 
 struct TextTable {
   TextSeparator separator = TextSeparator::Auto;  // the one used (never Auto)
-  QList<QStringList> rows;                        // padded to `columns`
+  QList<QStringList> rows;                        // padded to `columns` by default
   int columns = 0;
   int lines = 0;          // non-blank lines read
   int matched = 0;        // lines with the most common number of cells

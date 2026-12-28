@@ -138,7 +138,7 @@ TestCase {
     // A rarely used row stays folded until Enter opens its search result.
     function test_fold_expands_on_search_hit() {
         const sv = make();
-        sv.loadAllSections();
+        sv.openSection("notifications");
         const text = I18n.t("settings.notif.snoozeShort");
         const row = findChild(sv, "settings-snooze-short");
         const fold = foldOf(row);
@@ -176,7 +176,6 @@ TestCase {
     // can show; open or folded is remembered for the section.
     function test_fold_count_and_memory() {
         const sv = make();
-        sv.loadAllSections();
         sv.activeSection = "notifications";
         const fold = foldOf(findChild(sv, "settings-snooze-short"));
         tryVerify(() => fold.foldCount > 0, 1000);
@@ -196,14 +195,13 @@ TestCase {
         verify(fold.open);
         compare(sv.settings.settingsFolds.notifications, true);
         const again = make();
-        again.loadAllSections();
+        again.openSection("notifications");
         verify(foldOf(findChild(again, "settings-snooze-short")).open, "the open fold was not remembered");
         findChild(foldOf(findChild(again, "settings-snooze-short")), "settings-more-click").activated();
         verify(!(again.settings.settingsFolds || {}).notifications);
     }
 
-    // Opening Settings: only what is in view is built before the first
-    // frame (generous budget offscreen); the rest follows by itself.
+    // Opening or searching Settings should only build a visited page.
     function test_open_time_budget() {
         // A first build pays for compiling the types; the budget is for an
         // ordinary open.
@@ -215,27 +213,28 @@ TestCase {
         const took = Date.now() - t0;
         verify(took < 300, "first frame took " + took + " ms");
         const blocks = sv._blocks();
-        verify(blocks.some((b) => !b.loaded), "every section was built before the first frame");
-        tryVerify(() => sv._blocks().every((b) => b.loaded), 10000, "the other sections never arrived");
-        // The background build is a section at a time, each whole: on Qt 6.9
-        // (the Linux and macOS builds) a section still incubating in an
-        // asynchronous Loader when Settings was left, searched or closed
-        // corrupted the heap.
+        compare(blocks.filter(b => b.loaded).length, 1);
+        // Keep views synchronous, including on Qt 6.9 where cancelling
+        // incubation on close could corrupt the heap.
         for (const b of blocks) {
             const loader = findChild(b, "settings-block-loader-" + b.sectionId);
             verify(loader !== null && !loader.asynchronous, b.sectionId + " is built asynchronously");
         }
         // The search index waits for a search.
         compare(sv.searchIndex.length, 0);
-        sv.searchText = "x";
+        sv.searchText = "j";
         verify(sv.searchIndex.length > 50);
+        wait(100);
+        sv.searchText = "jira";
+        compare(blocks.filter(b => b.loaded).length, 1);
         sv.searchText = "";
+        for (const section of sv.sections) {
+            verify(sv.openSection(section.id));
+            verify(sv._blockFor(section.id).loaded, section.id);
+        }
     }
 
-    // Settings closed, searched or jumped in while the other sections are
-    // still being built: each is whole or not there, and nothing is left
-    // half-made to crash on (Qt 6.9, see test_open_time_budget).
-    function test_closed_while_the_sections_are_still_built() {
+    function test_close_and_reopen_while_searching_or_navigating() {
         for (let k = 0; k < 4; k++) {
             const sv = make();
             wait(k * 25);
@@ -248,7 +247,8 @@ TestCase {
         gc();
         wait(100);
         const sv = make();
-        tryVerify(() => sv._blocks().every((b) => b.loaded), 10000, "the sections never arrived after a close");
+        verify(sv._blockFor(sv.activeSection).loaded);
+        compare(sv._blocks().filter(b => b.loaded).length, 1);
     }
 
     // Help and About sit under the list and open their sections.

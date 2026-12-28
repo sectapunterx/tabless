@@ -18,6 +18,10 @@ AppMenu {
     // What the field is, for the context line; none when empty.
     property string context: ""
     property string attachmentId: ""
+    property bool canReport: false
+    property bool canShareReport: false
+    signal reportRequested()
+    signal previewReportRequested()
     // The field reads "[[" as the start of a link to a task or a note.
     property bool taskLink: false
     // Paste goes to the host as pasteRequested() (a note pastes a file as a
@@ -96,6 +100,20 @@ AppMenu {
             menu.editor.copy();
             AppController.showToast(I18n.t("settings.theme.copied"));
         }
+    }
+    AppMenuItem {
+        objectName: "text-edit-report"
+        visible: menu.canReport && menu._hasSelection
+        height: visible ? implicitHeight : 0
+        text: I18n.t("notes.incident.create")
+        onTriggered: menu.reportRequested()
+    }
+    AppMenuItem {
+        objectName: "text-edit-share-report"
+        visible: menu.canShareReport
+        height: visible ? implicitHeight : 0
+        text: I18n.t("notes.incident.preview")
+        onTriggered: menu.previewReportRequested()
     }
     AppMenuItem {
         objectName: "text-edit-copy-all"

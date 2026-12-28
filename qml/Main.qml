@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
@@ -6,9 +7,9 @@ import QtQuick.Controls.Basic
 import QtQuick.Controls as QQC
 import QtQuick.Dialogs
 import TodoCpp
-import "DocsStarter.js" as DocsStarter
 import "ThemePresets.js" as Presets
 import "KeyRules.js" as KeyRules
+import "QueryWords.js" as QueryWords
 import "SidebarWidth.js" as SidebarWidth
 import "Motion.js" as Motion
 
@@ -219,18 +220,6 @@ ApplicationWindow {
         else win.notice(I18n.t("notes.link.noTask").arg(key), "warning");
     }
 
-    // A profile with no docs blob gets the starter catalogue here, so its
-    // references are in Ctrl+K and in the Knowledge list (pinned ones at
-    // rest, the rest under search) from the first run.
-    function seedStarterDocs() {
-        if ((AppController.docsState || "").length > 0) return;
-        AppController.docsState = JSON.stringify({
-            sections: DocsStarter.sections(I18n.lang, [Theme.mStandup, Theme.mOneone, Theme.mSync, Theme.mFocus]),
-            snippets: DocsStarter.snippets(I18n.lang),
-            contacts: DocsStarter.contacts(I18n.lang)
-        });
-    }
-
     // Unified task creation (Ctrl+N): honours the user's preferred mode
     // ("quick" NLP popup or "full" modernized task form) and lets them
     // switch seamlessly between both while carrying over typed text.
@@ -274,10 +263,24 @@ ApplicationWindow {
         if (te && te.opened) te.settleThen(fn);
         else fn();
     }
+    // The destination is captured before a confirmation can move focus.
+    // Never use an equal-looking id from a profile that refused to switch.
+    function routeProfile(id, after) {
+        const owner = id || AppController.activeProfileId;
+        win.finishLayout(() => win._settleTaskEditor(() => win.settleDocs(() => {
+            if (owner !== AppController.activeProfileId && AppController.profileById(owner).id)
+                AppController.activeProfileId = owner;
+            if (owner !== AppController.activeProfileId) {
+                win.notice(I18n.t("editor.err.refused"), "warning");
+                return;
+            }
+            if (after) after();
+        })));
+    }
     function newTaskFull(statusId) {
         win._ensureDialog(taskEditorLoader).showFor(AppController.newTaskDraft(statusId || ""));
     }
-    function switchNewTaskMode(targetMode, carryText, statusId, pickedProfileId) {
+    function switchNewTaskMode(targetMode: string, carryText: string, statusId: string, pickedProfileId: string, options: var) {
         win._setNewTaskMode(targetMode);
         if (targetMode === "full") {
             const draft = AppController.newTaskDraft(statusId || "");
@@ -291,17 +294,35 @@ ApplicationWindow {
                     draft.title = raw;
                 }
             }
-            win._ensureDialog(taskEditorLoader).showFor(draft, pickedProfileId || "");
+            if (options && options.branch) draft.branch = options.branch;
+            win._ensureDialog(taskEditorLoader).showFor(draft, pickedProfileId || "", options);
         } else {
-            quickCapture.openWithCarry(carryText || "", statusId || "", pickedProfileId || "");
+            quickCapture.openWithCarry(carryText || "", statusId || "", pickedProfileId || "", options);
+        }
+    }
+
+    KnowledgeLinks {
+        id: mdLinks
+        onTaskFound: row => win.openInProfile(row.id, row.profileId)
+        onNoteFound: hit => win.openKnowledgeAt(AppController.activeProfileId, "note", hit.noteId, hit.sourceLine ?? -1)
+        onCreateRequested: address => {
+            const owner = AppController.activeProfileId;
+            win.routeProfile(owner, () => {
+                const id = AppController.createNoteForLink(address, false);
+                if (id) mdLinks.follow(address);
+                else win.notice(I18n.t("notes.link.noNote").arg(address), "warning");
+            });
         }
     }
 
     function followMdLink(kind, target) {
-        if (kind === "task") { win.openTaskById(target); return; }
+        if (kind === "task" || kind === "ticket") {
+            if (!mdLinks.tryTask(target)) win.openTaskById(target);
+            return;
+        }
         if (kind === "person") {
             const pid = AppController.personIdForHandle(target);
-            if (pid.length > 0) { personEditor.showFor(AppController.personById(pid)); return; }
+            if (pid.length > 0) { win._ensureDialog(peopleDialogLoader).showFor(pid); return; }
             // Nobody by that name yet ("@i.kovaleva" in a ticket): the
             // editor opens on a new contact with it, to add or to leave.
             const handle = String(target || "").replace(/^@/, "").trim();
@@ -311,17 +332,7 @@ ApplicationWindow {
             personEditor.showFor(draft);
             return;
         }
-        if (kind === "note") {
-            const hit = AppController.resolveNoteLink(target);
-            if (hit.kind === "note" || hit.kind === "heading") {
-                AppController.activeNoteId = hit.noteId;
-                win.showOriginal("notes");
-                return;
-            }
-            const t = AppController.taskById(String(target).trim());
-            if (t && t.id) { win.showTask(t); return; }
-            win.notice(I18n.t("notes.link.noNote").arg(target), "warning");
-        }
+        if (kind === "note") mdLinks.follow(target);
     }
 
     function _settingsObject() {
@@ -534,16 +545,9 @@ ApplicationWindow {
                  value: I18n.t("filter.sort." + base),
                  items: items };
     }
-    property string listGroupBy: {
-        const g = _settingsObject().listGroupBy;
-        return ["tickets", "flat", "date", "status", "priority", "profile", "month"].includes(g) ? g : "tickets";
-    }
-    function setListGroupBy(g) {
-        win.listGroupBy = g;
-        const s = _settingsObject();
-        s.listGroupBy = g;
-        AppController.appSettingsJson = JSON.stringify(s);
-    }
+    property string listGroupBy: "tickets"
+    onListGroupByChanged: win._saveFiltersSoon()
+    function setListGroupBy(g) { win.listGroupBy = g; }
     readonly property var _groupOption: {
         const ids = ["tickets", "flat", "status", "date", "priority", "profile"];
         if (win._archiveQuery) ids.push("month");
@@ -553,10 +557,10 @@ ApplicationWindow {
     }
     // The archive is a condition of the query on Board and List (heap 2,
     // X-Oth-Archive-People): "is:archived" lets archived tasks through.
-    readonly property bool tasksShowArchived: win.showArchived || /(^|\s)is:archived(\s|$)/i.test(win.searchText)
+    readonly property bool tasksShowArchived: win.showArchived || win._archiveQuery
     // Archive is not a section of its own (DG-161, X-Oth-Archive-People): it
     // is Tasks · List with the condition "is:archived", grouped by month.
-    readonly property bool _archiveQuery: /(^|\s)is:archived(\s|$)/i.test(win.searchText)
+    readonly property bool _archiveQuery: QueryWords.asksArchived(win.searchText)
     function openArchive() {
         if (!win._archiveQuery)
             win.searchText = (win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim() + " is:archived").trim();
@@ -571,15 +575,64 @@ ApplicationWindow {
     // started from an unfiltered board. Kept in the UI settings blob, written
     // a moment after the last change rather than on every keystroke.
     property bool _filtersRestored: false
+    property string _filterOwner: ""
     function _restoreFilters() {
-        const f = _settingsObject().filters || {};
-        win.searchText = win.defaultQuery(typeof f.search === "string" ? f.search : "", f.v === 2);
+        win._filtersRestored = false;
+        searchApply.stop();
+        filterSaveTimer.stop();
+        const s = _settingsObject();
+        const stored = s.filters || {};
+        win._filterOwner = AppController.activeProfileId;
+        // A pre-0.14 filter belongs only to the profile that was active
+        // during migration. A new profile starts with its own open tasks.
+        const scoped = stored.v === 3 && Array.isArray(stored.profiles);
+        const f = scoped ? stored.profiles.find(row => row && row.id === win._filterOwner) || {} : stored;
+        win.searchText = win.defaultQuery(typeof f.search === "string" ? f.search : "", f.v === 2 || typeof f.id === "string");
+        if (topBar.searchText !== win.searchText) topBar.searchText = win.searchText;
         win.prioritiesFilter = (f.priorities && typeof f.priorities === "object") ? f.priorities : ({});
         win.boardSortMode = typeof f.sort === "string" && f.sort.length > 0 ? f.sort : "manual";
+        const group = scoped ? f.group : s.listGroupBy;
+        win.listGroupBy = ["tickets", "flat", "date", "status", "priority", "profile", "month"].includes(group) ? group : "tickets";
         win.showArchived = f.archived === true;
         win.showDoneTimeline = f.showDone === true;
-        savedViewsHost.activeId = typeof f.savedView === "string" ? f.savedView : "";
+        savedViewsHost.activeId = f.savedView && AppController.savedViews.some(v => v.id === f.savedView) ? f.savedView : "";
         win._filtersRestored = true;
+        win._syncSelectionFilter();
+        if (!scoped && (s.filters || s.listGroupBy)) win._saveFiltersSoon();
+    }
+    function _flushFilters(due) {
+        if (!win._filtersRestored || !win._filterOwner) return;
+        if (searchApply.running) {
+            searchApply.stop();
+            win.searchText = topBar.searchText;
+        }
+        if (!due && !filterSaveTimer.running) return;
+        filterSaveTimer.stop();
+        const s = win._settingsObject();
+        const previous = s.filters && s.filters.v === 3 ? s.filters.profiles : [];
+        const profiles = AppController.profiles;
+        const exists = id => profiles.some(p => p.id === id);
+        const keep = Array.isArray(previous) ? previous.filter(row => row && row.id !== win._filterOwner && exists(row.id)) : [];
+        if (exists(win._filterOwner)) {
+            keep.push({ id: win._filterOwner, search: win.searchText, priorities: win.prioritiesFilter, sort: win.boardSortMode,
+                        group: win.listGroupBy, archived: win.showArchived, showDone: win.showDoneTimeline,
+                        savedView: savedViewsHost.activeId });
+        }
+        s.filters = { v: 3, profiles: keep };
+        delete s.listGroupBy;
+        AppController.appSettingsJson = JSON.stringify(s);
+    }
+    Connections {
+        target: Qt.application
+        function onAboutToQuit() { win._flushFilters(); }
+    }
+    Connections {
+        target: AppController
+        function onFlushEditorsRequested() { win._flushFilters(); }
+    }
+    Connections {
+        target: savedViewsHost
+        function onActiveIdChanged() { win._saveFiltersSoon(); }
     }
     // The query a start begins from: what was saved, with "is:open" in
     // front once for filters saved before it was the default — unless the
@@ -599,7 +652,9 @@ ApplicationWindow {
     function _syncSelectionFilter() {
         const pri = [];
         for (const k in win.prioritiesFilter) if (win.prioritiesFilter[k]) pri.push(k);
-        AppController.setSelectionFilter(win.searchText, pri, win.tasksShowArchived, false);
+        const query = AppController.currentView === "board" ? QueryWords.boardQuery(win.searchText) : win.searchText;
+        // A searchTextChanged handler can run before the derived toggle updates.
+        AppController.setSelectionFilter(query, pri, win.showArchived || QueryWords.asksArchived(query), false);
     }
     onSearchTextChanged: { _saveFiltersSoon(); _syncSelectionFilter(); }
     onPrioritiesFilterChanged: { _saveFiltersSoon(); _syncSelectionFilter(); }
@@ -609,13 +664,7 @@ ApplicationWindow {
     Timer {
         id: filterSaveTimer
         interval: 400
-        onTriggered: {
-            const s = win._settingsObject();
-            s.filters = { v: 2, search: win.searchText, priorities: win.prioritiesFilter, sort: win.boardSortMode,
-                          archived: win.showArchived, showDone: win.showDoneTimeline,
-                          savedView: savedViewsHost.activeId };
-            AppController.appSettingsJson = JSON.stringify(s);
-        }
+        onTriggered: win._flushFilters(true)
     }
 
     // Reactive task / status counts. statusCounts is one pass over the model,
@@ -631,8 +680,7 @@ ApplicationWindow {
         return out;
     }
 
-    // A built-in theme the update retired is kept as the user's own theme
-    // with the palette it had, instead of being swapped for another (APP-127).
+    // Translate retired slots once without adding copies to the theme picker.
     function _keepRetiredThemes() {
         const s = _settingsObject();
         const next = Presets.adoptRetired(s.appearance);
@@ -670,8 +718,6 @@ ApplicationWindow {
         _restoreGeometry();
         if (win._startHidden && !win._minimizeToTray) win.showMinimized();
         _restoreFilters();
-        _syncSelectionFilter();
-        win.seedStarterDocs();
         Qt.callLater(win._offerSideWidthHint);
         if (typeof INITIAL_VIEW !== "undefined" && INITIAL_VIEW && INITIAL_VIEW.length > 0)
             AppController.currentView = INITIAL_VIEW;
@@ -711,15 +757,13 @@ ApplicationWindow {
         });
     }
 
-    // Close-to-tray: on platforms that have a tray icon (Windows/macOS via the
-    // notification tray fallback), the window hides instead of quitting so the
-    // global capture hotkeys can summon it back. An explicit tray quit or
-    // update goes through the same draft checks as closing the window.
-    readonly property bool _minimizeToTray: Qt.platform.os === "windows" || Qt.platform.os === "osx"
+    // A shell may start without a status area. Only hide if the user can
+    // actually restore the window. Recheck on each close after a shell restart.
+    readonly property bool _minimizeToTray: AppController.trayAvailable()
 
     // Whether the X button hides to the tray: settings.system.closeToTray.
     // Unset until the first close asks, because doing it silently left people
-    // thinking heap had quit while it kept running.
+    // thinking Tabless had quit while it kept running.
     function _closeToTrayPref() {
         const sys = _settingsObject().system;
         return sys ? sys.closeToTray : undefined;
@@ -729,34 +773,20 @@ ApplicationWindow {
         s.system = Object.assign({}, s.system || ({}), { closeToTray: v });
         AppController.appSettingsJson = JSON.stringify(s);
     }
-    onClosing: (close) => {
-        // Hiding to the tray keeps the editor as it is; a quit asks about what
-        // is typed in it first, then closes again (SHELL-29).
-        const quits = !win._minimizeToTray || win._closeToTrayPref() === false;
-        if (quits && Workspace.dirty) {
-            close.accepted = false;
-            win.finishLayout(() => win.close());
-            return;
-        }
-        if (quits && win._docsDirty) {
-            close.accepted = false;
-            win.settleDocs(() => win.close());
-            return;
-        }
-        if (quits && win._taskEditor && win._taskEditor.isDirty()) {
-            close.accepted = false;
-            win._settleTaskEditor(() => win.close());
-            return;
-        }
-        if (!win._minimizeToTray) return;
+    property bool _exitApproved: false
+    onClosing: (event) => {
+        if (win._exitApproved) return;
+        event.accepted = false;
+        if (exitGuard.visible || closeAsk.visible) return;
+        win._flushFilters();
         const pref = win._closeToTrayPref();
-        if (pref === false) return;   // a real quit
-        close.accepted = false;
-        if (pref === undefined) {
+        if (!AppController.trayAvailable() || pref === false) {
+            win.requestExit(false);
+        } else if (pref === undefined) {
             closeAsk.open();
-            return;
+        } else {
+            win.hide();
         }
-        win.hide();
     }
 
     readonly property bool _docsDirty: !!notesLoader.item && (notesLoader.item as NotesView).docsDirty
@@ -766,16 +796,33 @@ ApplicationWindow {
         else next();
     }
     function requestExit(install: bool) : void {
+        if (win._exitApproved || exitGuard.visible || exitGuard.waiting) return;
         if (Workspace.dirty || win._docsDirty || (win._taskEditor && win._taskEditor.isDirty())) win._summon();
         win.finishLayout(() => win.settleDocs(() => win._settleTaskEditor(() => {
-            AppController.flushSave();
-            if (install) AppController.installUpdate();
-            else Qt.quit();
+            win._flushFilters();
+            exitGuard.start(install);
         })));
+    }
+    GitSyncReview {}
+    ExitGuard {
+        id: exitGuard
+        onRestore: win._summon()
+        onExportCopy: rail.exportJsonRequested()
+        onProceed: {
+            win._exitApproved = true;
+            Qt.quit();
+        }
     }
 
     function finishLayout(after) {
         if (layoutAsk.visible) return;
+        // A clean draft can still be waiting for its first imported file.
+        // Leaving now would discard the result as belonging to an old session.
+        if (Workspace.editMode && Workspace.fileBusy) {
+            win._summon();
+            AppController.showToast(I18n.t("ws.file.wait"));
+            return;
+        }
         if (!Workspace.dirty) {
             if (Workspace.editMode) Workspace.cancelDraft();
             if (after) after();
@@ -794,10 +841,10 @@ ApplicationWindow {
         property var pending: null
         function finish(save: bool) : void {
             if (!layoutAsk.opened) return;
+            if (save && !Workspace.saveDraft()) return;
+            if (!save) Workspace.cancelDraft();
             const next = layoutAsk.pending;
             layoutAsk.close();
-            if (save) Workspace.saveDraft();
-            else Workspace.cancelDraft();
             if (next) Qt.callLater(next);
         }
         modal: true
@@ -906,9 +953,11 @@ ApplicationWindow {
                 text: I18n.t("close.ask.tray")
                 primary: true
                 onClicked: {
-                    win._setCloseToTray(true);
                     closeAsk.close();
-                    win.hide();
+                    if (AppController.trayAvailable()) {
+                        win._setCloseToTray(true);
+                        win.hide();
+                    } else win.showMinimized();
                 }
             }
             }
@@ -1253,37 +1302,36 @@ ApplicationWindow {
     function openSeenBefore(hit) {
         if (!hit || !hit.id) return;
         if (hit.kind === "task") {
-            // Edits to the task already open are not swapped out unasked, and
-            // its profile is left only after that (PRES-1).
-            win._settleTaskEditor(() => {
-                if (hit.profileId && hit.profileId !== AppController.activeProfileId)
-                    AppController.activeProfileId = hit.profileId;
-                const t = AppController.taskById(hit.id);
-                if (t && t.id) win.showTask(t);
-            });
+            win.openInProfile(hit.id, hit.profileId, hit);
             return;
         }
-        if (hit.profileId && hit.profileId !== AppController.activeProfileId)
-            AppController.activeProfileId = hit.profileId;
-        if (hit.kind === "note") {
-            AppController.activeNoteId = hit.id;
-            win.showOriginal("notes");
-        } else if (hit.kind === "docPage") {
-            AppController.activeDocPageId = hit.id;
-            win.showOriginal("docs");
-            notesBridge.requestedPage = hit.id;
-        }
+        win.openKnowledgeAt(hit.profileId, hit.kind, hit.id, hit.line, hit);
     }
 
-    function openTerminalLog(profileId, noteId) {
-        win._summon();
-        win._settleTaskEditor(() => {
-            if (profileId && AppController.activeProfileId !== profileId) AppController.activeProfileId = profileId;
-            if (AppController.notes.indexOfId(noteId) < 0) return;
-            win.activeCustomPageId = "";
-            AppController.activeNoteId = noteId;
-            win.showOriginal("notes");
+    // Palette results, error memory and external links share one route.
+    // Check both the owner and the document before changing the view.
+    function openKnowledgeAt(profileId, kind, id, line, hit) {
+        const owner = profileId || AppController.activeProfileId;
+        if (!id || (kind !== "note" && kind !== "docPage")) return;
+        win.routeProfile(owner, () => {
+            const page = kind === "docPage";
+            const model = page ? AppController.docPages : AppController.notes;
+            if (owner !== AppController.activeProfileId || model.indexOfId(id) < 0) {
+                win.notice(I18n.t("cmd.missingDocument"), "warning");
+                return;
+            }
+            if (page) AppController.activeDocPageId = id;
+            else AppController.activeNoteId = id;
+            win.showOriginal(page ? "docs" : "notes");
+            if (page) notesBridge.requestedPage = id;
+            notesBridge.requestedHit = { profileId: owner, kind: kind, id: id, line: line >= 0 ? line : -1,
+                                         column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "" };
         });
+    }
+
+    function openCapturedNote(profileId, noteId, line) {
+        win._summon();
+        win.openKnowledgeAt(profileId, "note", noteId, line);
     }
 
     // Focus mode (APP-160) on the task in front of the user: the one open in
@@ -1301,7 +1349,7 @@ ApplicationWindow {
         const cur = win._cursorTaskId();
         if (cur) return cur;
         const timer = AppController.runningTimer();
-        return timer && timer.id ? String(timer.id) : "";
+        return timer && timer.id && timer.profileId === AppController.activeProfileId ? String(timer.id) : "";
     }
 
     // The tasks a safety-net notice is about: one opens in the editor, several
@@ -1315,23 +1363,52 @@ ApplicationWindow {
 
     // "Show" on a sync's toast (APP-180): the board, filtered to the cards
     // that sync brought in.
-    function showSyncNew() {
+    function showSyncNew(ids) {
         AppController.currentView = "board";
-        topBar.searchText = "is:new";
+        const latest = AppController.syncNewTaskIds;
+        const current = new Set(Array.from(latest));
+        const same = ids.length === current.size && ids.every(id => current.has(id));
+        topBar.searchText = same ? "is:new" : win._idQuery(ids);
         win.searchText = topBar.searchText;
+    }
+
+    function _idQuery(ids) {
+        return "id:" + ids.map(id => encodeURIComponent(id).replace(/\(/g, "%28").replace(/\)/g, "%29")).join(",");
     }
 
     // An event-log entry was opened (APP-187): the task it names, the cards
     // of a sync, or the place it points at.
     function openLogEntry(entry) {
+        if (entry && entry.profileId && entry.profileId !== AppController.activeProfileId) {
+            win.routeProfile(entry.profileId, () => win.openLogEntry(entry));
+            return;
+        }
         const ids = (entry && entry.taskIds) || [];
+        if (entry && String(entry.route || "").startsWith("reminder/")) {
+            AppController.reminderAction(entry.route.slice("reminder/".length), "open");
+            return;
+        }
+        if (entry && String(entry.route || "").startsWith("safety/")) {
+            const route = entry.route.split("/");
+            win.openSafetyNotice(route[1], ids, route.slice(2).join("/"));
+            return;
+        }
         if (ids.length > 0) {
-            const latest = AppController.syncNewTaskIds;
-            if (entry.kind === "sync" && ids.length > 1 && ids.every(id => latest.indexOf(id) >= 0)) win.showSyncNew();
+            if (entry.kind === "sync" && ids.length > 1) win.showSyncNew(ids);
             else win.showSafetyTasks(ids);
             return;
         }
         if (entry && entry.route) win.runCommand(entry.route);
+    }
+
+    function openSafetyNotice(kind, ids, profileId) {
+        const owner = profileId || AppController.activeProfileId;
+        win.routeProfile(owner, () => {
+            if (kind === "endOfDay") win._ensureDialog(endOfDayLoader).showNow();
+            else if (kind === "standup") win.runCommand("standup.draft");
+            else if (ids.length > 0) win.showSafetyTasks(ids);
+            else if (kind === "waiting") win.runCommand("people.open");
+        });
     }
 
     function showSafetyTasks(ids) {
@@ -1343,7 +1420,7 @@ ApplicationWindow {
             if (t && t.id) win.showTask(t);
             return;
         }
-        topBar.searchText = list.join(" OR ");
+        topBar.searchText = win._idQuery(list);
         win.searchText = topBar.searchText;
     }
 
@@ -1382,7 +1459,7 @@ ApplicationWindow {
             if (AppController.devTools.devUtils !== false) win._summonDevTools();
         }
         function onRetroRequested() {
-            if (AppController.devTools.retrospective !== false) win._ensureDialog(retroDialogLoader).showNow("year");
+            if (AppController.devTools.retrospective !== false) win._ensureDialog(retroDialogLoader).showNow();
         }
         function onContextBreadcrumbPromptRequested(taskId) {
             if (AppController.devTools.contextBreadcrumb === true) win._ensureDialog(contextBreadcrumbLoader).promptFor(taskId);
@@ -1400,28 +1477,42 @@ ApplicationWindow {
             win.showOriginal("notes");
         }
         function onTerminalLogSaved(message, profileId, noteId) {
-            toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openTerminalLog(profileId, noteId));
+            toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openCapturedNote(profileId, noteId, -1));
         }
-        function onOpenTerminalLogRequested(profileId, noteId) { win.openTerminalLog(profileId, noteId); }
+        function onQuickNoteSaved(message, profileId, noteId, line) {
+            toast.showWithAction(message, I18n.t("notes.menu.open"), 10, () => win.openCapturedNote(profileId, noteId, line));
+        }
+        function onOpenQuickNoteRequested(profileId, noteId, line) { win.openCapturedNote(profileId, noteId, line); }
+        function onOpenKnowledgeMatchRequested(hit) {
+            win._summon();
+            if (hit.kind === "docPage")
+                win.openKnowledgeAt(hit.profileId, hit.kind, hit.id, hit.line);
+            else
+                win.openSeenBefore(hit);
+        }
+        function onOpenTerminalLogRequested(profileId, noteId) { win.openCapturedNote(profileId, noteId, -1); }
         // Tray click / "Show heap." menu entry — just restore the window.
         function onShowWindowRequested() { win._summon(); }
         function onToast(msg, kind) { toast.show(msg, kind || "info") }
         // A sync brought new cards (APP-180): the toast names them, and
         // "Show" filters the board to them.
         function onSyncNews(msg, taskIds) {
-            toast.showWithAction(msg, I18n.t("sync.show"), 10, function () { win.showSyncNew() });
+            const owner = AppController.activeProfileId;
+            const ids = Array.from(taskIds);
+            toast.showWithAction(msg, I18n.t("sync.show"), 10, function () {
+                win.routeProfile(owner, () => win.showSyncNew(ids));
+            });
         }
         // A safety-net notice (APP-157…): one toast, and "Show" takes the
         // board to the tasks it is about.
-        function onSafetyNotice(kind, title, body, taskIds) {
+        function onSafetyNotice(kind, title, body, taskIds, profileId) {
             const msg = title.length > 0 ? title + " · " + body : body;
-            // The end-of-day check opens the day's summary (APP-190).
-            if (kind === "endOfDay")
-                toast.showWithAction(msg, I18n.t("eod.open"), 15, function () { win._ensureDialog(endOfDayLoader).showNow() });
-            else if (taskIds && taskIds.length > 0)
-                toast.showWithAction(msg, I18n.t("safety.show"), 10, function () { win.showSafetyTasks(taskIds) });
-            else
-                toast.show(msg, "info");
+            const owner = profileId || AppController.activeProfileId;
+            const show = function () { win.openSafetyNotice(kind, taskIds || [], owner); };
+            if (kind === "endOfDay") toast.showWithAction(msg, I18n.t("eod.open"), 15, show);
+            else if (kind === "waiting" || (taskIds && taskIds.length > 0))
+                toast.showWithAction(msg, I18n.t("safety.show"), 10, show);
+            else toast.show(msg, "info");
         }
         // Focus mode ended: one toast with how much was held back, and a way
         // to see it. Nothing arrives unless asked for.
@@ -1434,9 +1525,9 @@ ApplicationWindow {
             }
             // Nothing held: nothing to say (DG-132).
         }
-        function onSafetyOpenTasksRequested(taskIds) {
+        function onSafetyOpenTasksRequested(taskIds, profileId, kind) {
             win._summon();
-            win.showSafetyTasks(taskIds);
+            win.openSafetyNotice(kind, taskIds, profileId);
         }
         // The third mouse use of an action that has a key: one quiet line,
         // never repeated for it (APP-166).
@@ -1451,11 +1542,11 @@ ApplicationWindow {
                 { label: I18n.t("tracker.readOnly.archive"), fn: function () { AppController.setArchived(taskId, true) } }
             ], 10, "warning");
         }
-        function onTrackerWriteAsk(taskId, key, title, tracker, providerId, from, to) {
-            win._ensureDialog(trackerWriteAskLoader).ask(taskId, key, title, tracker, providerId, from, to);
+        function onTrackerProfileNotice(providerId, msg) {
+            toast.showWithAction(msg, I18n.t("trackerProfile.settings"), 15, () => win.openTrackerProfile(providerId));
         }
-        function onTrackerPushNeedsConfirm(taskId, key, title, tracker, remoteStatus, target) {
-            win._ensureDialog(trackerPushConfirmLoader).ask(taskId, key, title, tracker, remoteStatus, target);
+        function onTrackerSettingsRequested(providerId, row) {
+            win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId, focusName: row });
         }
         // Once, after the update that made tracker writes opt-in (APP-243).
         function onTrackerWriteNotice(msg) {
@@ -1469,20 +1560,20 @@ ApplicationWindow {
             }, "error");
         }
         function onSettingsReset(msg) {
+            const serial = AppController.settingsUndoSerial;
             toast.showWithAction(msg, I18n.t("undo.action"), 10, function () {
-                AppController.undoSettingsReset()
+                AppController.undoSettingsReset(serial)
             });
         }
-        function onGitBranchSwitchPrompt(taskId, key, branch) {
+        function onGitBranchSwitchPrompt(taskId, key, branch, token, column) {
             toast.showWithActions(
-                I18n.t("git.switchPrompt.title").arg(branch) + " · " + I18n.t("git.switchPrompt.body").arg(key || taskId),
+                I18n.t("git.switchPrompt.title").arg(branch) + " · " + I18n.t("git.switchPrompt.body").arg(key || taskId).arg(column),
                 [
                     { label: I18n.t("git.switchPrompt.moveAndTimer"), fn: function () {
-                        AppController.moveTask(taskId, "prog");
-                        AppController.startTaskTimer(taskId);
+                        AppController.acceptGitBranchPrompt(token, true);
                     }},
                     { label: I18n.t("git.switchPrompt.moveOnly"), fn: function () {
-                        AppController.moveTask(taskId, "prog");
+                        AppController.acceptGitBranchPrompt(token, false);
                     }}
                 ], 15, "info");
         }
@@ -1512,41 +1603,27 @@ ApplicationWindow {
             if (acts.length > 0) toast.showWithActions(msg, acts, 12);
             else toast.show(msg, "info");
         }
-        // The start of a planned task block (APP-256, opt-in): its buttons.
-        // A task's own "remind me" (APP-319): open it or put it off.
+        // Native and in-app reminders share labels, configured snoozes and
+        // validation against the original profile and occurrence.
         function onReminderToast(notificationId, msg, kind) {
-            // "Кому написать" at its time (dogfood 2026-10-20).
-            if (kind === "ping") {
-                toast.showWithActions(msg, [
-                    { label: I18n.t("reminder.open"), fn: function () { AppController.reminderAction(notificationId, "open") } },
-                    { label: I18n.t("today.wrote"), fn: function () { AppController.reminderAction(notificationId, "wrote") } },
-                    { label: I18n.t("reminder.snooze"), fn: function () { AppController.reminderAction(notificationId, "snoozeShort") } }
-                ], 15);
-                return;
-            }
-            // A reminder to self (dogfood 2026-10-22): done, +15 min, tomorrow.
-            if (kind === "selfRemind") {
-                toast.showWithActions(msg, [
-                    { label: I18n.t("taskmenu.done"), fn: function () { AppController.reminderAction(notificationId, "done") } },
-                    { label: I18n.t("self.plus15"), fn: function () { AppController.reminderAction(notificationId, "snooze15") } },
-                    { label: I18n.t("self.opt.nextDay"), fn: function () { AppController.reminderAction(notificationId, "tomorrow") } }
-                ], 15);
-                return;
-            }
-            if (kind === "remind") {
-                toast.showWithActions(msg, [
-                    { label: I18n.t("reminder.open"), fn: function () { AppController.reminderAction(notificationId, "open") } },
-                    { label: I18n.t("reminder.snooze"), fn: function () { AppController.reminderAction(notificationId, "snoozeShort") } }
-                ], 15);
-                return;
-            }
-            toast.showWithActions(msg, [
-                { label: I18n.t("reminder.open"), fn: function () { AppController.reminderAction(notificationId, "open") } },
-                { label: I18n.t("reminder.snooze15"), fn: function () { AppController.reminderAction(notificationId, "snooze15") } },
-                { label: I18n.t("reminder.window"), fn: function () { AppController.reminderAction(notificationId, "nextWindow") } }
-            ], 15);
+            const actions = AppController.reminderOptions(notificationId).map(option => ({
+                label: option.label, fn: () => AppController.reminderAction(notificationId, option.id)
+            }));
+            if (actions.length) toast.showWithActions(msg, actions, 15);
+            else toast.show(msg, "info");
         }
-        function onPingOpenRequested(id) { win._ensureDialog(peopleDialogLoader).showFor(id); }
+        function onPingOpenRequested(id, profileId) {
+            const owner = profileId || AppController.activeProfileId;
+            const reveal = () => {
+                if (AppController.activeProfileId !== owner || !AppController.personById(id).id) {
+                    toast.show(I18n.t("editor.err.refused"));
+                    return;
+                }
+                win._ensureDialog(peopleDialogLoader).showFor(id);
+            };
+            if (owner === AppController.activeProfileId) reveal();
+            else win.routeProfile(owner, reveal);
+        }
         function onUndoableToast(msg, secs) {
             // Undo takes back the action this toast names — not whatever was
             // done last, which after a silent reorder is something else.
@@ -1616,6 +1693,7 @@ ApplicationWindow {
         // The heap 2 sidebar (APP-258).
         Sidebar {
             id: rail
+            profileRoute: win.routeProfile
             Layout.row: 0; Layout.column: Workspace.sidebarRight ? 1 : 0
             Layout.fillHeight: true
             expanded: win.sideRailExpanded
@@ -1630,6 +1708,7 @@ ApplicationWindow {
                 return !!t && t.firstRun;
             }
             onToggleRequested: win.toggleSideRail()
+            onInboxRequested: win._ensureDialog(eventLogLoader).showInbox()
             onNewTaskRequested: win.newTask("")
             // Every source and how it is doing (R2-048).
             onSyncStatusRequested: syncPopover.openAt(rail.profileSwitcher)
@@ -1662,12 +1741,7 @@ ApplicationWindow {
             onImportVaultRequested: importVaultDialog.open()
             onRemoveExampleRequested: win.removeExample()
             onExportVaultRequested: exportVaultDialog.open()
-            onExportIcsRequested: {
-                exportIcsDialog.currentFile = "file:///" + (
-                    (AppController.activeProfileId || "tabless") + ".ics"
-                );
-                exportIcsDialog.open();
-            }
+            onExportIcsRequested: calendarTransfer.beginExport()
 
             onOpenHotkeys: (anchor) => win._togglePopover(hotkeys, anchor)
             activeSavedViewId: savedViewsHost.activeView ? savedViewsHost.activeId : ""
@@ -1685,7 +1759,7 @@ ApplicationWindow {
             }
             onSectionActivated: { win.activeCustomPageId = ""; win.originalView = false; }
             onPaletteRequested: cmdPalette.open()
-            onCustomizeRequested: Workspace.editMode ? win.finishLayout(null) : Workspace.enterEdit()
+            onCustomizeRequested: win.runCommand("workspace.customize")
             onToolCommandRequested: (cmdId) => {
                 win._fromToolsPopover = true;
                 win.runCommand(cmdId);
@@ -1703,71 +1777,6 @@ ApplicationWindow {
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
-
-                // Compact switcher bar shown only while the synthetic Debug test profile is active.
-                Rectangle {
-                    id: debugBar
-                    objectName: "debug-profile-bar"
-                    Layout.fillWidth: true
-                    visible: AppController.activeProfileId === "tabless-debug"
-                    implicitHeight: visible ? Theme.px(36) : 0
-                    color: Theme.accentSoft
-                    Rectangle {
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                        height: 1; color: Theme.border
-                    }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.spLg
-                        anchors.rightMargin: Theme.spLg
-                        spacing: Theme.spSm
-                        Icon {
-                            name: "bolt"
-                            size: Theme.px(13)
-                            color: Theme.accentStrong
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            text: I18n.t("debug.bar.label")
-                            color: Theme.accentStrong
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
-                            font.weight: Theme.fwTitle
-                        }
-                        Text {
-                            textFormat: Text.PlainText
-                            text: I18n.t("debug.bar.counts")
-                                .arg(AppController.tasks.rowCount())
-                                .arg(AppController.notes.rowCount())
-                            color: Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.pixelSize: Theme.fsXs
-                            font.features: Theme.tabularNums
-                        }
-                        Item { Layout.fillWidth: true }
-                        PillButton {
-                            objectName: "debug-bar-light"
-                            small: true
-                            text: I18n.t("debug.scale.light")
-                            selected: AppController.debugProfileScale === "light"
-                            onClicked: AppController.seedDebugProfile("light")
-                        }
-                        PillButton {
-                            objectName: "debug-bar-heavy"
-                            small: true
-                            text: I18n.t("debug.scale.heavy")
-                            selected: AppController.debugProfileScale === "heavy"
-                            onClicked: AppController.seedDebugProfile("heavy")
-                        }
-                        PillButton {
-                            objectName: "debug-bar-remove"
-                            small: true
-                            danger: true
-                            text: I18n.t("debug.scale.remove")
-                            onClicked: AppController.removeDebugProfile()
-                        }
-                    }
-                }
 
                 // Workspace Studio built-in top toolbar (unobstructed free-canvas editing)
                 StudioTopBar {
@@ -1879,7 +1888,10 @@ ApplicationWindow {
                 // visible card (~100 ms), and a quick "priority:p0" used to pay
                 // that for each intermediate state, including "priority:p" — which
                 // matches nothing. The field itself updates instantly.
-                onSearchTextChanged: searchApply.restart()
+                onSearchTextChanged: {
+                    if (win._filtersRestored && topBar.searchText !== win.searchText) searchApply.restart();
+                    else searchApply.stop();
+                }
                 Timer {
                     id: searchApply
                     interval: 120
@@ -1890,7 +1902,7 @@ ApplicationWindow {
                     // Never let it act on a row from the previous query.
                     searchApply.stop();
                     win.searchText = topBar.searchText;
-                    if (win._listOn && listLoader.item) listLoader.item.flushPendingSearch();
+                    if (win._listOn && listLoader.item) (listLoader.item as TaskListView).flushPendingSearch();
                     win.focusActiveView();
                 }
                 onSeenBeforeActivated: (hit) => win.openSeenBefore(hit)
@@ -1919,7 +1931,7 @@ ApplicationWindow {
                     Layout.bottomMargin: visible ? Theme.spSm : 0
                     visible: win._activeCanvasPageId.length === 0 && win._taskSection && (rows.length > 0 || firstLoads.length > 0)
                     onSignInRequested: win.runCommand("settings:integrations")
-                    onLogRequested: win._ensureDialog(eventLogLoader).open()
+                    onLogRequested: win._ensureDialog(eventLogLoader).showNow()
                 }
 
                 FilterBar {
@@ -1960,7 +1972,7 @@ ApplicationWindow {
                     // over a Done column of 42 (EYE-27).
                     readonly property var _fc: (filterBar.visible || (topBar.visible && topBar.queryShown))
                         ? AppController.filteredCounts(
-                            AppController.currentView === "board" ? win.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim() : win.searchText,
+                            AppController.currentView === "board" ? QueryWords.boardQuery(win.searchText) : win.searchText,
                             win._activePriorities, win.tasksShowArchived, false, win._counts)
                         : ({ total: 0, active: 0, blocked: 0, review: 0 })
                     totalCount: _fc.total
@@ -2036,7 +2048,6 @@ ApplicationWindow {
                             function exportJson()  { exportJsonDialog.open() }
                             function importJson()  { importJsonDialog.open() }
                             function openTimeMachine() { win._openTimeMachine() }
-                            function openReportIssue() { win._openReportIssue() }
                             function openWhatsNew() { return whatsNew.showNow() }
                             function openCheatSheet() { win.openCheatSheet() }
                             function exportMarkdown() { exportVaultDialog.open() }
@@ -2067,6 +2078,7 @@ ApplicationWindow {
                             target: settingsLoader.item as SettingsView
                             ignoreUnknownSignals: true
                             function onLeaveRequested() { win.leaveSettings(); }
+                            function onActionRequested(id) { win.runCommand(id); }
                         }
 
                         Loader {
@@ -2122,7 +2134,18 @@ ApplicationWindow {
                             ignoreUnknownSignals: true
                             function onOpenTaskRequested(taskId) { win.openTask(taskId); }
                             function onOpenEventRequested(id, occurrence) { win.openEvent(id, occurrence); }
+                            function onSwitchProfileRequested(profileId) { win.routeProfile(profileId, null); }
+                            function onTaskCaptured(title, taskId) { win._toastCaptured(title, taskId); }
+                            function onReviewCaptureRequested(request) {
+                                win.routeProfile(request.owner, function () {
+                                    if (quickCapture.visible || Workspace.widgetDrafts[request.address] !== request.text) return;
+                                    quickCapture.widgetRequest = request;
+                                    quickCapture.openWithCarry(request.text, "", "", {priority: request.priority});
+                                });
+                            }
                             function onOriginalRequested() { win.showOriginal(AppController.currentView); }
+                            function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
+                            function onPersonAddRequested() { personPicker.open_(); }
                             function onOpenNoteRequested(noteId) {
                                 win.activeCustomPageId = "";
                                 AppController.activeNoteId = noteId;
@@ -2201,10 +2224,14 @@ ApplicationWindow {
                             }
                         }
                         // The first-run screen (APP-271).
-                        function onFirstTaskCreated(id) { win.notice(quickCapture.headline(id)); }
+                        function onFirstTaskCreated(id) { win._toastCaptured(AppController.taskById(id).title || id, id); }
+                        function onFirstCaptureRequested(raw, rejected) {
+                            quickCapture.openWithCarry(raw, "", "", { rejected: rejected });
+                        }
                         function onConnectRequested() { win.runCommand("settings:integrations"); }
                         function onImportRequested() { importVaultDialog.open(); }
                         function onExampleRequested() { win.openExample(); }
+                        function onLeaveExampleRequested() { win.leaveExample(); }
                         function onPeopleRequested(id) { win._ensureDialog(peopleDialogLoader).showFor(id); }
                         function onPersonEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
                         function onPersonAddRequested() { personPicker.open_(); }
@@ -2320,11 +2347,12 @@ ApplicationWindow {
                         z: 61
                         onOpenedChanged: if (eventEditor.opened) taskDoc.close()
                         onClosed: eventId => win.panelClosed("event:" + eventId)
-                        onTaskRequested: (id) => win.openTask(id)
+                        onTaskRequested: (id, owner) => win.openInProfile(id, owner)
                     }
                     SelectionBar {
                         id: selectionBar
-                        restoring: win._archiveQuery
+                        foldedCount: win._listOn && listLoader.item ? (listLoader.item as TaskListView).foldedSelection.rows.length : 0
+                        onRevealSelected: if (win._listOn && listLoader.item) (listLoader.item as TaskListView).revealSelected()
                         onCommandRequested: (id) => win.runCommand(id)
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
@@ -2380,6 +2408,7 @@ ApplicationWindow {
                     CalendarView {
                         activeView: calendarLoader.visible
                         onNewMeetingRequested: eventCapture.openAt(null)
+                        onFindMeetingRequested: meetingSearch.begin()
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onEventClicked: (id, occurrence) => win.openEvent(id, occurrence)
                         // An empty slot or a dragged stretch opens the editor on
@@ -2405,8 +2434,8 @@ ApplicationWindow {
                         // A palette hit in a note asks for the line its
                         // section starts on; clearing it afterwards lets the
                         // same line be requested twice.
-                        jumpToLine: notesBridge.requestedLine
-                        onJumpConsumed: notesBridge.requestedLine = -1
+                        requestedHit: notesBridge.requestedHit
+                        onJumpConsumed: notesBridge.requestedHit = null
                         // A doc page or a catalogue entry found in Ctrl+K (DG-070).
                         requestedPage: notesBridge.requestedPage
                         onPageConsumed: notesBridge.requestedPage = ""
@@ -2417,7 +2446,8 @@ ApplicationWindow {
                             notesBridge.requestedDocKind = "";
                         }
                         onTaskRequested: (id) => win.openTaskById(id)
-                        onPersonRequested: (id) => personEditor.showFor(AppController.personById(id))
+                        onTaskInProfileRequested: (profileId, id) => win.openInProfile(id, profileId)
+                        onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
                         onImportRequested: importVaultDialog.open()
                         // Its keys stand down behind a panel or a dialog (IDIOT-KNOW-4).
                         keysLive: !win._panelOpen && !win._modalOpen
@@ -2446,8 +2476,8 @@ ApplicationWindow {
     Connections {
         target: taskEditorLoader.item
         ignoreUnknownSignals: true
-        function onSwitchToQuickRequested(text, statusId, pickedProfileId) {
-            win.switchNewTaskMode("quick", text, statusId, pickedProfileId);
+        function onSwitchToQuickRequested(text, statusId, pickedProfileId, options) {
+            win.switchNewTaskMode("quick", text, statusId, pickedProfileId, options);
         }
         function onSeenBeforeActivated(hit) { win.openSeenBefore(hit); }
         function onDescLinkActivated(kind, target) { win.followMdLink(kind, target); }
@@ -2463,10 +2493,11 @@ ApplicationWindow {
         function onEditRequested(id) { personEditor.showFor(AppController.personById(id)); }
         function onAddRequested() { personPicker.open_(); }
         function onTaskRequested(id) { win.openTask(id); }
-        function onMeetingRequested(id) { eventEditor.showForId(id); }
+        function onMeetingRequested(id, occurrence) { win.openEvent(id, occurrence); }
     }
     PersonPicker  {
         id: personPicker
+        onPersonPicked: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
         onDraftRequested: (draft) => personEditor.showFor(draft)
     }
     // Keep the grid visible after quick entry. The second action goes
@@ -2487,7 +2518,7 @@ ApplicationWindow {
         }
     }
     PersonEditor  { id: personEditor }
-    ProfileEditor { id: profileEditor }
+    ProfileEditor { id: profileEditor; profileRoute: win.routeProfile }
     // After a "delete all data" reset the controller rebuilds a fresh install;
     // back to Today, which is the first-run screen again (APP-271).
     Connections {
@@ -2551,10 +2582,20 @@ ApplicationWindow {
         id: quickCapture
         // One toast for what was made (APP-266): "Created ID · when · column",
         // Open / Undo; a task the filters on screen hide says so.
-        onCaptured: (title, body, taskId) => win._toastCaptured(title, taskId)
+        property var widgetRequest: null
+        onCaptured: (title, body, taskId) => {
+            Workspace.finishWidgetCapture(quickCapture.widgetRequest);
+            quickCapture.widgetRequest = null;
+            win._toastCaptured(title, taskId, quickCapture.savedPersonId);
+        }
+        onClosed: {
+            // _finish() closes before it emits captured, even without animations.
+            const previous = quickCapture.widgetRequest;
+            Qt.callLater(() => { if (quickCapture.widgetRequest === previous) quickCapture.widgetRequest = null; });
+        }
         onOpenFullRequested: (draft) => win.showTask(draft)
-        onSwitchToFullRequested: (text, statusId, pickedProfileId) =>
-            win.switchNewTaskMode("full", text, statusId, pickedProfileId)
+        onSwitchToFullRequested: (text, statusId, pickedProfileId, options) =>
+            win.switchNewTaskMode("full", text, statusId, pickedProfileId, options)
         onOpenTaskRequested: (id) => win.openTask(id)
         onSeenBeforeActivated: (hit) => {
             quickCapture.close();
@@ -2563,7 +2604,10 @@ ApplicationWindow {
     }
     QuickCaptureNotesPopup {
         id: quickCaptureNotes
-        onCaptured: (title, body, taskId) => toast.show(title + " — " + body)
+        onCaptured: (title, body, taskId, receipt) => {
+            toast.showWithAction(title + " — " + body, I18n.t("notes.menu.open"), 10,
+                () => win.openCapturedNote(receipt.profileId, receipt.id, receipt.line));
+        }
     }
 
     // The same two popups, for a capture made from outside heap. Created on
@@ -2595,13 +2639,17 @@ ApplicationWindow {
         id: devToolsLoader
         active: false
         sourceComponent: DevToolsWindow {
-            onCopied: (text) => win.notice(I18n.t("devtools.copied").arg(text), "info")
+            onCopied: () => win.notice(I18n.t("settings.theme.copied"), "info")
         }
     }
     Connections {
         target: companionLoader.item
         ignoreUnknownSignals: true
         function onOpenMainRequested() { win._summon(); }
+        function onQuickCaptureRequested(raw) {
+            win._summon();
+            quickCapture.openWithText(raw);
+        }
         function onOpenTaskRequested(taskId) { win._summon(); win.openTask(taskId); }
         function onOpenCommandLineRequested() { win._summon(); cmdPalette.open(); }
         function onOpenMeetingNoteRequested(eventId, date) { win._summon(); AppController.openOrCreateMeetingNote(eventId, date); }
@@ -2611,14 +2659,11 @@ ApplicationWindow {
     Loader {
         id: focusPillLoader
         active: AppController.immersion && immersionView.compactMode
-        sourceComponent: FocusPillWindow {}
+        sourceComponent: FocusPillWindow { session: immersionView.session }
         onLoaded: {
             const fp = focusPillLoader.item as FocusPillWindow;
             if (fp) {
                 fp.hostScreen = win.screen;
-                fp.timeboxMinutes = immersionView.timeboxMinutes;
-                fp.timeboxStartedMs = immersionView.timeboxStartedMs;
-                fp.timeboxAlerted = immersionView.timeboxAlerted;
                 fp.showNearTop();
             }
         }
@@ -2627,8 +2672,6 @@ ApplicationWindow {
         target: focusPillLoader.item
         ignoreUnknownSignals: true
         function onExpandRequested() {
-            const fp = focusPillLoader.item as FocusPillWindow;
-            if (fp) immersionView.timeboxAlerted = fp.timeboxAlerted;
             immersionView.compactMode = false;
             win._summon();
         }
@@ -2643,13 +2686,21 @@ ApplicationWindow {
         sourceComponent: CaptureWindow {
             // Nothing of heap is on screen to show it, so the confirmation is
             // an OS notification; clicking it opens the task.
-            onCaptured: (title, body, taskId) => AppController.notifyCapture(taskId, title, body)
+            onCaptured: (title, body, taskId, receipt) => AppController.notifyCapture(taskId, title, body, receipt)
         }
     }
     // Outside the component, so `win` is in scope for qmllint (APP-159).
     Connections {
         target: captureLoader.item
         ignoreUnknownSignals: true
+        function onOpenTaskRequested(id) {
+            win._summon();
+            win.openTask(id);
+        }
+        function onSwitchToFullRequested(text, statusId, pickedProfileId, options) {
+            win._summon();
+            win.switchNewTaskMode("full", text, statusId, pickedProfileId, options);
+        }
         function onSeenBeforeActivated(hit) {
             win._summon();
             win.openSeenBefore(hit);
@@ -2676,25 +2727,28 @@ ApplicationWindow {
         function onOpenTaskRequested(taskId, profileId) {
             // Also reached from a notification click while heap is in the tray.
             win._summon();
-            // Edits to the task already open are not swapped out unasked
-            // (TASKS-18), and the task's profile becomes the active one only
-            // after that: switched first, the open editor saved into the
-            // other profile (PRES-1).
-            win._settleTaskEditor(() => {
-                if (profileId && profileId !== AppController.activeProfileId)
-                    AppController.activeProfileId = profileId;
-                win.showTask(AppController.taskById(taskId));
-            });
+            win.openInProfile(taskId, profileId);
         }
         // A task menu's "Move to profile…" (A5-14).
         function onMoveToProfileRequested(ids) { win.moveToProfile(ids); }
         // "Open" on a meeting / standup reminder (APP-155): that day in the
         // week view, and the meeting itself when it is a stored event.
-        function onOpenEventRequested(eventId, date) {
+        function onMeetingNoteProfileRequested(eventId: string, date: date, profileId: string) {
+            win.routeProfile(profileId, () => {
+                if (AppController.eventById(eventId).profileId !== profileId) {
+                    win.notice(I18n.t("calendar.resultChanged"), "warning");
+                    return;
+                }
+                AppController.openOrCreateMeetingNote(eventId, date);
+            });
+        }
+        function onOpenEventRequested(eventId: string, date: date, sourceDay: date) {
             win._summon();
             AppController.selectedDate = date;
             AppController.currentView = "week";
-            if (eventId) eventEditor.showForId(eventId);
+            if (eventId && sourceDay && sourceDay.getTime && !isNaN(sourceDay.getTime()))
+                win.openEvent(eventId, Qt.formatDate(sourceDay, "yyyy-MM-dd"));
+            else if (eventId) eventEditor.showForId(eventId);
         }
     }
 
@@ -2727,23 +2781,59 @@ ApplicationWindow {
         }
         if (t.id) taskDoc.open(t.id, fresh);
     }
-    // The example profile (APP-271): opened, it is the active profile and
-    // Today shows its day; a second "Open the example" only switches to it.
+    // A sample is an ordinary workspace. Enter and leave through the same
+    // pending-edit checks as the profile picker. Remember the originating
+    // id only for this visit; a relaunch must not guess among workspaces.
+    property string _exampleOrigin: ""
+    property var _exampleDay: null
     function openExample() {
-        AppController.openExample();
-        AppController.openSection("today");
-        // Into the day, not the first-run input it replaced (VERIFY-B-1).
-        Qt.callLater(win.focusActiveView);
+        const owner = AppController.activeProfileId;
+        win.routeProfile(owner, () => {
+            if (owner !== "tabless-example") {
+                win._exampleOrigin = owner;
+                win._exampleDay = AppController.selectedDate;
+            }
+            const id = AppController.openExample();
+            if (AppController.activeProfileId !== id) return;
+            AppController.selectedDate = AppController.today;
+            AppController.openSection("today");
+            Qt.callLater(win.focusActiveView);
+        });
     }
-    // "Remove the example?" only when it was worked in; untouched, it goes.
-    function removeExample() {
-        const n = AppController.exampleChanges();
-        if (n > 0) {
-            removeExampleDialog.changes = n;
-            removeExampleDialog.open();
-        } else {
-            AppController.removeExample();
+    function leaveExample() {
+        if (AppController.activeProfileId !== "tabless-example") return;
+        const others = AppController.profiles.filter(p => p.id !== "tabless-example");
+        const origin = others.find(p => p.id === win._exampleOrigin);
+        const destination = origin || (others.length === 1 ? others[0] : null);
+        if (!destination) {
+            win.runCommand("profile.open");
+            return;
         }
+        const restoreDay = origin ? win._exampleDay : null;
+        win.routeProfile(destination.id, () => {
+            AppController.selectedDate = restoreDay || AppController.today;
+            AppController.openSection("today");
+            Qt.callLater(win.focusActiveView);
+        });
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            if (AppController.activeProfileId !== "tabless-example") {
+                win._exampleOrigin = "";
+                win._exampleDay = null;
+            }
+        }
+    }
+    // A sample can contain edits to files, people and checklists too.
+    // Always ask, even if its original task titles are unchanged.
+    function removeExample() {
+        const owner = AppController.activeProfileId;
+        win.routeProfile(owner, () => {
+            if (!AppController.hasExample()) return;
+            removeExampleDialog.owner = owner;
+            removeExampleDialog.open();
+        });
     }
     // To another profile (A5-14): the task menu, the selection bar, Ctrl K
     // and Shift M all come here. Nothing under the key, nothing happens; one
@@ -2765,9 +2855,9 @@ ApplicationWindow {
     SmallDialog {
         id: removeExampleDialog
         objectName: "remove-example-dialog"
-        property int changes: 0
+        property string owner: ""
         title: I18n.t("example.remove.title")
-        fact: I18n.t("example.remove.body") + " " + I18n.count(removeExampleDialog.changes, "example.remove.changed")
+        fact: I18n.t("example.remove.body")
         onOpened: keepExample.forceActiveFocus()
         buttons: [
             PillButton {
@@ -2780,8 +2870,9 @@ ApplicationWindow {
                 text: I18n.t("example.remove.confirm")
                 danger: true
                 onClicked: {
+                    const sameProfile = removeExampleDialog.owner === AppController.activeProfileId;
                     removeExampleDialog.close();
-                    AppController.removeExample();
+                    if (sameProfile) AppController.removeExample();
                 }
             }
         ]
@@ -2798,7 +2889,10 @@ ApplicationWindow {
     function openEvent(id, occurrence) {
         // Today hands the occurrence over as its ISO date (IDIOT-CAL-1): the
         // series' row opened instead, and a change moved every past day too.
-        if (typeof occurrence === "string") occurrence = win._occurrenceOf(id, occurrence);
+        if (typeof occurrence === "string") {
+            occurrence = win._occurrenceOf(id, occurrence);
+            if (!occurrence || !occurrence.id) { win.notice(I18n.t("calendar.resultChanged"), "warning"); return; }
+        }
         if (occurrence) eventEditor.showForOccurrence(occurrence);
         else eventEditor.showForId(id);
     }
@@ -2809,28 +2903,29 @@ ApplicationWindow {
         const p = String(iso).split("-");
         if (p.length !== 3) return null;
         const day = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
-        const list = AppController.eventOccurrences(day, day);
-        for (let i = 0; i < list.length; i++) {
-            const o = list[i];
-            if (o.id === id || (String(o.masterId || "").length > 0 && o.masterId === id)) return o;
-        }
-        return null;
+        const hit = AppController.resolveEventOccurrence(id, day);
+        return hit.id ? hit : null;
     }
     function createEventAt(startHour, endHour, day) {
         eventCapture.openAt({ date: day, start: startHour, end: endHour });
     }
+    signal journalRequested(string taskId)
     function openTask(id) {
         win.showTask(AppController.taskById(id));
     }
     // Another profile's task on Today (A1-17): opened in its own profile,
     // and the toast says the app went there.
-    function openInProfile(id, profileId) {
-        win._settleTaskEditor(() => {
-            if (profileId && profileId !== AppController.activeProfileId) {
-                AppController.activeProfileId = profileId;
-                win.notice(I18n.t("today.openedIn").arg(AppController.profileById(profileId).name || "").arg(id));
+    function openInProfile(id, profileId, hit) {
+        const other = profileId && profileId !== AppController.activeProfileId;
+        win.routeProfile(profileId, () => {
+            const t = AppController.taskById(id);
+            if (!t || !t.id || t.id !== id) {
+                win.notice(I18n.t("notes.link.noTask").arg(id), "warning");
+                return;
             }
-            win.showTask(AppController.taskById(id));
+            if (other) win.notice(I18n.t("today.openedIn").arg(AppController.profileById(profileId).name || "").arg(id));
+            win.showTask(t);
+            if (hit) taskDoc.revealMatch(hit);
         });
     }
     // The tasks a key acts on: the selection, else the one under the
@@ -2878,21 +2973,25 @@ ApplicationWindow {
             listLoader.item.revealTask(taskId);
         }
     }
-    function _toastCaptured(title, taskId) {
-        const line = taskId ? quickCapture.headline(taskId) : "";
-        if (line.length === 0) {
-            toast.show(title);
-            return;
-        }
+    function _toastCaptured(title, taskId, personId = "") {
+        const profile = AppController.activeProfileId;
         const serial = AppController.undoSerialForToast();
-        const open = { label: I18n.t("capture.open"), fn: function () { win.openTask(taskId); } };
-        const undo = { label: I18n.t("undo.action"), fn: function () { AppController.undoEntry(serial); } };
-        const seen = AppController.taskInCurrentFilter(taskId) || !win._taskSection;
-        const msg = seen ? line : I18n.t("capture.done.hidden").arg(taskId);
-        // It carries an Undo: the next action's Undo replaces it. A "Готово"
-        // after three captures waited many seconds behind them (A2-28).
-        toast.showWithActions(msg, [open, undo], 8, "info", 1);
-        if (seen) Qt.callLater(() => win._revealTaskInActiveView(taskId));
+        const actions = [];
+        if (taskId) actions.push({label: I18n.t("capture.open"), fn: function () {
+            win.openInProfile(taskId, profile);
+        }});
+        else if (personId) actions.push({label: I18n.t("capture.open"), fn: function () {
+            AppController.pingOpenRequested(personId, profile);
+        }});
+        if (serial) actions.push({label: I18n.t("undo.action"), fn: function () {
+            win.routeProfile(profile, () => AppController.undoEntry(serial));
+        }});
+        const seen = !taskId || AppController.taskInCurrentFilter(taskId) || !win._taskSection;
+        const line = taskId ? (seen ? quickCapture.headline(taskId) : I18n.t("capture.done.hidden").arg(taskId)) : "";
+        toast.showWithActions(title + (line ? " · " + line : ""), actions, 8, "info", actions.length - 1);
+        if (taskId && seen) Qt.callLater(() => {
+            if (profile === AppController.activeProfileId) win._revealTaskInActiveView(taskId);
+        });
     }
     // The calendar lens opens on the calendar last used (week or month).
     property string _calendarView: "week"
@@ -2901,6 +3000,7 @@ ApplicationWindow {
         function onCurrentViewChanged() {
             const v = AppController.currentView;
             if (v === "day" || v === "week" || v === "month") win._calendarView = v;
+            win._syncSelectionFilter();
             win._noteNav(v);
             // One more coach mark may show; feature hints due here go on offer.
             if (win.coachMarksAwake) {
@@ -3035,20 +3135,35 @@ ApplicationWindow {
         case "quick-capture-notes":  quickCaptureNotes.open(); break;
         case "companion.open":       win._summonCompanion(); break;
         case "devtools.open":        win._summonDevTools(); break;
-        case "retro.open":           win._ensureDialog(retroDialogLoader).showNow("year"); break;
+        case "retro.open":           win._ensureDialog(retroDialogLoader).showNow(); break;
         case "people.open":          win._ensureDialog(peopleDialogLoader).showFor(""); break;
         case "rail.toggle":          win.toggleSideRail(); break;
         case "theme.toggle":         AppController.theme = (Theme.slot === "dark" ? "light" : "dark"); break;
         case "person.new":           personPicker.open_(); break;
+        case "profile.open":         rail.profileSwitcher.openMenu(); break;
+        case "app.report":           win._openReportIssue(); break;
+        case "app.quit":             win.requestExit(false); break;
         case "profile.new":          profileEditor.showCreate(); break;
         case "profile.next":         win._cycleProfile(1); break;
         case "profile.prev":         win._cycleProfile(-1); break;
         case "profile.exportMd":     AppController.copyActiveProfileMarkdownToClipboard(); break;
-        case "profile.weeklyReport": AppController.copyWeeklyReportToClipboard(); break;
+        case "profile.weeklyReport": weeklyRecap.showReport(); break;
         case "sync.all":             AppController.syncNow(); break;
         // The Tweaks popover is gone (APP-270): its key opens Appearance.
         case "tweaks.open":          win.runCommand("settings:appearance"); break;
-        case "workspace.customize":    if (Workspace.editMode) win.finishLayout(null); else Workspace.enterEdit(); break;
+        case "workspace.customize":
+            if (Workspace.editMode) { win.finishLayout(null); break; }
+            // The editor needs a canvas. A search from Settings should
+            // land on the screen the user came from, free of any panel.
+            if (!win.activeCustomPageId && !Workspace.builtinKey(AppController.currentView)) {
+                const r = AppController.currentView === "settings" ? win._settingsReturn : null;
+                win._settingsReturn = null;
+                AppController.currentView = r && Workspace.builtinKey(r.view) ? r.view : "today";
+            }
+            if (taskDoc.opened) taskDoc.close();
+            if (eventEditor.opened) eventEditor.close();
+            Workspace.enterEdit();
+            break;
         case "hotkeys.open":         win.openCheatSheet(); break;
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
@@ -3059,8 +3174,6 @@ ApplicationWindow {
         case "welcome.replay":       win.openGuide(); break;
         case "recap.open":           weeklyRecap.showNow(); break;
         case "example.open":         win.openExample(); break;
-        case "debug.light":          AppController.seedDebugProfile("light"); break;
-        case "debug.heavy":          AppController.seedDebugProfile("heavy"); break;
         case "focus.immersion":      win.toggleImmersion(); break;
         case "standup.draft":        win._ensureDialog(standupDraftLoader).showNow(); break;
         case "timeMachine.open":     win._ensureDialog(timeMachineLoader).showNow(); break;
@@ -3079,7 +3192,7 @@ ApplicationWindow {
         let idx = -1;
         for (let i = 0; i < list.length; i++) if (list[i].id === AppController.activeProfileId) idx = i;
         const base = idx >= 0 ? idx : 0;
-        AppController.activeProfileId = list[(base + step + list.length) % list.length].id;
+        win.routeProfile(list[(base + step + list.length) % list.length].id, null);
     }
 
     // The top bar's box searches tasks. In a view that has a search of its
@@ -3109,8 +3222,25 @@ ApplicationWindow {
         onActiveIdChanged: win._saveFiltersSoon()
     }
 
+    GitWorkDialog {}
+    CalendarMeetings {
+        id: meetingSearch
+        onChosen: (item, preferWeek) => {
+            if (preferWeek || win._calendarViews.indexOf(AppController.currentView) < 0)
+                AppController.currentView = "week";
+            AppController.selectedDate = item.date;
+            const calendar = calendarLoader.item as CalendarView;
+            if (calendar && calendarLoader.visible) calendar.revealEvent(item.id, item.date);
+            win.openEvent(item.id, item);
+        }
+    }
+
     CommandPalette {
         id: cmdPalette
+        onSettingRequested: entry => win.openSettingsItem(entry)
+        profileRoute: win.routeProfile
+        onOpenMemoryHit: (hit) => win.openSeenBefore(hit)
+        onOpenMeeting: (eventId) => meetingSearch.openEntry(eventId)
         onCommandRequested: (id) => win.runCommand(id)
         // The command line (APP-267): the task the cursor was on, the found
         // filter shown in Tasks or saved as a view, nothing found → a task.
@@ -3125,14 +3255,13 @@ ApplicationWindow {
         onCreateRequested: (text) => quickCapture.openWithText(text)
         onMoveToProfileRequested: (ids) => win.moveToProfile(ids)
         onOpenTask: (taskId) => win.showTask(AppController.taskById(taskId))
-        onOpenPerson: (personId) => personEditor.showFor(AppController.personById(personId))
+        onOpenPerson: (personId) => win._ensureDialog(peopleDialogLoader).showFor(personId)
         // The catalogue is listed in Knowledge (DG-070): an entry opens
         // the list searched for it.
         onNavigateToDoc: (text) => notesBridge.filter("ref", text)
         onNavigateToSnippets: (text) => notesBridge.filter("snippet", text)
         onNavigateToContacts: (text) => notesBridge.filter("contact", text)
-        onNavigateToNoteLine: (line) => notesBridge.requestedLine = line
-        onNavigateToDocPage: (pageId) => notesBridge.requestedPage = pageId
+        onOpenDocument: (profileId, kind, id, line) => win.openKnowledgeAt(profileId, kind, id, line)
         onSearchNotes: (text) => notesBridge.filter("", text)
     }
 
@@ -3140,7 +3269,7 @@ ApplicationWindow {
     // caret there; a doc page or a catalogue entry the same way (DG-070).
     QtObject {
         id: notesBridge
-        property int requestedLine: -1
+        property var requestedHit: null
         property string requestedPage: ""
         property string requestedFilter: ""
         property string requestedDocKind: ""
@@ -3174,12 +3303,12 @@ ApplicationWindow {
         "palette.open", "palette.open.alt", "rail.toggle", "task.new", "quick-capture",
         "quick-capture-notes", "section.today", "section.tasks", "section.knowledge", "section.calendar", "view.board",
         "view.timeline", "view.week", "view.month", "view.docs", "view.notes", "view.settings", "view.archive",
-        "theme.toggle", "person.new", "profile.new", "profile.next", "profile.prev", "profile.exportMd",
+        "theme.toggle", "person.new", "profile.open", "app.report", "app.quit", "profile.new", "profile.next", "profile.prev", "profile.exportMd",
         "profile.weeklyReport", "sync.all", "focus.immersion", "timeMachine.open", "standup.draft", "recap.open", "retro.open", "devtools.open",
         "endOfDay.open", "welcome.replay", "example.open", "zoom.in", "zoom.out", "zoom.reset", "tweaks.open", "workspace.customize", "log.open",
         "hotkeys.open", "undo", "redo", "search.focus", "selection.selectAll", "selection.clearSel",
         "selection.deleteSel", "cal.today", "cal.prevDay", "cal.nextDay", "cal.newEvent", "cal.prev", "cal.next", "cal.prev.alt", "cal.next.alt",
-        "cal.goToDate", "cal.taskEarlier", "cal.taskLater", "cal.taskEarlierWeek", "cal.taskLaterWeek",
+        "cal.goToDate", "cal.findMeeting", "cal.taskEarlier", "cal.taskLater", "cal.taskEarlierWeek", "cal.taskLaterWeek",
         "cal.taskTimeEarlier", "cal.taskTimeLater", "board.cursorDown", "board.cursorUp", "board.cursorLeft",
         "board.cursorRight", "board.open", "board.toggleSelect", "board.moveDown", "board.moveUp",
         "board.moveLeft", "board.moveRight", "board.selectDown", "board.selectUp", "board.selectColumnLeft",
@@ -3385,7 +3514,7 @@ ApplicationWindow {
         switch (base) {
         case "cal.prev": case "cal.next":
             return ["today", "day", "week", "month"].indexOf(v) >= 0;
-        case "cal.today": case "cal.prevDay": case "cal.nextDay": case "cal.goToDate":
+        case "cal.today": case "cal.prevDay": case "cal.nextDay": case "cal.goToDate": case "cal.findMeeting":
             return win._dayViews.indexOf(v) >= 0;
         // No view defines setZoom: the catalogue's z d did nothing while the
         // CalKey under it was shadowed (IDIOT-CAL-3). It switches, as z w does.
@@ -3487,47 +3616,52 @@ ApplicationWindow {
     }
     // A bulk delete asks once when it takes 10 or more tasks or any tracker
     // ticket (A1-28: Ctrl+A, Del took 121 tasks, 73 of them Jira's, with no
-    // question). One task, or a few local ones, still go at once with Undo.
+    // question). A few local tasks with no calendar links still go at once with Undo.
     // A ticket is only ever removed here: nothing is written to its tracker.
     function deleteSelectedAsk() {
-        const ids = AppController.selectedTaskIds;
-        const n = ids.length;
-        if (n === 0) return;
-        let tracked = 0;
-        const providers = [];
-        for (let i = 0; i < n; i++) {
-            const t = AppController.taskById(ids[i]);
-            if (!t || !t.externalProvider) continue;
-            tracked++;
-            if (providers.indexOf(t.externalProvider) < 0) providers.push(t.externalProvider);
-        }
-        if (n < 2 || (n < 10 && tracked === 0)) {
-            AppController.deleteSelectedTasks();
+        if (bulkDeleteDialog.visible) return;
+        const preview = AppController.beginTaskDeletion();
+        if (!preview.key) return;
+        if (preview.count < 10 && preview.tracked === 0 && preview.events === 0 && preview.detached === 0) {
+            AppController.finishTaskDeletion(preview.key, true);
             return;
         }
-        bulkDeleteDialog.count = n;
-        bulkDeleteDialog.tracked = tracked;
-        bulkDeleteDialog.trackerName = providers.length === 1
-            ? String((AppController.providerBadges[providers[0]] || {}).name || providers[0])
-            : I18n.t("bulkDelete.trackers");
+        bulkDeleteDialog.preview = preview;
         bulkDeleteDialog.open();
     }
     SmallDialog {
         id: bulkDeleteDialog
         objectName: "bulk-delete-dialog"
-        property int count: 0
-        property int tracked: 0
-        property string trackerName: ""
+        property var preview: ({})
+        eyebrow: preview.profile ? String(AppController.profileById(preview.profile).name || preview.profile) : ""
+        readonly property int count: preview.count || 0
+        readonly property int tracked: preview.tracked || 0
+        readonly property string trackerName: preview.provider
+            ? String((AppController.providerBadges[preview.provider] || {}).name || preview.provider)
+            : I18n.t("bulkDelete.trackers")
         title: I18n.count(bulkDeleteDialog.count, "bulkDelete.title")
                + (bulkDeleteDialog.tracked > 0
                   ? ", " + I18n.t("bulkDelete.fromTracker").arg(bulkDeleteDialog.tracked).arg(bulkDeleteDialog.trackerName)
                   : "") + "?"
         fact: (bulkDeleteDialog.tracked > 0 ? I18n.t("bulkDelete.bodyTracked") + " " : "")
+              + (preview.events ? I18n.count(preview.events, "bulkDelete.events") + " " : "")
+              + (preview.detached ? I18n.t("bulkDelete.detached") + " " : "")
               + I18n.t("bulkDelete.bodyUndo").arg(AppController.shortcutText("undo"))
         // Enter = delete (the focused, main button), Esc = cancel.
         onOpened: bulkDeleteConfirm.forceActiveFocus(Qt.TabFocusReason)
         onAccepted: bulkDeleteConfirm.clicked()
-        onClosed: Qt.callLater(win.focusActiveView)
+        onClosed: {
+            if (preview.key) AppController.finishTaskDeletion(preview.key, false);
+            preview = ({});
+            Qt.callLater(win.focusActiveView);
+        }
+        Connections {
+            target: AppController
+            function onActiveProfileChanged() {
+                if (bulkDeleteDialog.visible && bulkDeleteDialog.preview.profile !== AppController.activeProfileId)
+                    bulkDeleteDialog.close();
+            }
+        }
         buttons: [
             PillButton {
                 objectName: "bulk-delete-cancel"
@@ -3540,8 +3674,9 @@ ApplicationWindow {
                 text: I18n.t("common.delete")
                 danger: true
                 onClicked: {
+                    if (!bulkDeleteDialog.opened || !bulkDeleteDialog.preview.key) return;
+                    AppController.finishTaskDeletion(bulkDeleteDialog.preview.key, true);
                     bulkDeleteDialog.close();
-                    AppController.deleteSelectedTasks();
                 }
             }
         ]
@@ -3767,6 +3902,7 @@ ApplicationWindow {
             return;
         }
         case "cal.goToDate": goToDatePopup.openAt(AppController.selectedDate, win.contentItem); return;
+        case "cal.findMeeting": meetingSearch.begin(); return;
         case "cal.zoomDay": AppController.currentView = "day"; return;
         case "cal.newEvent": {
             const day = AppController.selectedDate;
@@ -3888,7 +4024,7 @@ ApplicationWindow {
         sequence: win._kbd("retro.open")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && AppController.devTools.retrospective !== false
-        onActivated: win._ensureDialog(retroDialogLoader).showNow("year")
+        onActivated: win._ensureDialog(retroDialogLoader).showNow()
     }
     Shortcut {
         sequence: win._kbd("section.today")
@@ -4108,7 +4244,7 @@ ApplicationWindow {
         sequence: _kbd("profile.weeklyReport")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
-        onActivated: AppController.copyWeeklyReportToClipboard()
+        onActivated: weeklyRecap.showReport()
     }
     Shortcut {
         sequence: _kbd("sync.all")
@@ -4123,6 +4259,28 @@ ApplicationWindow {
         onActivated: win.runCommand("settings:appearance")
     }
     Shortcut {
+        sequence: win._kbd("profile.open")
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: sequence.length > 0 && win._globalKeysOn
+        onActivated: win.runCommand("profile.open")
+    }
+    Shortcut {
+        sequence: win._kbd("app.report")
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: sequence.length > 0 && win._globalKeysOn
+        onActivated: win.runCommand("app.report")
+    }
+    Shortcut {
+        sequence: win._kbd("app.quit")
+        context: Qt.ApplicationShortcut
+        autoRepeat: false
+        enabled: sequence.length > 0 && win._globalKeysOn
+        onActivated: win.runCommand("app.quit")
+    }
+    Shortcut {
+        autoRepeat: false
         sequence: win._kbd("workspace.customize")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
@@ -4426,6 +4584,10 @@ ApplicationWindow {
         onActivated: win._moveViewTask(0, 1)
     }
     DayKey {
+        sequences: [win._kbd("cal.findMeeting")]
+        onActivated: meetingSearch.begin()
+    }
+    DayKey {
         sequences: [_kbd("cal.goToDate")]
         onActivated: goToDatePopup.openAt(AppController.selectedDate, win.contentItem)
     }
@@ -4452,14 +4614,22 @@ ApplicationWindow {
     Connections {
         target: eventLogLoader.item
         ignoreUnknownSignals: true
-        function onEntryActivated(entry) { win.openLogEntry(entry); }
+        function onEntryActivated(entry) {
+            if (entry.settingsItem) win.openSettingsItem(entry.settingsItem);
+            else win.openLogEntry(entry);
+        }
+        function onInboxActivated(entry) {
+            win.showTask(AppController.taskById(entry.taskId));
+            Qt.callLater(() => taskDoc.openInboxReason(entry));
+        }
     }
 
     WeeklyRecapDialog {
         id: weeklyRecap
+        onReportRequested: (title, markdown, profileId) => win._ensureDialog(standupDraftLoader).showReport(title, markdown, profileId)
         onTaskActivated: (id) => win.showTask(AppController.taskById(id))
         onStandupDraftRequested: win._ensureDialog(standupDraftLoader).showNow()
-        onRetroRequested: win._ensureDialog(retroDialogLoader).showNow("year")
+        onRetroRequested: win._ensureDialog(retroDialogLoader).showNow()
     }
     Loader {
         id: retroDialogLoader
@@ -4475,7 +4645,8 @@ ApplicationWindow {
     Connections {
         target: retroDialogLoader.item
         ignoreUnknownSignals: true
-        function onTaskActivated(id) { win.showTask(AppController.taskById(id)); }
+        function onTaskActivated(id, profileId) { win.openInProfile(id, profileId); }
+        function onEventActivated(occurrence) { win.openEvent(occurrence.id, occurrence); }
     }
     Loader {
         id: contextBreadcrumbLoader
@@ -4505,22 +4676,30 @@ ApplicationWindow {
     }
     // "Send the status anyway?" for an issue the check found outside the
     // filter (APP-204). Cancel is the default.
-    Loader { id: trackerPushConfirmLoader; active: false; sourceComponent: TrackerPushConfirmDialog {} }
-    Loader { id: trackerWriteAskLoader; active: false; sourceComponent: TrackerWriteAskDialog {} }
+    TrackerStatusQueue { objectName: "tracker-status-queue" }
     // Errors & sync (0.8.1): the damaged-file card at launch, the keychain
     // card, the report form, the sync sources, what's new (R2-037…054).
     Loader { id: damagedFileLoader; active: false; sourceComponent: DamagedFileDialog {} }
-    Loader { id: keychainCardLoader; active: false; sourceComponent: KeychainDialog {} }
+    Loader {
+        id: keychainCardLoader
+        active: false
+        sourceComponent: KeychainDialog {}
+        function showProblem() {
+            const p = AppController.keychainProblem;
+            if (!p || !p.name || p.dismissed) {
+                if (item && item.visible) item.close();
+                return;
+            }
+            const dlg = win._ensureDialog(keychainCardLoader);
+            dlg.accountName = p.name;
+            dlg.reading = !!p.reading;
+            if (!dlg.visible) dlg.open();
+        }
+        Component.onCompleted: Qt.callLater(showProblem)
+    }
     Connections {
         target: AppController
-        function onKeychainProblemChanged() {
-            const p = AppController.keychainProblem;
-            if (p && p.provider) {
-                const dlg = win._ensureDialog(keychainCardLoader);
-                dlg._name = p.name || p.provider;
-                dlg.open();
-            }
-        }
+        function onKeychainProblemChanged() { keychainCardLoader.showProblem(); }
     }
     Loader {
         id: doneColumnCardLoader
@@ -4542,9 +4721,13 @@ ApplicationWindow {
         ignoreUnknownSignals: true
         function onNoticeRequested(text) { toast.show(text, "success"); }
     }
+    function openTrackerProfile(providerId) {
+        win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId, focusName: "int-profile-" + providerId });
+    }
     SyncPopover {
         id: syncPopover
-        onSignInRequested: win.runCommand("settings:integrations")
+        onSignInRequested: providerId => win.openSettingsItem({ section: "integrations", objectName: "int-card-" + providerId })
+        onProfileRequested: providerId => win.openTrackerProfile(providerId)
     }
     WhatsNewDialog {
         id: whatsNew
@@ -4555,6 +4738,15 @@ ApplicationWindow {
         id: endOfDayLoader
         active: false
         sourceComponent: EndOfDayDialog {
+            onJournalRequested: (id) => {
+                const task = AppController.taskById(id);
+                if (!task || !task.id) return;
+                win.showTask(task);
+                taskDoc.openBlock("time");
+                Qt.callLater(() => {
+                    if (taskDoc.opened && taskDoc.taskId === id) win.journalRequested(id);
+                });
+            }
             onOpened: AppController.noteFeatureUsed("endOfDay")
         }
     }
@@ -4729,6 +4921,7 @@ ApplicationWindow {
     DatePickerPopup {
         id: goToDatePopup
         objectName: "go-to-date"
+        allowTyping: true
         // Centred over the window (a third of the way down, where the eye
         // is), not pinned to its top-left corner over the logo.
         x: parent ? Math.round((parent.width - width) / 2) : 0
@@ -4894,11 +5087,11 @@ ApplicationWindow {
     Connections {
         target: AppController
         function onActiveProfileChanged() {
-            win.searchText = win.defaultQuery("", false);
-            win.prioritiesFilter = ({});
-            savedViewsHost.leave();   // views belong to the profile being left
+            if (win._filtersRestored && win._filterOwner !== AppController.activeProfileId) {
+                win._flushFilters();
+                win._restoreFilters();
+            }
             AppController.selectedDate = AppController.today;
-            Qt.callLater(win.seedStarterDocs);
         }
     }
 
@@ -4918,10 +5111,21 @@ ApplicationWindow {
         defaultSuffix: "json"
         title: I18n.t("dialog.exportProfile.title")
         onAccepted: {
-            if (AppController.exportActiveProfileToFile(selectedFile))
-                toast.show(I18n.t("toast.profile.exported"), "success");
+            if (AppController.profileTransfer.exportFile(selectedFile))
+                exportProgress.restart();
             else
-                win.notice(I18n.t("toast.profile.exportFail"), "error");
+                win.notice(I18n.t(AppController.profileTransfer.busy ? "profileImport.busy" : "toast.profile.exportFail"), "error");
+        }
+    }
+    Timer {
+        id: exportProgress
+        interval: 450
+        onTriggered: if (AppController.profileTransfer.busy) win.notice(I18n.t("profileExport.writing"))
+    }
+    Connections {
+        target: AppController.profileTransfer
+        function onExported(ok) {
+            exportProgress.stop();
         }
     }
     FileDialog {
@@ -4940,23 +5144,7 @@ ApplicationWindow {
         fileMode: FileDialog.OpenFile
         nameFilters: ["Calendar (*.ics)", "All files (*)"]
         title: I18n.t("dialog.importIcs.title")
-        onAccepted: {
-            const r = AppController.importIcs(selectedFile);
-            if (r.error) {
-                win.notice(r.error, "error");
-                return;
-            }
-            // Counts, not a bare "done": a file that brought in nine events
-            // and skipped one is neither a success nor a failure.
-            // What was degraded is said, not only logged: an unsupported
-            // rule means a series that shows as a single event.
-            const warns = r.warnings || [];
-            let msg = I18n.t("toast.ics.imported").arg(r.imported).arg(r.updated).arg(r.skipped);
-            if (warns.length > 0)
-                msg += " · " + (warns.length === 1 ? warns[0] : I18n.t("toast.ics.warnings").arg(warns.length).arg(warns[0]));
-            win.notice(msg, (r.skipped > 0 || warns.length > 0) ? "warning" : "success");
-            for (let i = 0; i < warns.length; i++) console.warn("[ics]", warns[i]);
-        }
+        onAccepted: calendarTransfer.beginImport(selectedFile)
     }
     FileDialog {
         id: exportIcsDialog
@@ -4964,25 +5152,153 @@ ApplicationWindow {
         nameFilters: ["Calendar (*.ics)", "All files (*)"]
         defaultSuffix: "ics"
         title: I18n.t("dialog.exportIcs.title")
+        property var exportOptions: ({})
         onAccepted: {
-            const ok = AppController.exportIcsToFile(selectedFile);
+            const ok = AppController.exportIcsToFile(selectedFile, exportOptions);
             win.notice(ok ? I18n.t("toast.ics.exported") : I18n.t("toast.ics.exportFail"),
                        ok ? "success" : "error");
         }
     }
+    QQC.Popup {
+        id: calendarTransfer
+        objectName: "calendar-transfer"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        padding: Theme.inset
+        width: Theme.popupWidth(490, QQC.Overlay.overlay)
+        height: Math.min(implicitHeight, win.height - Theme.inset * 2)
+        background: ModalSurface {}
+        Overlay.modal: ModalScrim {}
+        property bool importing: false
+        property url source
+        property string profileId: ""
+        property var review: ({})
+        function beginImport(file) {
+            profileId = AppController.activeProfileId;
+            importing = true;
+            source = file;
+            review = AppController.importIcs(file, true, "");
+            if (review.error) { win.notice(review.error, "error"); return; }
+            open();
+        }
+        function beginExport() {
+            profileId = AppController.activeProfileId;
+            importing = false;
+            exportSelection.start();
+            refresh();
+            open();
+        }
+        function options() { return exportSelection.options(); }
+        function refresh() { review = AppController.previewCalendarExport(options()); }
+        function proceed() {
+            close();
+            if (importing) {
+                const r = AppController.importIcs(source, false, review.token);
+                if (r.error) { win.notice(r.error, "error"); return; }
+                win.notice(I18n.t("toast.ics.imported").arg(r.imported).arg(r.updated).arg(r.skipped),
+                           r.skipped || (r.warnings || []).length ? "warning" : "success");
+            } else {
+                exportIcsDialog.exportOptions = Object.assign(options(), {token: review.token});
+                exportIcsDialog.currentFile = "file:///" + (exportSelection.everyone ? "tabless" : profileId) + ".ics";
+                exportIcsDialog.open();
+            }
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spMd
+            Text {
+                Layout.fillWidth: true
+                color: Theme.text
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: I18n.t(calendarTransfer.importing ? "ics.review.add" : "ics.review.save")
+                      .arg(AppController.profileById(calendarTransfer.profileId).name || calendarTransfer.profileId)
+            }
+            Flickable {
+                id: reviewScroller
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                implicitHeight: reviewContent.implicitHeight
+                clip: true
+                contentHeight: reviewContent.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                QQC.ScrollBar.vertical: ThinScrollBar {}
+                ColumnLayout {
+                    id: reviewContent
+                    width: reviewScroller.width - Theme.spMd
+                    spacing: Theme.spMd
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsMd
+                        wrapMode: Text.Wrap
+                        text: I18n.t(calendarTransfer.importing ? "ics.review.local" : "ics.review.named")
+                    }
+                    Text {
+                        visible: calendarTransfer.importing
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        wrapMode: Text.WrapAnywhere
+                        font.pixelSize: Theme.fsSm
+                        text: visible ? String(calendarTransfer.source).split("/").pop() : ""
+                    }
+                    CalendarExportOptions {
+                        id: exportSelection
+                        visible: !calendarTransfer.importing
+                        Layout.fillWidth: true
+                        profileId: calendarTransfer.profileId
+                        onChanged: calendarTransfer.refresh()
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        color: Theme.text
+                        font.pixelSize: Theme.fsMd
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: calendarTransfer.importing
+                            ? I18n.t("ics.review.new").arg(calendarTransfer.review.imported || 0)
+                              .arg(calendarTransfer.review.updated || 0).arg(calendarTransfer.review.skipped || 0)
+                            : calendarTransfer.review.invalidRange ? I18n.t("ics.review.invalidRange")
+                            : I18n.t("ics.review.count").arg(calendarTransfer.review.count || 0)
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        color: Theme.textMuted
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        font.pixelSize: Theme.fsSm
+                        text: (calendarTransfer.review.warnings || []).join("\n")
+                        visible: text.length > 0
+                    }
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                PillButton { text: I18n.t("common.cancel"); onClicked: calendarTransfer.close() }
+                PillButton {
+                    objectName: "calendar-transfer-confirm"
+                    primary: true
+                    enabled: calendarTransfer.profileId === AppController.activeProfileId
+                             && (calendarTransfer.importing ? calendarTransfer.review.imported + calendarTransfer.review.updated > 0
+                                                           : calendarTransfer.review.count > 0)
+                    text: I18n.t(calendarTransfer.importing ? "ics.review.import" : "ics.review.export")
+                    onClicked: calendarTransfer.proceed()
+                }
+            }
+        }
+    }
 
     // ── Notes as a folder of .md files ─────────────────────────────────
-    FileDialog {
+    FolderDialog {
         id: importVaultDialog
-        fileMode: FileDialog.OpenFile
-        // A folder picker, not a file picker: the user chooses any file in the
-        // vault and heap takes the directory, because FolderDialog on Windows
-        // hides the contents and people cannot tell which folder they are in.
-        nameFilters: ["Markdown (*.md *.markdown)", "All files (*)"]
         title: I18n.t("dialog.importVault.title")
-        // Nothing is imported from here: the folder is previewed first, so
-        // what is about to change is visible before it does.
-        onAccepted: win._ensureDialog(vaultImportLoader).openFor(currentFolder)
+        onAccepted: win._ensureDialog(vaultImportLoader).openFor(selectedFolder)
     }
     Loader {
         id: vaultImportLoader
@@ -4995,11 +5311,10 @@ ApplicationWindow {
         function onOtherFolderRequested() { importVaultDialog.open(); }
         function onImported(r) {
             if (r.error) { win.notice(r.error, "error"); return; }
-            const trouble = r.skipped > 0 || r.conflicts > 0;
+            const trouble = r.skipped > 0 || r.conflicts > 0 || r.warnings.length > 0;
             win.notice(I18n.t("toast.notes.importedFull")
                        .arg(r.imported).arg(r.updated).arg(r.kept).arg(r.conflicts).arg(r.skipped),
                        trouble ? "warning" : "success");
-            for (let i = 0; i < r.warnings.length; i++) console.warn("[vault]", r.warnings[i]);
         }
     }
     FileDialog {
@@ -5012,10 +5327,21 @@ ApplicationWindow {
         onAccepted: {
             const file = String(selectedFile);
             const name = decodeURIComponent(file.substring(file.lastIndexOf("/") + 1));
-            const r = AppController.exportNotesFolder(currentFolder, name);
-            win.notice(r.error ? r.error
-                               : I18n.t("toast.notes.exportedTo").arg(r.written).arg(r.folder),
-                       r.error ? "error" : "success");
+            AppController.requestNotesExport(currentFolder, name, "");
+        }
+    }
+    Connections {
+        target: AppController
+        function onNotesExportReady(r) {
+            if (r.ok !== undefined) {
+                win.notice(I18n.t(r.ok ? "notes.export.done" : "notes.export.fail"), r.ok ? "success" : "error");
+                return;
+            }
+            const incomplete = r.skipped > 0 || r.missingCount > 0;
+            if (incomplete && !r.error) win._ensureDialog(vaultImportLoader).showReport(r);
+            win.notice(r.error || I18n.t("notes.vault.exportSummary").arg(r.written).arg(r.attachments)
+                       .arg(r.skipped).arg(r.missingCount).arg(r.folder),
+                       r.error ? "error" : (incomplete ? "warning" : "success"));
         }
     }
 
@@ -5033,7 +5359,7 @@ ApplicationWindow {
         z: 95
         onCompactRequested: {
             immersionView.compactMode = true;
-            if (win._minimizeToTray) win.hide();
+            if (AppController.trayAvailable()) win.hide();
             else win.showMinimized();
         }
     }

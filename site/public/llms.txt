@@ -1,23 +1,23 @@
 # Tabless
 
-> Tabless is a free, open-source (MIT) desktop app for developers: the tasks assigned to you from 13 issue trackers, today's meetings and your Markdown notes in one keyboard-driven window. It works offline, needs no account, sends no analytics and keeps all data in one JSON file on your disk. Windows, macOS and Linux. Tagline: Just makes your day easier.
+> A free, open-source (MIT) desktop application for personal tasks, calendars and Markdown notes. Local work needs no account. The downloads page covers Windows x64, macOS 12+ on Apple silicon and Linux x86_64.
 
-## What it is
+## First use
 
-- An offline kanban board, list, week and month calendar, and a Today screen for your own tasks and tracker issues.
-- An offline task manager with no sign-up: everything is one `state.json` on disk, with daily backups and a time machine of snapshots.
-- Trackers (read-only by default): GitHub, GitLab, Jira, Trello, Gitea, Forgejo, Redmine, Todoist, Asana, ClickUp, Sentry, Bitbucket, and Mattermost for @mentions. The only write it can make is a task's status, per tracker, off by default.
-- Keyboard-first, Vim-style keys read by key position, so they work in any keyboard layout; every key rebindable; Ctrl+K command line.
-- Quick capture from any app (Ctrl+Shift+Space): "fix login tomorrow 14:00 p1 #auth" reads date, time, priority and label, in English or Russian.
-- Knows your git branch: checking out `APP-112-fix-login` puts APP-112 at the top; PR state from your own `gh` or `glab`.
-- A CLI: `tabless today`, `tabless add`, `tabless now` (prints the current task, fits a shell prompt).
-- Native Qt 6 / C++20, no browser engine.
+- In Today, enter “Review login tomorrow 10:00 p1 #api”, check the suggestions and press Enter. Find the task again with Ctrl+K.
+- New installs use Classic. Choose Vim explicitly in Settings → Hotkeys. Existing installations can retain the previous keymap.
+- Ctrl+Shift+Space opens task capture when Tabless is running and the operating system grants the shortcut.
+- The website demonstrates a sample list in memory. Reloading resets it.
 
-## What it is not
+## Data and connections
 
-- Not a team board: the team's tracker stays the shared place.
-- No mobile or web app. No live sync between machines (export/import for now).
-- It doesn't plan your day for you.
+- Profiles live in state.json. Attachments, backups, history, inbox and the local search index use separate files. Export a profile in Settings → Data and verify the attachments after import.
+- Git Sync can use a repository the user controls. A board is a personal view. The team tracker remains shared.
+- Automatic update checks contact GitHub by default. Launch with `--no-update-check` to skip automatic checks from the first run. Manual checks and connected services still use the network.
+- Trackers start read-only. Depending on the provider, users can allow status changes, edits to Jira fields, comments and review actions. Account scopes, app permissions and the server response all matter.
+- Mattermost supports contact lookup and conversations. Sending requires permission and confirmation.
+- ICS subscriptions are read-only. Supported invitations on CalDAV and classic Outlook on Windows can offer responses subject to permissions.
+- Connecting corporate services can require a VPN, a company-approved sign-in method and the correct server address.
 
 ## Links
 

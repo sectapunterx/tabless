@@ -90,6 +90,13 @@ struct PingCall {
   QString key;
 };
 
+// Never include the private question in the system notification address.
+// A rewritten ask can keep the same clock time but has its own generation.
+inline QString questionStamp(const QDateTime& when, const QString& generation) {
+  const auto stamp = QString::number(when.toSecsSinceEpoch());
+  return generation.isEmpty() ? stamp : stamp + QLatin1Char('.') + generation;
+}
+
 inline QString pingReminderKey(const QString& personId, const QDateTime& at) {
   return QStringLiteral("ping:%1@%2").arg(personId, at.toString(Qt::ISODate));
 }

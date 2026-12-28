@@ -116,6 +116,9 @@ ListView {
     function _linkUnder(item, x, y) {
         let it = item, px = x, py = y;
         for (let d = 0; d < 32 && it; d++) {
+            // A keyboard link stop lies above its TextEdit. Its hit area is
+            // the same link, even when childAt() finds the stop first.
+            if (it.mdHref) return it.mdHref;
             if (typeof it.linkAt === "function") {
                 const l = it.linkAt(px, py);
                 if (l && l.length > 0) return l;
@@ -183,11 +186,7 @@ ListView {
         }
         // A file attached to the note or task: opened from the attachments
         // folder, under the same rules as its chip.
-        const att = /^attachments\/([0-9a-f]{32}(?:\.[a-z0-9]{1,12})?)$/.exec(link);
-        if (att) {
-            attOpener.open(att[1], att[1]);
-            return;
-        }
+        if (attOpener.openLink(link)) return;
         view.openExternal(link);
     }
 
@@ -353,6 +352,15 @@ ListView {
             acceptedModifiers: Qt.ShiftModifier
             onTapped: (point) => view._rowTap(rowItem, rowItem, point.position.x, point.position.y, true)
         }
+        TapHandler {
+            enabled: view.clickToEdit
+            acceptedButtons: Qt.LeftButton
+            acceptedModifiers: Qt.ControlModifier
+            onTapped: point => {
+                const link = view._linkUnder(rowItem, point.position.x, point.position.y);
+                if (link) view._handleLink(link, rowItem.model.firstLine);
+            }
+        }
 
         // ── Row components ──────────────────────────────────────────────
 
@@ -452,6 +460,7 @@ ListView {
                     delegate: Item {
                         id: stop
                         required property var modelData
+                        readonly property string mdHref: stop.modelData.href
                         x: stop.modelData.x
                         y: stop.modelData.y
                         width: stop.modelData.w

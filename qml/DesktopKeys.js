@@ -1,5 +1,22 @@
 .pragma library
 
+// Qt editors can normalise CRLF and tracker markup. Resolve a match relative
+// to its displayed line, checking a short source fragment before moving the
+// caret. A relocated fragment must be unique to override the line hint.
+function matchPosition(text, start, hit) {
+    if (start < 0 || !hit || !(hit.column >= 0)) return start;
+    const position = start + hit.column;
+    const newline = text.indexOf("\n", start);
+    const end = newline < 0 ? text.length : newline;
+    const anchor = hit.anchor || "";
+    if (position <= end && (!anchor || text.startsWith(anchor, position))) return position;
+    if (!anchor) return start;
+    const nearest = text.indexOf(anchor, start);
+    if (nearest >= start && nearest < end) return nearest;
+    const first = text.indexOf(anchor);
+    return first >= 0 && text.indexOf(anchor, first + 1) < 0 ? first : start;
+}
+
 // Only take over on the first/last visual row. Let Qt move inside wrapped
 // paragraphs, preserve the selection anchor, and leave IME and completers alone.
 function atEdge(field, event) {

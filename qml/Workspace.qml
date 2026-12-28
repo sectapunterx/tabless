@@ -12,7 +12,74 @@ QtObject {
 
     // Session only. Scrolling should never serialize a layout or mark it dirty.
     readonly property var screenOffsets: ({})
+    // Widget instances are rebuilt when a screen is hidden or resized. An
+    // unfinished quick-add line stays with its profile and widget in memory.
+    readonly property var widgetDrafts: ({})
+    signal widgetDraftCleared(string address)
+    function finishWidgetCapture(request) {
+        if (!request || ws.widgetDrafts[request.address] !== request.text) return;
+        delete ws.widgetDrafts[request.address];
+        ws.widgetDraftCleared(request.address);
+    }
     property bool editMode: false
+    property var _pendingFile: null
+    property int _editSession: 0
+    readonly property bool fileBusy: _pendingFile !== null
+    readonly property Connections fileConnection: Connections {
+        target: AppController
+        function onWorkspaceFileFinished(operation: string, result: var) {
+            const job = ws._pendingFile;
+            if (!job || job.kind !== operation) return;
+            ws._pendingFile = null;
+            if (!result.ok) {
+                AppController.showToast(I18n.t(result.error || "ws.importErr"));
+                return;
+            }
+            if (operation === "save") {
+                AppController.showToast(I18n.t("ws.file.saved").arg(result.images));
+                return;
+            }
+            if (!ws.editMode || ws._editSession !== job.session || job.profile !== AppController.activeProfileId)
+                return;
+            if (operation === "open") {
+                if (job.before !== JSON.stringify(ws.active)) {
+                    AppController.showToast(I18n.t("ws.file.changed"));
+                    return;
+                }
+                if (!ws.importJsonString(result.layout)) AppController.showToast(I18n.t("ws.importErr"));
+                else AppController.showToast(I18n.t("ws.file.preview"));
+            } else if (operation === "background") {
+                if (ws.bgImage === job.before) ws.setBackgroundFromImport(result);
+                else AppController.showToast(I18n.t("ws.file.changed"));
+            } else {
+                const page = ws.customPageById(job.page);
+                const widget = page && page.widgets.find(w => w.id === job.widget && w.type === "imageWidget");
+                if (!widget || String(widget.config.imageUrl || "") !== job.before) {
+                    AppController.showToast(I18n.t("ws.file.changed"));
+                    return;
+                }
+                ws.updateWidget(job.page,job.widget,{config:{imageUrl:result.reference}});
+            }
+        }
+    }
+    function processFile(kind, file, pageId, widgetId) {
+        if (ws.fileBusy || !ws.editMode) return;
+        const job = { kind:kind, page:pageId, widget:widgetId, session:ws._editSession, profile:AppController.activeProfileId };
+        if (kind === "asset") {
+            const page = ws.customPageById(pageId);
+            const widget = page && page.widgets.find(w => w.id === widgetId && w.type === "imageWidget");
+            if (!widget) return;
+            job.before = String(widget.config.imageUrl || "");
+        } else if (kind === "background") job.before = ws.bgImage;
+        else if (kind === "open") job.before = JSON.stringify(ws.active);
+        if (!AppController.workspaceFile(kind, String(file), kind === "save" ? ws.exportJsonString() : "")) {
+            AppController.showToast(I18n.t("ws.file.cannotStart"));
+            return;
+        }
+        ws._pendingFile = job;
+    }
+
+
     property var _draft: null
     // Theme choices belong to appearance, outside the exported workspace.
     // Keep only the pending choice here so Cancel never writes either setting.
@@ -48,12 +115,11 @@ QtObject {
     readonly property bool bgBlur: ws.shell.bgBlur
     readonly property real bgOpacity: ws.shell.bgOpacity
     readonly property real bgDim: ws.shell.bgDim
-    readonly property int bgRev: ws.shell.bgRev
+    readonly property double bgRev: ws.shell.bgRev
     readonly property bool hasBackground: ws.bgImage.length > 0 || ws.bgBlurImage.length > 0
     readonly property string effectiveBgSource: {
         const url = (ws.bgBlur && ws.bgBlurImage.length > 0) ? ws.bgBlurImage : ws.bgImage;
-        if (!url.length) return "";
-        return url;
+        return url.length ? AppController.workspaceImageSource(url) : "";
     }
 
     readonly property var sidebarSections: ws.active.sidebar.sections
@@ -124,6 +190,32 @@ QtObject {
         ws._commitDraftObject(d);
     }
 
+    // Persist stable identities. Human labels follow the current locale.
+    readonly property var linkDestinations: {
+        const choices = [
+            ["today", "sidebar.today"], ["board", "siderail.board"], ["list", "lens.list"],
+            ["notes", "siderail.notes"], ["docs", "siderail.docs"], ["calendar", "sidebar.calendar"],
+            ["day", "calzoom.day"], ["week", "siderail.week"], ["month", "siderail.month"],
+            ["timeline", "siderail.timeline"], ["archive", "siderail.archive"], ["settings", "siderail.settings"]
+        ].map(v => ({target:"view:" + v[0], label:I18n.t(v[1])}));
+        for (const page of ws.customPages || [])
+            choices.push({ target:"page:" + page.id, label:page.title });
+        return choices;
+    }
+    function linkInfo(raw) {
+        const target = String(raw || "").trim();
+        if (WP.webLink(target)) return {target:target, label:target, web:true};
+        return ws.linkDestinations.find(entry => entry.target === target) || null;
+    }
+    function linkLabel(item) {
+        const info = ws.linkInfo(item.target);
+        const label = String(item.label || "");
+        if (!info) return label || I18n.t("ws.links.invalid");
+        if (!label || ((label === "Today" || label === "Board" || label === "Notes") && item.target === "view:"+label.toLowerCase()))
+            return info.label;
+        return label;
+    }
+
     function customPageById(pageId: string) : var {
         const id = WP.sectionForCanvas(pageId);
         if (id.length) {
@@ -185,6 +277,7 @@ QtObject {
     readonly property bool canUndo: ws.editMode && ws._undoLayouts.length > 0
     readonly property bool canRedo: ws.editMode && ws._redoLayouts.length > 0
     onEditModeChanged: if (!ws.editMode) {
+        ++ws._editSession;
         ws._undoLayouts = [];
         ws._redoLayouts = [];
     }
@@ -251,11 +344,12 @@ QtObject {
         ws._rev++;
     }
 
-    function saveDraft() : void {
+    function saveDraft() : bool {
+        if (ws.fileBusy) { AppController.showToast(I18n.t("ws.file.wait")); return false; }
         ws.selectedTarget = "";
         if (ws._draft === null) {
             ws.editMode = false;
-            return;
+            return true;
         }
         const saved = WP.normalize(ws._draft);
         for (const page of saved.customPages) {
@@ -269,6 +363,7 @@ QtObject {
         ws._draft = null;
         ws.editMode = false;
         ws._rev++;
+        return true;
     }
 
     function cancelDraft() : void {
@@ -307,16 +402,56 @@ QtObject {
         ws._commitDraftObject(p);
     }
 
+    // The widget is portable, a reference into a particular local profile
+    // is not. Apply this rule to older files on the way in, too.
+    function _portableLayout(layout) {
+        function clearPins(widgets) {
+            for (const widget of widgets) {
+                if (widget.type !== "pinnedTask" && widget.type !== "note") continue;
+                widget.config[widget.type === "note" ? "noteId" : "taskId"] = "";
+                delete widget.config.pinProfileId;
+                delete widget.config.pinCreated;
+            }
+        }
+        clearPins(layout.today.canvasWidgets);
+        for (const key of Object.keys(layout.screens)) clearPins(layout.screens[key].widgets);
+        for (const page of layout.customPages) clearPins(page.widgets);
+        return layout;
+    }
+
     function exportJsonString() : string {
-        return JSON.stringify(ws.active, null, 2);
+        return JSON.stringify(ws._portableLayout(WP.cloneObj(ws.active)), null, 2);
+    }
+
+    function pinConfig(kind, id) {
+        const owner = AppController.workspacePinOwner(kind, id, AppController.activeProfileId);
+        if (!owner.profileId) return {};
+        const config = { pinProfileId: owner.profileId, pinCreated: owner.created };
+        config[kind === "note" ? "noteId" : "taskId"] = id;
+        return config;
+    }
+
+    function pinOwner(kind: string, cfg: var): var {
+        if (!cfg) return {};
+        const id = String(kind === "note" ? cfg.noteId || "" : cfg.taskId || "");
+        if (!id) return {};
+        void(AppController.profiles);
+        const owner = AppController.workspacePinOwner(kind, id, String(cfg.pinProfileId || ""));
+        if (!owner.profileId || (cfg.pinCreated && cfg.pinCreated !== owner.created)) return {};
+        return owner;
     }
 
     function importJsonString(rawText: string) : bool {
         try {
             const obj = JSON.parse(String(rawText || ""));
-            if (!obj || typeof obj !== "object") return false;
+            if (!obj || typeof obj !== "object" || !Number.isInteger(obj.version) || obj.version < 1 || obj.version > 3
+                    || !obj.shell || typeof obj.shell !== "object" || Array.isArray(obj.shell)
+                    || !obj.sidebar || typeof obj.sidebar !== "object" || Array.isArray(obj.sidebar)
+                    || !Array.isArray(obj.customPages)) return false;
+            // Validate every screen before touching the in-progress draft.
+            const checked = ws._portableLayout(WP.normalize(obj, true));
             ws.editMode = true;
-            ws._commitDraftObject(obj);
+            ws._commitDraftObject(checked);
             return true;
         } catch (e) {
             return false;
@@ -360,8 +495,8 @@ QtObject {
     function setBackgroundFromImport(res) : void {
         if (!res || !res.ok) return;
         const d = ws._ensureDraft();
-        d.shell.bgImage = String(res.imageUrl || "");
-        d.shell.bgBlurImage = String(res.blurUrl || "");
+        d.shell.bgImage = String(res.reference || res.imageUrl || "");
+        d.shell.bgBlurImage = String(res.blurReference || res.blurUrl || "");
         d.shell.bgRev = Number(res.rev || Date.now());
         ws._commitDraftObject(d);
     }
@@ -731,21 +866,21 @@ QtObject {
         const d = ws._ensureDraft();
         const list = ws._pageWidgetList(d, pageId);
         if (!list) return;
-        let target = null;
-        let minZ = 999;
-        let maxZ = 1;
-        for (let j = 0; j < list.length; j++) {
-            const zVal = Number(list[j].z || j + 1);
-            minZ = Math.min(minZ, zVal);
-            maxZ = Math.max(maxZ, zVal);
-            if (list[j].id === widgetId) target = list[j];
+        // Qt breaks equal z values by sibling order. Incrementing or
+        // clamping to 1 could leave the card on the same side of a neighbour.
+        const order = list.map((w, index) => ({ widget: w, index: index }))
+                          .sort((a, b) => a.widget.z - b.widget.z || a.index - b.index);
+        const from = order.findIndex((entry) => entry.widget.id === widgetId);
+        if (from < 0) return;
+        const to = mode === "front" ? order.length - 1 : mode === "back" ? 0
+                 : mode === "up" ? from + 1 : mode === "down" ? from - 1 : from;
+        if (from === to || to < 0 || to >= order.length) return;
+        order.splice(to, 0, order.splice(from, 1)[0]);
+        for (let i = 0; i < order.length; ++i) order[i].widget.z = i + 1;
+        if (order.length > 500) {
+            // The schema caps z at 500. Keep the overflow stable by sibling order.
+            ws._setPageWidgetList(d, pageId, order.map((entry) => entry.widget));
         }
-        if (!target) return;
-        const cur = Number(target.z || 1);
-        if (mode === "front") target.z = maxZ + 1;
-        else if (mode === "back") target.z = Math.max(1, minZ - 1);
-        else if (mode === "up") target.z = cur + 1;
-        else if (mode === "down") target.z = Math.max(1, cur - 1);
         ws._commitDraftObject(d);
     }
 

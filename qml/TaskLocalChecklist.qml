@@ -24,12 +24,108 @@ ColumnLayout {
     // Tab / Shift+Tab in the add field: the document moves the keyboard on.
     signal tabOut(bool forward)
 
-    readonly property var items: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskChecklist(root.taskId) : []
+    // A QVariantList model rebuilds every delegate when reassigned. Keep
+    // the editing row mounted across timer ticks and incoming tracker data.
+    property var items: []
+    property var _rowOrigin: ({})
+    property bool _finishing: false
+    function reloadItems() {
+        if (root._editId || root._finishing) return;
+        root.items = root.taskId ? AppController.taskChecklist(root.taskId) : [];
+    }
+    onRevChanged: root.reloadItems()
+    function startEdit(id: string) {
+        if (!root._here || root._editId) return;
+        const row = root.items.find(item => item.id === id);
+        if (!row) return;
+        root._rowOrigin = Object.assign({}, root.planInput,
+            { itemId: id, itemText: row.text, cardId: row.cardId || "" });
+        root._editId = id;
+    }
+    function finishEdit(text: string, commit: bool): bool {
+        if (root._finishing || !root._editId) return false;
+        root._finishing = true;
+        const original = root._rowOrigin;
+        root._editId = "";
+        root._rowOrigin = ({});
+        const ok = !commit || AppController.saveTaskInput(root.taskId, original, text);
+        root._finishing = false;
+        root.reloadItems();
+        return ok;
+    }
     readonly property int doneCount: root.items.filter(i => i.done).length
     property bool textMode: false
     // The row to give the keyboard back to after the list is rebuilt.
     property string _focusId: ""
     property string _editId: ""
+    property string _owner: ""
+    property string _profile: ""
+    readonly property bool _here: root._owner.length > 0 && root._owner === root.taskId && root._profile === AppController.activeProfileId
+    readonly property var planInput: root.rev >= 0 && root.taskId ? AppController.taskInput(root.taskId, "plan") : ({})
+    readonly property var stepInput: root.rev >= 0 && root.taskId ? AppController.taskInput(root.taskId, "step") : ({})
+    property var _textOrigin: ({})
+    property var _stepOrigin: ({})
+
+    function loadStep(origin: var) {
+        root._stepOrigin = origin;
+        const value = String(origin.value || "");
+        if (addField.text !== value) addField.text = value;
+    }
+    function loadText(origin: var) {
+        root._textOrigin = origin;
+        const value = String(origin.value || "");
+        if (textArea.text !== value) textArea.text = value;
+    }
+    function startText() {
+        if (!root._here) return;
+        root.flush();
+        root.loadText(AppController.taskInput(root.taskId, "plan"));
+        root.textMode = true;
+        textArea.forceActiveFocus();
+    }
+    function saveText() {
+        if (!root._here || !root.textMode || textArea.text === root._textOrigin.value) return;
+        AppController.saveTaskInput(root.taskId, root._textOrigin, textArea.text);
+        root.loadText(AppController.taskInput(root.taskId, "plan"));
+    }
+    function saveStep() {
+        if (!root._here || addField.text === root._stepOrigin.value) return;
+        AppController.saveTaskInput(root.taskId, root._stepOrigin, addField.text);
+        root.loadStep(AppController.taskInput(root.taskId, "step"));
+    }
+    function flush() {
+        if (!root._here) return;
+        root.saveText();
+        root.saveStep();
+        if (!root._editId) return;
+        for (let i = 0; i < rows.count; ++i) {
+            const r = rows.itemAt(i) as ItemRow;
+            if (r && r.editing) { r.saveEdit(); return; }
+        }
+    }
+    onTaskIdChanged: {
+        // The document flushes the departing owner before changing its ID.
+        // Disarm focus-loss handlers before hiding any of the old controls.
+        root._owner = "";
+        root._focusId = "";
+        root._editId = "";
+        root._rowOrigin = ({});
+        root._insertAfter = "";
+        root._insertLevel = 1;
+        root.adding = false;
+        root.textMode = false;
+        itemMenu.close();
+        itemMenu.item = ({});
+        root.loadText({});
+        root.loadStep(AppController.taskInput(root.taskId, "step"));
+        root._profile = AppController.activeProfileId;
+        root._owner = root.taskId;
+        root.reloadItems();
+    }
+    onStepInputChanged: if (root._here && root.stepInput.taskId === root.taskId &&
+                             addField.text === root._stepOrigin.value) root.loadStep(root.stepInput)
+    onPlanInputChanged: if (root._here && root.textMode && root.planInput.taskId === root.taskId &&
+                             textArea.text === root._textOrigin.value) root.loadText(root.planInput)
 
     spacing: Theme.spXs
 
@@ -47,8 +143,13 @@ ColumnLayout {
     // whole while there are no steps, until "+ свойство → План" asks for it.
     property bool adding: false
     readonly property bool _shown: root.items.length > 0 || root.adding || root.textMode || addField.activeFocus
+                                   || !!addField.text || !!root.planInput.conflict || !!root.stepInput.conflict
     visible: root._shown
-    function startAdding() { root.adding = true; Qt.callLater(root.focusAdd); }
+    function startAdding() {
+        root.adding = true;
+        const owner = root._owner;
+        Qt.callLater(() => { if (root._here && root.adding && root.taskId === owner) root.focusAdd(); });
+    }
     HoverHandler { id: listHover }
 
     RowLayout {
@@ -79,10 +180,8 @@ ColumnLayout {
                 id: tmCA
                 label: parent.text
                 onActivated: {
-                    if (root.textMode) AppController.setTaskChecklistText(root.taskId, textArea.text);
-                    else textArea.text = AppController.taskChecklistText(root.taskId);
-                    root.textMode = !root.textMode;
-                    if (root.textMode) textArea.forceActiveFocus();
+                    if (root.textMode) { root.saveText(); root.textMode = false; }
+                    else root.startText();
                 }
             }
         }
@@ -123,14 +222,17 @@ ColumnLayout {
         bottomPadding: Theme.spXs
         background: Item {}
         function submit() {
-            if (addField.text.trim().length === 0) return;
+            if (!root._here || addField.text.trim().length === 0 || root.stepInput.conflict) return;
+            if (root._stepOrigin.value !== root.stepInput.value) { root.saveStep(); return; }
             const id = AppController.addChecklistItems(root.taskId, root._insertAfter, addField.text, root._insertLevel);
+            if (!id) return;
             addField.text = "";
-            if (root._insertAfter.length > 0 && id.length > 0) root._insertAfter = id;
+            root.saveStep();
+            if (root._insertAfter.length > 0) root._insertAfter = id;
         }
         Keys.onReturnPressed: (e) => { if (e.modifiers & Qt.ShiftModifier) { e.accepted = false; return; } addField.submit(); }
         Keys.onEnterPressed: addField.submit()
-        Keys.onEscapePressed: { root._insertAfter = ""; addField.text = ""; root.adding = false; }
+        Keys.onEscapePressed: { root._insertAfter = ""; addField.text = ""; root.saveStep(); root.adding = false; }
         // Tab moves on, as on a row: it typed a tab into the field for ever,
         // and Done was out of reach by Tab (F2-REG-1).
         Keys.onTabPressed: (e) => { root.tabOut(true); e.accepted = true; }
@@ -139,7 +241,12 @@ ColumnLayout {
             if (addField.text.length === 0 && root.items.length > 0) root.focusItem(root.items[root.items.length - 1].id);
             else e.accepted = false;
         }
-        onActiveFocusChanged: if (!activeFocus) { root._insertAfter = ""; root._insertLevel = 1; root.adding = false; }
+        onActiveFocusChanged: if (!activeFocus) {
+            root.saveStep();
+            root._insertAfter = "";
+            root._insertLevel = 1;
+            root.adding = false;
+        }
     }
 
     // ── the list as text ──
@@ -163,10 +270,10 @@ ColumnLayout {
             border.color: textArea.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
         }
         Keys.onEscapePressed: {
-            AppController.setTaskChecklistText(root.taskId, textArea.text);
+            root.saveText();
             root.textMode = false;
         }
-        onActiveFocusChanged: if (!activeFocus && root.textMode) AppController.setTaskChecklistText(root.taskId, textArea.text)
+        onActiveFocusChanged: if (!activeFocus) root.saveText()
     }
 
     AppMenu {
@@ -175,7 +282,7 @@ ColumnLayout {
         property var item: ({})
         AppMenuItem {
             text: I18n.t("local.checklist.edit")
-            onTriggered: { root._editId = itemMenu.item.id; root.focusItem(itemMenu.item.id); }
+            onTriggered: root.startEdit(itemMenu.item.id)
         }
         AppMenuItem {
             text: itemMenu.item.cardId ? I18n.t("local.checklist.backToList") : I18n.t("local.checklist.toCard")
@@ -203,10 +310,14 @@ ColumnLayout {
         implicitHeight: Math.max(Theme.chipH, rowLine.implicitHeight + Theme.spXs)
         activeFocusOnTab: true
 
-        Component.onCompleted: if (root._focusId === row.itemId) Qt.callLater(() => row.forceActiveFocus())
+        Component.onCompleted: if (root._focusId === row.itemId)
+                                   Qt.callLater(() => { if (row && root._focusId === row.itemId) row.forceActiveFocus(); })
         onActiveFocusChanged: if (activeFocus) root._focusId = row.itemId
 
         function act(fn) { root._focusId = row.itemId; fn(); }
+        function saveEdit(): bool {
+            return root._here && row.editing && root.finishEdit(editField.text, true);
+        }
 
         // The keymap's keys that mean something else on an item (Main asks
         // here first): d ticks this item, not the whole task; j / k walk the
@@ -254,9 +365,7 @@ ColumnLayout {
             } else if (e.key === Qt.Key_Down) {
                 row.step(1);
             } else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_F2) {
-                root._editId = row.itemId;
-                editField.text = row.modelData.text;
-                editField.forceActiveFocus();
+                root.startEdit(row.itemId);
             } else if (e.key === Qt.Key_Delete) {
                 // Once per press: the next item gets the keyboard, and a held
                 // Del emptied the list (IDIOT-TASKS-3).
@@ -320,7 +429,7 @@ ColumnLayout {
                 font.strikeout: row.modelData.done
                 TapHandler {
                     onTapped: row.forceActiveFocus()
-                    onDoubleTapped: root._editId = row.itemId
+                    onDoubleTapped: root.startEdit(row.itemId)
                 }
             }
             DesktopField {
@@ -336,25 +445,33 @@ ColumnLayout {
                 background: Rectangle { radius: Theme.radiusSm; color: Theme.panel2; border.width: 1; border.color: Theme.focusRing }
                 // Enter keeps the text and starts the next item at this level.
                 onAccepted: {
+                    if (!root._here || !row.editing) return;
                     const lvl = row.modelData.level;
                     const id = row.itemId;
-                    root._editId = "";
-                    AppController.editChecklistItem(root.taskId, id, editField.text);
+                    const owner = root.taskId;
+                    if (!row.saveEdit()) return;
                     root._insertAfter = id;
                     root._insertLevel = lvl;
                     root._focusId = "";
-                    Qt.callLater(() => { addField.forceActiveFocus(); root._insertAfter = id; root._insertLevel = lvl; });
+                    Qt.callLater(() => {
+                        if (!root._here || root.taskId !== owner) return;
+                        addField.forceActiveFocus();
+                        root._insertAfter = id;
+                        root._insertLevel = lvl;
+                    });
                 }
-                Keys.onEscapePressed: { root._editId = ""; row.forceActiveFocus(); }
+                Keys.onEscapePressed: {
+                    root._focusId = row.itemId;
+                    root.finishEdit("", false);
+                }
                 Keys.onTabPressed: {
-                    AppController.editChecklistItem(root.taskId, row.itemId, editField.text);
-                    root._editId = "";
-                    row.act(() => AppController.indentChecklistItem(root.taskId, row.itemId, 1));
+                    if (!root._here || !row.editing) return;
+                    const id = row.itemId;
+                    if (!row.saveEdit()) return;
+                    root._focusId = id;
+                    AppController.indentChecklistItem(root.taskId, id, 1);
                 }
-                onActiveFocusChanged: if (!activeFocus && row.editing) {
-                    root._editId = "";
-                    AppController.editChecklistItem(root.taskId, row.itemId, editField.text);
-                }
+                onActiveFocusChanged: if (!activeFocus && row.editing) row.saveEdit()
             }
             // An item that became a card: its key, opening it.
             Text {

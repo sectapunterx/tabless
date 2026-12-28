@@ -8,9 +8,33 @@ You need **Qt 6.9+** (what CI builds and tests) and a **C++20** toolchain. On an
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
+cmake --build build --parallel 2
 ./build/tabless               # ./build/tabless.exe on Windows
 ```
+
+## Credential storage
+
+Release packages require QtKeychain. Use `-DHEAP_REQUIRE_KEYCHAIN=ON`
+to catch a missing backend at configuration time. A local build without it
+keeps new sign-ins in memory until you quit. Tests and redirected data
+folders also use session-only credentials.
+
+When no matching QtKeychain package is available, the release helper can
+build it against an installed Qt 6 SDK. This separate step downloads the
+pinned source archive, verifies its checksum and uses Ninja. With your Qt
+prefix in `CMAKE_PREFIX_PATH` and the platform build dependencies installed,
+run the following from the repository root.
+
+```sh
+cmake -DKEYCHAIN_BUILD_ROOT="$PWD/build/deps" -P cmake/BuildQtKeychain.cmake
+cmake -S . -B build -DHEAP_REQUIRE_KEYCHAIN=ON \
+  -DQt6Keychain_DIR="$PWD/build/deps/tabless-keychain/sdk/lib/cmake/Qt6Keychain"
+cmake --build build --parallel 2
+```
+
+On Linux the helper uses libsecret. Install its development files and
+pkg-config before running it. An offline build can point `Qt6Keychain_DIR`
+directly at an existing installation.
 
 ## Linux
 
@@ -26,7 +50,7 @@ Elsewhere distribution Qt is often too old: Ubuntu 24.04 ships 6.4, on which the
 ```sh
 pip install aqtinstall
 aqt install-qt linux desktop 6.9.1 linux_gcc_64 -m qtnetworkauth -O ~/Qt
-cmake -S . -B build -DCMAKE_PREFIX_PATH=~/Qt/6.9.1/gcc_64 && cmake --build build -j
+cmake -S . -B build -DCMAKE_PREFIX_PATH=~/Qt/6.9.1/gcc_64 && cmake --build build --parallel 2
 ```
 
 Releases up to 0.5.1 also shipped a `.deb` and a tarball built against Ubuntu 24.04's Qt 6.4. The UI does not run on
@@ -37,7 +61,7 @@ Qt 6.4, so those are gone; the AppImage carries its own Qt.
 ```sh
 brew install qt cmake
 cmake -S . -B build -DCMAKE_PREFIX_PATH=$(brew --prefix qt)
-cmake --build build -j
+cmake --build build --parallel 2
 ```
 
 ## Windows (MSYS2 UCRT64 + CLion)

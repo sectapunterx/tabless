@@ -63,9 +63,15 @@ Item {
 
     Rectangle {
         objectName: "notes-edge-line"
-        anchors.horizontalCenter: parent.horizontalCenter
+        // A visible guide must not run through a code block or table.
+        // Leave the drag handle above the editor, draw the line underneath.
+        parent: edge.parent
+        visible: edge.visible
+        x: Math.round(edge.edgeX)
+        y: edge.y
+        z: edge.dragging ? edge.z : -2
         width: 1
-        height: parent.height
+        height: edge.height
         color: edge.active ? Theme.accent : Theme.border
         opacity: edge.active ? 1 : edge.dim ? 0.45 : 0.8
     }

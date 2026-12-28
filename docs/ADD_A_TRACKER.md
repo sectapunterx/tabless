@@ -125,8 +125,8 @@ Run the app on a throwaway data folder, so your own profile is never touched:
 tabless --data-dir /tmp/tabless-try
 ```
 
-Connect the tracker in Settings → Integrations. Under `--data-dir` the token goes to
-`/tmp/tabless-try/secrets.json`, not the keychain. Check that your issues arrive, that their statuses land in
+Connect the tracker in Settings → Integrations. With `--data-dir` the new sign-in
+lasts until you quit. Check that your issues arrive, that their statuses land in
 sensible columns, and that a second sync changes nothing. Statuses are matched by name (`open`, `in progress`,
 `in review`, `done`, …, see [`StatusMap.cpp`](../src/integrations/StatusMap.cpp)). If yours uses its own
 words, say so in the PR.

@@ -65,7 +65,7 @@ const QRegularExpression& headingRx() {
 }
 
 const QRegularExpression& urlRx() {
-  static const QRegularExpression rx(QStringLiteral("^\\s*(?:https?://|mailto:|file://)\\S+\\s*$"));
+  static const QRegularExpression rx(QStringLiteral("^\\s*(?:(?:https?|tabless)://|mailto:|file://)\\S+\\s*$"));
   return rx;
 }
 
@@ -560,6 +560,7 @@ struct ListLine {
 
   Kind kind = Other;
   int indent = 0;     // in columns, a tab as four
+  int bodyAt = -1;    // in UTF-16 units, past marker and first space
   int number = 0;     // Ordered: the number written
   int numberAt = 0;   // Ordered: where the digits start in the line
   int numberLen = 0;  // Ordered: how many digits
@@ -567,50 +568,50 @@ struct ListLine {
 };
 
 ListLine classifyListLine(const QString& text) {
-  static const QRegularExpression orderedRx(QStringLiteral("^([ \\t]*)(\\d{1,9})([.)])(?=[ \\t]|$)"));
-  static const QRegularExpression bulletRx(QStringLiteral("^([ \\t]*)[-*+](?=[ \\t]|$)"));
-  const auto columns = [](const QString& indent) {
-    int width = 0;
-    for(const QChar ch : indent) {
-      width += ch == u'\t' ? 4 : 1;
-    }
-    return width;
-  };
+  // Run once per list row while editing. Plain checklist lines do not
+  // need two regular-expression matches or an allocated indentation copy.
   ListLine line;
-  if(text.trimmed().isEmpty()) {
+  int i = 0;
+  while(i < text.size() && (text.at(i) == u' ' || text.at(i) == u'\t')) {
+    line.indent += text.at(i++) == u'\t' ? 4 : 1;
+  }
+  if(i == text.size() || (text.at(i).isSpace() && text.trimmed().isEmpty())) {
     line.kind = ListLine::Blank;
     return line;
   }
-  if(const auto m = orderedRx.match(text); m.hasMatch()) {
-    line.kind = ListLine::Ordered;
-    line.indent = columns(m.captured(1));
-    line.number = m.captured(2).toInt();
-    line.numberAt = static_cast<int>(m.capturedStart(2));
-    line.numberLen = static_cast<int>(m.capturedLength(2));
-    line.delimiter = m.captured(3).at(0);
-    return line;
-  }
-  if(const auto m = bulletRx.match(text); m.hasMatch()) {
+  const auto endsMarker = [&text](int end) {
+    return end == text.size() || text.at(end) == u' ' || text.at(end) == u'\t';
+  };
+  const QChar first = text.at(i);
+  if((first == u'-' || first == u'*' || first == u'+') && endsMarker(i + 1)) {
     line.kind = ListLine::Bullet;
-    line.indent = columns(m.captured(1));
+    line.bodyAt = i + 2;
     return line;
   }
-  if(text.at(0) == u' ' || text.at(0) == u'\t') {
-    int k = 0;
-    while(k < text.size() && (text.at(k) == u' ' || text.at(k) == u'\t')) {
-      ++k;
-    }
+  line.numberAt = i;
+  while(i < text.size() && i - line.numberAt < 9 && text.at(i) >= u'0' && text.at(i) <= u'9') {
+    line.number = line.number * 10 + text.at(i++).digitValue();
+  }
+  if(i > line.numberAt && i < text.size() && (text.at(i) == u'.' || text.at(i) == u')') && endsMarker(i + 1)) {
+    line.kind = ListLine::Ordered;
+    line.bodyAt = i + 2;
+    line.numberLen = i - line.numberAt;
+    line.delimiter = text.at(i);
+  } else if(line.indent > 0) {
     line.kind = ListLine::Inside;
-    line.indent = columns(text.left(k));
-    return line;
   }
   return line;
 }
 
 }  // namespace
 
+bool inListItemBody(const QString& text, int column) {
+  const int bodyAt = classifyListLine(text).bodyAt;
+  return bodyAt >= 0 && column >= bodyAt && column <= text.size();
+}
+
 bool renumberOrderedList(QTextDocument* document, int position, bool joinPrevious) {
-  if(document == nullptr || isInsideFence(document, position)) {
+  if(document == nullptr) {
     return false;
   }
   const QTextBlock at = document->findBlock(position);
@@ -650,8 +651,11 @@ bool renumberOrderedList(QTextDocument* document, int position, bool joinPreviou
 
   QList<Fix> fixes;
   bool gap = false;
-  for(QTextBlock b = first; b.isValid() && inList(b); b = b.next()) {
+  for(QTextBlock b = first; b.isValid(); b = b.next()) {
     const ListLine line = classifyListLine(b.text());
+    if(line.kind == ListLine::Other) {
+      break;
+    }
     if(line.kind == ListLine::Blank) {
       gap = true;
       continue;
@@ -703,7 +707,9 @@ bool renumberOrderedList(QTextDocument* document, int position, bool joinPreviou
       fixes.append(Fix{b.blockNumber(), line.numberAt, line.numberLen, QString::number(expected)});
     }
   }
-  if(fixes.isEmpty()) {
+  // Only edits that really change a number need a scan for an open
+  // fence. A line of prose or an unordered list never reaches that scan.
+  if(fixes.isEmpty() || isInsideFence(document, position)) {
     return false;
   }
 

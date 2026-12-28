@@ -52,7 +52,25 @@ ColumnLayout {
     function groupOf(t) { return !t ? "" : t.ignored ? "ignored" : t.wait === "me" ? "me" : "them"; }
     readonly property string forge: root.all.length > 0 && String(root.all[0].url || "").indexOf("/-/merge_requests/") >= 0
                                     ? "GitLab" : "GitHub"
-    visible: root.all.length > 0
+    readonly property var target: root.taskId ? (AppController.mrRevision, AppController.reviewTarget(root.taskId)) : ({})
+    readonly property bool liveReview: root.target.connected === true && root.target.open === true
+    readonly property bool canInspect: root.liveReview || root.target.draftCount > 0
+    visible: root.all.length > 0 || root.canInspect
+    property var viewer: null
+    Component { id: viewerComponent; ReviewDialog {} }
+    onTargetChanged: if (root.viewer && root.viewer.visible && root.viewer.taskId !== root.taskId) root.viewer.close()
+    function inspect(id, showCi) {
+        if (!root.viewer) root.viewer = viewerComponent.createObject(root);
+        root.viewer.start(root.taskId, id, !!showCi);
+    }
+
+    PillButton {
+        objectName: "task-review-open"
+        visible: root.canInspect
+        text: I18n.t(root.liveReview ? "review.open" : "review.drafts")
+        small: true
+        onClicked: root.inspect("")
+    }
 
     signal focusItemRequested(int index)
 
@@ -310,7 +328,10 @@ ColumnLayout {
                                              : item.onMe ? I18n.t("threads.onMe") : I18n.t("threads.onThem"))
                 tip: I18n.t("threads.keys").arg(root.forge)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                onActivated: AppController.openMrThread(String(item.modelData.url || ""))
+                onActivated: {
+                    if (root.canInspect) root.inspect(String(item.modelData.id));
+                    else AppController.openMrThread(String(item.modelData.url || ""));
+                }
                 onMiddleRequested: root.toggleIgnore(item.modelData, item.gi, false)
                 onContextRequested: (x, y) => root.openMenu(item.modelData, item.gi, itemCA, x, y, false)
                 // The keymap's keys that mean the thread here (Main asks

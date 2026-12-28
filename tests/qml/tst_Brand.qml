@@ -163,14 +163,14 @@ TestCase {
         const savedTheme = AppController.theme;
         AppController.theme = "light";
         AppController.appSettingsJson = JSON.stringify({ appearance: {
-            darkPreset: "heap-ink", lightPreset: "heap-light", contrast: "normal" } });
-        const accentOk = Qt.colorEqual(Theme.accent, Brand.lightAccent);
-        const classic = Presets.RETIRED_PALETTES["heap-dark"].colors;
+            darkPreset: "heap-ink", lightPreset: "porcelain", contrast: "normal" } });
+        const accentOk = Qt.colorEqual(Theme.accent, Presets.PORCELAIN.colors.accent);
+        const classic = Presets._DARK_BASE.colors;
         const darkBgOk = Qt.colorEqual(classic.bg, Brand.bg);
         const darkPanelOk = Qt.colorEqual(classic.panel, Brand.panel);
         AppController.appSettingsJson = saved;
         AppController.theme = savedTheme;
-        verify(accentOk, "Theme.accent in Tabless light must match Brand.lightAccent");
+        verify(accentOk, "Light mode must use the Porcelain accent while the logo keeps its brand color");
         verify(darkBgOk && darkPanelOk, "Retired Classic dark matches Brand tokens");
     }
 }

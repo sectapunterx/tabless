@@ -25,6 +25,8 @@ struct LogEntry {
   QString message;
   QStringList taskIds;
   QString route;
+  QString profileId;
+  double undoSerial = 0;
   // The same entry said again in a row ("Jira sync failed" on every
   // auto-sync) is one entry with a count, not a column of copies.
   int count = 1;
@@ -36,10 +38,17 @@ class EventLog {
 
   // Appends an entry, or folds it into the newest one when that says the
   // same thing about the same objects. Returns the entry's id.
-  int add(const QDateTime& at, const QString& kind, const QString& message, const QStringList& taskIds = {}, const QString& route = {}) {
+  int add(const QDateTime& at,
+          const QString& kind,
+          const QString& message,
+          const QStringList& taskIds = {},
+          const QString& route = {},
+          const QString& profileId = {},
+          double undoSerial = 0) {
     if(!m_entries.empty()) {
       LogEntry& last = m_entries.back();
-      if(last.kind == kind && last.message == message && last.taskIds == taskIds && last.route == route) {
+      if(last.undoSerial == undoSerial && last.profileId == profileId && last.kind == kind && last.message == message &&
+         last.taskIds == taskIds && last.route == route) {
         last.at = at;
         ++last.count;
         return last.id;
@@ -52,6 +61,8 @@ class EventLog {
     e.message = message;
     e.taskIds = taskIds;
     e.route = route;
+    e.profileId = profileId;
+    e.undoSerial = undoSerial;
     m_entries.push_back(e);
     while(m_entries.size() > static_cast<size_t>(kCapacity)) {
       m_entries.pop_front();
@@ -73,11 +84,16 @@ class EventLog {
   }
 
   // Newest first, for the panel: { id, at, kind, message, taskIds, route, count }.
-  QVariantList toVariantList() const {
+  QVariantList toVariantList(const QString& profileId = {}) const {
     QVariantList out;
     out.reserve(static_cast<qsizetype>(m_entries.size()));
     for(auto it = m_entries.rbegin(); it != m_entries.rend(); ++it) {
+      if(it->profileId != profileId) {
+        continue;
+      }
       out.append(QVariantMap{{QStringLiteral("id"), it->id},
+                             {QStringLiteral("profileId"), it->profileId},
+                             {QStringLiteral("undoSerial"), it->undoSerial},
                              {QStringLiteral("at"), it->at},
                              {QStringLiteral("kind"), it->kind},
                              {QStringLiteral("message"), it->message},

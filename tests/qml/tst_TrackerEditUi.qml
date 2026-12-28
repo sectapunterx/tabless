@@ -2,9 +2,9 @@
 // sheet), on the document alone with a stand-in for the controller's edit
 // calls: writes off is today's read-only look and one quiet hint; a
 // switched-off tracker says so; writes on, "Править e" opens the
-// description in an editor (Ctrl+Enter sends, Esc leaves with nothing
+// description in an editor (Ctrl+Enter previews, Esc leaves with nothing
 // sent), a checklist chip opens the project's statuses (s, digits), an
-// item's text and a new item go out, the title goes on Enter and comes back
+// item's text and a new item require confirmation, the title comes back
 // on Esc, the due date and the assignee have chips of their own, and a
 // conflict shows both versions with the right buttons.
 import QtQuick
@@ -119,6 +119,18 @@ TestCase {
         return d;
     }
     function callsOf(fn) { return api.calls.filter(c => c.fn === fn); }
+    function confirm(d, field, fn, before = 0) {
+        const dialog = d.trackerConfirmation;
+        tryCompare(dialog, "opened", true);
+        compare(callsOf(fn).length, before, "sent before confirmation");
+        compare(dialog.plan.field, field);
+        compare(dialog.target.url, "https://jira.example.invalid/browse/EDT-1");
+        const button = byName("task-doc-confirm-send", dialog.contentItem);
+        verify(button && button.enabled);
+        button.clicked();
+        tryCompare(dialog, "visible", false);
+        compare(callsOf(fn).length, before + 1, "did not send exactly once");
+    }
 
     // ── writes off: today's look, one hint ──
 
@@ -185,11 +197,12 @@ TestCase {
         const ed = byName("task-doc-desc-editor-body", d);
         compare(ed.source.text, "Source **text** of the ticket");
         verify(shown("task-doc-desc-line", d), "no «Описание · правка» over the editor");
-        // Ctrl+Enter sends what is in the editor.
+        // Ctrl+Enter offers exactly what is in the editor.
         tryVerify(() => ed.editor.activeFocus, 1000, "the caret is not in the editor");
         ed.editor.cursorPosition = ed.editor.length;
         keyClick(Qt.Key_Exclam);
         keyClick(Qt.Key_Return, Qt.ControlModifier);
+        confirm(d, "description", "description");
         tryCompare(d, "descEditing", false);
         const sent = callsOf("description");
         compare(sent.length, 1);
@@ -255,6 +268,7 @@ TestCase {
         const d = mkDoc(id);
         verify(d.startDescEdit());
         mouseClick(byName("task-doc-desc-save", d));
+        confirm(d, "description", "description");
         tryCompare(d, "descEditing", false);
         compare(callsOf("description").length, 1);
         api.trackerEditFinished(id, "description", "error", "Jira did not take it", { httpStatus: 500 });
@@ -295,6 +309,7 @@ TestCase {
         compare(menu.count, 4);
         keyClick(Qt.Key_3);
         tryCompare(menu, "opened", false);
+        confirm(d, "checklist", "status");
         const sent = callsOf("status");
         compare(sent.length, 1);
         compare(sent[0].index, 1);
@@ -307,6 +322,61 @@ TestCase {
         keyClick(Qt.Key_Escape);
         tryCompare(menu, "opened", false);
         compare(callsOf("status").length, 1);
+        d.destroy();
+    }
+
+    function test_focused_comment_tracks_remote_changes_and_preserves_a_competing_edit() {
+        const id = ticket("draftmerge");
+        AppController.setTaskCommentDraft(id, "base");
+        const d = mkDoc(id);
+        const field = byName("task-doc-draft-field", d);
+        field.forceActiveFocus();
+        tryVerify(() => field.activeFocus);
+        AppController.setTaskCommentDraft(id, "new response");
+        tryCompare(field, "text", "new response");
+        d.flush();
+        compare(AppController.taskCommentDraft(id), "new response");
+        field.text = "mine";
+        AppController.setTaskCommentDraft(id, "other device");
+        d.flush();
+        compare(AppController.taskCommentDraft(id), "other device");
+        const choice = byName("task-doc-comment-recovery", d);
+        tryVerify(() => choice.visible);
+        compare(choice.inputState.other, "mine");
+        byName("task-doc-comment-recovery-use", d).clicked();
+        tryCompare(field, "text", "mine");
+        compare(AppController.taskCommentDraft(id), "mine");
+        verify(!choice.visible);
+        d.destroy();
+    }
+
+    function test_a_checklist_edit_cannot_target_a_reordered_row_or_another_card() {
+        const id = ticket("checkorigin");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const list = byName("task-doc-smart-checklist", d);
+        list.startEdit(2);
+        const field = byName("smart-cl-edit-2", d);
+        tryVerify(() => field.activeFocus);
+        field.text = "edit of the second item";
+        list.items = [list.items[0], list.items[2], list.items[1], list.items[3]];
+        tryCompare(list, "editingIndex", -1);
+        verify(!d.trackerConfirmation.visible);
+        compare(callsOf("text").length, 0);
+        list.startAdd();
+        const add = byName("smart-cl-add-field", d);
+        tryVerify(() => add.activeFocus);
+        add.text = "only belongs to the first ticket";
+        const other = AppController.newTaskDraft("todo");
+        other._isNew = true;
+        other.title = "another local task";
+        verify(AppController.saveTask(other));
+        d.openOther(other.id);
+        compare(list.adding, false);
+        compare(add.text, "");
+        verify(!d.trackerConfirmation.visible);
+        compare(callsOf("add").length, 0);
         d.destroy();
     }
 
@@ -334,17 +404,22 @@ TestCase {
         keyClick(Qt.Key_N);
         keyClick(Qt.Key_Return);
         tryVerify(() => !field.visible);
+        confirm(d, "checklist", "text");
+        api.trackerEditFinished(id, "checklist", "ok", "", {});
         const sent = callsOf("text");
         compare(sent.length, 1);
         compare(sent[0].index, 2);
         compare(sent[0].text, "n");
         // a: a new item at the end.
+        row.forceActiveFocus();
         keyClick(Qt.Key_A);
         const add = byName("smart-cl-add-field", d);
         tryVerify(() => add.visible && add.activeFocus, 1000);
         keyClick(Qt.Key_Q);
         keyClick(Qt.Key_Return);
         tryVerify(() => !add.visible);
+        confirm(d, "checklist", "add");
+        api.trackerEditFinished(id, "checklist", "ok", "", {});
         compare(callsOf("add").length, 1);
         compare(callsOf("add")[0].text, "q");
         // Esc on a new one sends nothing.
@@ -375,6 +450,7 @@ TestCase {
         title.cursorPosition = title.length;
         keyClick(Qt.Key_Y);
         keyClick(Qt.Key_Return);
+        confirm(d, "title", "field");
         const sent = callsOf("field");
         compare(sent.length, 1);
         compare(sent[0].field, "title");
@@ -382,6 +458,98 @@ TestCase {
         // Not saved as a local title meanwhile: the controller shows it.
         wait(800);
         compare(AppController.taskById(id).title, "edit title");
+        d.destroy();
+    }
+
+    function test_drafts_survive_blur_cancel_flush_and_reopen_without_sending() {
+        const id = ticket("draft");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        const title = byName("task-doc-title", d);
+        title.forceActiveFocus();
+        title.cursorPosition = title.length;
+        keyClick(Qt.Key_X);
+        d.focusDocument();
+        d.flush();
+        compare(callsOf("field").length, 0);
+        compare(AppController.taskById(id).title, "edit draft");
+        verify(!d.trackerConfirmation.visible);
+        verify(d.startDescEdit());
+        const ed = byName("task-doc-desc-editor-body", d);
+        tryVerify(() => ed.editor.activeFocus);
+        ed.editor.cursorPosition = ed.editor.length;
+        keyClick(Qt.Key_Z);
+        d.close();
+        d.open(id);
+        compare(title.text, "edit draftx");
+        verify(d.startDescEdit());
+        compare(ed.source.text, "Source **text** of the ticketz");
+        d.saveDescEdit();
+        tryCompare(d.trackerConfirmation, "opened", true);
+        keyClick(Qt.Key_Escape);
+        tryCompare(d.trackerConfirmation, "visible", false);
+        compare(api.calls.length, 0);
+        verify(d.descEditing);
+        d.cancelDescEdit();
+        d.revertTitle();
+        d.close();
+        d.open(id);
+        compare(title.text, "edit draft");
+        verify(d.startDescEdit());
+        compare(ed.source.text, "Source **text** of the ticket");
+        d.destroy();
+    }
+
+    function test_revoking_write_access_flushes_the_last_keystroke_and_preserves_line_endings() {
+        const id = ticket("pause");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        verify(d.startDescEdit());
+        const ed = byName("task-doc-desc-editor-body", d);
+        tryVerify(() => ed.editor.activeFocus);
+        ed.load("jira\u00a0text\r\nline");
+        ed.editor.cursorPosition = ed.editor.length;
+        keyClick(Qt.Key_Z);
+        api.writeOn = false;
+        tryCompare(d, "descEditing", false);
+        compare(AppController.trackerEditPreview(id, "description").draft.value, "jira\u00a0text\r\nlinez");
+        api.writeOn = true;
+        tryCompare(d, "_hasDescDraft", true);
+        verify(d.startDescEdit());
+        compare(ed.rawText, "jira\u00a0text\r\nlinez");
+        compare(api.calls.length, 0);
+        d.destroy();
+    }
+
+    function test_a_late_success_does_not_discard_a_replacement_draft() {
+        const id = ticket("later");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        verify(d.startDescEdit());
+        d.saveDescEdit();
+        confirm(d, "description", "description");
+        const submitted = AppController.trackerEditPreview(id, "description");
+        verify(AppController.saveTrackerFieldDraft(id, submitted, "newer draft", false));
+        api.trackerEditFinished(id, "description", "ok", "", { draftPreserved: true });
+        compare(AppController.trackerEditPreview(id, "description").draft.value, "newer draft");
+        verify(d.startDescEdit());
+        compare(byName("task-doc-desc-editor-body", d).rawText, "newer draft");
+        d.destroy();
+    }
+
+    function test_pending_confirmation_is_dropped_when_write_permission_changes() {
+        const id = ticket("revoke");
+        api.can = true;
+        api.writeOn = true;
+        const d = mkDoc(id);
+        d.editTrackerDue("2026-03-30");
+        tryCompare(d.trackerConfirmation, "opened", true);
+        api.writeOn = false;
+        tryCompare(d.trackerConfirmation, "visible", false);
+        compare(api.calls.length, 0);
         d.destroy();
     }
 
@@ -396,10 +564,14 @@ TestCase {
         due.clicked();
         tryCompare(picker, "opened", true);
         picker.picked(new Date(2026, 10, 3));
+        picker.close();
+        confirm(d, "due", "field");
+        api.trackerEditFinished(id, "due", "ok", "", {});
         compare(callsOf("field")[0].field, "due");
         compare(callsOf("field")[0].value, "2026-11-03");
-        picker.close();
         picker.cleared();
+        confirm(d, "due", "field", 1);
+        api.trackerEditFinished(id, "due", "ok", "", {});
         compare(callsOf("field")[1].value, "");
         // The assignee: the tracker is asked, a person picked.
         const chip = byName("task-doc-tracker-assignee", d);
@@ -415,6 +587,7 @@ TestCase {
         compare(ap.rows.length, 1);
         keyClick(Qt.Key_Return);
         tryCompare(ap, "opened", false);
+        confirm(d, "assignee", "field", 2);
         const set = callsOf("field").filter(c => c.field === "assignee");
         compare(set.length, 1);
         compare(set[0].value.id, "u1");
@@ -439,6 +612,7 @@ TestCase {
         verify(byName("tracker-edit-conflict-take", panel).visible);
         verify(!byName("tracker-edit-conflict-ok", panel).visible);
         mouseClick(byName("tracker-edit-conflict-keep", panel));
+        confirm(d, "description", "overwrite");
         tryVerify(() => !panel.visible);
         compare(callsOf("overwrite").length, 1);
         compare(callsOf("overwrite")[0].field, "description");

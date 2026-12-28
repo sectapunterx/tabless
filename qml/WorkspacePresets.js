@@ -78,7 +78,7 @@ var WIDGET_CATALOG = [
     { type: "focusTimer", category: "time", icon: "timer", w: 8, h: 5, titleKey: "ws.widget.focusTimer", descKey: "ws.widget.focusTimer.desc",
       defaultConfig: { showChecklist: true, showIdlePicker: true } },
     { type: "miniCalendar", category: "time", icon: "calendar", w: 10, h: 4, titleKey: "ws.widget.miniCalendar", descKey: "ws.widget.miniCalendar.desc",
-      defaultConfig: { showDots: true, mondayFirst: true } },
+      defaultConfig: { showDots: true, mondayFirst: false } },
 
     // ── Metrics & Code ──
     { type: "pulse", category: "metrics", icon: "type-epic", w: 10, h: 4, titleKey: "ws.widget.pulse", descKey: "ws.widget.pulse.desc",
@@ -92,7 +92,7 @@ var WIDGET_CATALOG = [
     { type: "scratchpad", category: "notes", icon: "pen", w: 8, h: 7, titleKey: "ws.widget.scratchpad", descKey: "ws.widget.scratchpad.desc",
       defaultConfig: { monoFont: true, showExtract: true } },
     { type: "note", category: "notes", icon: "doc", w: 10, h: 8, titleKey: "ws.widget.note", descKey: "ws.widget.note.desc",
-      defaultConfig: { noteId: "", editable: false } },
+      defaultConfig: { noteId: "" } },
     { type: "waits", category: "notes", icon: "clock", w: 8, h: 6, titleKey: "ws.widget.waits", descKey: "ws.widget.waits.desc",
       defaultConfig: { maxItems: 8, showAge: true } },
     { type: "people", category: "notes", icon: "person", w: 8, h: 6, titleKey: "ws.widget.people", descKey: "ws.widget.people.desc",
@@ -285,6 +285,7 @@ function normalizeWidget(raw, idx, gridCols) {
     if (raw && raw.config && typeof raw.config === "object") {
         for (const k in raw.config) cfg[k] = raw.config[k];
     }
+    if (cat.type === "imageWidget") cfg.imageUrl = managedImage(cfg.imageUrl);
     const style = normalizeStyle(raw && raw.style, cfg);
     return {
         id: id,
@@ -299,24 +300,86 @@ function normalizeWidget(raw, idx, gridCols) {
     };
 }
 
-function normalize(raw) {
+// Qt exposes QVariantList values as array-like sequences before the next
+// JSON round trip. Copy both representations before editing the layout.
+function sequence(value, fallback) {
+    if (!value || typeof value !== "object" || !Number.isInteger(value.length) || value.length < 0)
+        return fallback;
+    return Array.prototype.slice.call(value);
+}
+
+// The C++ URL policy still checks the complete address before launch.
+function webLink(raw) {
+    return /^https?:\/\/[^\s\\/?#@]+(?:[/?#][^\s\\]*)?$/i.test(String(raw || "").trim());
+}
+
+// Older versions stored the full path of a managed image. Only the
+// filename travels with a layout. Imported URLs never fetch remote images.
+function managedImage(raw) {
+    const name = String(raw || "").replace(/\\/g,"/").split("/").pop().replace(/^workspace:/,"");
+    return /^(asset|bg)_[a-zA-Z0-9-]+(_blur)?\.png$/.test(name) ? "workspace:"+name : "";
+}
+
+// A page/widget id is the address used by the inspector, context menus
+// and deferred file operations. Never merge two editable objects by id.
+// Fresh imports fail as a whole; old local layouts keep both objects.
+function uniqueId(base, used, importing) {
+    let id = base;
+    let n = 1;
+    if (importing && used.has(id)) throw new Error("duplicate workspace id");
+    while (used.has(id)) id = base + "_" + (++n);
+    used.add(id);
+    return id;
+}
+
+function normalizedWidgets(input, cols, importing) {
+    if (importing && !Array.isArray(input)) throw new Error("invalid widget list");
+    const list = sequence(input, []);
+    const used = new Set();
+    const output = [];
+    for (let i = 0; i < list.length; i++) {
+        const w = list[i];
+        if (!w || typeof w !== "object" || Array.isArray(w)) {
+            if (importing) throw new Error("invalid widget");
+            continue;
+        }
+        const normalized = normalizeWidget(w, i + 1, cols);
+        if (importing && (normalized.type !== w.type
+                || (w.id !== undefined && (typeof w.id !== "string" || !w.id.trim()))))
+            throw new Error("unknown widget or empty id");
+        const base = normalized.id.trim() ? normalized.id : "w_" + normalized.type + "_" + (i + 1);
+        normalized.id = uniqueId(base, used, importing);
+        output.push(normalized);
+    }
+    return output;
+}
+
+function normalize(raw, importing) {
     const def = defaultConfig();
     if (!raw || typeof raw !== "object") return def;
+    if (importing) {
+        if (raw.screens !== undefined && (!raw.screens || Array.isArray(raw.screens)
+                || typeof raw.screens !== "object" || Object.keys(raw.screens).some(id =>
+                    id === "today" || DEFAULT_SECTION_IDS.indexOf(id) < 0 || !raw.screens[id])))
+            throw new Error("invalid workspace screens");
+        if (raw.today !== undefined && (!raw.today || Array.isArray(raw.today) || typeof raw.today !== "object"))
+            throw new Error("invalid Today layout");
+    }
 
     const sh = raw.shell || ({});
     def.shell.sidebarPosition = sh.sidebarPosition === "right" ? "right" : "left";
     def.shell.cornerStyle = (sh.cornerStyle === "sharp" || sh.cornerStyle === "soft") ? sh.cornerStyle : "normal";
     def.shell.surfaceStyle = (sh.surfaceStyle === "outlined" || sh.surfaceStyle === "minimal") ? sh.surfaceStyle : "filled";
     def.shell.snapEnabled = _bool(sh.snapEnabled, true);
-    def.shell.bgImage = _str(sh.bgImage, "");
-    def.shell.bgBlurImage = _str(sh.bgBlurImage, "");
+    def.shell.bgImage = managedImage(sh.bgImage);
+    def.shell.bgBlurImage = managedImage(sh.bgBlurImage);
     def.shell.bgBlur = _bool(sh.bgBlur, true);
     def.shell.bgOpacity = _num(sh.bgOpacity, 0.35, 0.05, 1.0);
     def.shell.bgDim = _num(sh.bgDim, 0.45, 0.0, 0.9);
     def.shell.bgRev = Math.round(_num(sh.bgRev, 0, 0, 9999999999999));
 
     const sb = raw.sidebar || ({});
-    if (Array.isArray(sb.sections)) {
+    if (sequence(sb.sections)) {
         const seen = {};
         const normSecs = [];
         for (let i = 0; i < sb.sections.length; i++) {
@@ -346,28 +409,20 @@ function normalize(raw) {
     // switching back to it. Today retains its pre-0.13.8 storage keys.
     for (const id of DEFAULT_SECTION_IDS) {
         const screen = raw.screens && raw.screens[id];
-        if (id === "today" || !screen || !Array.isArray(screen.widgets)) continue;
+        if (id === "today" || !screen) continue;
         def.screens[id] = {
             enabled: _bool(screen.enabled, false),
-            widgets: screen.widgets.filter(w => w && typeof w === "object")
-                           .map((w, index) => normalizeWidget(w, index + 1, 24))
+            widgets: normalizedWidgets(screen.widgets, 24, importing)
         };
     }
 
     const td = raw.today || ({});
     def.today.canvasMode = _bool(td.canvasMode, false);
-    if (Array.isArray(td.canvasWidgets)) {
-        const cw = [];
-        for (let i = 0; i < td.canvasWidgets.length; i++) {
-            if (td.canvasWidgets[i] && typeof td.canvasWidgets[i] === "object") {
-                cw.push(normalizeWidget(td.canvasWidgets[i], i + 1, 24));
-            }
-        }
-        def.today.canvasWidgets = cw;
-    }
+    if (td.canvasWidgets !== undefined)
+        def.today.canvasWidgets = normalizedWidgets(td.canvasWidgets, 24, importing);
     def.today.layout = (td.layout === "splitReversed" || td.layout === "single") ? td.layout : "split";
     def.today.showTimeline = _bool(td.showTimeline, true);
-    if (Array.isArray(td.widgets)) {
+    if (sequence(td.widgets)) {
         const defaultWidgetIds = def.today.widgets.map(x => x.id);
         const wSeen = {};
         const normW = [];
@@ -399,16 +454,18 @@ function normalize(raw) {
         }
     }
 
-    if (Array.isArray(raw.customPages)) {
-        const pSeen = {};
+    if (sequence(raw.customPages)) {
+        const pSeen = new Set(["__today__"]);
         for (let i = 0; i < raw.customPages.length; i++) {
             const p = raw.customPages[i];
+            if (importing && (!p || typeof p.id !== "string" || !p.id.trim()))
+                throw new Error("invalid workspace page");
             if (!p || typeof p !== "object") continue;
-            const pid = _str(p.id, "page_" + (i + 1)).replace(/[^A-Za-z0-9_-]/g, "_");
-            if (!pid.length || pSeen[pid]) continue;
-            pSeen[pid] = true;
+            const canonical = _str(p.id, "").replace(/[^A-Za-z0-9_-]/g, "_");
+            if (importing && canonical !== p.id) throw new Error("invalid page id");
+            const pid = uniqueId(canonical || "page_" + (i + 1), pSeen, importing);
             let cols = (p.gridCols === 12 || p.gridCols === 24) ? p.gridCols : 24;
-            if (p.gridCols === undefined && Array.isArray(p.widgets) && p.widgets.length > 0) {
+            if (p.gridCols === undefined && sequence(p.widgets) && p.widgets.length > 0) {
                 let maxSpan = 0;
                 for (let j = 0; j < p.widgets.length; j++) {
                     const rw = p.widgets[j];
@@ -416,14 +473,7 @@ function normalize(raw) {
                 }
                 if (maxSpan <= 12) cols = 12;
             }
-            const ws = [];
-            if (Array.isArray(p.widgets)) {
-                for (let j = 0; j < p.widgets.length; j++) {
-                    if (p.widgets[j] && typeof p.widgets[j] === "object") {
-                        ws.push(normalizeWidget(p.widgets[j], j + 1, cols));
-                    }
-                }
-            }
+            const ws = normalizedWidgets(p.widgets, cols, importing);
             def.customPages.push({
                 id: pid,
                 title: _str(p.title, "Screen"),

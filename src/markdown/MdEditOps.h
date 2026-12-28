@@ -87,6 +87,9 @@ Selection toggleTaskAtCaret(QTextDocument* document, Selection selection);
 // this", and getting it wrong costs a retype.
 Selection pasteText(QTextDocument* document, Selection selection, const QString& pasted);
 
+// Whether typing at this UTF-16 column leaves a list marker intact.
+bool inListItemBody(const QString& text, int column);
+
 // Count the numbered list around `position` again, from its first item's
 // number, so deleting, inserting or splitting an item never leaves "4. 6. 7."
 // behind. Each indent level counts on its own; only items from the line at

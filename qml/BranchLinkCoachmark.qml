@@ -26,6 +26,7 @@ CoachMark {
 
     title: I18n.t(root.step === 1 ? "coach.branchLink.title" : "coach.branchLink.title2")
     body: root.step === 2 ? I18n.t("coach.branchLink.body2")
+              .arg(I18n.t("settings.git.link")).arg(I18n.t("settings.git.autoMove"))
         : I18n.t("coach.branchLink.body").arg(root._branch).arg(root._key)
           + (root.hint.moved === true ? " " + I18n.t("coach.branchLink.moved") : "")
     primaryText: I18n.t(root.step === 1 ? "coach.gotIt" : "coach.openSettings")

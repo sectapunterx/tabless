@@ -98,6 +98,70 @@ TestCase {
         verify(v.isToday);
     }
 
+    function test_short_opening_can_reserve_part_of_a_large_estimate() {
+        const day = probeDay();
+        AppController.selectedDate = day;
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Block only the opening";
+        draft.priority = "P0";
+        draft.scheduledAt = day;
+        draft.scheduledHasTime = false;
+        draft.estimateMinutes = 90;
+        verify(AppController.saveTask(draft));
+        tc.tasks.push(draft.id);
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1400; height: 800 }', host);
+        v.openFreeSlotMenu(findChild(v, "today-more"), 10, 10.5);
+        const menu = findChild(v, "today-free-menu");
+        tryCompare(menu, "opened", true);
+        const index = menu.result.rows.findIndex(row => row.id === draft.id);
+        verify(index >= 0);
+        const choice = menu.result.rows[index];
+        compare(menu.slotLabel(choice), I18n.t("today.free.part").arg(I18n.fmtMinutes(30)).arg(I18n.fmtMinutes(90)));
+        menu.selectAt(index);
+        const saved = AppController.taskById(draft.id);
+        compare(saved.blockMinutes, 30);
+        compare(saved.estimateMinutes, 90);
+        compare(saved.scheduledAt.getHours(), 10);
+        AppController.undo();
+        verify(!AppController.taskById(draft.id).scheduledHasTime);
+    }
+
+    function test_missed_plan_keeps_its_date_until_explicitly_carried() {
+        const today = AppController.today;
+        AppController.selectedDate = today;
+        const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 16, 0);
+        const d = AppController.newTaskDraft("todo");
+        d.title = "Missed deployment";
+        d.scheduledAt = yesterday;
+        d.scheduledHasTime = true;
+        d.estimateMinutes = 90;
+        verify(AppController.saveTask(d));
+        tc.tasks.push(d.id);
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const missed = v.unfinished.find(b => b.id === d.id);
+        verify(!!missed);
+        compare(AppController.taskById(d.id).scheduledAt.getTime(), yesterday.getTime());
+        verify(!v.dayData.overdue.some(b => b.id === d.id));
+        v.planToday(missed);
+        tryVerify(() => !v.unfinished.some(b => b.id === d.id));
+        verify(v.dayData.dayOnly.some(b => b.id === d.id));
+        compare(AppController.taskById(d.id).estimateMinutes, 90);
+        AppController.undo();
+        tryVerify(() => v.unfinished.some(b => b.id === d.id));
+        compare(AppController.taskById(d.id).scheduledAt.getTime(), yesterday.getTime());
+    }
+
+    function test_all_day_has_a_fact_even_when_the_clock_is_empty() {
+        AppController.selectedDate = tc.probeDay();
+        const d = AppController.newEventDraft(10, AppController.selectedDate);
+        d.title = "Migration day";
+        d.allDay = true;
+        AppController.saveEvent(d);
+        tc.events.push(d.id);
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        compare(findChild(v, "today-facts").text, I18n.count(1, "today.n.allDay"));
+    }
+
     function test_the_day_shows_blocks_free_time_and_facts() {
         const day = tc.probeDay();
         AppController.selectedDate = day;

@@ -114,8 +114,108 @@ TEST_F(OnboardingTest, ExampleIsASeparateProfileMadeOnceAndRemovedWhole) {
   }
 }
 
+TEST_F(OnboardingTest, ExampleRemovalIsReversibleEvenForMeetingsWithTheSameTitle) {
+  AppController app;
+  const QString own = app.activeProfileId();
+  const QString sample = app.openExample();
+  ASSERT_GT(app.events()->rowCount(), 1);
+  const CalEvent seed = app.events()->items().constFirst();
+  const int count = app.events()->rowCount();
+  CalEvent mine = seed;
+  mine.id = QStringLiteral("calendar-mine");
+  app.events()->upsert(mine);
+  CalEvent privateMeeting = mine;
+  privateMeeting.id = QStringLiteral("calendar-other-profile");
+  privateMeeting.profileId = own;
+  app.events()->upsert(privateMeeting);
+  app.tasks()->upsert(makeTask(QStringLiteral("ADDED-1")));
+  EXPECT_EQ(app.exampleChanges(), 2);
+
+  app.removeExample();
+  EXPECT_EQ(app.activeProfileId(), own);
+  EXPECT_EQ(app.events()->rowCount(), 2);
+  ASSERT_GE(app.events()->indexOfId(mine.id), 0);
+  EXPECT_TRUE(app.eventById(mine.id).value("profileId").toString().isEmpty());
+  EXPECT_EQ(app.eventById(privateMeeting.id).value("profileId").toString(), own);
+
+  // An unrelated event has since claimed the original id.
+  privateMeeting.id = seed.id;
+  privateMeeting.title = QStringLiteral("Personal");
+  app.events()->upsert(privateMeeting);
+  app.undo();
+  EXPECT_EQ(app.activeProfileId(), sample);
+  EXPECT_GE(app.tasks()->indexOfId(QStringLiteral("ADDED-1")), 0);
+  EXPECT_EQ(app.events()->rowCount(), count + 3);
+  EXPECT_EQ(app.eventById(seed.id).value("title").toString(), privateMeeting.title);
+  EXPECT_EQ(app.eventById(mine.id).value("profileId").toString(), sample);
+  app.removeExample();
+  EXPECT_EQ(app.events()->rowCount(), 3);
+  EXPECT_EQ(app.eventById(seed.id).value("profileId").toString(), own);
+}
+
 // A sample task edited or added later is the person's work: counted, so the
 // question before removing can say so.
+TEST_F(OnboardingTest, AFirstUndatedTaskStaysAddressableAfterRestartAndInTheCombinedDay) {
+  QString own;
+  QString key;
+  const QString title = QStringLiteral("Inspect reconnect retries");
+  {
+    AppController app;
+    own = app.activeProfileId();
+    const auto draft = app.quickTaskDraft(title, QDateTime::currentDateTime(), {});
+    key = draft.value(QStringLiteral("id")).toString();
+    ASSERT_FALSE(key.isEmpty());
+    ASSERT_TRUE(app.saveCapturedTask(draft, {}));
+    app.markWelcomeSeen();
+    app.flushSave();
+  }
+  AppController app;
+  EXPECT_TRUE(app.welcomeSeen());
+  const auto task = [&app]() {
+    return app.todayData(app.today(), true).value(QStringLiteral("onlyUndated")).toMap();
+  };
+  EXPECT_EQ(task().value(QStringLiteral("id")).toString(), key);
+  EXPECT_EQ(task().value(QStringLiteral("title")).toString(), title);
+  EXPECT_EQ(task().value(QStringLiteral("profileId")).toString(), own);
+  const auto other = app.createProfile(QStringLiteral("Vendor"));
+  app.setActiveProfileId(other);
+  Task duplicate = makeTask(key);
+  duplicate.title = QStringLiteral("Unrelated vendor task");
+  app.tasks()->reset({duplicate});
+  EXPECT_EQ(task().value(QStringLiteral("profileId")).toString(), other);
+  EXPECT_EQ(task().value(QStringLiteral("title")).toString(), duplicate.title);
+  app.setActiveProfileId(own);
+  EXPECT_EQ(task().value(QStringLiteral("profileId")).toString(), own);
+  EXPECT_EQ(task().value(QStringLiteral("title")).toString(), title);
+  app.tasks()->upsert(makeTask(QStringLiteral("LOCAL-2")));
+  EXPECT_TRUE(task().isEmpty()) << "the link must now lead to all undated tasks";
+}
+
+TEST_F(OnboardingTest, DuplicatingAProfileCommitsTheOutgoingNoteBeforeCopyOrSwitch) {
+  AppController app;
+  const auto own = app.activeProfileId();
+  app.newNote(QStringLiteral("Pending note"));
+  const auto typeBeforeSwitch = [&app](const QString& text) {
+    QObject::connect(
+        &app,
+        &AppController::aboutToChangeActiveNote,
+        &app,
+        [&app, text]() {
+          app.setNotesState(text);
+        },
+        Qt::SingleShotConnection);
+  };
+  typeBeforeSwitch(QStringLiteral("Last keystrokes"));
+  const auto copy = app.duplicateProfile(own, QStringLiteral("Copy one"));
+  ASSERT_FALSE(copy.isEmpty());
+  EXPECT_EQ(app.notesState(), QStringLiteral("Last keystrokes"));
+  typeBeforeSwitch(QStringLiteral("Copy only"));
+  ASSERT_FALSE(app.duplicateProfile(own, QStringLiteral("Copy two")).isEmpty());
+  EXPECT_EQ(app.notesState(), QStringLiteral("Last keystrokes"));
+  app.setActiveProfileId(copy);
+  EXPECT_EQ(app.notesState(), QStringLiteral("Copy only"));
+}
+
 TEST_F(OnboardingTest, ExampleChangesCountEditedAndAddedTasks) {
   AppController app;
   app.openExample();
@@ -178,6 +278,29 @@ TEST_F(OnboardingTest, LegacyExampleNotesAreNotChanges) {
   EXPECT_EQ(app.exampleChanges(), 1);
 }
 
+TEST_F(OnboardingTest, ExampleExplainsCurrentPresetsAndHowToLeaveWithoutRemoval) {
+  for(const auto lang : {SampleData::Lang::En, SampleData::Lang::Ru}) {
+    const auto notes = SampleData::notes(lang);
+    ASSERT_FALSE(notes.isEmpty());
+    const auto& guide = notes.constFirst();
+    ASSERT_EQ(guide.id, QStringLiteral("note-example-guide"));
+    EXPECT_TRUE(guide.pinned);
+    EXPECT_TRUE(guide.body.contains(QStringLiteral("Classic")));
+    EXPECT_TRUE(guide.body.contains(QStringLiteral("Vim")));
+    EXPECT_TRUE(guide.body.contains(QStringLiteral("Ctrl+K")));
+    EXPECT_TRUE(guide.body.contains(QStringLiteral("Ctrl+D")));
+    EXPECT_TRUE(guide.body.contains(QStringLiteral("Alt+B")));
+    const bool ru = lang == SampleData::Lang::Ru;
+    const auto leave = ru ? QStringLiteral("Выйти из примера") : QStringLiteral("Leave example");
+    const auto remove = ru ? QStringLiteral("Убрать пример") : QStringLiteral("Remove the example");
+    ASSERT_TRUE(guide.body.contains(leave));
+    EXPECT_GT(guide.body.indexOf(remove), guide.body.indexOf(leave));
+    for(const auto& line : SampleData::captureExamples(lang)) {
+      EXPECT_TRUE(guide.body.contains(line));
+    }
+  }
+}
+
 // The capture lines the guide note shows read the way it says: a time puts
 // the task into the day, `~30m` is an estimate, after "by" / "до" the date is
 // the deadline, and p1 / #auth are priority and label.
@@ -214,7 +337,7 @@ TEST_F(OnboardingTest, FreshInstallStartsOnLowkeyWithNormalContrast) {
   AppController app;
   const QJsonObject appearance = QJsonDocument::fromJson(app.appSettingsJson().toUtf8()).object()["appearance"].toObject();
   EXPECT_EQ(appearance["darkPreset"].toString(), QStringLiteral("heap-ink"));
-  EXPECT_EQ(appearance["lightPreset"].toString(), QStringLiteral("heap-light"));
+  EXPECT_EQ(appearance["lightPreset"].toString(), QStringLiteral("porcelain"));
   EXPECT_EQ(appearance["contrast"].toString(), QStringLiteral("normal"));
 }
 

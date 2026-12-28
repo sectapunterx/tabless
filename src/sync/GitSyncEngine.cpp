@@ -1,14 +1,23 @@
+#include "StateSerializer.h"
+
+#include "storage/Attachments.h"
 #include "sync/GitSyncEngine.h"
+#include "sync/GitSyncPolicy.h"
 #include "sync/SyncSerializer.h"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
+#include <QMap>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QTemporaryDir>
 
 #include <algorithm>
 
@@ -25,7 +34,10 @@ struct ProcOut {
   QString err;
 };
 
-ProcOut runGitCmd(const QString& gitExe, const QString& workDir, const QStringList& args) {
+ProcOut runGitCmd(const QString& gitExe,
+                  const QString& workDir,
+                  const QStringList& args,
+                  const std::shared_ptr<std::atomic_bool>& cancelled = {}) {
   ProcOut r;
   if(gitExe.isEmpty()) {
     r.err = QStringLiteral("git not found");
@@ -44,10 +56,15 @@ ProcOut runGitCmd(const QString& gitExe, const QString& workDir, const QStringLi
     r.err = proc.errorString();
     return r;
   }
-  if(!proc.waitForFinished(kGitTimeoutMs)) {
+  QElapsedTimer timer;
+  timer.start();
+  while(!proc.waitForFinished(150) && proc.state() != QProcess::NotRunning) {
+    if(timer.elapsed() < kGitTimeoutMs && !(cancelled && cancelled->load())) {
+      continue;
+    }
     proc.kill();
     proc.waitForFinished(1000);
-    r.err = QStringLiteral("git timed out");
+    r.err = cancelled && cancelled->load() ? QStringLiteral("Sync cancelled") : QStringLiteral("git timed out");
     return r;
   }
   r.exitCode = proc.exitCode();
@@ -101,12 +118,330 @@ QJsonObject toJsonObj(const QByteArray& bytes) {
   return doc.isObject() ? doc.object() : QJsonObject{};
 }
 
+bool fail(QString* error, const QString& why) {
+  if(error != nullptr) {
+    *error = why;
+  }
+  return false;
+}
+
+bool linked(const QString& path) {
+  const QFileInfo info(path);
+  return info.isSymLink() || info.isJunction();
+}
+
+bool validProfiles(const QVector<Profile>& profiles, QString* error) {
+  QSet<QString> paths;
+  for(const Profile& p : profiles) {
+    const QString key = sanitizeProfileFileName(p.id).toCaseFolded();
+    if(p.id.isEmpty() || paths.contains(key)) {
+      return fail(error, QStringLiteral("Two profiles would share the same sync file. Rename one before syncing."));
+    }
+    paths.insert(key);
+  }
+  return true;
+}
+
+// Two offline devices can mint the same next number, even in different
+// profiles. Only intervene if each side has exactly one local card with that
+// key and it was absent in the common ancestor. Existing homonyms (including
+// tracker mirrors on separate servers) are not evidence of a new collision.
+std::optional<TaskIdCollision> newTaskCollision(const SyncStateBundle& base,
+                                                const SyncStateBundle& local,
+                                                const SyncStateBundle& remote,
+                                                const QVector<MergeConflict>& conflicts) {
+  QSet<QString> disputed;
+  for(const auto& item : conflicts) {
+    const auto parts = item.path.split('/');
+    if(parts.size() == 5 && parts.at(1) == "profiles" && parts.at(3) == "tasks" && item.baseValue.isUndefined()) {
+      disputed.insert(item.localValue.toObject().value("id").toString());
+    }
+  }
+  if(!conflicts.isEmpty() && disputed.isEmpty()) {
+    return std::nullopt;
+  }
+
+  struct Claim {
+    bool excluded = false;
+    const Profile* here = nullptr;
+    const Profile* there = nullptr;
+    const Task* other = nullptr;
+  };
+
+  QHash<QString, Claim> ids;
+  for(const auto* source : {&base, &local, &remote}) {
+    for(const auto& profile : source->profiles) {
+      for(const auto& task : profile.tasks) {
+        for(const auto& former : task.formerIds) {
+          ids[former.toCaseFolded()].excluded = true;
+        }
+        auto& claim = ids[task.id.toCaseFolded()];
+        const bool here = source == &local;
+        auto& owner = here ? claim.here : claim.there;
+        if(source == &base || owner || task.id.isEmpty() || !task.externalProvider.isEmpty() || !task.externalId.isEmpty() ||
+           !task.externalUrl.isEmpty()) {
+          claim.excluded = true;
+        } else {
+          owner = &profile;
+          if(!here) {
+            claim.other = &task;
+          }
+        }
+      }
+    }
+  }
+  for(const auto& profile : local.profiles) {
+    for(const auto& task : profile.tasks) {
+      const auto claim = ids.value(task.id.toCaseFolded());
+      if(claim.excluded || !claim.here || !claim.there) {
+        continue;
+      }
+      // The merger already offers an explicit one-version choice for two
+      // additions to the same JSON path. Offer "keep both" alongside it,
+      // never reinterpret a resolved choice or two identical copies.
+      const bool samePath = profile.id == claim.there->id && task.id == claim.other->id;
+      if(samePath ? !disputed.contains(task.id) : !conflicts.isEmpty()) {
+        continue;
+      }
+      static const QRegularExpression invalid(QStringLiteral(R"([\s/\\])"));
+      const auto prefix = invalid.match(task.id).hasMatch() ? QStringLiteral("TASK") : task.id;
+      QString next;
+      int suffix = 2;
+      do {
+        next = prefix + '-' + QString::number(suffix++);
+      } while(ids.contains(next.toCaseFolded()));
+      return TaskIdCollision{profile.id, profile.name, task, claim.there->id, claim.there->name, claim.other->id, claim.other->title, next};
+    }
+  }
+  return std::nullopt;
+}
+
+bool decodeProfile(const QJsonObject& json, SyncStateBundle& bundle, QString* error) {
+  auto p = SyncSerializer::deserializeProfile(QJsonDocument(json).toJson(QJsonDocument::Compact));
+  if(!p || p->id.isEmpty() || !json.value("tasks").isArray() || !json.value("statuses").isArray() || !json.value("people").isArray()) {
+    return fail(error, QStringLiteral("Incomplete or unsupported profile in the sync repository"));
+  }
+  if(json.value("syncFormat").toInt(1) < 2) {
+    bundle.legacyProfiles.insert(p->id);
+  }
+  static const auto keys = heap::local::toJson(TaskLocal{}, false).keys();
+  const auto tasks = json.value("tasks").toArray();
+  for(const auto& item : tasks) {
+    const auto task = item.toObject();
+    const auto fields = task.value("local").toObject();
+    QStringList omitted;
+    for(const auto& key : keys) {
+      if(!fields.contains(key)) {
+        omitted.append(key);
+      }
+    }
+    if(!omitted.isEmpty()) {
+      bundle.omittedLocalFields[p->id].insert(task.value("id").toString(), omitted);
+    }
+  }
+  bundle.profiles.append(std::move(*p));
+  return true;
+}
+
+void preserveUnknownTaskFields(QJsonObject& incoming,
+                               const QJsonObject& base,
+                               const QJsonObject& local,
+                               const QHash<QString, QStringList>& omissions) {
+  // An absent property is not evidence that the sender cleared it. Use
+  // its base value, so a newer local edit (including a clear) still wins.
+  if(omissions.isEmpty()) {
+    return;
+  }
+  QHash<QString, QJsonObject> known;
+  const auto remember = [&](const QJsonObject& profile) {
+    const auto tasks = profile.value("tasks").toArray();
+    for(const auto& value : tasks) {
+      const auto task = value.toObject();
+      const auto id = task.value("id").toString();
+      if(omissions.contains(id)) {
+        known.insert(id, task.value("local").toObject());
+      }
+    }
+  };
+  remember(local);
+  remember(base);
+  auto rows = incoming.value("tasks").toArray();
+  for(qsizetype i = 0; i < rows.size(); ++i) {
+    auto task = rows.at(i).toObject();
+    const auto id = task.value("id").toString();
+    if(!known.contains(id)) {
+      continue;
+    }
+    const auto original = known.value(id);
+    auto fields = task.value("local").toObject();
+    const auto missing = omissions.value(id);
+    for(const auto& key : missing) {
+      fields.insert(key, original.value(key));
+    }
+    task.insert("local", fields);
+    rows.replace(i, task);
+  }
+  incoming.insert("tasks", rows);
+}
+
+bool decodeEvents(const QJsonObject& json, SyncStateBundle& bundle, QString* error) {
+  if(!json.value("events").isArray()) {
+    return fail(error, QStringLiteral("Missing or unreadable events.json"));
+  }
+  QSet<QString> all;
+  const auto events = json.value("events").toArray();
+  for(const QJsonValue& item : events) {
+    const QString id = item.toObject().value("id").toString();
+    if(id.isEmpty() || all.contains(id)) {
+      return fail(error, QStringLiteral("Ambiguous event ID in the sync repository"));
+    }
+    all.insert(id);
+  }
+  bundle.events = state::eventsFromJson(events);
+  return true;
+}
+
+SyncStateBundle loadBase(const QString& dir, QString* error) {
+  const QString path = QDir(dir).filePath("base.json");
+  if(!QFileInfo::exists(path)) {
+    return readBundleFromDir(dir, error);
+  }
+  SyncStateBundle base;
+  const QJsonObject json = toJsonObj(readFileBytes(path));
+  if(!json.value("profiles").isArray() || !decodeEvents(json, base, error)) {
+    fail(error, QStringLiteral("Unreadable last sync snapshot"));
+    return {};
+  }
+  const auto profiles = json.value("profiles").toArray();
+  for(const auto& item : profiles) {
+    if(!decodeProfile(item.toObject(), base, error)) {
+      return {};
+    }
+  }
+  if(!validProfiles(base.profiles, error)) {
+    return {};
+  }
+  return base;
+}
+
+// Old versions had no way to express a deletion in the notebook: only the
+// current editor text was present. Preserve it as a separate recovered note
+// when it actually contains new material, never as a replacement collection.
+void preserveLegacyNotes(QJsonObject& remote, const QJsonObject& current, const QJsonObject& base) {
+  for(const auto* name : {"notes", "docPages", "waitingOn", "statusLog", "activeNoteId", "activeDocPageId"}) {
+    const QLatin1String key(name);
+    remote.insert(key, current.value(key));
+  }
+  const QString old = remote.take("notesState").toString();
+  if(old.isEmpty() || old == base.value("notesState").toString() || old == current.value("notesState").toString()) {
+    return;
+  }
+  QJsonArray notes = remote.value("notes").toArray();
+  for(const QJsonValue& n : std::as_const(notes)) {
+    if(n.toObject().value("body").toString() == old) {
+      return;
+    }
+  }
+  Note note;
+  note.id = "legacy-" + QString::fromLatin1(QCryptographicHash::hash(old.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+  note.title = QStringLiteral("Git · ") + old.section('\n', 0, 0).trimmed().left(80);
+  note.body = old;
+  notes.append(state::noteToJson(note));
+  remote.insert("notes", notes);
+}
+
+QSet<QString> attachmentIds(const SyncStateBundle& bundle) {
+  QSet<QString> ids;
+  for(const Profile& p : bundle.profiles) {
+    attachments::collectProfileRefs(p, &ids);
+  }
+  for(const CalEvent& e : bundle.events) {
+    for(const QString& id : attachments::refsIn(e.notes)) {
+      ids.insert(id);
+    }
+  }
+  return ids;
+}
+
+bool matchesId(const QString& path, const QString& id) {
+  const QFileInfo info(path);
+  if(!info.isFile() || linked(path) || info.size() > attachments::kMaxFileBytes) {
+    return false;
+  }
+  QFile file(path);
+  QCryptographicHash digest(QCryptographicHash::Sha256);
+  return file.open(QIODevice::ReadOnly) && digest.addData(&file) && QString::fromLatin1(digest.result().toHex().left(32)) == id.left(32);
+}
+
+bool copyAttachments(const SyncStateBundle& local, const GitSyncOptions& options, const QString& workDir, GitSyncResult& res) {
+  const QSet<QString> wanted = attachmentIds(res.merged);
+  if(wanted.isEmpty()) {
+    return true;
+  }
+  if(options.attachmentsDir.isEmpty()) {
+    res.filesSkipped = static_cast<int>(wanted.size());
+    return true;
+  }
+  const auto localIds = attachmentIds(local);
+  const QString remoteDir = QDir(workDir).filePath("attachments");
+  if(linked(remoteDir) || linked(options.attachmentsDir) || !QDir().mkpath(remoteDir) || !QDir().mkpath(options.attachmentsDir)) {
+    return fail(&res.error, QStringLiteral("Cannot open the attachment folder"));
+  }
+  for(const QString& id : wanted) {
+    const QString here = QDir(options.attachmentsDir).filePath(id);
+    const QString there = QDir(remoteDir).filePath(id);
+    const bool hasLocal = QFileInfo::exists(here);
+    const bool hasRemote = QFileInfo::exists(there);
+    if(linked(here) || linked(there) || (hasRemote && !matchesId(there, id)) || (hasLocal && !matchesId(here, id))) {
+      return fail(&res.error, QStringLiteral("Attachment contents cannot be verified: %1").arg(id));
+    }
+    if(hasLocal && hasRemote) {
+      continue;
+    }
+    // A reference received from the remote does not confer permission to
+    // publish a different unreferenced file from this device.
+    if(!hasRemote && (!hasLocal || !localIds.contains(id))) {
+      return fail(&res.error, QStringLiteral("Attachment unavailable on both sides: %1").arg(id));
+    }
+    const QString from = hasRemote ? there : here;
+    const QString to = hasRemote ? here : there;
+    QFile source(from);
+    QSaveFile dest(to);
+    if(!source.open(QIODevice::ReadOnly) || !dest.open(QIODevice::WriteOnly)) {
+      return fail(&res.error, QStringLiteral("Cannot copy attachment %1").arg(id));
+    }
+    while(!source.atEnd()) {
+      const QByteArray block = source.read(1024 * 1024);
+      if(block.isEmpty() || dest.write(block) != block.size()) {
+        return fail(&res.error, QStringLiteral("Incomplete attachment %1").arg(id));
+      }
+    }
+    if(!dest.commit() || !matchesId(to, id)) {
+      return fail(&res.error, QStringLiteral("Cannot verify copied attachment %1").arg(id));
+    }
+    ++res.filesCopied;
+  }
+  return true;
+}
+
 }  // namespace
+
+bool saveSyncBase(const QString& baseDir, const SyncStateBundle& bundle, QString* error) {
+  QJsonArray profiles;
+  for(const Profile& p : bundle.profiles) {
+    profiles.append(toJsonObj(SyncSerializer::serializeProfile(p)));
+  }
+  const QJsonObject base{{"profiles", profiles}, {"events", state::eventsToJson(bundle.events)}};
+  return writeFileAtomic(QDir(baseDir).filePath("base.json"), QJsonDocument(base).toJson(QJsonDocument::Compact), error);
+}
 
 bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString* error) {
   QDir root(dir);
   const QString profilesDir = root.filePath(QStringLiteral("profiles"));
-  if(!QDir().mkpath(profilesDir)) {
+  if(!validProfiles(bundle.profiles, error)) {
+    return false;
+  }
+  if(linked(profilesDir) || linked(root.filePath("events.json")) || !QDir().mkpath(profilesDir)) {
     if(error) {
       *error = QStringLiteral("Could not create sync profiles directory");
     }
@@ -118,6 +453,9 @@ bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString
     const QString fname = sanitizeProfileFileName(p.id) + QStringLiteral(".json");
     expectedFiles.insert(fname);
     const QByteArray bytes = SyncSerializer::serializeProfile(p);
+    if(!SyncSerializer::deserializeProfile(bytes) || linked(QDir(profilesDir).filePath(fname))) {
+      return fail(error, QStringLiteral("Cannot write an incomplete or ambiguous profile"));
+    }
     if(!writeFileAtomic(QDir(profilesDir).filePath(fname), bytes, error)) {
       return false;
     }
@@ -127,7 +465,9 @@ bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString
   QDir pDir(profilesDir);
   for(const QString& existing : pDir.entryList({QStringLiteral("*.json")}, QDir::Files)) {
     if(!expectedFiles.contains(existing)) {
-      pDir.remove(existing);
+      if(!pDir.remove(existing)) {
+        return fail(error, QStringLiteral("Could not remove obsolete sync data"));
+      }
     }
   }
 
@@ -135,103 +475,162 @@ bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString
   return writeFileAtomic(root.filePath(QStringLiteral("events.json")), evBytes, error);
 }
 
-SyncStateBundle readBundleFromDir(const QString& dir) {
+SyncStateBundle readBundleFromDir(const QString& dir, QString* error) {
   SyncStateBundle out;
-  QDir root(dir);
-  QDir pDir(root.filePath(QStringLiteral("profiles")));
-  if(pDir.exists()) {
-    const QStringList files = pDir.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
-    for(const QString& f : files) {
-      const QByteArray raw = readFileBytes(pDir.filePath(f));
-      if(raw.isEmpty()) {
-        continue;
-      }
-      if(auto p = SyncSerializer::deserializeProfile(raw)) {
-        out.profiles.append(std::move(*p));
-      }
+  if(error) {
+    error->clear();
+  }
+  const QDir root(dir);
+  const QDir pDir(root.filePath("profiles"));
+  const QString eventsFile = root.filePath("events.json");
+  if(linked(pDir.absolutePath()) || linked(eventsFile)) {
+    fail(error, QStringLiteral("Linked files are not allowed in a sync repository"));
+    return {};
+  }
+  if(!pDir.exists() && !QFileInfo::exists(eventsFile)) {
+    return out;  // A new remote or a first use of this device.
+  }
+  if(!decodeEvents(toJsonObj(readFileBytes(eventsFile)), out, error)) {
+    return {};
+  }
+  const auto files = pDir.entryList({QStringLiteral("*.json")}, QDir::Files | QDir::Hidden, QDir::Name);
+  for(const QString& file : files) {
+    const QString path = pDir.filePath(file);
+    if(linked(path) || !decodeProfile(toJsonObj(readFileBytes(path)), out, error)) {
+      fail(error, QStringLiteral("Invalid sync file: profiles/%1").arg(file));
+      return {};
+    }
+    if(sanitizeProfileFileName(out.profiles.constLast().id) + ".json" != file) {
+      fail(error, QStringLiteral("The profile ID does not match %1").arg(file));
+      return {};
     }
   }
-  const QByteArray evRaw = readFileBytes(root.filePath(QStringLiteral("events.json")));
-  if(!evRaw.isEmpty()) {
-    out.events = SyncSerializer::deserializeEvents(evRaw);
+  if(!validProfiles(out.profiles, error)) {
+    return {};
   }
   return out;
 }
 
-BundleMergeResult mergeBundles(const SyncStateBundle& base, const SyncStateBundle& local, const SyncStateBundle& remote) {
+BundleMergeResult mergeBundles(const SyncStateBundle& base,
+                               const SyncStateBundle& local,
+                               const SyncStateBundle& remote,
+                               const QVector<MergeChoice>& choices) {
   BundleMergeResult out;
-
-  // Map profiles by id.
-  QHash<QString, QJsonObject> baseP, localP, remoteP;
-  QStringList allIds;
-  QSet<QString> seen;
-  auto indexProfiles = [&](const QVector<Profile>& vec, QHash<QString, QJsonObject>& map) {
-    for(const Profile& p : vec) {
-      map.insert(p.id, toJsonObj(SyncSerializer::serializeProfile(p)));
-      if(!seen.contains(p.id)) {
-        seen.insert(p.id);
-        allIds.append(p.id);
-      }
+  // Match by ID, never by vector position, human title or active selection.
+  const auto index = [](const QVector<Profile>& profiles) {
+    QMap<QString, QJsonObject> map;
+    for(const auto& profile : profiles) {
+      map.insert(profile.id, toJsonObj(SyncSerializer::serializeProfile(profile)));
     }
+    return map;
   };
-  indexProfiles(base.profiles, baseP);
-  indexProfiles(local.profiles, localP);
-  indexProfiles(remote.profiles, remoteP);
-  std::sort(allIds.begin(), allIds.end());
-
-  for(const QString& id : allIds) {
-    const bool inB = baseP.contains(id);
-    const bool inL = localP.contains(id);
-    const bool inR = remoteP.contains(id);
-    QJsonObject mergedObj;
-    if(inL && !inR) {
-      if(inB && localP.value(id) == baseP.value(id)) {
-        continue;  // deleted remotely, unchanged locally
+  if(!validProfiles(base.profiles, &out.error) || !validProfiles(local.profiles, &out.error) ||
+     !validProfiles(remote.profiles, &out.error)) {
+    return out;
+  }
+  const auto b = index(base.profiles);
+  const auto l = index(local.profiles);
+  auto r = index(remote.profiles);
+  for(auto it = r.begin(); it != r.end(); ++it) {
+    const QString id = it.key();
+    preserveUnknownTaskFields(it.value(), b.value(id), l.value(id), remote.omittedLocalFields.value(id));
+    if(remote.legacyProfiles.contains(id)) {
+      if(l.contains(id)) {
+        const auto here = l.value(id);
+        preserveLegacyNotes(it.value(), here, b.value(id));
+        // Unknown profile metadata was left out entirely by the old writer.
+        for(auto field = here.constBegin(); field != here.constEnd(); ++field) {
+          if(!it.value().contains(field.key()) && !b.value(id).contains(field.key())) {
+            it.value().insert(field.key(), field.value());
+          }
+        }
+      } else {
+        QJsonObject original = it.value();
+        original.remove("notesState");
+        preserveLegacyNotes(it.value(), original, {});
       }
-      mergedObj = localP.value(id);
-    } else if(!inL && inR) {
-      if(inB && remoteP.value(id) == baseP.value(id)) {
-        continue;  // deleted locally, unchanged remotely
-      }
-      mergedObj = remoteP.value(id);
-    } else if(inL && inR) {
-      const MergeResult mr = JsonMerger::merge(baseP.value(id), localP.value(id), remoteP.value(id));
-      mergedObj = mr.merged;
-      for(MergeConflict c : mr.conflicts) {
-        c.path = QStringLiteral("/profiles/%1%2").arg(id, c.path);
-        out.conflicts.append(std::move(c));
-      }
-    } else {
-      continue;
     }
-    if(auto p = SyncSerializer::deserializeProfile(QJsonDocument(mergedObj).toJson(QJsonDocument::Compact))) {
-      out.merged.profiles.append(std::move(*p));
+    // A device's selected document is not a competing edit to its contents.
+    if(l.contains(id)) {
+      for(const auto* name : {"activeNoteId", "activeDocPageId"}) {
+        const QLatin1String key(name);
+        it.value().insert(key, l.value(id).value(key));
+      }
     }
   }
-
-  // Merge events.json via JsonMerger.
-  const QJsonObject evBase = toJsonObj(SyncSerializer::serializeEvents(base.events));
-  const QJsonObject evLocal = toJsonObj(SyncSerializer::serializeEvents(local.events));
-  const QJsonObject evRemote = toJsonObj(SyncSerializer::serializeEvents(remote.events));
-  const MergeResult evMr = JsonMerger::merge(evBase, evLocal, evRemote);
-  out.merged.events = SyncSerializer::deserializeEvents(QJsonDocument(evMr.merged).toJson(QJsonDocument::Compact));
-  for(MergeConflict c : evMr.conflicts) {
-    c.path = QStringLiteral("/events%1").arg(c.path);
-    out.conflicts.append(std::move(c));
+  // Existing on both machines but no common base: merge the collections as
+  // additions. A collision on the same new card is still a real conflict.
+  auto common = b;
+  for(auto it = l.constBegin(); it != l.constEnd(); ++it) {
+    if(!common.contains(it.key()) && r.contains(it.key())) {
+      common.insert(it.key(), QJsonObject{{"id", it.key()}});
+    }
+  }
+  const auto asArray = [](const QMap<QString, QJsonObject>& map) {
+    QJsonArray rows;
+    for(const auto& value : map) {
+      rows.append(value);
+    }
+    return rows;
+  };
+  const auto object = [&](const QMap<QString, QJsonObject>& rows, const SyncStateBundle& state) {
+    return QJsonObject{{"profiles", asArray(rows)}, {"events", SyncSerializer::sortedById(heap::state::eventsToJson(state.events))}};
+  };
+  auto merged = JsonMerger::merge(object(common, base), object(l, local), object(r, remote), choices);
+  out.conflicts = merged.conflicts;
+  out.collision = newTaskCollision(base, local, remote, out.conflicts);
+  if(out.collision && out.conflicts.isEmpty()) {
+    const auto& c = *out.collision;
+    out.error = QStringLiteral("Task %1 in %2 (%3) collides with %4 in %5 (%6). Open Git sync in %2 and change %1 to %7 to keep both.")
+                    .arg(c.local.id, c.profileName, c.profileId, c.remoteId, c.remoteProfileName, c.remoteProfileId, c.proposedId);
+  }
+  if(!out.conflicts.isEmpty() || !out.error.isEmpty()) {
+    // The preview may still contain invalid field combinations. Do not expose
+    // it to the live models or let the caller use it as an agreed base.
+    out.merged = local;
+    return out;
+  }
+  QMap<QString, Profile> profiles;
+  const auto items = merged.merged.value("profiles").toArray();
+  for(const auto& item : items) {
+    const auto p = SyncSerializer::deserializeProfile(QJsonDocument(item.toObject()).toJson(QJsonDocument::Compact));
+    if(!p || p->id.isEmpty() || profiles.contains(p->id)) {
+      out.error = QStringLiteral("The merged profile is incomplete");
+      return out;
+    }
+    profiles.insert(p->id, *p);
+  }
+  for(const auto& existing : local.profiles) {
+    if(profiles.contains(existing.id)) {
+      out.merged.profiles.append(profiles.take(existing.id));
+    }
+  }
+  for(const auto& extra : std::as_const(profiles)) {
+    out.merged.profiles.append(extra);
+  }
+  if(out.merged.profiles.isEmpty() && !local.profiles.isEmpty()) {
+    out.error = QStringLiteral("Sync cannot remove the last profile");
+    return out;
+  }
+  if(!decodeEvents(merged.merged, out.merged, &out.error)) {
+    return out;
   }
   return out;
 }
 
-GitRemoteTestResult testGitRemote(const QString& gitExecutable, const QString& remoteUrl) {
+GitRemoteTestResult testGitRemote(const QString& gitExecutable,
+                                  const QString& remoteUrl,
+                                  const std::shared_ptr<std::atomic_bool>& cancelled) {
   GitRemoteTestResult r;
   const QString remote = remoteUrl.trimmed();
-  if(remote.isEmpty()) {
-    r.error = QStringLiteral("Sync repository address is empty");
+  if(!allowedRemote(remote)) {
+    r.error = QStringLiteral("Use a repository address without embedded credentials or query parameters");
     return r;
   }
-  const ProcOut out = runGitCmd(gitExecutable, QString(), {QStringLiteral("ls-remote"), QStringLiteral("--heads"), remote});
+  const ProcOut out = runGitCmd(gitExecutable, QString(), {QStringLiteral("ls-remote"), QStringLiteral("--heads"), remote}, cancelled);
   if(!out.ok) {
     r.error = out.err.isEmpty() ? QStringLiteral("git ls-remote failed") : out.err;
+    r.error.replace(remote, QStringLiteral("<remote>"));
     return r;
   }
   r.ok = true;
@@ -243,135 +642,153 @@ GitSyncResult runGitSync(const QString& gitExecutable,
                          const QString& workDir,
                          const QString& baseDir,
                          const SyncStateBundle& local,
-                         const QDateTime& now) {
+                         const QDateTime& now,
+                         const GitSyncOptions& options) {
   GitSyncResult res;
   res.syncedAt = now;
   res.merged = local;
-
   const QString url = remoteUrl.trimmed();
-  if(url.isEmpty()) {
-    res.error = QStringLiteral("Sync repository address is empty");
+  if(!allowedRemote(url) || gitExecutable.isEmpty()) {
+    res.error = QStringLiteral("Git and a private repository address are required");
     return res;
   }
-  if(gitExecutable.isEmpty()) {
-    res.error = QStringLiteral("git executable not found");
+  if(!validProfiles(local.profiles, &res.error)) {
     return res;
   }
-
-  QDir().mkpath(workDir);
-  const bool hasGitDir = QFileInfo(QDir(workDir).filePath(QStringLiteral(".git"))).exists();
-  if(!hasGitDir) {
-    ProcOut init = runGitCmd(gitExecutable, workDir, {QStringLiteral("init"), QStringLiteral("-b"), QStringLiteral("main")});
-    if(!init.ok) {
-      // Older git without `-b`
-      init = runGitCmd(gitExecutable, workDir, {QStringLiteral("init")});
-      if(!init.ok) {
-        res.error = init.err.isEmpty() ? QStringLiteral("git init failed") : init.err;
+  const auto cancelled = [&]() {
+    if(options.cancelled && options.cancelled->load()) {
+      res.error = QStringLiteral("Sync cancelled");
+      return true;
+    }
+    return false;
+  };
+  if(!QDir().mkpath(workDir) || linked(workDir) || linked(baseDir)) {
+    res.error = QStringLiteral("Could not open the local sync folder");
+    return res;
+  }
+  // An interrupted process or a failed push must not contaminate the next
+  // fetch. The temporary checkout lives only for this run. Reuse the local
+  // object cache, but keep the work tree and index separate from user repos.
+  QTemporaryDir checkout(QDir(workDir).filePath("checkout-XXXXXX"));
+  const QString path = checkout.path();
+  if(!checkout.isValid()) {
+    res.error = checkout.errorString();
+    return res;
+  }
+  const auto run = [&](const QStringList& args) {
+    return runGitCmd(gitExecutable, path, args, options.cancelled);
+  };
+  const auto checked = [&](const QStringList& args) {
+    if(cancelled()) {
+      return false;
+    }
+    const auto result = run(args);
+    if(!result.ok) {
+      res.error = result.err.isEmpty() ? QStringLiteral("Git %1 failed").arg(args.constFirst()) : result.err;
+      res.error.replace(url, QStringLiteral("<remote>"));
+    }
+    return result.ok;
+  };
+  if(!checked({"init", "-b", "main"}) || !checked({"config", "user.name", "Tabless Sync"}) ||
+     !checked({"config", "user.email", "sync@tabless.local"}) || !checked({"config", "core.autocrlf", "false"}) ||
+     !checked({"remote", "add", "origin", url})) {
+    return res;
+  }
+  const QString cache = QDir(workDir).filePath("objects.git");
+  if(!QFileInfo::exists(cache) && !checked({"init", "--bare", cache})) {
+    return res;
+  }
+  const QString cacheObjects = QDir(cache).filePath("objects");
+  if(!writeFileAtomic(
+         QDir(path).filePath(".git/objects/info/alternates"), QDir::fromNativeSeparators(cacheObjects).toUtf8() + '\n', &res.error)) {
+    return res;
+  }
+  // Fetch into the cache. An empty remote is valid. Explicit refspecs and
+  // pruning ensure a deleted branch cannot be mistaken for the current one.
+  if(!checked({"--git-dir", cache, "fetch", "--prune", "--no-tags", url, "+refs/heads/*:refs/remotes/sync/*"})) {
+    return res;
+  }
+  const auto refs = run({"--git-dir", cache, "for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/sync/"});
+  if(!refs.ok || cancelled()) {
+    if(res.error.isEmpty()) {
+      res.error = QStringLiteral("Could not read the remote branch list");
+    }
+    return res;
+  }
+  const auto names = refs.out.split('\n', Qt::SkipEmptyParts);
+  QString branch = QStringLiteral("main");
+  if(!names.isEmpty() && !names.contains(branch)) {
+    if(!names.contains("master")) {
+      res.error = QStringLiteral("Choose an empty sync repository or one with a main or master branch");
+      return res;
+    }
+    branch = QStringLiteral("master");
+  }
+  const SyncStateBundle base = loadBase(baseDir, &res.error);
+  if(!res.error.isEmpty()) {
+    return res;
+  }
+  if(!names.isEmpty()) {
+    const auto head = run({"--git-dir", cache, "rev-parse", "--verify", "refs/remotes/sync/" + branch});
+    if(!head.ok || !checked({"checkout", "-B", branch, head.out})) {
+      if(res.error.isEmpty()) {
+        res.error = QStringLiteral("Could not check out remote data");
+      }
+      return res;
+    }
+    const SyncStateBundle remote = readBundleFromDir(path, &res.error);
+    if(!res.error.isEmpty()) {
+      return res;
+    }
+    if(!remote.profiles.isEmpty() || !remote.events.isEmpty()) {
+      const BundleMergeResult bm = mergeBundles(base, local, remote, options.choices);
+      if(!bm.error.isEmpty() || !bm.conflicts.isEmpty()) {
+        res.error = bm.error;
+        res.conflicts = bm.conflicts;
+        res.collision = bm.collision;
         return res;
       }
-    }
-    runGitCmd(gitExecutable, workDir, {QStringLiteral("config"), QStringLiteral("user.name"), QStringLiteral("Tabless Sync")});
-    runGitCmd(gitExecutable, workDir, {QStringLiteral("config"), QStringLiteral("user.email"), QStringLiteral("sync@tabless.local")});
-    runGitCmd(gitExecutable, workDir, {QStringLiteral("remote"), QStringLiteral("add"), QStringLiteral("origin"), url});
-  } else {
-    // Ensure origin points to the configured URL.
-    const ProcOut cur = runGitCmd(gitExecutable, workDir, {QStringLiteral("remote"), QStringLiteral("get-url"), QStringLiteral("origin")});
-    if(!cur.ok) {
-      runGitCmd(gitExecutable, workDir, {QStringLiteral("remote"), QStringLiteral("add"), QStringLiteral("origin"), url});
-    } else if(cur.out != url) {
-      runGitCmd(gitExecutable, workDir, {QStringLiteral("remote"), QStringLiteral("set-url"), QStringLiteral("origin"), url});
-    }
-  }
-
-  // Fetch remote refs (an empty remote repo is valid on first sync).
-  const ProcOut fetch = runGitCmd(gitExecutable, workDir, {QStringLiteral("fetch"), QStringLiteral("origin")});
-  if(!fetch.ok) {
-    res.error = fetch.err.isEmpty() ? QStringLiteral("git fetch failed") : fetch.err;
-    return res;
-  }
-
-  // Detect default remote branch (main or master, or whatever origin/HEAD points to).
-  QString remoteBranch;
-  for(const QString& cand : {QStringLiteral("main"), QStringLiteral("master")}) {
-    const ProcOut rev = runGitCmd(
-        gitExecutable, workDir, {QStringLiteral("rev-parse"), QStringLiteral("--verify"), QStringLiteral("refs/remotes/origin/") + cand});
-    if(rev.ok) {
-      remoteBranch = cand;
-      break;
-    }
-  }
-
-  SyncStateBundle remoteBundle;
-  bool hasRemoteData = false;
-  if(!remoteBranch.isEmpty()) {
-    // Checkout/reset workDir to origin/<remoteBranch> so we can read clean remote state.
-    const ProcOut co = runGitCmd(
-        gitExecutable, workDir, {QStringLiteral("checkout"), QStringLiteral("-B"), remoteBranch, QStringLiteral("origin/") + remoteBranch});
-    if(!co.ok) {
-      res.error = co.err.isEmpty() ? QStringLiteral("git checkout failed") : co.err;
-      return res;
-    }
-    remoteBundle = readBundleFromDir(workDir);
-    hasRemoteData = !remoteBundle.profiles.isEmpty() || !remoteBundle.events.isEmpty();
-  } else {
-    remoteBranch = QStringLiteral("main");
-  }
-
-  const SyncStateBundle baseBundle = readBundleFromDir(baseDir);
-  if(hasRemoteData) {
-    const BundleMergeResult bm = mergeBundles(baseBundle, local, remoteBundle);
-    res.merged = bm.merged;
-    res.conflicts = bm.conflicts;
-    // Detect if merged differs from local.
-    const QByteArray localEv = SyncSerializer::serializeEvents(local.events);
-    const QByteArray mergedEv = SyncSerializer::serializeEvents(res.merged.events);
-    bool diff = (localEv != mergedEv) || (local.profiles.size() != res.merged.profiles.size());
-    if(!diff) {
-      for(int i = 0; i < local.profiles.size(); ++i) {
-        if(SyncSerializer::serializeProfile(local.profiles[i]) != SyncSerializer::serializeProfile(res.merged.profiles[i])) {
-          diff = true;
-          break;
-        }
+      res.merged = bm.merged;
+      res.changed = local.events != res.merged.events || local.profiles.size() != res.merged.profiles.size();
+      for(int i = 0; !res.changed && i < local.profiles.size(); ++i) {
+        res.changed = SyncSerializer::serializeProfile(local.profiles[i]) != SyncSerializer::serializeProfile(res.merged.profiles[i]);
       }
-    }
-    res.changed = diff;
-  } else {
-    res.merged = local;
-  }
-
-  // Write merged state to workDir and commit if anything changed.
-  QString writeErr;
-  if(!writeBundleToDir(workDir, res.merged, &writeErr)) {
-    res.error = writeErr;
-    return res;
-  }
-
-  runGitCmd(gitExecutable, workDir, {QStringLiteral("add"), QStringLiteral("-A")});
-  const ProcOut st = runGitCmd(gitExecutable, workDir, {QStringLiteral("status"), QStringLiteral("--porcelain")});
-  const bool hasChangesToCommit = st.ok && !st.out.isEmpty();
-  const ProcOut hasHead =
-      runGitCmd(gitExecutable, workDir, {QStringLiteral("rev-parse"), QStringLiteral("--verify"), QStringLiteral("HEAD")});
-  if(hasChangesToCommit || !hasHead.ok) {
-    const QString msg = QStringLiteral("Tabless sync %1").arg(now.toUTC().toString(Qt::ISODate));
-    const ProcOut ci =
-        runGitCmd(gitExecutable, workDir, {QStringLiteral("commit"), QStringLiteral("--allow-empty"), QStringLiteral("-m"), msg});
-    if(!ci.ok) {
-      res.error = ci.err.isEmpty() ? QStringLiteral("git commit failed") : ci.err;
+    } else if(!base.profiles.isEmpty() || !base.events.isEmpty()) {
+      res.error = QStringLiteral("The remote no longer contains your synced data");
+      return res;
+    } else if(!QDir(path).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty()) {
+      res.error = QStringLiteral("Choose a dedicated Tabless sync repository");
       return res;
     }
-  }
-
-  const ProcOut push =
-      runGitCmd(gitExecutable, workDir, {QStringLiteral("push"), QStringLiteral("-u"), QStringLiteral("origin"), remoteBranch});
-  if(!push.ok) {
-    res.error = push.err.isEmpty() ? QStringLiteral("git push failed") : push.err;
+  } else if(!base.profiles.isEmpty() || !base.events.isEmpty()) {
+    res.error = QStringLiteral("The previously synced remote is empty");
     return res;
   }
-  res.pushed = true;
-
-  // Persist the newly agreed base snapshot for the next 3-way merge.
-  writeBundleToDir(baseDir, res.merged);
-
+  if(cancelled() || !writeBundleToDir(path, res.merged, &res.error) || !copyAttachments(local, options, path, res) || cancelled()) {
+    return res;
+  }
+  QStringList files{"add", "-A", "-f", "--", "events.json", "profiles"};
+  if(!options.attachmentsDir.isEmpty() && QDir(QDir(path).filePath("attachments")).exists()) {
+    files.append("attachments");
+  }
+  if(!checked(files)) {
+    return res;
+  }
+  const ProcOut status = run({"status", "--porcelain"});
+  if(!status.ok) {
+    res.error = QStringLiteral("Cannot check sync changes");
+    return res;
+  }
+  if(!status.out.isEmpty() || names.isEmpty()) {
+    const QString msg = QStringLiteral("Tabless sync %1").arg(now.toUTC().toString(Qt::ISODate));
+    if(!checked({"commit", "-m", msg}) || !checked({"push", "origin", branch})) {
+      return res;
+    }
+    res.pushed = true;
+  }
+  if(!options.deferBase && !saveSyncBase(baseDir, res.merged, &res.error)) {
+    return res;
+  }
   res.ok = true;
   return res;
 }

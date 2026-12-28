@@ -6,8 +6,11 @@
 
 #include "board/ColumnCategory.h"
 #include "local/Effective.h"
+#include "local/IssueIndex.h"
 #include "views/SavedViewMatch.h"
 #include "views/TaskListGroups.h"
+
+#include <optional>
 
 namespace {
 
@@ -17,22 +20,15 @@ QVariant dateOrNull(const QDateTime& d) {
 
 // Only nest issues already present in the filtered personal list. A reference
 // in Jira is not permission to load the rest of the project's issues.
-QVariantList nestTickets(const QVariantList& rows) {
-  QHash<QString, QString> ids;
+QVariantList nestTickets(const QVariantList& rows, const QHash<QString, QString>& resolved) {
+  QSet<QString> visible;
   for(const QVariant& row : rows) {
-    const auto r = row.toMap();
-    if(r.value(QStringLiteral("provider")) == QStringLiteral("jira")) {
-      const auto key = r.value(QStringLiteral("key")).toString();
-      ids.insert(key, ids.contains(key) ? QString() : r.value(QStringLiteral("id")).toString());
-    }
+    visible.insert(row.toMap().value("id").toString());
   }
   QHash<QString, QString> parents;
-  for(const QVariant& row : rows) {
-    const auto r = row.toMap();
-    const auto parent = ids.value(r.value(QStringLiteral("parentKey")).toString());
-    const auto id = r.value(QStringLiteral("id")).toString();
-    if(!parent.isEmpty() && parent != id) {
-      parents.insert(id, parent);
+  for(auto it = resolved.cbegin(); it != resolved.cend(); ++it) {
+    if(it.key() != it.value() && visible.contains(it.value())) {
+      parents.insert(it.key(), it.value());
     }
   }
   // Jira has one level of sub-tasks beneath an issue. Keep malformed
@@ -194,6 +190,8 @@ QVariantList AppController::taskListRows(const QString& query,
   }
 
   const bool tree = groupBy == QStringLiteral("tickets");
+  std::optional<heap::local::IssueIndex> issues;
+  QHash<QString, QString> parents;
   const bool ungrouped = tree || groupBy == QStringLiteral("flat");
   const auto groups = heap::tasklist::group(items, ungrouped ? QStringLiteral("date") : groupBy, today);
   QVariantList rows;
@@ -243,6 +241,15 @@ QVariantList AppController::taskListRows(const QString& query,
         const auto parent = t.externalMeta.details.value(QStringLiteral("parent")).toObject();
         const auto type = parent.value(QStringLiteral("issueType")).toString().toLower();
         if(!parent.isEmpty() && type != QStringLiteral("epic") && type != QStringLiteral("эпик")) {
+          if(tree) {
+            if(!issues) {
+              issues.emplace(own);
+            }
+            const auto idx = issues->resolve(t, parent);
+            if(idx >= 0) {
+              parents.insert(t.id, own.at(idx).id);
+            }
+          }
           r[QStringLiteral("parentKey")] = parent.value(QStringLiteral("key")).toString();
           r[QStringLiteral("parentTitle")] = parent.value(QStringLiteral("summary")).toString();
         }
@@ -250,5 +257,5 @@ QVariantList AppController::taskListRows(const QString& query,
       rows.append(r);
     }
   }
-  return tree ? nestTickets(rows) : rows;
+  return tree ? nestTickets(rows, parents) : rows;
 }

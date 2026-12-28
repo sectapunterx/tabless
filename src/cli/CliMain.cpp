@@ -13,10 +13,12 @@
 #include "storage/Attachments.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -47,11 +49,37 @@ namespace {
 // is still starting up (its socket not listening yet).
 constexpr int kWindowWaitMs = 4000;
 
+// Capture the identity when the pipe opens. A window may change profiles
+// many times before EOF, and a renamed profile may take another one's name.
+Response noteTarget(const QString& profile) {
+  Request probe;
+  probe.verb = Verb::Note;
+  probe.queryNoteTarget = true;
+  probe.profile = profile;
+  if(auto result = askWindow(encodeRequest(probe))) {
+    return *result;
+  }
+  QString error;
+  const auto snapshot = readSnapshot(&error);
+  if(!snapshot) {
+    return {kExitData, {}, QStringLiteral("tabless: %1\n").arg(error)};
+  }
+  if(snapshot->profiles.isEmpty() && (profile.isEmpty() || profile == QLatin1String("default"))) {
+    // Same first-run id as the headless AppController.
+    return {kExitOk, QStringLiteral("default"), {}};
+  }
+  const auto index = findProfile(*snapshot, profile);
+  if(index < 0) {
+    return {kExitNotFound, {}, QStringLiteral("tabless: unknown or ambiguous capture profile\n")};
+  }
+  return {kExitOk, snapshot->profiles.at(index).id, {}};
+}
+
 // Spool before contacting the window or taking the state lock. A long-running
 // producer must not block opening Tabless or keep a growing string in RAM.
-QString readLog(const QTemporaryDir& staging) {
+QString readLog(const QTemporaryDir& staging, QString& attachmentId) {
   QFile file(staging.filePath(QStringLiteral("terminal.log")));
-  if(!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+  if(!file.open(QIODevice::WriteOnly | QIODevice::NewOnly | QIODevice::Unbuffered)) {
     return file.errorString();
   }
 #ifdef Q_OS_WIN
@@ -62,11 +90,12 @@ QString readLog(const QTemporaryDir& staging) {
   }
 #else
   QFile input;
-  if(isatty(STDIN_FILENO) != 0 || !input.open(stdin, QIODevice::ReadOnly)) {
+  if(isatty(STDIN_FILENO) != 0 || !input.open(STDIN_FILENO, QIODevice::ReadOnly | QIODevice::Unbuffered)) {
     return QStringLiteral("pipe a log into tabless note --stdin");
   }
 #endif
   std::array<char, 64 * 1024> buffer{};
+  QCryptographicHash hash(QCryptographicHash::Sha256);
   qint64 size = 0;
   for(;;) {
 #ifdef Q_OS_WIN
@@ -88,16 +117,23 @@ QString readLog(const QTemporaryDir& staging) {
     }
     size += count;
     if(size > heap::attachments::kMaxFileBytes) {
+      file.close();
+      file.remove();
       return QStringLiteral("log exceeds the %1 MiB attachment limit; nothing saved").arg(heap::attachments::kMaxFileBytes / 1024 / 1024);
     }
     if(file.write(buffer.data(), count) != count) {
       return file.errorString();
     }
+    hash.addData(QByteArray::fromRawData(buffer.data(), static_cast<qsizetype>(count)));
   }
   if(size == 0) {
     return QStringLiteral("stdin was empty; nothing saved");
   }
-  return file.flush() ? QString() : file.errorString();
+  if(!file.flush() || file.size() != size) {
+    return QStringLiteral("could not finish the log file");
+  }
+  attachmentId = heap::attachments::idFor(hash.result(), QStringLiteral("terminal.log"));
+  return {};
 }
 
 Response headless(const Request& request) {
@@ -121,16 +157,18 @@ Response launchOnTask(const Request& request, bool dataDirSet) {
     return {kExitData, QString(), QStringLiteral("tabless: %1\n").arg(error)};
   }
   QString why;
-  const TaskRef ref = resolveTaskArg(*s, request.taskId, request.branch, &why);
+  const TaskRef ref = resolveTaskArg(*s, request.taskId, request.branch, &why, request.profile, request.worktree);
   if(!ref.found()) {
     return {kExitNotFound, QString(), QStringLiteral("tabless: %1\n").arg(why)};
   }
   const QString id = s->profiles.at(ref.profile).tasks.at(ref.task).id;
+  const QString profile = s->profiles.at(ref.profile).id;
   QStringList args;
   if(dataDirSet) {
     args << QStringLiteral("--data-dir") << heap::paths::dataDir();
   }
-  args << QStringLiteral("--") + QLatin1String(kOpenTaskOption) << id;
+  args << QStringLiteral("--") + QLatin1String(kOpenTaskOption) << QStringLiteral("id:") + id
+       << QStringLiteral("--") + QLatin1String(kOpenProfileOption) << profile;
   // Not on this console's handles: a window holding them would keep a pipe
   // open (`heap open X | cat` would never end) and write into the shell.
 #ifdef Q_OS_WIN
@@ -154,9 +192,10 @@ Response launchOnTask(const Request& request, bool dataDirSet) {
     return {kExitData, QString(), QStringLiteral("tabless: could not start Tabless\n")};
   }
   Response r;
-  r.out = request.json
-              ? QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), id}}).toJson(QJsonDocument::Compact)) + QChar('\n')
-              : cliText(QStringLiteral("opening"), s->language).arg(id) + QChar('\n');
+  r.out = request.json ? QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("profile"), profile}})
+                                               .toJson(QJsonDocument::Compact)) +
+                             QChar('\n')
+                       : cliText(QStringLiteral("opening"), s->language).arg(id) + QChar('\n');
   return r;
 }
 
@@ -203,15 +242,39 @@ int run(int argc, char** argv) {
   }
 
   std::unique_ptr<QTemporaryDir> staging;
+  const auto finish = [&](Response response) {
+    if(staging && staging->isValid() && response.exitCode != kExitOk) {
+      const auto path = staging->filePath(QStringLiteral("terminal.log"));
+      if(QFileInfo(path).size() > 0) {
+        staging->setAutoRemove(false);
+        response.err +=
+            request.stdinAttachment.isEmpty()
+                ? QStringLiteral("tabless: incomplete capture, only the received bytes remain at %1\n").arg(QDir::toNativeSeparators(path))
+                : QStringLiteral(
+                      "tabless: log kept at %1. If missing in Tabless, retry with note --stdin --profile %2 using this file as input. "
+                      "Delete it after recovery.\n")
+                      .arg(QDir::toNativeSeparators(path), request.stdinOwner);
+      }
+    }
+    return report(response);
+  };
   if(request.stdinLog) {
+    const auto target = noteTarget(request.profile);
+    if(target.exitCode != kExitOk) {
+      return report(target);
+    }
+    if(target.out.isEmpty()) {
+      return report({kExitData, {}, QStringLiteral("tabless: cannot identify the capture profile\n")});
+    }
+    request.stdinOwner = request.profile = target.out;
     const QDir data(heap::paths::dataDir());
     if(!data.mkpath(QStringLiteral("."))) {
       return report({kExitData, {}, QStringLiteral("tabless: cannot create data directory\n")});
     }
     staging = std::make_unique<QTemporaryDir>(data.filePath(QStringLiteral(".stdin-XXXXXX")));
-    const QString error = staging->isValid() ? readLog(*staging) : staging->errorString();
+    const QString error = staging->isValid() ? readLog(*staging, request.stdinAttachment) : staging->errorString();
     if(!error.isEmpty()) {
-      return report({kExitData, {}, QStringLiteral("tabless: %1\n").arg(error)});
+      return finish({kExitData, {}, QStringLiteral("tabless: %1\n").arg(error)});
     }
     request.value = QDir(staging->path()).dirName();
     if(request.text.isEmpty()) {
@@ -222,7 +285,7 @@ int run(int argc, char** argv) {
   // "." is the task of the branch checked out here (APP-254): read where the
   // command runs, as for `now`.
   if(request.taskId == QLatin1String(".") || request.verb == Verb::Log) {
-    request.branch = branchAt(QDir::currentPath());
+    request.branch = branchAt(QDir::currentPath(), &request.worktree);
   }
 
 #ifdef Q_OS_WIN
@@ -237,10 +300,10 @@ int run(int argc, char** argv) {
   // holds the data dir (a window started meanwhile waits for it) and applies
   // them itself.
   const QByteArray line = encodeRequest(request);
-  const QDeadlineTimer deadline(kWindowWaitMs);
+  const QDeadlineTimer deadline(request.stdinLog ? 30000 : kWindowWaitMs);
   for(;;) {
-    if(const std::optional<Response> r = askWindow(line)) {
-      return report(*r);
+    if(const std::optional<Response> r = askWindow(line, request.verb == Verb::Sync || request.stdinLog)) {
+      return finish(*r);
     }
     if(request.verb == Verb::Open) {
       // The window about to start takes the lock itself: only look, then let go.
@@ -254,12 +317,16 @@ int run(int argc, char** argv) {
       }
     } else {
       heap::platform::SingleInstance owner(heap::paths::dataDir());
-      if(owner.tryLock()) {
-        return report(headless(request));
+      bool unavailable = false;
+      if(owner.tryLock(&unavailable)) {
+        return finish(headless(request));
+      }
+      if(unavailable) {
+        return finish({kExitData, {}, QStringLiteral("tabless: cannot lock this data directory for writing\n")});
       }
     }
     if(deadline.hasExpired()) {
-      return report(
+      return finish(
           {kExitData, QString(), QStringLiteral("tabless: another Tabless is using this data directory and is not responding\n")});
     }
     QThread::msleep(100);

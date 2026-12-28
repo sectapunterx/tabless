@@ -106,6 +106,25 @@ TEST(LocalChecklistParse, EditingTheTextKeepsIds) {
   EXPECT_NE(edited.at(2).id, xs.at(1).id);
 }
 
+TEST(LocalChecklistParse, RenamingOneStepKeepsItsCardButReplacingAPlanDoesNotGuess) {
+  auto xs = cl::parse(QStringLiteral("- prep\n-- check logs\n- ship"));
+  xs[1].cardId = QStringLiteral("OPS-8");
+  const auto renamed = cl::parse(QStringLiteral("- prep\n-- check server logs\n- ship"), xs);
+  ASSERT_EQ(renamed.size(), 3);
+  EXPECT_EQ(renamed.at(1).cardId, xs.at(1).cardId);
+  EXPECT_EQ(renamed.at(1).id, xs.at(1).id);
+  EXPECT_EQ(renamed.at(1).text, QStringLiteral("check server logs"));
+  for(const auto& plan : {QStringLiteral("- build\n-- verify\n- ship"),
+                          QStringLiteral("- prep\n- verify\n- ship"),
+                          QStringLiteral("- prep\n-- ship\n- ship")}) {
+    const auto changed = cl::parse(plan, xs);
+    ASSERT_EQ(changed.size(), 3);
+    for(const auto& row : changed) {
+      EXPECT_TRUE(row.cardId.isEmpty());
+    }
+  }
+}
+
 // ── ticks ──
 
 TEST(LocalChecklistTicks, TickingAParentTicksEveryDescendant) {

@@ -518,7 +518,8 @@ TEST_F(IntAudit, MoveWhileDisconnected_IsQueuedThenPushedAfterTheNextPull) {
   gitea.route(
       "GET /api/v1/repos/acme/web/issues",
       {200, R"([{"number":5,"title":"five","body":"","state":"open","html_url":"https://gitea.example.com/acme/web/issues/5"}])", {}});
-  gitea.route("PATCH /api/v1/repos/acme/web/issues/5", {200, "{}", {}});
+  gitea.route("PATCH /api/v1/repos/acme/web/issues/5",
+              {200, R"({"number":5,"state":"closed","title":"five","repository":{"full_name":"acme/web"}})", {}});
   gitea.route(
       "GET /api/v1/repos/acme/web/issues/5",
       {200, R"({"number":5,"title":"five","body":"","state":"open","html_url":"https://gitea.example.com/acme/web/issues/5"})", {}});
@@ -529,7 +530,16 @@ TEST_F(IntAudit, MoveWhileDisconnected_IsQueuedThenPushedAfterTheNextPull) {
                              {QStringLiteral("host"), gitea.base()},
                              {QStringLiteral("repo"), QStringLiteral("acme/web")},
                          });
+  QString confirmation;
+  QObject::connect(app_.get(), &::AppController::trackerWriteAsk, app_.get(), [&](const QString& id) {
+    confirmation = app_->trackerStatusKey(id);
+  });
   app_->syncProvider(QStringLiteral("gitea"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !confirmation.isEmpty();
+  }));
+  EXPECT_FALSE(gitea.seen().contains("PATCH /api/v1/repos/acme/web/issues/5"));
+  app_->confirmTrackerPush(QStringLiteral("gitea-5"), confirmation, false);
   ASSERT_TRUE(heap::testing::waitUntil([&gitea]() {
     return gitea.seen().contains("PATCH /api/v1/repos/acme/web/issues/5");
   })) << "the queued move was never sent";
@@ -708,9 +718,10 @@ TEST_F(IntAudit, JiraGuard_AfterAPush_KnowsTheMovesOutOfTheNewStatus) {
   jira.route("GET /rest/api/3/issue/HT-13/transitions", {200, R"({"transitions":[{"id":"21","to":{"name":"In Progress"}}]})", {}});
   jira.route("POST /rest/api/3/issue/HT-13/transitions", {204, "", {}});
   // The check before each write (APP-204): its status now, and still in the JQL.
-  jira.routeSequence(
-      "GET /rest/api/3/issue/HT-13",
-      {{200, R"({"fields":{"status":{"name":"To Do"}}})", {}}, {200, R"({"fields":{"status":{"name":"In Progress"}}})", {}}});
+  jira.routeSequence("GET /rest/api/3/issue/HT-13",
+                     {{200, R"({"key":"HT-13","fields":{"status":{"name":"To Do"}}})", {}},
+                      {200, R"({"key":"HT-13","fields":{"status":{"name":"To Do"}}})", {}},
+                      {200, R"({"key":"HT-13","fields":{"status":{"name":"In Progress"}}})", {}}});
   jira.route("POST /rest/api/3/search/jql", {200, R"({"issues":[{"key":"HT-13"}]})", {}});
   app_->setIntegrationSecret(QStringLiteral("jira"), QStringLiteral("token"), QStringLiteral("tok"));
   writeIntegrationConfig(QStringLiteral("jira"),
@@ -738,6 +749,13 @@ TEST_F(IntAudit, JiraGuard_AfterAPush_KnowsTheMovesOutOfTheNewStatus) {
                            true);
   ASSERT_NE(task("jira-HT-13"), nullptr);
 
+  QObject::connect(app_.get(),
+                   &::AppController::jiraTransitionReady,
+                   app_.get(),
+                   [this](const QString& id, const QString& address, const QVariantMap& form) {
+                     EXPECT_EQ(form.value(QStringLiteral("choices")).toList().size(), 1);
+                     app_->submitJiraTransition(id, address, QStringLiteral("21"), {});
+                   });
   app_->moveTask(QStringLiteral("jira-HT-13"), QStringLiteral("prog"));
   ASSERT_TRUE(heap::testing::waitUntil([this]() {
     return task("jira-HT-13")->externalMeta.status == QStringLiteral("In Progress");
@@ -782,6 +800,9 @@ class TrackerPush : public IntAudit {
   }
 
   void connectGitea(const QString& repo) {
+    QObject::connect(app_.get(), &::AppController::trackerWriteAsk, app_.get(), [this](const QString& id) {
+      app_->confirmTrackerPush(id, app_->trackerStatusKey(id), false);
+    });
     server.route("GET /api/v1/user", {200, R"({"login":"me"})", {}});
     app_->setIntegrationSecret(QStringLiteral("gitea"), QStringLiteral("token"), QStringLiteral("tok"));
     writeIntegrationConfig(QStringLiteral("gitea"),
@@ -847,7 +868,7 @@ TEST_F(TrackerPush, CardFromThePreviousRepo_IsPushedToItsOwnRepo_AndSoIsTheRetry
   EXPECT_TRUE(task("gitea-8")->externalMeta.outOfScope);
 
   // "Send anyway": it goes to the card's own repo.
-  app_->confirmTrackerPush(QStringLiteral("gitea-8"));
+  app_->confirmTrackerPush(QStringLiteral("gitea-8"), app_->trackerStatusKey(QStringLiteral("gitea-8")), true);
   ASSERT_TRUE(heap::testing::waitUntil([this]() {
     return task("gitea-8")->externalMeta.unsyncedStatus == QStringLiteral("done") &&
            requestsTo("PATCH /api/v1/repos/acme/web/issues/8") == 1;
@@ -858,7 +879,7 @@ TEST_F(TrackerPush, CardFromThePreviousRepo_IsPushedToItsOwnRepo_AndSoIsTheRetry
   ASSERT_TRUE(heap::testing::waitUntil([&asked]() {
     return asked.size() == 2;
   }));
-  app_->confirmTrackerPush(QStringLiteral("gitea-8"));
+  app_->confirmTrackerPush(QStringLiteral("gitea-8"), app_->trackerStatusKey(QStringLiteral("gitea-8")), true);
   ASSERT_TRUE(heap::testing::waitUntil([this]() {
     return task("gitea-8")->externalMeta.unsyncedStatus.isEmpty();
   })) << "the retry did not go through";
@@ -900,6 +921,11 @@ TEST_F(TrackerPush, UnknownRepo_LeavesTheCardUnsyncedWithAReason_NeverSilentlyOk
 
   // A cross-project card without its repo must not fall back to the configured one.
   connectGitea(QStringLiteral("acme/other"));
+  // Changing the project revoked the first connection's grant. Exercise
+  // the unknown destination *after* deliberately re-enabling writes.
+  ASSERT_FALSE(app_->trackerWriteEnabled(QStringLiteral("gitea")));
+  app_->setTrackerWriteEnabled(QStringLiteral("gitea"), true);
+  ASSERT_TRUE(app_->trackerWriteEnabled(QStringLiteral("gitea")));
   addCard(QStringLiteral("13"), QString(), /*crossProject=*/true);
   app_->moveTask(QStringLiteral("gitea-13"), QStringLiteral("done"));
   ASSERT_TRUE(heap::testing::waitUntil([this]() {
@@ -930,24 +956,31 @@ TEST_F(TrackerPush, ReopenAfterAPush_IsFollowed) {
   EXPECT_EQ(task("gitea-16")->status, QStringLiteral("todo")) << "a reopen in the tracker was lost";
 }
 
-TEST_F(TrackerPush, ReopenAfterAPushTheTrackerDidNotDescribe_IsStillFollowed) {
+TEST_F(TrackerPush, UnconfirmedStatusKeepsTheLastKnownBaseAndTheLocalMove) {
   server.route("PATCH /api/v1/repos/acme/web/issues/17", {200, "{}", {}});
   connectGitea(QStringLiteral("acme/web"));
   addCard(QStringLiteral("17"), QStringLiteral("acme/web"));
-  // A column that is not the pull's: an unknown base must not throw it away.
   addCard(QStringLiteral("18"), QStringLiteral("acme/web"));
   server.route("PATCH /api/v1/repos/acme/web/issues/18", {200, "{}", {}});
 
+  int failures = 0;
+  QObject::connect(app_.get(), &::AppController::trackerPushFailed, app_.get(), [&failures]() {
+    ++failures;
+  });
   app_->moveTask(QStringLiteral("gitea-17"), QStringLiteral("done"));
   app_->moveTask(QStringLiteral("gitea-18"), QStringLiteral("prog"));
-  ASSERT_TRUE(heap::testing::waitUntil([this]() {
-    return task("gitea-17")->externalMeta.status.isEmpty() && task("gitea-18")->externalMeta.status.isEmpty();
+  ASSERT_TRUE(heap::testing::waitUntil([&failures]() {
+    return failures == 2;
   }));
+  EXPECT_EQ(task("gitea-17")->externalMeta.status, QStringLiteral("open"));
+  EXPECT_EQ(task("gitea-18")->externalMeta.status, QStringLiteral("open"));
+  EXPECT_EQ(task("gitea-17")->externalMeta.unsyncedStatus, QStringLiteral("done"));
+  EXPECT_EQ(task("gitea-18")->externalMeta.unsyncedStatus, QStringLiteral("prog"));
   app_->mergeExternalTasks(QStringLiteral("gitea"),
                            QStringLiteral("gitea-"),
                            {pulled(QStringLiteral("17"), QStringLiteral("open")), pulled(QStringLiteral("18"), QStringLiteral("open"))},
                            true);
-  EXPECT_EQ(task("gitea-17")->status, QStringLiteral("todo"));
+  EXPECT_EQ(task("gitea-17")->status, QStringLiteral("done"));
   EXPECT_EQ(task("gitea-18")->status, QStringLiteral("prog"));
 }
 
@@ -1074,6 +1107,26 @@ TEST(IssueReport, HomeFolderAndUserNameAreScrubbed) {
   EXPECT_TRUE(out.contains(QStringLiteral("~/AppData/Roaming/heap/state.json")));
   EXPECT_TRUE(out.contains(QStringLiteral("user <user> signed in")));
   EXPECT_TRUE(out.contains(QStringLiteral("Finland"))) << "a word that merely starts with the name was mangled";
+}
+
+TEST(IssueReport, DiagnosticsOmitUrlsMailCredentialsAndPersonalPaths) {
+  const auto text = heap::diag::scrubDiagnostics(
+      QStringLiteral("GET https://work.example/api/key?token=hidden\nAuthorization: Bearer invisible\n"
+                     "user@corp.test /home/member/file\n{\"refresh_token\": \"secret payload\"}\nX-API-Key: secret2\nQt 6"),
+      QStringLiteral("/home/member"),
+      QStringLiteral("member"));
+  EXPECT_EQ(text, QStringLiteral("GET <url>\n<private>\n<email> ~/file\n{\"<private>}\n<private>\nQt 6"));
+}
+
+TEST(IssueReport, OnlyTheApprovedBodyLeavesAndNoOversizedUrlIsOpened) {
+  const auto blank = heap::diag::issueDraftUrl({});
+  EXPECT_EQ(blank.toString(), QStringLiteral("https://github.com/sectapunterx/tabless/issues/new"));
+  const auto draft = QStringLiteral("C++ & %2F #1\nВоспроизведение? а=б");
+  const auto url = heap::diag::issueDraftUrl(draft);
+  ASSERT_TRUE(url.isValid());
+  EXPECT_EQ(url.toEncoded(), blank.toEncoded() + "?body=" + QUrl::toPercentEncoding(draft));
+  EXPECT_FALSE(heap::diag::issueDraftUrl(QString(550, QChar(0x430))).isValid());
+  EXPECT_FALSE(heap::diag::issueDraftUrl(QString(4096, QChar('X'))).isValid());
 }
 
 TEST(IssueReport, TailKeepsWholeLastLines) {

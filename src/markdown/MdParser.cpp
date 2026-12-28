@@ -470,9 +470,12 @@ int Builder::onEnterSpan(MD_SPANTYPE type, void* detail) {
     case MD_SPAN_A:
     case MD_SPAN_IMG:
       if(detail != nullptr) {
-        auto* link = static_cast<MD_SPAN_A_DETAIL*>(detail);
-        node.href = attributeText(link->href);
-        node.title = attributeText(link->title);
+        const auto* link = static_cast<MD_SPAN_A_DETAIL*>(detail);
+        const auto* image = static_cast<MD_SPAN_IMG_DETAIL*>(detail);
+        const auto& href = type == MD_SPAN_A ? link->href : image->src;
+        node.href = attributeText(href);
+        node.title = attributeText(type == MD_SPAN_A ? link->title : image->title);
+        node.hrefByteOffset = offsetOf(href.text);
         // Deliberately not anchored: for a reference link the target text
         // lives in the definition somewhere else in the document, and
         // recording it would stretch this block's range over both.
@@ -900,6 +903,9 @@ int Builder::copyInline(const MdAst& from, int index, int parent, int byteShift)
     return -1;
   }
   MdInline node = from.inlines.at(index);
+  if(node.hrefByteOffset >= 0) {
+    node.hrefByteOffset += byteShift;
+  }
   const QVector<int> children = node.children;
   node.children.clear();
   node.parent = parent;

@@ -100,11 +100,9 @@ Rectangle {
         id: assetDialog
         fileMode: FileDialog.OpenFile
         nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.bmp)"]
-        onAccepted: {
-            const res = AppController.importWorkspaceAsset(assetDialog.selectedFile);
-            if (res && res.ok) root._setCfg({ imageUrl: String(res.imageUrl || "") });
-            else if (res && res.error) AppController.showToast(String(res.error));
-        }
+        property string requestedPage
+        property string requestedWidget
+        onAccepted: Workspace.processFile("asset", selectedFile, requestedPage, requestedWidget)
     }
 
     function _setCfg(patch) : void {
@@ -704,7 +702,7 @@ Rectangle {
                             delegate: ToggleRow {
                                 id: mbSt
                                 required property var modelData
-                                readonly property var activeList: Array.isArray(root.wCfg.statuses) ? root.wCfg.statuses : ["todo", "prog", "rev"]
+                                readonly property var activeList: WP.sequence(root.wCfg.statuses, ["todo", "prog", "rev"])
                                 label: String(mbSt.modelData.name || mbSt.modelData.id)
                                 checked: mbSt.activeList.indexOf(String(mbSt.modelData.id)) >= 0
                                 onToggled: (next) => {
@@ -725,17 +723,19 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spSm
                         Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.pickTask"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                        Repeater {
-                            model: (root.wType === "pinnedTask" && root.visible) ? AppController.queryTasksForWidget("is:open", 10) : []
-                            delegate: PillButton {
-                                id: ptPick
-                                required property var modelData
-                                Layout.fillWidth: true
-                                small: true
-                                primary: String(root.wCfg.taskId || "") === String(ptPick.modelData.id)
-                                solid: primary && Style.fills
-                                text: String(ptPick.modelData.key) + " · " + String(ptPick.modelData.title)
-                                onClicked: root._setCfg({ taskId: String(ptPick.modelData.id) })
+                        PillButton {
+                            id: pinTaskButton
+                            objectName: "studio-choose-taskId"
+                            Layout.fillWidth: true
+                            small: true
+                            text: pinTask.title
+                            onClicked: pinTask.showAt(pinTaskButton)
+                            WorkItemPicker {
+                                id: pinTask
+                                notes: false
+                                selectedId: Workspace.pinOwner("pinnedTask", root.wCfg).profileId === AppController.activeProfileId
+                                            ? String(root.wCfg.taskId || "") : ""
+                                onPicked: id => root._setCfg(Workspace.pinConfig("pinnedTask", id))
                             }
                         }
                         ToggleRow { label: I18n.t("ws.cardField.timer"); checked: root.wCfg.showTimer !== false; onToggled: (n) => root._setCfg({ showTimer: n }) }
@@ -791,6 +791,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spSm
                         StepperRow { label: I18n.t("ws.insp.maxItems"); value: Number(root.wCfg.maxItems || 10); minVal: 3; maxVal: 25; onStepped: (n) => root._setCfg({ maxItems: n }) }
+                        ToggleRow { visible: root.wType === "waits"; label: I18n.t("ws.insp.showAge"); checked: root.wCfg.showAge !== false; onToggled: n => root._setCfg({showAge:n}) }
                         ToggleRow { visible: root.wType !== "waits"; label: I18n.t("ws.cardField.key"); checked: root.wCfg.showKey !== false; onToggled: (n) => root._setCfg({ showKey: n }) }
                         ToggleRow { visible: root.wType === "inProgress"; label: I18n.t("ws.cardField.priority"); checked: root.wCfg.showPriority !== false; onToggled: (n) => root._setCfg({ showPriority: n }) }
                         ToggleRow { visible: root.wType === "deadlines"; label: I18n.t("ws.cardField.due"); checked: root.wCfg.showDue !== false; onToggled: (n) => root._setCfg({ showDue: n }) }
@@ -822,6 +823,7 @@ Rectangle {
                             }
                         }
                         ToggleRow { label: I18n.t("ws.insp.showMeetings"); checked: root.wCfg.showMeetings !== false; onToggled: (n) => root._setCfg({ showMeetings: n }) }
+                        ToggleRow { label: I18n.t("ws.insp.freeSlots"); checked: root.wCfg.showFreeSlots !== false; onToggled: n => root._setCfg({showFreeSlots:n}) }
                         ToggleRow { label: I18n.t("ws.insp.showTasks"); checked: root.wCfg.showTasks !== false; onToggled: (n) => root._setCfg({ showTasks: n }) }
                     }
 
@@ -858,6 +860,7 @@ Rectangle {
                         visible: root.wType === "miniCalendar"
                         Layout.fillWidth: true
                         spacing: Theme.spSm
+                        ToggleRow { label: I18n.t("ws.insp.fromMonday"); checked: root.wCfg.mondayFirst === true; onToggled: n => root._setCfg({mondayFirst:n}) }
                         ToggleRow { label: I18n.t("ws.insp.showDots"); checked: root.wCfg.showDots !== false; onToggled: (n) => root._setCfg({ showDots: n }) }
                     }
                     ColumnLayout {
@@ -875,6 +878,7 @@ Rectangle {
                         spacing: Theme.spSm
                         ToggleRow { label: I18n.t("ws.pulse.active"); checked: root.wCfg.showProg !== false; onToggled: (n) => root._setCfg({ showProg: n }) }
                         ToggleRow { label: I18n.t("ws.pulse.open"); checked: root.wCfg.showOpen !== false; onToggled: (n) => root._setCfg({ showOpen: n }) }
+                        ToggleRow { label: I18n.t("ws.pulse.overdue"); checked: !!root.wCfg.showOverdue; onToggled: n => root._setCfg({showOverdue:n}) }
                         ToggleRow { label: I18n.t("ws.pulse.done"); checked: root.wCfg.showDone !== false; onToggled: (n) => root._setCfg({ showDone: n }) }
                         ToggleRow { label: I18n.t("ws.pulse.tracked"); checked: root.wCfg.showMins !== false; onToggled: (n) => root._setCfg({ showMins: n }) }
                     }
@@ -923,17 +927,19 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: Theme.spSm
                         Text { textFormat: Text.PlainText; text: I18n.t("ws.insp.pickNote"); color: Theme.textDim; font.family: Theme.fontUi; font.pixelSize: Theme.fsXs }
-                        Repeater {
-                            model: (root.wType === "note" && root.visible) ? (AppController.recentNotes(10) || []) : []
-                            delegate: PillButton {
-                                id: npBtn
-                                required property var modelData
-                                Layout.fillWidth: true
-                                small: true
-                                primary: String(root.wCfg.noteId || "") === String(npBtn.modelData.id)
-                                solid: primary && Style.fills
-                                text: String(npBtn.modelData.title || npBtn.modelData.id)
-                                onClicked: root._setCfg({ noteId: String(npBtn.modelData.id) })
+                        PillButton {
+                            id: pinNoteButton
+                            objectName: "studio-choose-noteId"
+                            Layout.fillWidth: true
+                            small: true
+                            text: pinNote.title
+                            onClicked: pinNote.showAt(pinNoteButton)
+                            WorkItemPicker {
+                                id: pinNote
+                                notes: true
+                                selectedId: Workspace.pinOwner("note", root.wCfg).profileId === AppController.activeProfileId
+                                            ? String(root.wCfg.noteId || "") : ""
+                                onPicked: id => root._setCfg(Workspace.pinConfig("note", id))
                             }
                         }
                     }
@@ -973,6 +979,7 @@ Rectangle {
                                     { id: "dailyNote",    label: I18n.t("ws.act.dailyNote") },
                                     { id: "sync.git",     label: I18n.t("ws.act.gitSync") },
                                     { id: "theme.toggle", label: I18n.t("ws.act.theme") },
+                                    { id: "openView",     label: I18n.t("ws.act.openView") },
                                     { id: "openUrl",      label: I18n.t("ws.act.openUrl") }
                                 ]
                                 delegate: PillButton {
@@ -982,21 +989,175 @@ Rectangle {
                                     primary: String(root.wCfg.action || "task.new") === actPick.modelData.id
                                     solid: primary && Style.fills
                                     text: actPick.modelData.label
-                                    onClicked: root._setCfg({ action: actPick.modelData.id })
+                                    onClicked: {
+                                        const next = actPick.modelData.id;
+                                        const patch = { action: next };
+                                        if (next === "openView" && (!root.wCfg.target || WP.webLink(root.wCfg.target))) patch.target = "today";
+                                        if (next === "openUrl" && !WP.webLink(root.wCfg.target)) patch.target = "";
+                                        root._setCfg(patch);
+                                    }
                                 }
                             }
                         }
+                        AppComboBox {
+                            id: actionView
+                            visible: root.wType === "actionButton" && root.wCfg.action === "openView"
+                            Layout.fillWidth: true
+                            model: Workspace.linkDestinations
+                            textRole: "label"
+                            valueRole: "target"
+                            Accessible.name: I18n.t("ws.act.openView")
+                            currentIndex: {
+                                const raw = String(root.wCfg.target || "");
+                                const t = raw.includes(":") ? raw : "view:" + raw;
+                                return Workspace.linkDestinations.findIndex(entry => entry.target === t);
+                            }
+                            onActivated: index => root._setCfg({ target: Workspace.linkDestinations[index].target })
+                        }
                         DesktopField {
-                            visible: String(root.wCfg.action || "") === "openUrl" || String(root.wCfg.action || "") === "openView"
+                            visible: root.wType === "actionButton" && root.wCfg.action === "openUrl"
                             Layout.fillWidth: true
                             implicitHeight: Theme.px(30)
-                            placeholderText: "https://… or board / today"
-                            text: String(root.wCfg.target || "")
+                            placeholderText: "https://…"
+                            Accessible.name: I18n.t("ws.act.openUrl")
+                            text: visible ? String(root.wCfg.target || "") : ""
                             color: Theme.text
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.fsXs
                             background: FieldFrame {}
                             onTextEdited: root._setCfg({ target: text })
+                        }
+                        Text {
+                            visible: root.wType === "actionButton" &&
+                                ((root.wCfg.action === "openUrl" && !WP.webLink(root.wCfg.target))
+                                  || (root.wCfg.action === "openView" && actionView.currentIndex < 0))
+                            Layout.fillWidth: true
+                            text: I18n.t("ws.links.invalid")
+                            color: Theme.warning
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fsXs
+                        }
+                    }
+
+                    // Keep the delegate identity stable while the text changes.
+                    ColumnLayout {
+                        id: shortcuts
+                        visible: root.wType === "quickLinks"
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        readonly property var links: root.wType === "quickLinks" ? WP.sequence(root.wCfg.items, []) : []
+                        readonly property var options: [{target:"url", label:I18n.t("ws.act.openUrl")}].concat(Workspace.linkDestinations)
+                        function setLink(index, patch) {
+                            if (index < 0 || index > links.length) return;
+                            const copy = links.slice();
+                            copy[index] = Object.assign({}, copy[index] || {}, patch);
+                            root._setCfg({items:copy});
+                        }
+                        function move(index, delta) {
+                            if (index < 0 || index >= links.length) return;
+                            const copy = links.slice();
+                            const remove = copy.splice(index, 1)[0];
+                            if (delta) copy.splice(index+delta,0,remove);
+                            root._setCfg({items:copy});
+                        }
+                        Repeater {
+                            model: shortcuts.links.length
+                            delegate: ColumnLayout {
+                                id: linkEditor
+                                required property int index
+                                readonly property var entry: shortcuts.links[index] || ({})
+                                readonly property string address: String(entry.target || "")
+                                readonly property bool web: !address.startsWith("page:") && !address.startsWith("view:")
+                                readonly property bool valid: !!Workspace.linkInfo(address)
+                                Layout.fillWidth: true
+                                spacing: Theme.spXs
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: I18n.t("ws.links.item").arg(linkEditor.index + 1)
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    PillButton {
+                                        small: true
+                                        text: "↑"
+                                        enabled: linkEditor.index > 0
+                                        actionHint: I18n.t("ws.insp.moveUp")
+                                        onClicked: shortcuts.move(linkEditor.index,-1)
+                                    }
+                                    PillButton {
+                                        small: true
+                                        text: "↓"
+                                        enabled: linkEditor.index < shortcuts.links.length - 1
+                                        actionHint: I18n.t("ws.insp.moveDown")
+                                        onClicked: shortcuts.move(linkEditor.index,1)
+                                    }
+                                    PillButton {
+                                        small: true
+                                        text: "×"
+                                        actionHint: I18n.t("common.delete")
+                                        onClicked: shortcuts.move(linkEditor.index,0)
+                                    }
+                                }
+                                DesktopField {
+                                    objectName: "studio-link-label-" + linkEditor.index
+                                    Layout.fillWidth: true
+                                    implicitHeight: Theme.px(30)
+                                    placeholderText: I18n.t("ws.insp.btnLabelPh")
+                                    Accessible.name: placeholderText
+                                    text: String(linkEditor.entry.label || "")
+                                    color: Theme.text
+                                    font.pixelSize: Theme.fsSm
+                                    background: FieldFrame {}
+                                    onTextEdited: shortcuts.setLink(linkEditor.index,{label:text})
+                                }
+                                AppComboBox {
+                                    objectName: "studio-link-kind-" + linkEditor.index
+                                    Layout.fillWidth: true
+                                    model: shortcuts.options
+                                    textRole: "label"
+                                    valueRole: "target"
+                                    Accessible.name: I18n.t("ws.links.destination")
+                                    currentIndex: linkEditor.web ? 0 : shortcuts.options.findIndex(entry => entry.target === linkEditor.address)
+                                    onActivated: i => {
+                                        const next = i === 0 ? "" : shortcuts.options[i].target;
+                                        const patch = {target:next};
+                                        if (["Today","Board","Notes"].includes(linkEditor.entry.label) &&
+                                             "view:"+linkEditor.entry.label.toLowerCase() === linkEditor.address) patch.label = "";
+                                        shortcuts.setLink(linkEditor.index,patch);
+                                    }
+                                }
+                                DesktopField {
+                                    objectName: "studio-link-url-" + linkEditor.index
+                                    Layout.fillWidth: true
+                                    implicitHeight: Theme.px(30)
+                                    visible: linkEditor.web
+                                    placeholderText: "https://…"
+                                    Accessible.name: I18n.t("ws.act.openUrl")
+                                    text: visible ? linkEditor.address : ""
+                                    color: Theme.text
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: Theme.fsXs
+                                    background: FieldFrame {}
+                                    onTextEdited: shortcuts.setLink(linkEditor.index,{target:text})
+                                }
+                                Text {
+                                    visible: !linkEditor.valid
+                                    Layout.fillWidth: true
+                                    text: I18n.t("ws.links.invalid")
+                                    color: Theme.warning
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: Theme.fsXs
+                                }
+                            }
+                        }
+                        PillButton {
+                            objectName: "studio-add-link"
+                            Layout.fillWidth: true
+                            text: I18n.t("ws.links.add")
+                            small: true
+                            onClicked: shortcuts.setLink(shortcuts.links.length,{label:"",target:"view:today"})
                         }
                     }
 
@@ -1055,7 +1216,12 @@ Rectangle {
                             PillButton {
                                 small: true
                                 text: I18n.t("ws.look.pickImage")
-                                onClicked: assetDialog.open()
+                                enabled: !Workspace.fileBusy
+                                onClicked: {
+                                    assetDialog.requestedPage = root.pageId;
+                                    assetDialog.requestedWidget = root.wId;
+                                    assetDialog.open();
+                                }
                             }
                             PillButton {
                                 visible: String(root.wCfg.imageUrl || "").length > 0

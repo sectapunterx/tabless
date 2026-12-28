@@ -27,7 +27,9 @@ SmallDialog {
     title: I18n.t("editor.person.title")
     fact: I18n.t("editor.person.fact")
 
+    property string _owner: ""
     function showFor(initialDraft) {
+        root._owner = AppController.activeProfileId;
         draft = initialDraft || {};
         isNew = !!draft._isNew || !(draft.id && String(draft.id).length > 0);
         nameField.text = draft.name || "";
@@ -65,12 +67,13 @@ SmallDialog {
         if (remindAt !== null && !w.unchanged) state = "todo";
         const d = {
             _isNew: root.isNew,
+            _profileId: root.draft._profileId || root._owner,
             _contactKey: root.draft._contactKey || "",
             _createContact: !!root.draft._createContact,
             _originalId: root.isNew ? "" : (root.draft.id || ""),
             // A new person's handle comes from the name and is free by
             // construction; an existing one keeps theirs.
-            id: root.isNew ? AppController.suggestPersonId(name, "") : root.draft.id,
+            id: root.isNew && !root.draft._contactKey ? AppController.suggestPersonId(name, "") : root.draft.id,
             name: name,
             role: root.draft.role || "",
             question: questionField.text.trim(),

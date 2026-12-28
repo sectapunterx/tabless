@@ -8,6 +8,8 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "platform/Paths.h"
+
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -52,7 +54,8 @@ class TimeAudit : public ::testing::Test {
  protected:
   void SetUp() override {
     // Nothing sent is remembered from an earlier run of the suite.
-    QFile::remove(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/reminders.json"));
+    QFile::remove(heap::paths::dataDir() + QStringLiteral("/reminders.json"));
+    QFile::remove(heap::paths::dataDir() + QStringLiteral("/snoozes.json"));
     app_ = std::make_unique<AppController>();
     app_->events()->reset({});
     app_->tasks()->reset({});
@@ -273,6 +276,397 @@ TEST_F(TimeAudit, RedoDoesNotRepeatTheUndoMessage) {
 
 // ── TIME-18: re-import keeps what heap knows ──
 
+TEST_F(TimeAudit, DelayedDigestRechecksTheSettingAndTheExactWorkspace) {
+  const auto original = app_->activeProfileId();
+  const auto at = QDateTime(QDate::currentDate(), QTime(14, 0));
+  auto settings = quietNotif();
+  settings["blockedDailyDigest"] = true;
+  app_->setAppSettingsJson(settingsJson(settings));
+  Task task;
+  task.id = "SAME-1";
+  task.status = "blocked";
+  task.statusChangedAt = at.addDays(-4);
+  app_->tasks()->reset({task});
+  const auto other = app_->createProfile("Daily digest", "");
+  ASSERT_FALSE(other.isEmpty());
+  app_->setStatusCategory("review", "blocked");
+  task.status = "review";
+  app_->tasks()->reset({task});
+  QSignalSpy notices(app_.get(), &AppController::safetyNotice);
+  app_->startImmersion();
+  app_->runAutomationAt(at);
+  settings["blockedDailyDigest"] = false;
+  app_->setAppSettingsJson(settingsJson(settings));
+  app_->stopImmersion();
+  app_->releaseImmersionHeld();
+  app_->runAutomationAt(at.addSecs(60));
+  EXPECT_TRUE(notices.isEmpty());
+  settings["blockedDailyDigest"] = true;
+  app_->setAppSettingsJson(settingsJson(settings));
+  app_->runAutomationAt(at.addSecs(120));
+  app_->runAutomationAt(at.addSecs(180));
+  ASSERT_EQ(notices.size(), 2);
+  EXPECT_NE(notices.first().at(4).toString(), notices.last().at(4).toString());
+  task.scheduledAt = at.addDays(3);
+  app_->tasks()->upsert(task);
+  app_->setActiveProfileId(original);
+  app_->moveTask(task.id, "done");
+  app_->runAutomationAt(at.addDays(1));
+  EXPECT_EQ(notices.size(), 2);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, AForeignTimerAlwaysKeepsItsOwnTaskDespiteALocalNamesake) {
+  const auto origin = app_->activeProfileId();
+  Task work;
+  work.id = "TASK-1";
+  work.title = "Build";
+  work.status = "todo";
+  work.timerStartedAt = QDateTime::currentDateTime().addSecs(-120);
+  app_->tasks()->reset({work});
+  app_->setTaskChecklistText(work.id, "- [x] old\n- [ ] resume");
+  const auto other = app_->createProfile("Home timer", "");
+  ASSERT_FALSE(other.isEmpty());
+  Task home;
+  home.id = work.id;
+  home.title = "Personal";
+  home.status = "todo";
+  app_->tasks()->reset({home});
+  const auto running = app_->runningTimer();
+  EXPECT_EQ(running.value("profileId").toString(), origin);
+  ASSERT_EQ(running.value("title").toString(), "Build");
+  const auto summary = app_->endOfDaySummary().value("timers").toList();
+  ASSERT_EQ(summary.size(), 1);
+  EXPECT_EQ(summary.first().toMap().value("title").toString(), "Build");
+  EXPECT_EQ(summary.first().toMap().value("profileId").toString(), origin);
+  const auto focus = app_->companionData().value("activeTask").toMap();
+  EXPECT_EQ(focus.value("title").toString(), "Build");
+  EXPECT_EQ(focus.value("checklist").toList().size(), 2);
+  app_->startImmersion();
+  app_->stopTaskTimer(work.id, origin);
+  EXPECT_TRUE(app_->runningTimer().isEmpty());
+  EXPECT_EQ(app_->activeProfileId(), other);
+  EXPECT_EQ(app_->tasks()->items().first(), home);
+  EXPECT_EQ(app_->companionData().value("activeTask").toMap().value("title").toString(), "Build");
+  app_->stopImmersion();
+  app_->setActiveProfileId(origin);
+  EXPECT_GE(app_->tasks()->items().first().trackedSeconds, 119);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, CombinedDayUsesEachTimersOwnStartAndProfileWorkflow) {
+  const auto origin = app_->activeProfileId();
+  app_->addStatus("Deploying", "#888888");
+  const auto custom = app_->statuses().last().toMap().value("id").toString();
+  app_->setStatusCategory("prog", "done");
+  app_->setStatusCategory(custom, "prog");
+  Task work;
+  work.id = "TASK-SAME";
+  work.title = "Work";
+  work.status = custom;
+  work.timerStartedAt = QDateTime::currentDateTime().addSecs(-150);
+  work.trackedSeconds = 227;
+  Task done;
+  done.id = "ALREADY-DONE";
+  done.status = "prog";
+  app_->tasks()->reset({work, done});
+  const auto other = app_->createProfile("Another workflow", "");
+  ASSERT_FALSE(other.isEmpty());
+  Task home;
+  home.id = work.id;
+  home.status = "todo";
+  home.trackedSeconds = 99;
+  app_->tasks()->reset({home});
+  const auto rows = app_->todayData(QDate::currentDate(), true).value("inProgress").toList();
+  ASSERT_EQ(rows.size(), 1);
+  const auto found = rows.first().toMap();
+  EXPECT_EQ(found.value("profileId").toString(), origin);
+  EXPECT_EQ(found.value("title").toString(), work.title);
+  EXPECT_EQ(found.value("category").toString(), "prog");
+  EXPECT_EQ(found.value("trackedSeconds").toInt(), 227);
+  EXPECT_EQ(found.value("startedAt").toDateTime(), work.timerStartedAt);
+  EXPECT_EQ(app_->elapsedSecondsFor(work.id), 99);
+  app_->stopTaskTimer(work.id, origin);
+  app_->setActiveProfileId(origin);
+  app_->setStatusCategory("prog", "prog");
+  app_->deleteStatus(custom, "todo");
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, CompanionUsesTheColumnCategoryAndIgnoresAReassignedProg) {
+  app_->addStatus("Deploying", "#888888");
+  const auto custom = app_->statuses().last().toMap().value("id").toString();
+  app_->setStatusCategory("prog", "done");
+  app_->setStatusCategory(custom, "prog");
+  Task closed;
+  closed.id = "T-1";
+  closed.status = "prog";
+  Task work;
+  work.id = "T-2";
+  work.status = custom;
+  app_->tasks()->reset({closed, work});
+  const auto active = app_->companionData().value("activeTask").toMap();
+  EXPECT_EQ(active.value("id").toString(), work.id);
+  EXPECT_EQ(active.value("category").toString(), "prog");
+  app_->setStatusCategory("prog", "prog");
+  app_->deleteStatus(custom, "todo");
+}
+
+TEST_F(TimeAudit, ThreeDueRemindersInTwoProfilesHaveThreeIndependentAddresses) {
+  const auto original = app_->activeProfileId();
+  const auto at = QDateTime::currentDateTime().addSecs(-600);
+  Task t;
+  t.id = "SAME-1";
+  t.status = "todo";
+  t.title = "Work";
+  t.local.remindAt = at;
+  t.local.reminder = true;
+  app_->tasks()->reset({t});
+  const auto other = app_->createProfile("Reminder home", "");
+  ASSERT_FALSE(other.isEmpty());
+  t.title = "Personal";
+  app_->tasks()->reset({t});
+  t.id = "LOCAL-2";
+  app_->tasks()->upsert(t);
+  t.id = "OLD-3";
+  t.local.remindAt = at.addSecs(-13 * 3600);
+  app_->tasks()->upsert(t);
+  QSignalSpy reminders(app_.get(), &AppController::reminderToast);
+  app_->startImmersion();
+  const auto now = at.addSecs(600);
+  app_->runAutomationAt(now);
+  app_->runAutomationAt(now.addSecs(60));
+  EXPECT_EQ(app_->immersionHeldCount(), 3);
+  EXPECT_EQ(reminders.size(), 0);
+  app_->stopImmersion();
+  app_->releaseImmersionHeld();
+  ASSERT_EQ(reminders.size(), 3);
+  QSet<QString> ids;
+  QString work;
+  for(const auto& item : reminders) {
+    ids.insert(item.at(0).toString());
+    if(item.at(1).toString().startsWith("Work")) {
+      work = item.at(0).toString();
+    }
+  }
+  EXPECT_EQ(ids.size(), 3);
+  app_->runAutomationAt(now.addSecs(120));
+  ASSERT_EQ(reminders.size(), 3);
+  ASSERT_FALSE(work.isEmpty());
+  app_->setActiveProfileId(original);
+  auto changed = app_->tasks()->items().first();
+  changed.local.remindAt = now.addSecs(3600);
+  app_->tasks()->upsert(changed);
+  app_->setActiveProfileId(other);
+  app_->reminderAction(work, "done");
+  EXPECT_EQ(app_->activeProfileId(), other);
+  EXPECT_EQ(app_->taskById("SAME-1").value("status").toString(), "todo");
+  app_->setActiveProfileId(original);
+  EXPECT_EQ(app_->taskById("SAME-1").value("status").toString(), "todo");
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, ExpiredManualSignalDoesNotReplaceTheExistingTime) {
+  Task task;
+  task.id = "LATE-1";
+  task.status = "todo";
+  const auto now = QDateTime(kMon, QTime(13, 0));
+  task.local.remindAt = now.addSecs(3600);
+  app_->tasks()->reset({task});
+  EXPECT_FALSE(app_->setTaskReminderAt(task.id, "вчера 12:00", now));
+  EXPECT_EQ(app_->tasks()->items().first().local.remindAt, task.local.remindAt);
+  EXPECT_TRUE(app_->reminderCapture("напомни проверить вчера 12:00", now).value("expired").toBool());
+}
+
+TEST_F(TimeAudit, AScratchpadEditorCannotOverwriteChangesMadeSinceItOpened) {
+  const auto original = app_->activeProfileId();
+  const auto scratch = app_->createProfile("Scratchpad owner", "");
+  ASSERT_FALSE(scratch.isEmpty());
+  const auto id = app_->scratchpadNoteId();
+  app_->setScratchpadText("original");
+  const auto doc = app_->scratchpadDocument();
+  app_->setNoteBody(id, "from Notes");
+  const auto count = app_->notes()->rowCount();
+  EXPECT_FALSE(app_->saveScratchpad(doc, "from Companion"));
+  EXPECT_EQ(app_->scratchpadText(), "from Notes");
+  ASSERT_EQ(app_->notes()->rowCount(), count + 1);
+  bool found = false;
+  for(const auto& note : app_->notes()->items()) {
+    if(note.id != id && note.body == "from Companion") {
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
+  app_->setActiveProfileId(original);
+  EXPECT_FALSE(app_->saveScratchpad(doc, "stale callback"));
+  app_->deleteProfile(scratch);
+}
+
+TEST_F(TimeAudit, AQueuedCaptureBelongsToTheWorkspaceThatOpenedIt) {
+  const auto original = app_->activeProfileId();
+  const auto other = app_->createProfile("Capture draft profile", "");
+  ASSERT_FALSE(other.isEmpty());
+  app_->setActiveProfileId(original);
+  app_->saveCaptureDraft(original, {{"text", "Incident"}, {"picked", other}, {"dismissed", true}});
+  app_->setActiveProfileId(other);
+  EXPECT_TRUE(app_->captureDraftFor(original).isEmpty());
+  EXPECT_TRUE(app_->captureDraftProfiles().contains(original));
+  app_->setActiveProfileId(original);
+  EXPECT_EQ(app_->captureDraftFor(original)["picked"].toString(), other);
+  app_->saveCaptureDraft(original, {});
+  EXPECT_FALSE(app_->captureDraftProfiles().contains(original));
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, MixedCaptureCommitsOnlyValidRowsAndUndoesBothProfilesTogether) {
+  const auto original = app_->activeProfileId();
+  const auto other = app_->createProfile("CaptureHome", "");
+  ASSERT_FALSE(other.isEmpty());
+  app_->setActiveProfileId(original);
+  const auto before = app_->tasks()->items().size();
+  const QVariantList rows = {
+      QVariantMap{{"raw", "Prepare deploy"}, {"profileId", original}, {"valid", true}},
+      QVariantMap{{"raw", "Check calendar +CaptureHome"}, {"profileId", other}, {"valid", true}},
+      QVariantMap{
+          {"raw", "remind me buy milk tomorrow at 15:00 +CaptureHome"}, {"profileId", other}, {"kind", "reminder"}, {"valid", true}},
+      QVariantMap{{"raw", "tomorrow"}, {"profileId", original}, {"valid", false}}};
+  const auto saved = app_->saveCaptureBatch(rows, QDateTime(kMon, QTime(13, 0)), "todo", "Captured %1");
+  EXPECT_EQ(saved.value("saved").toInt(), 3);
+  EXPECT_EQ(saved.value("remaining").toStringList(), QStringList{"tomorrow"});
+  EXPECT_EQ(app_->activeProfileId(), original);
+  EXPECT_EQ(app_->tasks()->items().size(), before + 1);
+  app_->setActiveProfileId(other);
+  ASSERT_EQ(app_->tasks()->items().size(), 2);
+  int reminders = 0;
+  for(const auto& item : app_->tasks()->items()) {
+    if(item.local.reminder && item.local.remindAt.isValid()) {
+      ++reminders;
+    }
+  }
+  EXPECT_EQ(reminders, 1);
+  app_->setActiveProfileId(original);
+  app_->undo();
+  EXPECT_EQ(app_->tasks()->items().size(), before);
+  app_->setActiveProfileId(other);
+  EXPECT_TRUE(app_->tasks()->items().isEmpty());
+  app_->setActiveProfileId(original);
+  app_->redo();
+  EXPECT_EQ(app_->tasks()->items().size(), before + 1);
+  app_->setActiveProfileId(other);
+  EXPECT_EQ(app_->tasks()->items().size(), 2);
+  app_->setActiveProfileId(original);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, ExistingTicketGetsOnlyItsLocalReminderAndUndo) {
+  auto task = app_->newTaskDraft("todo");
+  task["id"] = "OPS-8";
+  task["title"] = "Do not replace this title";
+  ASSERT_TRUE(app_->saveTask(task));
+  const auto parsed = app_->captureParse("OPS-8 remind me tomorrow");
+  const auto matches = parsed.value("ticketMatches").toList();
+  ASSERT_EQ(matches.size(), 1);
+  const auto at = QDateTime(kMon, QTime(16, 20));
+  ASSERT_TRUE(app_->addCapturedReminder(matches.first().toMap(), at));
+  EXPECT_FALSE(app_->addCapturedReminder(matches.first().toMap(), at.addSecs(3600)));
+  EXPECT_EQ(app_->taskById("OPS-8").value("title"), task.value("title"));
+  EXPECT_EQ(app_->taskById("OPS-8").value("remindAt").toDateTime(), at);
+  app_->undo();
+  EXPECT_FALSE(app_->taskById("OPS-8").value("remindAt").toDateTime().isValid());
+}
+
+TEST_F(TimeAudit, ResolveTheActualMovedOccurrenceAcrossMonthsWithoutOpeningTheSeries) {
+  CalEvent master;
+  master.id = "master";
+  master.date = kMon;
+  master.start = 9;
+  master.end = 10;
+  master.rrule = "FREQ=WEEKLY";
+  master.exdates = {kMon.addDays(7)};
+  CalEvent moved = master;
+  moved.id = "exception";
+  moved.rrule.clear();
+  moved.masterId = master.id;
+  moved.originalDate = kMon;
+  moved.date = kMon.addDays(56);
+  moved.start = 11;
+  moved.end = 12;
+  app_->events()->reset({master, moved});
+  EXPECT_EQ(app_->resolveEventOccurrence(master.id, kMon).value("id").toString(), moved.id);
+  EXPECT_EQ(app_->resolveEventOccurrence(moved.id, kMon).value("date").toDate(), moved.date);
+  EXPECT_TRUE(app_->resolveEventOccurrence(master.id, kMon.addDays(7)).isEmpty());
+  EXPECT_EQ(app_->resolveEventOccurrence(master.id, moved.date).value("id").toString(), master.id);
+  EXPECT_EQ(app_->resolveEventOccurrence(master.id, moved.date).value("start").toDouble(), 9);
+  EXPECT_TRUE(app_->resolveEventOccurrence(moved.id, moved.date).isEmpty());
+}
+
+TEST_F(TimeAudit, MixedCaptureBooksOnlySelectedRowsAndKeepsEventsAndTasksTogetherOnUndo) {
+  const auto profile = app_->activeProfileId();
+  const auto other = app_->createProfile("TravelMeetings", "");
+  ASSERT_FALSE(other.isEmpty());
+  app_->setActiveProfileId(profile);
+  const auto beforeTasks = app_->tasks()->rowCount();
+  const auto beforeEvents = app_->events()->rowCount();
+  const auto at = QDateTime(kMon, QTime(9, 0));
+  const QVariantList rows = {
+      QVariantMap{{"raw", "Release sync tomorrow 11:30-12:15 +TravelMeetings"}, {"profileId", other}, {"valid", true}, {"book", true}},
+      QVariantMap{{"raw", "Check the pipeline tomorrow at 17:15"}, {"profileId", profile}, {"valid", true}},
+      QVariantMap{{"raw", "Draft release notes"}, {"profileId", profile}, {"valid", true}},
+      QVariantMap{
+          {"raw", "Broken series tomorrow at 13:15"}, {"profileId", profile}, {"valid", true}, {"book", true}, {"rule", "FREQ=INVALID"}}};
+  const auto result = app_->saveCaptureBatch(rows, at, "todo", "Captured %1");
+  EXPECT_EQ(result.value("saved").toInt(), 3);
+  EXPECT_EQ(result.value("remaining").toStringList().size(), 1);
+  EXPECT_EQ(app_->activeProfileId(), profile);
+  ASSERT_EQ(app_->events()->rowCount(), beforeEvents + 1);
+  EXPECT_EQ(app_->tasks()->rowCount(), beforeTasks + 2);
+  const auto meeting = app_->events()->items().last();
+  EXPECT_FALSE(meeting.id.isEmpty());
+  EXPECT_EQ(meeting.profileId, other);
+  EXPECT_EQ(meeting.start, 11.5);
+  EXPECT_EQ(meeting.end, 12.25);
+  app_->undo();
+  EXPECT_EQ(app_->tasks()->rowCount(), beforeTasks);
+  EXPECT_LT(app_->events()->indexOfId(meeting.id), 0);
+  app_->redo();
+  ASSERT_GE(app_->events()->indexOfId(meeting.id), 0);
+  app_->setActiveProfileId(other);
+  EXPECT_EQ(app_->taskById(meeting.taskId).value("id"), meeting.taskId);
+  app_->setActiveProfileId(profile);
+  app_->undo();
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, RefusedMeetingCannotLeaveALoneTask) {
+  const auto task = app_->quickTaskDraft("Sync tomorrow at 15:00");
+  auto meeting = app_->newEventDraft(15, kMon);
+  meeting["taskId"] = task["id"];
+  meeting["rrule"] = "FREQ=INVALID";
+  EXPECT_FALSE(app_->saveCapturedTask(task, meeting));
+  EXPECT_TRUE(app_->taskById(task["id"].toString()).isEmpty());
+}
+
+TEST_F(TimeAudit, ReopeningAndCompletingASelfReminderDoesNotDuplicateTomorrow) {
+  const auto day = QDate::currentDate().addDays(3);
+  auto draft = app_->newTaskDraft("todo");
+  draft["title"] = "Review deployment";
+  draft["reminder"] = true;
+  draft["remindAt"] = QDateTime(day, QTime(22, 30));
+  draft["recurrence"] = "every:day";
+  const auto id = draft["id"].toString();
+  ASSERT_TRUE(app_->saveTask(draft));
+  app_->moveTask(id, "done");
+  app_->moveTask(id, "todo");
+  app_->moveTask(id, "done");
+  int count = 0;
+  for(const auto& item : app_->tasks()->items()) {
+    if(item.title == "Review deployment" && item.local.remindAt.date() == day.addDays(1)) {
+      ++count;
+    }
+  }
+  EXPECT_EQ(count, 1);
+}
+
 TEST_F(TimeAudit, ReimportKeepsTypeAndAttendees) {
   QTemporaryDir dir;
   const QString path = dir.filePath(QStringLiteral("a.ics"));
@@ -393,6 +787,130 @@ int meetingCount(const QSignalSpy& spy) {
 
 }  // namespace
 
+TEST_F(TimeAudit, PersonalAlarmFollowsOnlyTheMovedSubscriptionOccurrenceAcrossRefreshAndRestart) {
+  app_->setAppSettingsJson(settingsJson(meetings()));
+  CalEvent master;
+  master.id = "sub:office:private-alarm";
+  master.title = "Late sync";
+  master.date = kMon;
+  master.start = 10;
+  master.end = 11;
+  master.reminderMinutes = 5;
+  master.rrule = "FREQ=WEEKLY";
+  auto second = master;
+  second.id = "sub:home:private-alarm";
+  second.reminderMinutes = CalEvent::kReminderOff;
+  app_->events()->reset({master, second});
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(master.id, kMon, 30));
+  EXPECT_EQ(app_->localCalendarAlarm(master.id, kMon), 30);
+  EXPECT_EQ(app_->localCalendarAlarm(master.id, kMon.addDays(7)), CalEvent::kReminderDefault);
+  EXPECT_EQ(app_->localCalendarAlarm(second.id, kMon), CalEvent::kReminderDefault);
+  EXPECT_EQ(app_->eventById(master.id).value("reminderMinutes").toInt(), 5);
+  app_->flushSave();
+  app_.reset();
+  app_ = std::make_unique<AppController>();
+  app_->setAppSettingsJson(settingsJson(meetings()));
+  auto moved = master;
+  moved.id = "sub:office:private-alarm-exception";
+  moved.rrule.clear();
+  moved.masterId = master.id;
+  moved.originalDate = kMon;
+  moved.date = kMon.addDays(1);
+  ASSERT_EQ(app_->replaceSubscriptionEvents("office", {master, moved}), 1);
+  EXPECT_EQ(app_->localCalendarAlarm(moved.id, kMon), 30);
+  EXPECT_FALSE(app_->setLocalCalendarAlarm(master.id, kMon, 45));
+  QSignalSpy spy(app_.get(), &AppController::notification);
+  app_->runAutomationAt(QDateTime(kMon, QTime(9, 31)));
+  EXPECT_EQ(meetingCount(spy), 0);
+  app_->runAutomationAt(QDateTime(moved.date, QTime(9, 31)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(kMon.addDays(7), QTime(9, 31)));
+  EXPECT_EQ(meetingCount(spy), 1);
+  app_->runAutomationAt(QDateTime(kMon.addDays(7), QTime(9, 56)));
+  EXPECT_EQ(meetingCount(spy), 2);
+  ASSERT_TRUE(app_->setLocalCalendarAlarm(moved.id, kMon, CalEvent::kReminderDefault));
+  EXPECT_EQ(app_->localCalendarAlarm(moved.id, kMon), CalEvent::kReminderDefault);
+}
+
+TEST_F(TimeAudit, HeldMeetingStillHasItsOwnActionsInTheWindowAndLog) {
+  app_->setAppSettingsJson(settingsJson(meetings()));
+  app_->setSafetySetting("immersion", true);
+  app_->setSafetySetting("immersionPassMeetings", false);
+  seed({}, 10.0, 10.5);
+  auto event = app_->events()->items().first();
+  event.conferenceUrl = "https://meet.example.invalid/private/first";
+  app_->events()->upsert(event);
+  app_->startImmersion();
+  QSignalSpy prompts(app_.get(), &AppController::reminderToast);
+  app_->runAutomationAt(QDateTime(kMon, QTime(9, 56)));
+  EXPECT_EQ(prompts.count(), 0);
+  app_->stopImmersion();
+  app_->releaseImmersionHeld();
+  ASSERT_EQ(prompts.count(), 1);
+  const auto route = prompts.first().first().toString();
+  QStringList actions;
+  for(const auto& option : app_->reminderOptions(route)) {
+    actions << option.toMap().value("id").toString();
+  }
+  EXPECT_EQ(actions, (QStringList{"open", "join", "snoozeShort"}));
+  bool logged = false;
+  for(const auto& entry : app_->eventLog()) {
+    if(entry.toMap().value("route").toString() == "reminder/" + route) {
+      logged = true;
+    }
+  }
+  EXPECT_TRUE(logged);
+  EXPECT_FALSE(route.contains("private"));
+  QSignalSpy opened(app_.get(), &AppController::openEventRequested);
+  app_->reminderAction(route, "open");
+  ASSERT_EQ(opened.count(), 1);
+  event.conferenceUrl = "https://meet.example.invalid/private/second";
+  app_->events()->upsert(event);
+  app_->reminderAction(route, "open");
+  EXPECT_EQ(opened.count(), 1);
+}
+
+TEST_F(TimeAudit, MeetingAlertOpensTheSameOccurrenceAfterRestartAndChangedLinksCancelItsSnooze) {
+  app_->setAppSettingsJson(settingsJson(meetings()));
+  const auto today = QDate::currentDate().addDays(1);
+  auto event = app_->newEventDraft(10, today.addDays(-7));
+  event["rrule"] = "FREQ=WEEKLY";
+  event["title"] = "Review";
+  app_->saveEvent(event);
+  ASSERT_EQ(app_->events()->rowCount(), 1);
+  auto original = app_->events()->items().first();
+  original.conferenceUrl = "https://meet.example.invalid/private/first";
+  app_->events()->upsert(original);
+  const auto tick = QDateTime(today, QTime(9, 56));
+  QSignalSpy spy(app_.get(), &AppController::notification);
+  app_->runAutomationAt(tick);
+  ASSERT_EQ(meetingCount(spy), 1);
+  QString route;
+  for(const auto& row : spy) {
+    if(row.at(2).toString() == "meeting") {
+      route = row.at(3).toString();
+    }
+  }
+  EXPECT_FALSE(route.contains("private"));
+  ASSERT_FALSE(route.isEmpty());
+  app_->snoozeReminderAt(route, 1, tick);
+  app_->flushSave();
+  app_.reset();
+  app_ = std::make_unique<AppController>();
+  QSignalSpy open(app_.get(), &AppController::openEventRequested);
+  app_->reminderAction(route, "open");
+  ASSERT_EQ(open.count(), 1);
+  EXPECT_EQ(open.at(0).at(0).toString(), event.value("id").toString());
+  EXPECT_EQ(open.at(0).at(1).toDate(), today);
+  EXPECT_EQ(open.at(0).at(2).toDate(), today);
+  auto changed = app_->events()->items().first();
+  changed.conferenceUrl = "https://meet.example.invalid/private/second";
+  app_->events()->upsert(changed);
+  QSignalSpy after(app_.get(), &AppController::notification);
+  app_->runAutomationAt(tick.addSecs(60));
+  EXPECT_EQ(meetingCount(after), 0);
+}
+
 TEST_F(TimeAudit, EveryOccurrenceOfASeriesReminds) {
   app_->setAppSettingsJson(settingsJson(meetings()));
   seed(QStringLiteral("FREQ=DAILY"), 10.0, 10.5);
@@ -433,6 +951,65 @@ TEST_F(TimeAudit, ARestartDoesNotRemindAgain) {
   EXPECT_EQ(meetingCount(spy), 0);
 }
 
+TEST_F(TimeAudit, AnOvernightSnoozeRetainsItsAddressAndActionsThroughRestartAndClockRollback) {
+  const QDate day = QDate::currentDate().addDays(1);
+  const QDateTime now(day, QTime(18, 55));
+  auto n = quietNotif();
+  n["desktopNotif"] = false;
+  n["quietHours"] = true;
+  n["quietFrom"] = "19:00";
+  n["quietTo"] = "09:00";
+  const auto json = settingsJson(n);
+  app_->setAppSettingsJson(json);
+  Task t;
+  t.id = "NIGHT-3";
+  t.title = "Report";
+  t.status = "todo";
+  t.local.remindAt = now;
+  t.local.reminder = true;
+  app_->tasks()->reset({t});
+  QSignalSpy before(app_.get(), &AppController::reminderToast);
+  app_->runAutomationAt(now);
+  ASSERT_EQ(before.size(), 1);
+  const auto route = before.first().at(0).toString();
+  const auto actions = app_->reminderOptions(route);
+  ASSERT_FALSE(actions.isEmpty());
+  app_->snoozeReminderAt(route, 10, now);
+  app_->runAutomationAt(now.addSecs(600));
+  app_->runAutomationAt(now.addSecs(660));
+  EXPECT_EQ(before.size(), 1);
+  ASSERT_EQ(app_->pendingSnoozes().size(), 1);
+  {
+    QFile file(heap::paths::dataDir() + QStringLiteral("/snoozes.json"));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto saved = QJsonDocument::fromJson(file.readAll()).array();
+    ASSERT_EQ(saved.size(), 1);
+    EXPECT_EQ(saved.first().toObject().value("fireAt").toString(), now.addSecs(600).toUTC().toString(Qt::ISODateWithMs));
+  }
+  app_->flushSave();
+  app_.reset();
+  app_ = std::make_unique<AppController>();
+  app_->setAppSettingsJson(json);
+  ASSERT_EQ(app_->pendingSnoozes().size(), 1);
+  EXPECT_EQ(app_->pendingSnoozes().front().id, route);
+  EXPECT_EQ(app_->pendingSnoozes().front().fireAt, now.addSecs(600));
+  QSignalSpy after(app_.get(), &AppController::reminderToast);
+  const auto morning = QDateTime(day.addDays(1), QTime(9, 0));
+  app_->runAutomationAt(morning.addSecs(-60));
+  EXPECT_TRUE(after.isEmpty());
+  app_->runAutomationAt(morning);
+  EXPECT_TRUE(app_->pendingSnoozes().isEmpty());
+  app_->runAutomationAt(morning.addSecs(-60));
+  app_->runAutomationAt(morning.addSecs(60));
+  ASSERT_EQ(after.size(), 1);
+  EXPECT_EQ(after.first().at(0).toString(), route);
+  EXPECT_EQ(app_->reminderOptions(route), actions);
+  QSignalSpy opened(app_.get(), &AppController::openTaskRequested);
+  app_->reminderAction(route, "open");
+  ASSERT_EQ(opened.size(), 1);
+  EXPECT_EQ(opened.first().at(0).toString(), t.id);
+}
+
 TEST_F(TimeAudit, AMeetingRightAfterQuietHoursStillReminds) {
   app_->setAppSettingsJson(settingsJson(meetings(/*quiet=*/true)));
   seed(QString(), 9.0, 9.5);
@@ -458,14 +1035,25 @@ TEST_F(TimeAudit, ADeadlineInQuietHoursIsHeldNotDropped) {
   t.dueAt = QDateTime(kMon, QTime(12, 0));
   t.dueHasTime = true;
   app_->tasks()->reset({t});
-  QSignalSpy spy(app_.get(), &AppController::toast);
+  QSignalSpy spy(app_.get(), &AppController::reminderToast);
 
   app_->runAutomationAt(QDateTime(kMon, QTime(7, 0)));
   const int during = spy.count();
   app_->runAutomationAt(QDateTime(kMon, QTime(9, 1)));
 
   EXPECT_EQ(during, 0);
-  EXPECT_GE(spy.count(), 1) << "delivered once the quiet window ends";
+  ASSERT_GE(spy.count(), 1) << "delivered once the quiet window ends";
+  const auto route = spy.first().at(0).toString();
+  const auto options = app_->reminderOptions(route);
+  ASSERT_EQ(options.size(), 1);
+  EXPECT_EQ(options.first().toMap().value("id").toString(), "open");
+  QSignalSpy opened(app_.get(), &AppController::openTaskRequested);
+  app_->reminderAction(route, "open");
+  ASSERT_EQ(opened.count(), 1);
+  t.dueAt = t.dueAt.addSecs(3600);
+  app_->tasks()->upsert(t);
+  app_->reminderAction(route, "open");
+  EXPECT_EQ(opened.count(), 1);
 }
 
 // ── APP-203: the minute tick writes reminders.json once, not per reminder ──
@@ -494,21 +1082,20 @@ TEST_F(TimeAudit, ManyDeadlinesInOneTickAreEachSentOnceAndRemembered) {
 
   app_->runAutomationAt(tick);
 
-  QFile f(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/reminders.json"));
+  QFile f(heap::paths::dataDir() + QStringLiteral("/reminders.json"));
   ASSERT_TRUE(f.open(QIODevice::ReadOnly));
   const QJsonObject sent = QJsonDocument::fromJson(f.readAll()).object();
   f.close();
-  int deadlineKeys = 0;
-  for(auto it = sent.constBegin(); it != sent.constEnd(); ++it) {
-    if(it.key().startsWith(QLatin1String("dl:DUE-"))) {
-      ++deadlineKeys;
-    }
+  // The same local task ID can appear in another profile. Each timestamp
+  // belongs to this task in this profile, not to the legacy unscoped key.
+  for(const Task& scheduled : tasks) {
+    const auto key = QStringLiteral("%1/dl:%2@%3").arg(app_->activeProfileId(), scheduled.id, scheduled.dueAt.toString(Qt::ISODate));
+    EXPECT_TRUE(sent.contains(key)) << key.toStdString();
   }
-  EXPECT_EQ(deadlineKeys, kDue) << "every reminder of the tick reached the file";
 
   // The next minute sends none of them again. (The file is what a restart
   // reads; its contents are checked above.)
-  QSignalSpy again(app_.get(), &AppController::toast);
+  QSignalSpy again(app_.get(), &AppController::reminderToast);
   app_->runAutomationAt(tick.addSecs(60));
   EXPECT_EQ(again.count(), 0);
 }
@@ -534,13 +1121,13 @@ TEST_F(TimeAudit, TheDateShortcutKeepsBothEdgesOfTheReminderWindow) {
                         task(QStringLiteral("LATE"), now.addSecs(-23 * 3600)),   // passed less than a day ago
                         task(QStringLiteral("FAR"), now.addDays(10)),            // nowhere near
                         task(QStringLiteral("OLD"), now.addSecs(-30 * 3600))});  // passed too long ago
-  QSignalSpy spy(app_.get(), &AppController::toast);
+  QSignalSpy spy(app_.get(), &AppController::reminderToast);
 
   app_->runAutomationAt(now);
 
   QStringList said;
   for(const QList<QVariant>& args : spy) {
-    said << args.value(0).toString();
+    said << args.value(1).toString();
   }
   const QString all = said.join(QChar('|'));
   EXPECT_TRUE(all.contains(QLatin1String("LEAD"))) << qPrintable(all);
@@ -554,16 +1141,44 @@ TEST_F(TimeAudit, TheDateShortcutKeepsBothEdgesOfTheReminderWindow) {
 TEST_F(TimeAudit, TheInAppToastSaysWhy) {
   app_->setAppSettingsJson(settingsJson(meetings()));
   seed(QString(), 10.0, 10.5);
-  QSignalSpy spy(app_.get(), &AppController::toast);
+  QSignalSpy spy(app_.get(), &AppController::reminderToast);
 
   app_->runAutomationAt(QDateTime(kMon, QTime(9, 56)));
 
   ASSERT_GE(spy.count(), 1);
-  EXPECT_TRUE(spy.last().at(0).toString().contains(QStringLiteral("sync")));
-  EXPECT_TRUE(spy.last().at(0).toString().contains(QStringLiteral("4"))) << "In 4 min · sync";
+  EXPECT_TRUE(spy.last().at(1).toString().contains(QStringLiteral("sync")));
+  EXPECT_TRUE(spy.last().at(1).toString().contains(QStringLiteral("4"))) << "In 4 min · sync";
 }
 
 // ── PLAT-18: no standup on a weekend ──
+
+TEST_F(TimeAudit, AStandupOpensItsOwnerAndExpiresWhenItsTimeChanges) {
+  auto n = quietNotif();
+  n["standupReminder"] = true;
+  n["meetingLead"] = 5;
+  QJsonObject calendar{{"standupTime", "10:00"}, {"workDays", QJsonArray{1, 2, 3, 4, 5, 6, 7}}};
+  app_->setAppSettingsJson(settingsJson(n, calendar));
+  app_->setSafetySetting("standupDraft", true);
+  const auto owner = app_->activeProfileId();
+  QSignalSpy reminders(app_.get(), &AppController::reminderToast);
+  QSignalSpy requests(app_.get(), &AppController::safetyOpenTasksRequested);
+  const auto today = QDate::currentDate();
+  app_->runAutomationAt(QDateTime(today, QTime(9, 56)));
+  ASSERT_EQ(reminders.count(), 1);
+  const auto route = reminders.first().first().toString();
+  const auto other = app_->createProfile("Standup profile", {});
+  ASSERT_FALSE(other.isEmpty());
+  app_->reminderAction(route, "open");
+  ASSERT_EQ(requests.count(), 1);
+  EXPECT_EQ(requests.first().at(1).toString(), owner);
+  EXPECT_EQ(requests.first().at(2).toString(), "standup");
+  calendar["standupTime"] = "11:00";
+  app_->setAppSettingsJson(settingsJson(n, calendar));
+  app_->reminderAction(route, "open");
+  EXPECT_EQ(requests.count(), 1);
+  app_->setActiveProfileId(owner);
+  app_->deleteProfile(other);
+}
 
 TEST_F(TimeAudit, NoStandupOnAWeekend) {
   QJsonObject n = quietNotif();
@@ -604,6 +1219,112 @@ int focusBlocks(AppController* app, const QString& taskId) {
 }
 
 }  // namespace
+
+TEST_F(TimeAudit, CalendarLinksAndMeetingNotesStayWithTheOriginalWorkspace) {
+  const auto owner = app_->activeProfileId();
+  auto linked = task("T-1", "todo");
+  linked.title = QStringLiteral("Original");
+  auto a = task("jira-a", "todo");
+  a.externalProvider = QStringLiteral("jira");
+  a.externalId = QStringLiteral("PAY-3");
+  a.externalUrl = QStringLiteral("https://jira.invalid/one/browse/PAY-3");
+  auto b = a;
+  b.id = QStringLiteral("jira-b");
+  b.externalUrl = QStringLiteral("https://jira.invalid/two/browse/PAY-3");
+  app_->tasks()->reset({linked, a, b});
+  EXPECT_TRUE(app_->eventTaskTarget("pay-3", owner, false).value("ambiguous").toBool());
+  EXPECT_EQ(app_->eventTaskTarget(b.externalUrl + "?page=2", owner, false).value("id").toString(), b.id);
+  const auto event = seed({});
+  const auto noteId = app_->openOrCreateMeetingNote(event, kMon);
+  ASSERT_FALSE(noteId.isEmpty());
+  app_->updateEvent(event, 10, 11, kMon.addDays(1));
+  EXPECT_EQ(app_->openOrCreateMeetingNote(event, kMon.addDays(1)), noteId);
+
+  const auto other = app_->createProfile("Meeting links");
+  ASSERT_FALSE(other.isEmpty());
+  auto duplicate = task("T-1", "todo");
+  duplicate.title = QStringLiteral("Other");
+  app_->tasks()->reset({duplicate});
+  EXPECT_EQ(app_->eventTaskTarget("T-1", owner, true).value("title").toString(), linked.title);
+  EXPECT_EQ(app_->eventTaskTarget("T-1", other, true).value("title").toString(), duplicate.title);
+  EXPECT_TRUE(app_->eventTaskTarget("T-1", {}, true).value("ambiguous").toBool());
+  EXPECT_EQ(app_->meetingNoteIdFor(event, {}, kMon.addDays(1)), noteId);
+  const auto count = app_->notes()->items().size();
+  QSignalSpy route(app_.get(), &AppController::meetingNoteProfileRequested);
+  EXPECT_TRUE(app_->openOrCreateMeetingNote(event, kMon.addDays(1)).isEmpty());
+  ASSERT_EQ(route.size(), 1);
+  EXPECT_EQ(route.first().at(2).toString(), owner);
+  EXPECT_EQ(app_->notes()->items().size(), count);
+  app_->setActiveProfileId(owner);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, LinkingAMeetingNeitherHidesTheTaskNorMakesTheMeetingFree) {
+  app_->setWorkdayStart(9);
+  app_->setWorkdayEnd(18);
+  auto t = task("T-1", "todo");
+  t.scheduledAt = QDateTime(kMon, QTime(15, 0));
+  t.scheduledHasTime = true;
+  t.scheduledMinutes = 60;
+  app_->tasks()->reset({t});
+  auto meeting = app_->newEventDraft(9, kMon);
+  meeting["taskId"] = t.id;
+  app_->saveEvent(meeting);
+  const auto check = [&]() {
+    const auto day = app_->todayData(kMon, false);
+    EXPECT_EQ(day.value("blocks").toList().size(), 2);
+    EXPECT_EQ(day.value("load").toMap().value("tasks").toInt(), 60);
+    const auto week = app_->dayLoads(kMon, 1);
+    ASSERT_EQ(week.size(), 1);
+    EXPECT_EQ(week.first().toMap().value("tasks").toInt(), 60);
+    const auto gap = app_->freeWindowAt(t.id, kMon, QDateTime(kMon, QTime(8, 0)));
+    EXPECT_TRUE(gap.value("found").toBool());
+    EXPECT_DOUBLE_EQ(gap.value("start").toDouble(), 10);
+  };
+  check();
+  meeting["type"] = "focus";
+  app_->saveEvent(meeting);
+  check();
+  meeting["profileId"] = QString();
+  app_->saveEvent(meeting);
+  check();
+}
+
+TEST_F(TimeAudit, ASharedGridMovesAndUndoesOnlyTheOwnersTaskAndItsBlock) {
+  const auto owner = app_->activeProfileId();
+  app_->tasks()->reset({task("T-1", "todo")});
+  app_->scheduleTask("T-1", 10, kMon);
+  const auto block = app_->events()->items().first().id;
+  const auto other = app_->createProfile("Shared focus calendar");
+  ASSERT_FALSE(other.isEmpty());
+  auto sameId = task("T-1", "todo");
+  sameId.scheduledAt = QDateTime(kMon, QTime(10, 0));
+  sameId.scheduledHasTime = true;
+  app_->tasks()->reset({sameId});
+  const auto moved = QDateTime(kMon.addDays(1), QTime(14, 0));
+  app_->updateEvent(block, 14, 15.5, moved.date());
+  EXPECT_EQ(app_->tasks()->items().first().scheduledAt, sameId.scheduledAt);
+  EXPECT_EQ(app_->activeProfileId(), other);
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->tasks()->items().first().scheduledAt, moved);
+  EXPECT_EQ(app_->tasks()->items().first().scheduledMinutes, 90);
+  app_->setActiveProfileId(other);
+  app_->undo();
+  EXPECT_EQ(app_->eventById(block).value("date").toDate(), kMon);
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->tasks()->items().first().scheduledAt, sameId.scheduledAt);
+  app_->setActiveProfileId(other);
+  app_->redo();
+  app_->deleteEvent(block);
+  EXPECT_TRUE(app_->tasks()->items().first().scheduledAt.isValid());
+  app_->setActiveProfileId(owner);
+  EXPECT_FALSE(app_->tasks()->items().first().scheduledAt.isValid());
+  app_->setActiveProfileId(other);
+  app_->undo();
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->tasks()->items().first().scheduledAt, moved);
+  app_->deleteProfile(other);
+}
 
 TEST_F(TimeAudit, MovingAFocusBlockMovesTheTasksSchedule) {
   app_->tasks()->reset({task(QStringLiteral("T-1"), QStringLiteral("todo"))});
@@ -865,6 +1586,141 @@ TEST_F(TimeAudit, AnImportedCancellationDeletesTheStoredOccurrence) {
   EXPECT_EQ(datesOf(app_->eventOccurrences(mon, mon.addDays(14))), (QVector<QDate>{mon, mon.addDays(14)}));
 }
 
+TEST_F(TimeAudit, OlderIcsDoesNotRestoreACancelledOccurrenceOrRewriteAnotherProfile) {
+  QTemporaryDir dir;
+  const QString path = dir.filePath(QStringLiteral("series.ics"));
+  const auto file = QUrl::fromLocalFile(path);
+  const QString weekly = QStringLiteral(
+      "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:team\r\nSEQUENCE:2\r\nSUMMARY:Platform\r\n"
+      "DTSTART:20310602T100000\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+  ASSERT_TRUE(writeFile(path, weekly));
+  const auto first = app_->importIcs(file, true);
+  ASSERT_EQ(first.value("imported").toInt(), 1);
+  ASSERT_EQ(app_->events()->rowCount(), 0);
+  ASSERT_EQ(app_->importIcs(file, false, first.value("token").toString()).value("imported").toInt(), 1);
+  ASSERT_TRUE(writeFile(path,
+                        QStringLiteral("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:team\r\nSEQUENCE:3\r\n"
+                                       "RECURRENCE-ID:20310609T100000\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")));
+  ASSERT_EQ(app_->importIcs(file).value("updated").toInt(), 1);
+  ASSERT_TRUE(writeFile(path, weekly));
+  const auto skipped = app_->importIcs(file);
+  EXPECT_EQ(skipped.value("skipped").toInt(), 1);
+  EXPECT_EQ(skipped.value("updated").toInt(), 0);
+  EXPECT_TRUE(app_->eventOccurrences(QDate(2031, 6, 9), QDate(2031, 6, 9)).isEmpty());
+
+  const auto snapshot = app_->importIcs(file, true);
+  const auto original = app_->activeProfileId();
+  const QString second = app_->createProfile(QStringLiteral("Different team"));
+  ASSERT_FALSE(second.isEmpty());
+  ASSERT_NE(original, second);
+  ASSERT_EQ(app_->activeProfileId(), second);
+  ASSERT_FALSE(snapshot.value("token").toString().isEmpty());
+  EXPECT_FALSE(app_->importIcs(file, false, snapshot.value("token").toString()).value("error").toString().isEmpty());
+  ASSERT_TRUE(writeFile(path, QString(weekly).replace(QStringLiteral("Platform"), QStringLiteral("Private"))));
+  const auto added = app_->importIcs(file);
+  EXPECT_EQ(added.value("imported").toInt(), 1);
+  EXPECT_EQ(app_->importIcs(file).value("updated").toInt(), 1);
+  EXPECT_EQ(app_->events()->rowCount(), 2);
+  EXPECT_EQ(app_->eventById(QStringLiteral("team")).value("title").toString(), QStringLiteral("Platform"));
+
+  ASSERT_TRUE(app_->exportIcsToFile(file));
+  QFile f(path);
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  const QByteArray output = f.readAll();
+  EXPECT_TRUE(output.contains("SUMMARY:Private"));
+  EXPECT_FALSE(output.contains("SUMMARY:Platform"));
+  app_->setActiveProfileId(original);
+  app_->deleteProfile(second);
+}
+
+TEST_F(TimeAudit, ShareOneCalendarAndDateWithoutAnotherFeedOrAnExceptionAddress) {
+  const auto day = kMon.addDays(7);
+  CalEvent master;
+  master.id = "sub:office:private-user@example.invalid";
+  master.date = kMon;
+  master.start = 9;
+  master.end = 10;
+  master.title = "Old time";
+  master.rrule = "FREQ=WEEKLY";
+  auto moved = master;
+  moved.id = "sub:office:private-override@example.invalid";
+  moved.rrule.clear();
+  moved.originalDate = day;
+  moved.masterId = master.id;
+  moved.date = day.addDays(1);
+  moved.title = "Moved https://meet.example.invalid/private mail@example.invalid";
+  moved.location = "Location-private";
+  moved.conferenceUrl = "https://extra.example.invalid";
+  auto other = master;
+  other.id = "sub:home:family";
+  other.date = moved.date;
+  other.rrule.clear();
+  other.title = "Family";
+  auto local = moved;
+  local.masterId.clear();
+  local.originalDate = {};
+  local.profileId = app_->activeProfileId();
+  local.id = "local";
+  local.title = "Local";
+  app_->events()->reset({local, master, moved, other});
+  const auto target = moved.date;
+  QVariantMap options{{"subscriptionIds", QStringList{"office"}}, {"local", false}, {"details", false}, {"from", target}, {"to", target}};
+  QTemporaryDir dir;
+  const auto file = QUrl::fromLocalFile(dir.filePath("limited.ics"));
+  const auto preview = app_->previewCalendarExport(options);
+  ASSERT_EQ(preview.value("count").toInt(), 1);
+  options["token"] = preview.value("token");
+  ASSERT_TRUE(app_->exportIcsToFile(file, options));
+  QFile f(file.toLocalFile());
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  const auto bytes = f.readAll();
+  f.close();
+  EXPECT_TRUE(bytes.contains("SUMMARY:Moved"));
+  for(const char* hidden : {"example.invalid", "Location-private", "RRULE", "RECURRENCE-ID", "Family", "Local", "Old time", "private"}) {
+    EXPECT_FALSE(bytes.contains(hidden)) << hidden;
+  }
+  options["details"] = true;
+  EXPECT_FALSE(app_->exportIcsToFile(file, options)) << "the redacted preview cannot authorize details";
+  options.remove("token");
+  options.remove("to");
+  EXPECT_TRUE(app_->previewCalendarExport(options).value("invalidRange").toBool());
+  EXPECT_FALSE(app_->exportIcsToFile(file, options));
+  options["to"] = target.addDays(-1);
+  EXPECT_FALSE(app_->exportIcsToFile(file, options));
+  options["to"] = target.addDays(900);
+  EXPECT_FALSE(app_->exportIcsToFile(file, options));
+  app_->events()->reset({});
+  ASSERT_EQ(app_->importIcs(file).value("imported").toInt(), 1);
+  const auto copy = app_->events()->items().first();
+  EXPECT_TRUE(copy.rrule.isEmpty());
+  EXPECT_TRUE(copy.masterId.isEmpty());
+  EXPECT_EQ(copy.date, target);
+  EXPECT_FALSE(app_->isSubscriptionEvent(copy.id));
+}
+
+TEST_F(TimeAudit, ImportedSubscriptionSnapshotIsEditableAndRedactionIsExplicit) {
+  QTemporaryDir dir;
+  const QString path = dir.filePath(QStringLiteral("copy.ics"));
+  const auto file = QUrl::fromLocalFile(path);
+  ASSERT_TRUE(writeFile(path,
+                        QStringLiteral("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:sub:example:meeting\r\n"
+                                       "DTSTART:20310602T100000\r\nSUMMARY:Sync\r\nDESCRIPTION:Private notes\r\n"
+                                       "URL:https://docs.example.invalid/spec\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")));
+  ASSERT_EQ(app_->importIcs(file).value("imported").toInt(), 1);
+  ASSERT_EQ(app_->events()->rowCount(), 1);
+  const QString id = app_->events()->items().first().id;
+  EXPECT_FALSE(app_->isSubscriptionEvent(id));
+  app_->updateEvent(id, 12, 13, QDate(2031, 6, 2));
+  EXPECT_DOUBLE_EQ(app_->eventById(id).value("start").toDouble(), 12);
+  ASSERT_TRUE(app_->exportIcsToFile(file, {{"details", false}}));
+  QFile f(path);
+  ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+  const QByteArray output = f.readAll();
+  EXPECT_TRUE(output.contains("SUMMARY:Sync"));
+  EXPECT_FALSE(output.contains("Private notes"));
+  EXPECT_FALSE(output.contains("docs.example"));
+}
+
 // TIME-10: our own export with a moved occurrence comes back as an update,
 // however many times, and an earlier import's double is folded away.
 TEST_F(TimeAudit, ReimportingOurExportDoesNotDoubleMovedOccurrences) {
@@ -955,6 +1811,12 @@ int main(int argc, char** argv) {
   qputenv("XDG_CONFIG_HOME", scratch.path().toUtf8());
   qputenv("XDG_DATA_HOME", scratch.path().toUtf8());
 
+  // Windows ignores XDG_DATA_HOME. Keep both state and delivery markers
+  // in this invocation's directory so a previous run cannot retain profiles.
+  if(!scratch.isValid()) {
+    return 1;
+  }
+  heap::paths::setDataDir(scratch.path());
   QApplication qapp(argc, argv);
 
   ::testing::InitGoogleTest(&argc, argv);

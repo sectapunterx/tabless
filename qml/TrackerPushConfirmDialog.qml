@@ -1,13 +1,9 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import TodoCpp
 
-// The not-yours write (APP-204, X/N-Dlg-Conflict right, R2-033). The check
-// Tabless makes right before a status write found the issue is not the
-// user's any more — assigned to someone else, or out of the filter — so
-// nothing was sent. The card says whose it is and asks once; there is no
-// "don't ask again" for a ticket that is not yours. "Only here" is the
-// default (focus, Enter, Esc) and leaves the card marked "not sent"; "Send
-// anyway" is the only way the status still goes out.
+// The preflight checks status and filter membership. A locally cached
+// assignee may have changed and is not part of that response.
 SmallDialog {
     id: root
     objectName: "trackerPushConfirm"
@@ -17,25 +13,31 @@ SmallDialog {
     property string tracker: ""
     property string remoteStatus: ""
     property string target: ""
-    property string assignee: ""
+    property string issueUrl: ""
+    property string account: ""
+    property string address: ""
 
     function ask(taskId, key, title, tracker, remoteStatus, target) {
         root.taskId = taskId;
+        root.address = AppController.trackerStatusKey(taskId);
         root.key = key;
         root.issueTitle = title;
         root.tracker = tracker;
         root.remoteStatus = remoteStatus;
         root.target = target;
-        const t = AppController.taskById(taskId);
-        root.assignee = t && t.ticket && t.ticket.assignee ? String(t.ticket.assignee)
-                      : (t && t.assignee ? String(t.assignee) : "");
+        root.issueUrl = AppController.externalUrlFor(taskId).toString();
         root.open();
     }
 
-    width: Math.min(428, (parent ? parent.width : 428) - 32)
-    title: root.assignee.length > 0 ? I18n.t("tracker.notMine.assigned").arg(root.assignee.replace(/\.$/, ""))
-                                    : I18n.t("tracker.notMine.outside").arg(root.tracker)
-    fact: I18n.t("tracker.notMine.body").arg(root.key).arg(root.tracker)
+    width: Theme.popupWidth(428, Overlay.overlay)
+    title: I18n.t("tracker.notMine.outside").arg(root.tracker)
+    eyebrow: [root.account, root.issueUrl].filter(Boolean).join("\n")
+    fact: I18n.t("tracker.notMine.body").arg(root.key).arg(root.tracker) + "\n"
+          + (root.issueTitle ? root.issueTitle + "\n" : "") + root.remoteStatus + " → " + root.target
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root.close(); }
+    }
     onOpened: keepBtn.forceActiveFocus(Qt.TabFocusReason)
     onAccepted: root.close()
 
@@ -54,8 +56,9 @@ SmallDialog {
             objectName: "trackerPushConfirmSend"
             text: I18n.t("tracker.confirm.send")
             onClicked: {
+                if (!root.opened) return;
                 root.close();
-                AppController.confirmTrackerPush(root.taskId);
+                AppController.confirmTrackerPush(root.taskId, root.address, true);
             }
         }
     ]

@@ -41,6 +41,8 @@ ColumnLayout {
     property bool showAll: false
     // The flyout supplies its own heading and scrolls the complete list.
     property bool inPopover: false
+    property bool expandable: !inPopover
+    property bool showAge: true
     onVisibleChanged: {
         if (!root.inPopover) return;
         if (root.visible) root._rev++;
@@ -74,6 +76,20 @@ ColumnLayout {
         onTriggered: root._rev++
     }
     readonly property var rows: root._rev >= 0 ? AppController.mrWaitRows() : []
+    readonly property var duplicates: {
+        const refs = {};
+        for (const r of root.rows) {
+            refs[r.ref] = (refs[r.ref] || 0) + 1;
+            const key = r.ref + "/" + r.project;
+            refs[key] = (refs[key] || 0) + 1;
+        }
+        return refs;
+    }
+    function source(r) {
+        if (root.duplicates[r.ref] < 2) return "";
+        if (r.project && root.duplicates[r.ref + "/" + r.project] === 1) return r.project;
+        return String(r.url || "").replace(/^https?:\/\//i, "").replace(/\/(?:-\/merge_requests|pull)\/\d+\/?$/, "");
+    }
     // What went today ("ушло N"), and the last sync that landed.
     readonly property var gone: root._rev >= 0 ? AppController.mrWaitsGoneToday() : []
     readonly property var syncedAt: root._rev >= 0 ? AppController.mrWaitsSyncedAt() : null
@@ -83,7 +99,7 @@ ColumnLayout {
     readonly property int liveCount: root.rows.filter(r => !r.leaving).length
     readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
     readonly property var shownRows: root.inPopover && !root.visible ? []
-                                    : root.inPopover || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
+                                    : !root.expandable || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
     visible: root.hasAny
 
     // "CI · ответить в 3 тредах · просят твоё ревью" without the ✕ (drawn
@@ -99,12 +115,23 @@ ColumnLayout {
     }
     function hasCard(r) { return String(r.taskId || "").length > 0; }
     function firstThread(r) { return r.threads && r.threads.length > 0 ? r.threads[0] : null; }
+    property var viewer: null
+    Component { id: viewerComponent; ReviewDialog {} }
+    function selectReview(r) {
+        return root.hasCard(r) && (!r.scope || AppController.selectWaitReview(r.taskId, r.profileId, r.scope, r.url));
+    }
     function openThread(r) {
         const t = root.firstThread(r);
+        const target = root.selectReview(r) ? AppController.reviewTarget(r.taskId) : {};
+        if (target.connected && target.open && target.url === r.url) {
+            if (!root.viewer) root.viewer = viewerComponent.createObject(root);
+            root.viewer.start(r.taskId, t ? t.id : "");
+            return;
+        }
         AppController.openMrThread(String(t ? t.url : (r.openUrl || r.url || "")));
     }
     function openCard(r) {
-        if (root.hasCard(r)) root.taskRequested(r.taskId);
+        if (root.selectReview(r)) root.taskRequested(r.taskId);
     }
     // Enter: the task here; a request with no card opens its thread.
     function openRow(r) {
@@ -129,7 +156,7 @@ ColumnLayout {
         return ok;
     }
     function openCi(r, anchor) {
-        if (r.ci !== "failed" || !root.hasCard(r)) return false;
+        if (r.ci !== "failed" || !root.selectReview(r)) return false;
         ciLoader.active = true;
         (ciLoader.item as CiPopover).openAt(anchor, r.taskId);
         return true;
@@ -302,9 +329,10 @@ ColumnLayout {
             radius: Theme.radiusSm
             color: row.active ? Theme.surfaceCardHover : "transparent"
             readonly property bool active: rowCA.hovered || rowCA.keyboardFocused
-            readonly property string sub: root.reasonText(row.modelData)
+            readonly property string source: root.source(row.modelData)
+            readonly property string sub: (row.source ? row.source + " · " : "") + root.reasonText(row.modelData)
             // Narrow, the age moves onto this line: the title's is hidden.
-            readonly property string line: root.narrow && String(row.modelData.ago || "").length > 0 && !row.leaving
+            readonly property string line: root.showAge && root.narrow && String(row.modelData.ago || "").length > 0 && !row.leaving
                                            ? (row.sub.length > 0 ? row.sub + " · " : "") + row.modelData.ago : row.sub
             // The request's CI failed: "✕ CI · 1 тред · 5 дн", the ✕ the
             // only colour (dogfood 2026-10-22).
@@ -328,7 +356,7 @@ ColumnLayout {
             ClickArea {
                 id: rowCA
                 objectName: "sidebar-wait-open"
-                label: row.modelData.ref + " " + row.modelData.title
+                label: row.source + " " + row.modelData.ref + " " + row.modelData.title
                 tip: row.sub
                 showTip: false
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
@@ -421,7 +449,7 @@ ColumnLayout {
                     }
                     Text {
                         objectName: "sidebar-wait-age"
-                        visible: text.length > 0
+                        visible: root.showAge && text.length > 0
                         text: String(row.modelData.ago || "")
                         textFormat: Text.PlainText
                         color: Theme.textDim
@@ -483,7 +511,7 @@ ColumnLayout {
     Text {
         id: moreText
         objectName: "sidebar-waits-more"
-        visible: !root.inPopover && root.rows.length > root.limit
+        visible: root.expandable && root.rows.length > root.limit
         Layout.leftMargin: Theme.spMd
         Layout.topMargin: Theme.sp2xs
         textFormat: Text.PlainText

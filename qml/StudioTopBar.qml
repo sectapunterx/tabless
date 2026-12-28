@@ -96,12 +96,21 @@ Rectangle {
     FileDialog {
         id: bgFileDialog
         fileMode: FileDialog.OpenFile
-        nameFilters: ["Images (*.png *.jpg *.jpeg *.webp *.bmp)"]
-        onAccepted: {
-            const res = AppController.importWorkspaceBackground(bgFileDialog.selectedFile);
-            if (res && res.ok) Workspace.setBackgroundFromImport(res);
-            else if (res && res.error) AppController.showToast(String(res.error));
-        }
+        nameFilters: [I18n.t("ws.file.images") + " (*.png *.jpg *.jpeg *.webp *.bmp)"]
+        onAccepted: Workspace.processFile("background",selectedFile)
+    }
+    FileDialog {
+        id: saveLayout
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "tabless-layout"
+        nameFilters: ["Tabless (*.tabless-layout)"]
+        onAccepted: Workspace.processFile("save",selectedFile)
+    }
+    FileDialog {
+        id: openLayout
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Tabless (*.tabless-layout)"]
+        onAccepted: Workspace.processFile("open",selectedFile)
     }
 
     readonly property var _selWidget: root.onCanvasScreen
@@ -257,6 +266,7 @@ Rectangle {
                         if (root._selWidget) {
                             return I18n.t("ws.bar.selected") + ": " + I18n.t("ws.widget." + String(root._selWidget.type)) + " • Esc";
                         }
+                        if (Workspace.fileBusy) return I18n.t("ws.file.busy");
                         if (selectionStatus.inspecting) {
                             return I18n.t("ws.bar.selectedBlock") + " • Esc";
                         }
@@ -286,6 +296,7 @@ Rectangle {
         }
         TopBarBtn {
             objectName: "ws-banner-save"
+            enabled: !Workspace.fileBusy
             iconName: "check"
             label: I18n.t("common.save")
             accent: true
@@ -626,19 +637,24 @@ Rectangle {
         columnSpacing: Theme.spSm
         rowSpacing: Theme.spSm
         Repeater {
+            id: tileItems
             model: grid.themes
-            delegate: Rectangle {
+            delegate: FocusScope {
                 id: tile
+                required property int index
                 required property var modelData
                 objectName: "ws-theme-" + tile.modelData.id
                 readonly property bool chosen: Theme.activePresetId === tile.modelData.id
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 implicitHeight: Theme.px(56)
-                color: tile.chosen ? Theme.accentSoft : (pick.hovered ? Theme.panel3 : Theme.panel2)
-                border.width: 1
-                border.color: tile.chosen ? Theme.accent : Theme.border
-                radius: Theme.radiusMd
+                Rectangle {
+                    anchors.fill: parent
+                    color: tile.chosen ? Theme.accentSoft : (pick.hovered ? Theme.panel3 : Theme.panel2)
+                    border.width: 1
+                    border.color: tile.chosen ? Theme.accent : Theme.border
+                    radius: Theme.radiusMd
+                }
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: Theme.spSm
@@ -687,11 +703,31 @@ Rectangle {
                 }
                 ClickArea {
                     id: pick
+                    focus: true
                     label: presetName.text
                     showTip: presetName.truncated
                     role: Accessible.RadioButton
                     checkable: true
                     checked: tile.chosen
+                    activeFocusOnTab: tile.chosen || (tile.index === 0 && !grid.themes.some(t => t.id === Theme.activePresetId))
+                    Keys.onPressed: event => {
+                        let next = tile.index;
+                        switch (event.key) {
+                        case Qt.Key_Left: --next; break;
+                        case Qt.Key_Right: ++next; break;
+                        case Qt.Key_Up: next -= grid.columns; break;
+                        case Qt.Key_Down: next += grid.columns; break;
+                        case Qt.Key_Home: next = 0; break;
+                        case Qt.Key_End: next = tileItems.count-1; break;
+                        default: return;
+                        }
+                        event.accepted = true;
+                        const item = tileItems.itemAt(next);
+                        if (!item) return;
+                        const theme = grid.themes[next];
+                        Workspace.previewTheme(theme.id, theme.base);
+                        item.forceActiveFocus(Qt.TabFocusReason);
+                    }
                     onActivated: Workspace.previewTheme(tile.modelData.id, tile.modelData.base)
                 }
             }
@@ -727,12 +763,8 @@ Rectangle {
             id: look
             objectName: "ws-look-panel"
             spacing: Theme.spMd
-            readonly property var featured: [Presets.HEAP_INK, Presets.TOKYO_NIGHT, Presets.CARBON_EMERALD, Presets.PAPER_WARM]
-            readonly property var extraThemes: {
-                const shown = look.featured.map(t => t.id);
-                const rest = Presets.PRESETS.filter(t => shown.indexOf(t.id) === -1);
-                return rest.concat(Theme.customThemes.map(t => Presets.resolve(t.id, Theme.customThemes, t.base)));
-            }
+            readonly property var featured: Presets.PRESETS
+            readonly property var extraThemes: Theme.customThemes.map(t => Presets.resolve(t.id, Theme.customThemes, t.base))
 
             LookTitle { text: I18n.t("settings.appearance.theme") }
             LookThemes { themes: look.featured }
@@ -776,7 +808,7 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spXs
-                    PillButton { small: true; text: I18n.t("ws.look.pickImage"); onClicked: bgFileDialog.open() }
+                    PillButton { small: true; enabled: !Workspace.fileBusy; text: I18n.t("ws.look.pickImage"); onClicked: bgFileDialog.open() }
                     PillButton { visible: Workspace.hasBackground; small: true; text: I18n.t("ws.look.clearImage"); onClicked: Workspace.clearBackground() }
                 }
                 RowLayout {
@@ -844,6 +876,29 @@ Rectangle {
                 visible: transfer.expanded
                 Layout.fillWidth: true
                 spacing: Theme.spSm
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("ws.file.hint")
+                    color: Theme.textMuted
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.fsXs
+                }
+                PillButton {
+                    objectName: "studio-save-layout"
+                    Layout.fillWidth: true
+                    small: true
+                    enabled: !Workspace.fileBusy
+                    text: I18n.t("ws.file.save")
+                    onClicked: saveLayout.open()
+                }
+                PillButton {
+                    objectName: "studio-open-layout"
+                    Layout.fillWidth: true
+                    small: true
+                    enabled: !Workspace.fileBusy
+                    text: I18n.t("ws.file.open")
+                    onClicked: openLayout.open()
+                }
                 PillButton {
                     Layout.fillWidth: true
                     small: true
@@ -881,7 +936,7 @@ Rectangle {
                 PillButton {
                     Layout.fillWidth: true
                     small: true
-                    enabled: importBox.text.trim().length > 0
+                    enabled: !Workspace.fileBusy && importBox.text.trim().length > 0
                     text: I18n.t("ws.importJson")
                     onClicked: {
                         if (Workspace.importJsonString(importBox.text)) importBox.clear();

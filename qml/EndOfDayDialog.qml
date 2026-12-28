@@ -49,6 +49,11 @@ Popup {
                                   && root.timerRows.length === 0 && root.trackedSeconds <= 0
 
     signal taskActivated(string id)
+    signal journalRequested(string id)
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { if (root.visible) root.close(); }
+    }
 
     // The leftover under the keyboard (A2-31): j / k walk them, t / w / s / c
     // carry it, Enter opens it.
@@ -60,7 +65,7 @@ Popup {
 
     function _read() {
         root.summary = AppController.endOfDaySummary();
-        root.trackedSeconds = AppController.trackedSecondsOn(root.summary.date || new Date());
+        root.trackedSeconds = Number(root.summary.trackedSeconds || 0);
     }
     function carry(id, mode) {
         if (root.carried[id]) return;
@@ -133,6 +138,9 @@ Popup {
         const parts = [I18n.t("eod.fact.closed").arg(root.closedCount)];
         if (root.trackedSeconds >= 60)
             parts.push(I18n.t("eod.fact.timer").arg(I18n.fmtMinutes(Math.round(root.trackedSeconds / 60))));
+        if ((root.summary.overlaps || []).length > 0) {
+            parts.push(I18n.t("eod.elapsed").arg(I18n.fmtMinutes(Math.round(root.summary.elapsedSeconds / 60))));
+        }
         parts.push(I18n.t("eod.remaining").arg(root.remaining));
         return parts.join(" · ");
     }
@@ -193,6 +201,42 @@ Popup {
             wrapMode: Text.Wrap
         }
 
+        ListView {
+            id: overlaps
+            objectName: "end-of-day-overlaps"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.topMargin: Theme.spXs
+            Layout.preferredHeight: Math.min(count, 3) * Theme.px(26)
+            visible: count > 0
+            model: root.summary.overlaps || []
+            clip: true
+            ScrollBar.vertical: ThinScrollBar {}
+            delegate: Text {
+                id: overlap
+                required property var modelData
+                required property int index
+                objectName: "end-of-day-overlap-" + index
+                width: overlaps.width - Theme.spMd
+                height: Theme.px(26)
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: I18n.t("local.sessions.overlap") + " · " + I18n.fmtTime(modelData.start)
+                      + "–" + I18n.fmtTime(modelData.end) + " · " + modelData.id + " " + modelData.title
+                color: Theme.signalNow
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                ClickArea {
+                    label: overlap.text
+                    onActivated: {
+                        root.close();
+                        root.journalRequested(overlap.modelData.id);
+                    }
+                }
+            }
+        }
+
         Flickable {
             id: carryFlick
             objectName: "end-of-day-scroll"
@@ -220,7 +264,17 @@ Popup {
                         id: taskRow
                         required property var modelData
                         required property int index
-                        readonly property var task: AppController.taskById(taskRow.modelData.id)
+                        readonly property var task: {
+                            void taskRow.mode;
+                            return AppController.taskById(taskRow.modelData.id);
+                        }
+                        readonly property bool afterDue: {
+                            const t = taskRow.task;
+                            if (!t || !t.scheduledAt || !t.dueAt) return false;
+                            const day = TaskDates.daysFrom(t.scheduledAt, t.dueAt);
+                            return day > 0 || (day === 0 && !!t.scheduledHasTime && !!t.dueHasTime
+                                              && new Date(t.scheduledAt).getTime() > new Date(t.dueAt).getTime());
+                        }
                         readonly property string mode: root.carried[taskRow.modelData.id] || ""
                         readonly property bool reviewed: taskRow.mode.length > 0
                         readonly property bool current: !taskRow.reviewed && root.cursor === taskRow.index
@@ -233,7 +287,8 @@ Popup {
                             if (!taskRow.due) return status;
                             const dueLabel = TaskDates.daysFrom(taskRow.task.dueAt, AppController.today) < 0
                                            ? taskRow.due : I18n.t("list.due").arg(taskRow.due);
-                            return status ? status + " · " + dueLabel : dueLabel;
+                            const detail = status ? status + " · " + dueLabel : dueLabel;
+                            return taskRow.afterDue && !taskRow.reviewed ? detail + " · " + I18n.t("eod.afterDue") : detail;
                         }
                         objectName: "end-of-day-task-" + modelData.id
                         width: carryCol.width
@@ -292,9 +347,9 @@ Popup {
                                                 objectName: "end-of-day-status-" + taskRow.modelData.id
                                                 visible: taskRow.reviewed
                                                 Layout.fillWidth: true
-                                                text: taskRow.result
+                                                text: taskRow.result + (taskRow.afterDue ? " · " + I18n.t("eod.afterDue") : "")
                                                 textFormat: Text.PlainText
-                                                color: Theme.checkDoneText
+                                                color: taskRow.afterDue ? Theme.warning : Theme.checkDoneText
                                                 font.family: Theme.fontUi
                                                 font.pixelSize: Theme.fsSm
                                                 wrapMode: Text.Wrap
@@ -400,7 +455,7 @@ Popup {
                     required property var modelData
                     objectName: "end-of-day-timer-" + modelData.id
                     Layout.fillWidth: true
-                    text: I18n.t("eod.timerRunning").arg(timerLine.modelData.title)
+                    text: I18n.t("eod.timerRunning").arg([timerLine.modelData.profile, timerLine.modelData.title].filter(Boolean).join(" · "))
                     textFormat: Text.PlainText
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -410,7 +465,7 @@ Popup {
                         objectName: "end-of-day-stop-" + timerLine.modelData.id
                         label: I18n.t("eod.stopTimer")
                         onActivated: {
-                            AppController.stopTaskTimer(timerLine.modelData.id);
+                            AppController.stopTaskTimer(timerLine.modelData.id, timerLine.modelData.profileId);
                             root._read();
                         }
                     }

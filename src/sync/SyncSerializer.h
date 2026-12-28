@@ -19,11 +19,12 @@ namespace heap::sync {
 // line-by-line, so the byte output for a given logical state must not depend on
 // in-memory ordering. QJsonObject already keeps its keys sorted, so the only
 // remaining source of churn is entity arrays — those are sorted by "id" before
-// emission. Two profiles that differ only in task/person/status vector order
+// emission. Two profiles that differ only in task/person vector order
 // therefore serialize to identical bytes, and a round-trip is idempotent.
 class SyncSerializer {
  public:
-  // Profile → pretty-printed JSON (tasks/people/statuses sorted by id).
+  // Profile → pretty-printed JSON (tasks/people sorted by id, user-defined
+  // order preserved for columns, notes, saved views and history).
   static QByteArray serializeProfile(const Profile& p);
   // JSON → Profile. Returns nullopt when the document is not a JSON object.
   static std::optional<Profile> deserializeProfile(const QByteArray& json);

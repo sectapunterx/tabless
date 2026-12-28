@@ -148,13 +148,14 @@ class MarkdownEditorController : public QObject {
   void onContentsChange(int position, int removed, int added);
   void renumberAfterEdit();
 
-  QQuickTextDocument* m_target = nullptr;
+  QPointer<QQuickTextDocument> m_target;
   QPointer<QTextDocument> m_watched;
   QMetaObject::Connection m_watchConnection;
   Selection m_selection;
   // The span the last edit touched, until the renumbering has looked at it.
   int m_changedFrom = -1;
   int m_changedTo = -1;
+  int m_previousBlocks = 0;
   bool m_renumbering = false;
 };
 

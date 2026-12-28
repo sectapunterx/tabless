@@ -196,12 +196,10 @@ jobs:
           HEAP_OAUTH_ASANA_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_ASANA_CLIENT_SECRET }}
           HEAP_OAUTH_CLICKUP_CLIENT_ID: ${{ secrets.HEAP_OAUTH_CLICKUP_CLIENT_ID }}
           HEAP_OAUTH_CLICKUP_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_CLICKUP_CLIENT_SECRET }}
-          HEAP_OAUTH_BITBUCKET_CLIENT_ID: ${{ secrets.HEAP_OAUTH_BITBUCKET_CLIENT_ID }}
-          HEAP_OAUTH_BITBUCKET_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_BITBUCKET_CLIENT_SECRET }}
         shell: msys2 {0}
         run: |
           MSYS_ROOT=$(cygpath -m "${{ steps.msys2.outputs.msys2-location }}")
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMSYS_ROOT="$MSYS_ROOT" \
+          cmake -B build -G Ninja -DHEAP_REQUIRE_KEYCHAIN=ON -DCMAKE_BUILD_TYPE=Release -DMSYS_ROOT="$MSYS_ROOT" \
             -DHEAP_CHANNEL="${{ needs.meta.outputs.channel }}"
           cmake --build build --target heap --parallel $(nproc)
 
@@ -392,20 +390,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build g++ file \
+            cmake ninja-build g++ file libsecret-1-dev pkg-config \
             libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 \
             libfontconfig1-dev libfreetype-dev libdbus-1-3 libxcb1-dev \
             libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
             libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
 
-      # Same Qt as CI. QtKeychain is not on aqt, so, as on macOS, SecretStore
-      # keeps tokens in its secrets.json fallback.
       - name: Install Qt6
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
           version: "6.9.1"
           cache: true
           modules: qtnetworkauth
+
+      - name: Build QtKeychain for this Qt SDK
+        run: cmake -P cmake/BuildQtKeychain.cmake
 
       - name: Configure & build
         # Baked-in OAuth app credentials for one-click browser sign-in. CMake reads
@@ -425,10 +424,9 @@ jobs:
           HEAP_OAUTH_ASANA_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_ASANA_CLIENT_SECRET }}
           HEAP_OAUTH_CLICKUP_CLIENT_ID: ${{ secrets.HEAP_OAUTH_CLICKUP_CLIENT_ID }}
           HEAP_OAUTH_CLICKUP_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_CLICKUP_CLIENT_SECRET }}
-          HEAP_OAUTH_BITBUCKET_CLIENT_ID: ${{ secrets.HEAP_OAUTH_BITBUCKET_CLIENT_ID }}
-          HEAP_OAUTH_BITBUCKET_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_BITBUCKET_CLIENT_SECRET }}
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHEAP_BUILD_TESTS=OFF \
+            -DHEAP_REQUIRE_KEYCHAIN=ON -DQt6Keychain_DIR="$RUNNER_TEMP/tabless-keychain/sdk/lib/cmake/Qt6Keychain" \
             -DHEAP_CHANNEL="${{ needs.meta.outputs.channel }}"
           cmake --build build --parallel --target heap
 
@@ -518,12 +516,14 @@ jobs:
       - name: Install Qt6
         # qtdeclarative is an essential module bundled with the base install
         # (passing it to aqt errors). qtnetworkauth is an add-on the browser
-        # OAuth flow needs, so it must be requested explicitly. QtKeychain isn't
-        # on aqt — SecretStore falls back to secrets.json on macOS.
+        # OAuth flow needs, so it must be requested explicitly.
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
           version: "6.9.1"
           modules: qtnetworkauth
+
+      - name: Build QtKeychain for this Qt SDK
+        run: cmake -P cmake/BuildQtKeychain.cmake
 
       # The app icon (.icns) is in the repo (design/brand-export/tabless,
       # built with the rest of the logo package), so there is nothing to make.
@@ -549,11 +549,10 @@ jobs:
           HEAP_OAUTH_ASANA_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_ASANA_CLIENT_SECRET }}
           HEAP_OAUTH_CLICKUP_CLIENT_ID: ${{ secrets.HEAP_OAUTH_CLICKUP_CLIENT_ID }}
           HEAP_OAUTH_CLICKUP_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_CLICKUP_CLIENT_SECRET }}
-          HEAP_OAUTH_BITBUCKET_CLIENT_ID: ${{ secrets.HEAP_OAUTH_BITBUCKET_CLIENT_ID }}
-          HEAP_OAUTH_BITBUCKET_CLIENT_SECRET: ${{ secrets.HEAP_OAUTH_BITBUCKET_CLIENT_SECRET }}
         run: |
           set -eu
           cmake -S . -B build -G Ninja \
+            -DHEAP_REQUIRE_KEYCHAIN=ON -DQt6Keychain_DIR="$RUNNER_TEMP/tabless-keychain/sdk/lib/cmake/Qt6Keychain" \
             -DCMAKE_BUILD_TYPE=Release \
             -DHEAP_BUILD_TESTS=OFF \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \

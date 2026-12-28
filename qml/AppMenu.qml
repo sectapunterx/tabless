@@ -186,8 +186,11 @@ Menu {
     // a dialog, it got focus back when that dialog closed, invisible to the
     // user, and the next Enter triggered whichever row it was on (PERA-1).
     // An open cascading submenu of this one does not count as leaving.
-    onActiveFocusChanged: {
-        if (activeFocus || !visible || menu._branch) return;
+    // Qt drops focus before aboutToHide. Defer the focus check so a
+    // normal close does not call close() twice and emit closed() twice.
+    onActiveFocusChanged: if (!activeFocus && visible) Qt.callLater(menu.closeIfAbandoned)
+    function closeIfAbandoned() {
+        if (menu.activeFocus || !menu.visible || menu._branch) return;
         const cur = menu.currentIndex >= 0 ? menu.itemAt(menu.currentIndex) as MenuItem : null;
         if (cur && cur.subMenu && cur.subMenu.visible) return;
         menu.close();
@@ -203,5 +206,7 @@ Menu {
     }
 
     enter: PopEnter {}
-    exit: PopExit {}
+    // Closing must release the popup immediately. A second right click
+    // or Shift+F10 during the fade otherwise targets a disappearing menu.
+    exit: null
 }

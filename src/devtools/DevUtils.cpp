@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QTime>
 #include <QTimeZone>
 #include <QUrl>
@@ -91,7 +92,11 @@ QByteArray decodeBase64Url(QString seg) {
   while((seg.size() % 4) != 0) {
     seg.append(QLatin1Char('='));
   }
-  return QByteArray::fromBase64(seg.toLatin1());
+  const auto decoded = QByteArray::fromBase64Encoding(seg.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+  if(!decoded || decoded.decoded.toBase64() != seg.toLatin1()) {
+    return {};
+  }
+  return decoded.decoded;
 }
 
 void tryUuid(const QString& q, QVector<DevUtilResult>& out) {
@@ -102,47 +107,98 @@ void tryUuid(const QString& q, QVector<DevUtilResult>& out) {
   }
 }
 
+void failure(QVector<DevUtilResult>& out, const QString& reason) {
+  out.append({.kind = QStringLiteral("error"), .title = QStringLiteral("devtools.error.") + reason, .value = {}, .subtitle = {}});
+}
+
+QString unixSeconds(qint64 ms) {
+  if(ms % 1000 == 0) {
+    return QString::number(ms / 1000);
+  }
+  return (ms < 0 ? QStringLiteral("-") : QString()) + QString::number(std::abs(ms / 1000)) + QLatin1Char('.') +
+         QString::number(std::abs(ms % 1000)).rightJustified(3, QLatin1Char('0'));
+}
+
+// A named UTC zone is formatted as +00:00 on some Qt builds. Normalize
+// the representation of UTC, keeping the local offset on the other row.
+QString isoUtc(const QDateTime& value, Qt::DateFormat format) {
+  QString text = value.toUTC().toString(format);
+  if(text.endsWith(QLatin1String("+00:00"))) {
+    text.chop(6);
+    text.append(QLatin1Char('Z'));
+  }
+  return text;
+}
+
 void tryTimestamp(const QString& q, const QDateTime& now, QVector<DevUtilResult>& out) {
-  if(q.compare(QLatin1String("now"), Qt::CaseInsensitive) == 0 || q.compare(QLatin1String("epoch"), Qt::CaseInsensitive) == 0 ||
-     q.compare(QLatin1String("ts"), Qt::CaseInsensitive) == 0) {
-    const qint64 secs = now.toSecsSinceEpoch();
-    const qint64 ms = now.toMSecsSinceEpoch();
+  const auto unixTime = [&](const QDateTime& stamp) {
+    const qint64 ms = stamp.toMSecsSinceEpoch();
+    const auto format = ms % 1000 == 0 ? Qt::ISODate : Qt::ISODateWithMs;
+    const auto local = stamp.toLocalTime();
     out.append({.kind = QStringLiteral("timestamp"),
                 .title = QStringLiteral("Unix (s)"),
-                .value = QString::number(secs),
-                .subtitle = now.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) + QStringLiteral(" UTC")});
+                .value = unixSeconds(ms),
+                .subtitle = isoUtc(stamp, format)});
     out.append({.kind = QStringLiteral("timestamp"),
                 .title = QStringLiteral("Unix (ms)"),
                 .value = QString::number(ms),
-                .subtitle = now.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) + QStringLiteral(" local")});
+                .subtitle = local.toOffsetFromUtc(local.offsetFromUtc()).toString(format)});
+  };
+  if(q.compare("now", Qt::CaseInsensitive) == 0 || q.compare("epoch", Qt::CaseInsensitive) == 0 ||
+     q.compare("ts", Qt::CaseInsensitive) == 0) {
+    unixTime(now);
     return;
   }
-  static const QRegularExpression rx(QStringLiteral("^(-?\\d{10}|-?\\d{13})$"));
-  if(!rx.match(q).hasMatch()) {
+  static const QRegularExpression date(
+      QStringLiteral(R"(^(?:ts\s+)?(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:\d{2})?)?$)"),
+      QRegularExpression::CaseInsensitiveOption);
+  if(const auto match = date.match(q); match.hasMatch()) {
+    const auto day = QDate::fromString(match.captured(1), Qt::ISODate);
+    const auto dt =
+        match.captured(2).isEmpty()
+            ? day.startOfDay()
+            : QDateTime::fromString(match.captured(1) + "T" + match.captured(2) + match.captured(3).toUpper(), Qt::ISODateWithMs);
+    if(!day.isValid() || !dt.isValid() || dt.date() != day) {
+      failure(out, "date");
+    } else {
+      unixTime(dt);
+    }
     return;
   }
-  bool ok = false;
-  const qint64 raw = q.toLongLong(&ok);
-  if(!ok) {
+  static const QRegularExpression epoch(QStringLiteral(R"(^(?:(ts|epoch)\s+)?(-?)(\d{1,15})(?:[.,](\d{1,3}))?\s*(ms|s)?$)"),
+                                        QRegularExpression::CaseInsensitiveOption);
+  const auto match = epoch.match(q);
+  if(!match.hasMatch()) {
     return;
   }
-  const bool isMs = q.size() >= 13;
-  const QDateTime dtUtc =
-      isMs ? QDateTime::fromMSecsSinceEpoch(raw, QTimeZone::utc()) : QDateTime::fromSecsSinceEpoch(raw, QTimeZone::utc());
-  if(!dtUtc.isValid()) {
+  const auto number = match.captured(3);
+  const auto fraction = match.captured(4);
+  const auto unit = match.captured(5).toLower();
+  if(match.captured(1).isEmpty() && unit.isEmpty() && number.size() != 10 && number.size() != 13 && q != "0") {
     return;
   }
-  const QString localStr = dtUtc.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-  const QString utcStr = dtUtc.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) + QStringLiteral("Z");
-  const QString delta = formatDelta(now.secsTo(dtUtc));
+  const bool ms = unit.isEmpty() ? number.size() == 13 : unit == "ms";
+  const auto raw = number.toLongLong();
+  if((ms && !fraction.isEmpty()) || (!ms && raw > 253402300799LL) || (ms && raw > 253402300799999LL)) {
+    failure(out, "date");
+    return;
+  }
+  const auto value = ms ? raw : raw * 1000 + fraction.leftJustified(3, '0').toInt();
+  const auto utc = QDateTime::fromMSecsSinceEpoch(match.captured(2).isEmpty() ? value : -value, QTimeZone::utc());
+  if(!utc.isValid() || utc.date().year() < 1 || utc.date().year() > 9999) {
+    failure(out, "date");
+    return;
+  }
+  const auto local = utc.toLocalTime();
+  const auto format = ms || !fraction.isEmpty() ? Qt::ISODateWithMs : Qt::ISODate;
   out.append({.kind = QStringLiteral("timestamp"),
-              .title = isMs ? QStringLiteral("Local (ms)") : QStringLiteral("Local time"),
-              .value = localStr,
-              .subtitle = delta});
+              .title = QStringLiteral("Local time"),
+              .value = local.toOffsetFromUtc(local.offsetFromUtc()).toString(format),
+              .subtitle = local.timeZoneAbbreviation()});
   out.append({.kind = QStringLiteral("timestamp"),
               .title = QStringLiteral("UTC ISO"),
-              .value = utcStr,
-              .subtitle = isMs ? QStringLiteral("ms epoch") : QStringLiteral("s epoch")});
+              .value = isoUtc(utc, format),
+              .subtitle = ms ? QStringLiteral("ms epoch") : QStringLiteral("s epoch")});
 }
 
 void tryJwt(const QString& q, const QDateTime& now, QVector<DevUtilResult>& out) {
@@ -170,17 +226,20 @@ void tryJwt(const QString& q, const QDateTime& now, QVector<DevUtilResult>& out)
   }
   QString expNote = QStringLiteral("no exp");
   if(payload.contains(QStringLiteral("exp"))) {
-    const qint64 exp = static_cast<qint64>(payload.value(QStringLiteral("exp")).toDouble());
+    const auto expiry = payload.value(QStringLiteral("exp"));
+    if(!expiry.isDouble() || expiry.toDouble() < -62135596800. || expiry.toDouble() > 253402300799.) {
+      failure(out, "date");
+      return;
+    }
+    const auto exp = static_cast<qint64>(expiry.toDouble());
     const QDateTime expDt = QDateTime::fromSecsSinceEpoch(exp, QTimeZone::utc());
     const qint64 diff = now.secsTo(expDt);
-    expNote = (diff < 0 ? QStringLiteral("EXPIRED ") : QStringLiteral("valid ")) + formatDelta(diff);
-    out.append({.kind = QStringLiteral("jwt"),
-                .title = QStringLiteral("JWT exp"),
-                .value = expDt.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
-                .subtitle = expNote});
+    expNote = (expDt <= now ? QStringLiteral("EXPIRED ") : QStringLiteral("expires ")) + formatDelta(diff);
+    out.append(
+        {.kind = QStringLiteral("jwt"), .title = QStringLiteral("JWT exp"), .value = expDt.toString(Qt::ISODate), .subtitle = expNote});
   }
   out.prepend({.kind = QStringLiteral("jwt"),
-               .title = QStringLiteral("JWT payload"),
+               .title = QStringLiteral("JWT payload (unverified)"),
                .value = compact,
                .subtitle = meta.isEmpty() ? expNote : meta.join(QStringLiteral(" · "))});
 }
@@ -192,11 +251,14 @@ void tryBase64(const QString& q, QVector<DevUtilResult>& out) {
   if(const auto m = decRx.match(q); m.hasMatch()) {
     const QString raw = m.captured(1).trimmed();
     QString decoded;
-    if(looksPrintableUtf8(decodeBase64Url(raw), &decoded)) {
+    const auto binary = decodeBase64Url(raw);
+    if(looksPrintableUtf8(binary, &decoded)) {
       out.append({.kind = QStringLiteral("base64"),
                   .title = QStringLiteral("Base64 decode"),
                   .value = decoded,
                   .subtitle = QStringLiteral("%1 bytes").arg(decoded.toUtf8().size())});
+    } else {
+      failure(out, binary.isEmpty() ? "base64" : "binary");
     }
     return;
   }
@@ -211,7 +273,7 @@ void tryBase64(const QString& q, QVector<DevUtilResult>& out) {
   }
   static const QRegularExpression autoB64Rx(QStringLiteral("^[A-Za-z0-9+/]{6,}={1,2}$"));
   if(q.size() >= 8 && (q.size() % 4) == 0 && autoB64Rx.match(q).hasMatch()) {
-    const QByteArray bytes = QByteArray::fromBase64(q.toLatin1());
+    const QByteArray bytes = decodeBase64Url(q);
     QString decoded;
     if(looksPrintableUtf8(bytes, &decoded)) {
       out.append({.kind = QStringLiteral("base64"),
@@ -291,6 +353,14 @@ void tryDiff(const QString& q, QVector<DevUtilResult>& out) {
                   .title = QStringLiteral("Time diff"),
                   .value = formatDurationSecs(secs),
                   .subtitle = QStringLiteral("%1 s").arg(secs)});
+      if(secs < 0) {
+        out.append({.kind = QStringLiteral("diff"),
+                    .title = QStringLiteral("Across midnight"),
+                    .value = formatDurationSecs(secs + 86400),
+                    .subtitle = QStringLiteral("%1 s").arg(secs + 86400)});
+      }
+    } else {
+      failure(out, "time");
     }
     return;
   }
@@ -304,18 +374,21 @@ void tryDiff(const QString& q, QVector<DevUtilResult>& out) {
                   .title = QStringLiteral("Date diff"),
                   .value = QStringLiteral("%1d").arg(days),
                   .subtitle = QStringLiteral("%1 h").arg(days * 24)});
+    } else {
+      failure(out, "date");
     }
   }
 }
 
 void tryBytes(const QString& q, QVector<DevUtilResult>& out) {
-  static const QRegularExpression rx(QStringLiteral("^(\\d+(?:\\.\\d+)?)\\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$"),
+  static const QRegularExpression rx(QStringLiteral("^(\\d+(?:[.,]\\d+)?)\\s*(B|bytes?|байт(?:а|ов)?|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$"),
                                      QRegularExpression::CaseInsensitiveOption);
   const auto m = rx.match(q);
   if(!m.hasMatch()) {
     return;
   }
-  const double n = m.captured(1).toDouble();
+  bool ok = false;
+  const double n = m.captured(1).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
   const QString unit = m.captured(2).toLower();
   double mult = 1.0;
   if(unit == QLatin1String("kb")) {
@@ -336,42 +409,69 @@ void tryBytes(const QString& q, QVector<DevUtilResult>& out) {
     mult = 1024.0 * 1024.0 * 1024.0 * 1024.0;
   }
   const double bytes = n * mult;
-  const QString mib = QString::number(bytes / (1024.0 * 1024.0), 'f', 2) + QStringLiteral(" MiB");
-  const QString mb = QString::number(bytes / 1e6, 'f', 2) + QStringLiteral(" MB");
-  const QString raw = QString::number(static_cast<qlonglong>(std::llround(bytes))) + QStringLiteral(" B");
+  if(!ok || !std::isfinite(bytes) || bytes > 9007199254740991.) {
+    failure(out, "bytes");
+    return;
+  }
+  const auto scaled = [bytes](double factor, const QStringList& units) {
+    int i = 0;
+    double display = bytes;
+    while(i + 1 < units.size() && display >= factor) {
+      display /= factor;
+      ++i;
+    }
+    if(i == 0 && units.size() > 1) {
+      i = 1;
+      display /= factor;
+    }
+    const auto value = display >= 0.1 ? QString::number(display, 'f', 2) : QString::number(display, 'g', 6);
+    return value + QLatin1Char(' ') + units.at(i);
+  };
+  const auto iec = scaled(1024, {"B", "KiB", "MiB", "GiB", "TiB", "PiB"});
+  const auto si = scaled(1000, {"B", "kB", "MB", "GB", "TB", "PB"});
+  const auto raw = (std::abs(bytes - std::round(bytes)) < 0.0000001 ? QString::number(qRound64(bytes)) : QString::number(bytes, 'g', 15)) +
+                   QStringLiteral(" B");
   out.append(
-      {.kind = QStringLiteral("bytes"), .title = QStringLiteral("Bytes"), .value = raw, .subtitle = mib + QStringLiteral(" · ") + mb});
-  out.append({.kind = QStringLiteral("bytes"),
-              .title = QStringLiteral("Size (IEC)"),
-              .value = mib,
-              .subtitle = QString::number(bytes / 1024.0, 'f', 1) + QStringLiteral(" KiB")});
+      {.kind = QStringLiteral("bytes"), .title = QStringLiteral("Bytes"), .value = raw, .subtitle = iec + QStringLiteral(" · ") + si});
+  out.append({.kind = QStringLiteral("bytes"), .title = QStringLiteral("Size (IEC)"), .value = iec, .subtitle = QStringLiteral("× 1024")});
+  out.append({.kind = QStringLiteral("bytes"), .title = QStringLiteral("Size (SI)"), .value = si, .subtitle = QStringLiteral("× 1000")});
 }
 
 void tryUrl(const QString& q, QVector<DevUtilResult>& out) {
-  static const QRegularExpression encRx(QStringLiteral("^url\\s+(.+)$"), QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression decRx(QStringLiteral("^urld\\s+(.+)$"), QRegularExpression::CaseInsensitiveOption);
-  if(const auto m = decRx.match(q); m.hasMatch()) {
-    const QString decoded = QUrl::fromPercentEncoding(m.captured(1).toUtf8());
-    out.append(
-        {.kind = QStringLiteral("url"), .title = QStringLiteral("URL decode"), .value = decoded, .subtitle = QStringLiteral("decoded")});
+  static const QRegularExpression command(QStringLiteral(R"(^(url|form)(d?)\s+(.+)$)"), QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression pct(QStringLiteral("%[0-9A-Fa-f]{2}"));
+  static const QRegularExpression broken(QStringLiteral("%(?![0-9A-Fa-f]{2})"));
+  const auto m = command.match(q);
+  if(!m.hasMatch() && (q.contains(' ') || !pct.match(q).hasMatch() || q.at(0).isDigit())) {
     return;
   }
-  if(const auto m = encRx.match(q); m.hasMatch()) {
-    const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(m.captured(1)));
-    out.append(
-        {.kind = QStringLiteral("url"), .title = QStringLiteral("URL encode"), .value = encoded, .subtitle = QStringLiteral("encoded")});
-    return;
-  }
-  static const QRegularExpression pctRx(QStringLiteral("%[0-9A-Fa-f]{2}"));
-  if(pctRx.match(q).hasMatch() && !q.contains(QLatin1Char(' '))) {
-    const QString decoded = QUrl::fromPercentEncoding(q.toUtf8());
-    if(decoded != q) {
-      out.append({.kind = QStringLiteral("url"),
-                  .title = QStringLiteral("URL decode"),
-                  .value = decoded,
-                  .subtitle = QStringLiteral("auto-detected")});
+  const bool form = m.captured(1).compare("form", Qt::CaseInsensitive) == 0;
+  auto source = m.hasMatch() ? m.captured(3) : q;
+  if(m.hasMatch() && m.captured(2).isEmpty()) {
+    auto encoded = QString::fromLatin1(QUrl::toPercentEncoding(source));
+    if(form) {
+      encoded.replace("%20", "+");
     }
+    out.append({.kind = QStringLiteral("url"),
+                .title = form ? QStringLiteral("Form encode") : QStringLiteral("URL encode"),
+                .value = encoded,
+                .subtitle = QStringLiteral("UTF-8")});
+    return;
   }
+  if(form) {
+    source.replace('+', ' ');
+  }
+  QString plain;
+  if(broken.match(source).hasMatch() || !looksPrintableUtf8(QByteArray::fromPercentEncoding(source.toUtf8()), &plain)) {
+    if(m.hasMatch()) {
+      failure(out, "url");
+    }
+    return;
+  }
+  out.append({.kind = QStringLiteral("url"),
+              .title = form ? QStringLiteral("Form decode") : QStringLiteral("URL decode"),
+              .value = plain,
+              .subtitle = QStringLiteral("UTF-8")});
 }
 
 class MathParser {
@@ -436,6 +536,21 @@ class MathParser {
         break;
       }
       const QChar op = m_s.at(m_pos);
+      if(op == QLatin1Char('%')) {
+        ++m_pos;
+        m_sawOp = true;
+        skipWs();
+        if(m_pos < m_s.size() && (m_s.at(m_pos).isDigit() || m_s.at(m_pos) == '(')) {
+          const auto divisor = parseFactor();
+          if(!divisor || *divisor == 0.) {
+            return std::nullopt;
+          }
+          left = std::fmod(*left, *divisor);
+        } else {
+          left = *left / 100.;
+        }
+        continue;
+      }
       if(op != QLatin1Char('*') && op != QLatin1Char('/')) {
         break;
       }
@@ -446,7 +561,7 @@ class MathParser {
         return std::nullopt;
       }
       if(op == QLatin1Char('/')) {
-        if(std::abs(*right) < 1e-18) {
+        if(*right == 0.) {
           return std::nullopt;
         }
         left = *left / *right;
@@ -458,6 +573,10 @@ class MathParser {
   }
 
   std::optional<double> parseFactor() {
+    if(m_depth >= 64) {
+      return std::nullopt;
+    }
+    QScopedValueRollback<int> restore(m_depth, m_depth + 1);
     skipWs();
     if(m_pos >= m_s.size()) {
       return std::nullopt;
@@ -476,6 +595,22 @@ class MathParser {
       }
       ++m_pos;
       return v;
+    }
+    if(m_s.at(m_pos) == '0' && m_pos + 1 < m_s.size()) {
+      const auto radix = m_s.at(m_pos + 1).toLower();
+      if(radix == 'x' || radix == 'b') {
+        m_pos += 2;
+        const auto start = m_pos;
+        while(m_pos < m_s.size() && m_s.at(m_pos).isLetterOrNumber()) {
+          ++m_pos;
+        }
+        bool ok = false;
+        const auto value = m_s.mid(start, m_pos - start).toULongLong(&ok, radix == 'x' ? 16 : 2);
+        if(!ok || value > 9007199254740991ULL) {
+          return std::nullopt;
+        }
+        return static_cast<double>(value);
+      }
     }
     const qsizetype start = m_pos;
     bool dot = false;
@@ -500,18 +635,32 @@ class MathParser {
 
   QString m_s;
   qsizetype m_pos = 0;
+  int m_depth = 0;
   bool m_sawOp = false;
 };
 
 void tryMath(const QString& q, QVector<DevUtilResult>& out) {
-  static const QRegularExpression allowed(QStringLiteral("^[0-9+\\-*/().\\s]+$"));
+  static const QRegularExpression allowed(QStringLiteral(R"(^[0-9a-fA-FxX+\-*/().,%\s]+$)"));
+  static const QRegularExpression operation(QStringLiteral(R"(\d\s*[-+*/%])"));
+  static const QRegularExpression date(QStringLiteral(R"(^\d{4}-\d{2}-\d{2})"));
+  if(!operation.match(q).hasMatch() && !q.startsWith('(') && !q.startsWith("0x") && !q.startsWith("0b")) {
+    return;
+  }
+  if(date.match(q).hasMatch()) {
+    failure(out, "date");
+    return;
+  }
   if(!allowed.match(q).hasMatch()) {
     return;
   }
   bool sawOp = false;
-  MathParser parser(q);
+  MathParser parser(QString(q).replace(',', '.'));
   const auto val = parser.parse(&sawOp);
-  if(!val || !sawOp) {
+  if(!val || !std::isfinite(*val)) {
+    failure(out, "math");
+    return;
+  }
+  if(!sawOp) {
     return;
   }
   QString formatted = QString::number(*val, 'g', 12);
@@ -526,15 +675,23 @@ QVector<DevUtilResult> evaluate(const QString& rawInput, const QDateTime& now) {
     return {};
   }
   QVector<DevUtilResult> out;
+  if(q.size() > 65536) {
+    failure(out, "long");
+    return out;
+  }
   const QDateTime tsNow = now.isValid() ? now : QDateTime::currentDateTime();
   tryUuid(q, out);
   tryTimestamp(q, tsNow, out);
   tryJwt(q, tsNow, out);
-  tryBase64(q, out);
+  if(out.isEmpty()) {
+    tryBase64(q, out);
+  }
   tryRadix(q, out);
   tryDiff(q, out);
   tryBytes(q, out);
-  tryUrl(q, out);
+  if(out.isEmpty()) {
+    tryUrl(q, out);
+  }
   if(out.isEmpty()) {
     tryMath(q, out);
   }

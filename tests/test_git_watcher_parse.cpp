@@ -125,6 +125,29 @@ TEST(Commits, GroupsBySubjectTaskId) {
   EXPECT_EQ(h76.first().toMap().value("subject").toString(), QString("HEAP-76 add branch action"));
 }
 
+TEST(Commits, MultipleReposKeepFullObjectIdentityAndWorktreesDoNotDoubleCount) {
+  const BranchTaskMatcher matcher({"OPS"});
+  const auto row = [&matcher](const QByteArray& sha, const QString& repo, const QByteArray& author) {
+    const auto data = sha + "\x1f" + "OPS-1 feature" + "\x1f" + "2026-10-05T17:30:00+03:00" + "\x1f" + author + '\n';
+    return matcher.groupCommitsByTask(data, "me@example.invalid", repo).value("OPS-1").toList().value(0);
+  };
+  const auto first = row("aaaaaaa111", "api", "me@example.invalid");
+  const auto second = row("aaaaaaa111", "worker", "me@example.invalid");
+  const auto third = row("aaaaaaa222", "worker", "me@example.invalid");
+  const auto colleague = row("aaaaaaa333", "worker", "colleague@example.invalid");
+  const auto all = BranchTaskMatcher::distinctCommits({first, third, first, colleague, second});
+  ASSERT_EQ(all.size(), 4);
+  int mine = 0;
+  for(const auto& item : all) {
+    const auto fields = item.toMap();
+    if(fields.value("mine").toBool()) {
+      ++mine;
+    }
+    EXPECT_FALSE(fields.contains("email"));
+  }
+  EXPECT_EQ(mine, 3);
+}
+
 TEST(Commits, EmptyLogYieldsEmptyMap) {
   BranchTaskMatcher m({"HEAP"});
   EXPECT_TRUE(m.groupCommitsByTask(QByteArray()).isEmpty());

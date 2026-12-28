@@ -152,6 +152,9 @@ struct Task {
   // Planning fields (HEAP-124).
   QVector<Label> labels;
   int estimateMinutes = 0;
+  // Explicit length of the scheduled slot. Zero keeps the estimate-based
+  // default of existing calendars. Neither value records elapsed work.
+  int scheduledMinutes = 0;
   bool someday = false;  // parked: never surfaces in a "scheduled today" view
   QString assignee;      // tracker-supplied owner, empty for local tasks
   // What the tracker says about this issue (HEAP-117). Default for a local task.
@@ -170,6 +173,9 @@ struct Task {
   // (ADR 0001, APP-244). Read priority and due date through
   // heap::local::effectivePriority/effectiveDue, never straight from here.
   TaskLocal local;
+  // Previously issued IDs of this same task. Renaming a key must not
+  // invalidate a saved link or silently redirect it to a reissued ID.
+  QStringList formerIds;
   // Keys of the task object this build does not read, carried through a save
   // untouched (PLAT-15), the way Profile::extra is. Only filled for a document
   // at the current schema.
@@ -223,8 +229,13 @@ struct CalEvent {
   // My answer to the invitation, as the calendar that sent the
   // meeting says it: "accepted", "tentative", "declined", "needsAction", or
   // "" when it does not say (my own events, a feed that names no attendee
-  // that is me). Read-only: Tabless never answers an invitation.
+  // that is me). Only a confirmed read of the source may set this.
   QString response;
+  // Preserve the wire identity and revision separately from the local id.
+  // Includes unfolded ATTENDEE and ORGANIZER lines for lossless round trips.
+  QJsonObject invitation;
+  QString transparency;   // TRANSPARENT, OPAQUE or absent in legacy calendars
+  QString conferenceUrl;  // CONFERENCE, distinct from the event's web page
   // Keys this build does not read, carried through a save (PLAT-15).
   QJsonObject extra;
 
@@ -241,6 +252,9 @@ struct CalEvent {
 QString externalKeyOf(const Task& t);
 // For UI and search. Preserve externalKeyOf for existing links and IDs.
 QString displayTicketKey(const Task& t);
+// A single candidate, never a resolution. Callers must reject multiple
+// matches within the requested profile, project or repository.
+bool matchesTaskAddress(const Task& t, const QString& address);
 
 // A merge request or pull request mirrored from a forge (APP-242): read-only,
 // never written back, its column the request's stage unless the user lets
@@ -308,6 +322,8 @@ struct Note {
   // The frontmatter lines heap has no field for (Obsidian's tags, aliases, …),
   // kept verbatim so an export writes them back instead of stripping them.
   QString frontmatter;
+  // Opaque local-root identifier only. Absolute paths stay on the importing device.
+  QString vaultSource;
 
   bool operator==(const Note&) const = default;
 };
@@ -374,6 +390,7 @@ struct Profile {
   // Keys of the profile object this build does not read, carried through a
   // save untouched (PLAT-26). Only filled for a document at the current schema.
   QJsonObject extra;
+  bool operator==(const Profile&) const = default;
 };
 
 // Notes, without their bodies.
@@ -459,6 +476,8 @@ class DocPageModel : public QAbstractListModel {
   }
 
   Q_INVOKABLE int indexOfId(const QString& id) const;
+  // Includes the root. Collapsed and filtered descendants still count.
+  Q_INVOKABLE QStringList subtreeIds(const QString& id) const;
   void upsert(const DocPage& p);
   // Undo restores a page where it was, not at the end: the tree is ordered by
   // rank, but the model's own row order is what a reset would otherwise churn.

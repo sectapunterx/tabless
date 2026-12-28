@@ -47,6 +47,45 @@ TestCase {
         AppController.clearPendingUndo();
     }
 
+    function test_json_transfer_keyboard_cancel_and_apply() {
+        const profile = AppController.createProfile("Transfer " + Date.now(), "");
+        verify(profile.length > 0);
+        tc.made.push(profile);
+        tc.mk("Profile file probe");
+        const path = String(AppController.dataDir).replace(/\\/g, "/");
+        const url = "file://" + (path.startsWith("/") ? "" : "/") + path + "/profile-transfer-probe.json";
+        const transfer = AppController.profileTransfer;
+        verify(transfer.exportFile(url));
+        tryCompare(transfer, "busy", false, 10000);
+        const dlg = createTemporaryQmlObject("import TodoCpp; ProfileImportDialog {}", tc.win.contentItem);
+        verify(dlg !== null);
+        dlg.openFor(url);
+        tryCompare(dlg, "opened", true);
+        tryCompare(dlg, "reading", false);
+        verify(dlg.canApply, JSON.stringify(dlg.preview));
+        compare(dlg.preview.tasks, 1);
+        const choices = findChild(dlg.contentItem, "profile-import-choices");
+        tryVerify(() => choices.activeFocus);
+        keyClick(Qt.Key_Down);
+        compare(dlg.choice, "merge");
+        keyClick(Qt.Key_Escape);
+        tryCompare(dlg, "visible", false);
+        verify(!transfer.apply(true));
+        compare(AppController.activeProfileId, profile);
+
+        dlg.openFor(url);
+        tryCompare(dlg, "opened", true);
+        tryVerify(() => dlg.canApply && choices.activeFocus);
+        compare(dlg.choice, "new");
+        keyClick(Qt.Key_Return);
+        tryCompare(dlg, "visible", false, 10000);
+        const imported = AppController.activeProfileId;
+        verify(imported !== profile);
+        tc.made.push(imported);
+        compare(AppController.tasks.rowCount(), 1);
+        verify(!transfer.busy);
+    }
+
     function mk(title) {
         const d = AppController.newTaskDraft("todo");
         d._isNew = true;
@@ -71,6 +110,77 @@ TestCase {
         const found = !!AppController.taskById(taskId).id;
         AppController.activeProfileId = keep;
         return found;
+    }
+
+    function test_example_exit_returns_to_the_origin_and_removal_always_asks() {
+        const origin = tc.other("Example origin");
+        const before = AppController.selectedDate;
+        const dialog = findChild(tc.win, "remove-example-dialog");
+        verify(dialog !== null);
+        try {
+            AppController.activeProfileId = origin;
+            const day = new Date(2026, 8, 24);
+            AppController.selectedDate = day;
+            tc.win.openExample();
+            tryCompare(AppController, "activeProfileId", "tabless-example");
+            verify(AppController.hasExample());
+            const leave = findChild(tc.win, "today-leave-example");
+            tryVerify(() => leave && leave.visible);
+            mouseClick(leave);
+            tryCompare(AppController, "activeProfileId", origin);
+            compare(AppController.selectedDate.toDateString(), day.toDateString());
+            verify(AppController.hasExample(), "leaving must preserve the example");
+
+            tc.win.openExample();
+            tryCompare(AppController, "activeProfileId", "tabless-example");
+            tc.win.removeExample();
+            tryVerify(() => dialog.opened, 3000, "an apparently untouched sample still needs confirmation");
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !dialog.opened);
+            verify(AppController.hasExample());
+            const task = tc.mk("My changes in the example");
+            tc.win.removeExample();
+            tryVerify(() => dialog.opened);
+            mouseClick(findChild(dialog, "remove-example-confirm"));
+            tryVerify(() => !AppController.hasExample());
+            AppController.undo();
+            tryCompare(AppController, "activeProfileId", "tabless-example");
+            compare(AppController.taskById(task).title, "My changes in the example");
+        } finally {
+            if (dialog.opened) dialog.close();
+            if (AppController.hasExample()) AppController.removeExample();
+            AppController.selectedDate = before;
+        }
+    }
+
+    function test_workspace_filters_survive_quick_switch_and_settings_reload() {
+        const original = tc.win.searchText;
+        const b = other("qa");
+        const filter = 'source:jira AND (priority:p0 OR remote:"On Hold") is:open';
+        tc.win.searchText = filter;
+        tc.win.boardSortMode = "due-desc";
+        tc.win.prioritiesFilter = { P0: true, P1: true };
+        tc.win.setListGroupBy("flat");
+        // Switch before either debounce timer can fire.
+        AppController.activeProfileId = b;
+        compare(tc.win.searchText, "is:open");
+        compare(tc.win.boardSortMode, "manual");
+        compare(tc.win.listGroupBy, "tickets");
+        tc.win.searchText = "source:local p2";
+        tc.win.setListGroupBy("status");
+        AppController.activeProfileId = tc.pA;
+        compare(tc.win.searchText, filter);
+        compare(tc.win.listGroupBy, "flat");
+        verify(tc.win.prioritiesFilter.P0 && tc.win.prioritiesFilter.P1);
+        compare(tc.win.boardSortMode, "due-desc");
+        tc.win._restoreFilters();
+        compare(tc.win.searchText, filter);
+        AppController.activeProfileId = b;
+        compare(tc.win.searchText, "source:local p2");
+        compare(tc.win.listGroupBy, "status");
+        AppController.activeProfileId = tc.pA;
+        tc.win.searchText = original;
+        tc.win._flushFilters();
     }
 
     function test_picker_moves_and_one_undo_from_the_target_brings_it_back() {
@@ -199,8 +309,11 @@ TestCase {
         tryVerify(() => input && input.visible);
         const qc = findChild(tc.win, "quick-capture-popup");
         verify(qc, "no capture popup");
-        // What the menu item does on a pick.
-        qc._pickedProfileId = pB;
+        // The menu pick must replace a typed destination, including when
+        // the picker is used before the 80 ms preview has caught up.
+        input.text = "+" + tc.nameOf(tc.pA);
+        qc._pickProfile(pB);
+        compare(input.text, "");
         compare(qc._targetName, tc.nameOf(pB), "the header names the picked profile");
         compare(AppController.activeProfileId, tc.pA, "a pick alone switched the app");
         keyClick(Qt.Key_Escape);
@@ -210,10 +323,12 @@ TestCase {
         tc.win.runCommand("quick-capture");
         tryVerify(() => input.visible);
         compare(qc._pickedProfileId, "", "the pick outlived its capture");
-        qc._pickedProfileId = pB;
         const title = "picked capture " + Date.now();
         input.forceActiveFocus();
-        input.text = title;
+        input.text = title + " +" + tc.nameOf(tc.pA);
+        qc._pickProfile(pB);
+        compare(input.text.trim(), title);
+        compare(qc._targetId, pB);
         input.cursorPosition = input.text.length;
         keyClick(Qt.Key_Return);
         tryCompare(AppController, "activeProfileId", pB);
@@ -297,8 +412,10 @@ TestCase {
         compare(rows[0].profileName, tc.nameOf(pB));
         verify(today._sub("task", rows[0]).indexOf(tc.nameOf(pB)) >= 0, "the row names its profile");
         // Read-only here: the task keys do not reach it.
-        today.cursorVisible = true;
-        today.cursorKey = "task:" + d.id;
+        const otherRow = today._items().findIndex(it => it.kind === "task" && it.id === d.id && it.block.profileId === pB);
+        verify(otherRow >= 0);
+        today._placeIdx(otherRow);
+        compare(today._cursorItem().block.profileId, pB);
         compare(today.cursorTaskId, "");
         compare(today._actionCardId(), "");
         // Enter opens it in its own profile.

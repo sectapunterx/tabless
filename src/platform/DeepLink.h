@@ -7,7 +7,8 @@
 
 // External deep links (PLAN 11a):
 //   tabless://task/APP-112
-//   tabless://note/<id>
+//   tabless://note/<id>?profile=work&line=29
+//   tabless://doc/<id>?profile=work&line=29
 //   tabless://capture?text=...
 //   tabless://companion
 //   tabless://today
@@ -18,9 +19,12 @@
 namespace heap::platform {
 
 struct DeepLink {
-  enum class Kind : std::uint8_t { Task, Note, Capture, Companion, Today };
+  enum class Kind : std::uint8_t { Task, Note, DocPage, Capture, Companion, Today };
   Kind kind = Kind::Today;
   QString target;  // task id / note id / capture text (validated & length-capped)
+  QString profile;
+  int line = -1;      // Zero-based in the application, one-based in a URL.
+  QString section{};  // A task line is relative to description or localNotes.
 };
 
 // Maximum accepted target/text length to refuse hostile oversized URIs.
@@ -33,8 +37,9 @@ inline constexpr int kMaxDeepLinkIdLen = 160;
 std::optional<DeepLink> parseDeepLink(const QString& rawUri);
 
 // Builds canonical `tabless://` URIs for sharing / copying.
-QString taskDeepLink(const QString& taskId);
-QString noteDeepLink(const QString& noteId);
+QString taskDeepLink(const QString& taskId, const QString& profile = {}, const QString& section = {}, int line = -1);
+QString docPageDeepLink(const QString& pageId, const QString& profile, int line = -1);
+QString noteDeepLink(const QString& noteId, const QString& profile = {}, int line = -1);
 QString captureDeepLink(const QString& text);
 
 // Best-effort per-user OS registration for the `tabless://` URL scheme

@@ -1,50 +1,69 @@
 # Tracker integrations
 
-Issues from external trackers sync into Tabless's columns. The provider layer
-is **descriptor-driven**: every tracker is one `ProviderDescriptor` in
-[`src/integrations/ProviderRegistry.cpp`](../src/integrations/ProviderRegistry.cpp),
-executed by the generic `RestIssueProvider`. Adding a REST tracker is a registry
-entry — no networking or UI code. Jira and Trello are the two bespoke exceptions.
-Step by step, with a worked example: [Add your tracker](ADD_A_TRACKER.md).
+Issues from external trackers sync into Tabless's columns.
+[`ProviderRegistry.cpp`](../src/integrations/ProviderRegistry.cpp) describes
+the available fields and operations. Most REST trackers use
+`RestIssueProvider`. Jira and Trello have separate providers. See
+[Add your tracker](ADD_A_TRACKER.md) for a worked example.
 
-Access tokens never go into `state.json`. Builds with QtKeychain (the Windows
-release) keep them in the **OS keychain**; the macOS and Linux release builds
-keep them in a `secrets.json` that only your user can read (see below).
+Release builds keep access tokens in the **OS keychain** on Windows, macOS
+and Linux. A profile launched with `--data-dir` keeps new credentials only
+for that session. Credentials are excluded from `state.json` and Git sync.
 See [`docs/DATA.md`](DATA.md) for what does get persisted.
 
-## The rule: every external write is opt-in
+## Choosing a profile and connection
 
-The app reads from trackers; it writes to one only where the user switched that
-write on. **Every write to an external system sits behind its own switch, per
-tracker, and the switch is off by default** — on a new install and on an
-updated one alike. The available permissions are listed below:
+The first pull binds a tracker connection to the active profile. Manual and
+background sync both follow that choice. To bind it elsewhere, go to
+**Settings → Trackers → tracker → Sync → Profile** and confirm the new
+destination. Existing tasks and drafts stay in the original profile.
+
+For two accounts or servers in the same profile, open Jira, GitLab or GitHub
+under **Trackers** and choose **Add connection**. Give the connection a
+distinct name, confirm, then sign in and set its filter. Use **Connection**
+to switch back. Only one connection per tracker updates at a time. Cards
+from the other connection remain available locally, even when both accounts
+use the same URL and issue numbers. Selecting a connection clears its write
+permissions. It never submits drafts or queued changes.
+
+The original connection keeps its keychain entries. Each added connection
+has its own keys. If the keychain is locked, unlock it and try again.
+If the key is missing, choose **Reconnect** for the unavailable account
+and confirm opening it signed out. Sign in again to restore access.
+Tabless keeps your current account selected until you confirm.
+**Remove connection** removes credentials for that connection on this
+device. Tasks and drafts remain on disk.
+
+## Confirming changes in a tracker
+
+The switches under **Settings → Trackers → tracker** start off. Enable
+only the operations you need. For each change, check the destination and
+the proposed action in the confirmation dialog. The tracker still checks
+your account's permissions. Changing the server, account, profile or project
+requires granting write permissions again.
 
 | Write | Switch | Default |
 |-------|--------|---------|
-| Change an issue's status when its card moves between columns (GitHub, GitLab, Gitea, Forgejo, Jira) | Settings → Integrations → *tracker* → **Change the status in …** (`integrations.<id>.writeStatus`) | off |
-| Edit a Jira issue's title, description, due date, assignee and Smart Checklist from the task (Jira only) | Settings → Integrations → Jira → **Edit the description, checklist and fields** (`integrations.<id>.writeContent`) | off |
-| Publish a new comment on a Jira, GitHub or GitLab ticket, PR or MR | Settings → Integrations → *tracker* → **Publish comments** (`integrations.<id>.writeComments`) | off |
-| Comments | — never sent, there is no switch | — |
+| Change an issue's status when its card moves between columns (GitHub, GitLab, Gitea, Forgejo, Jira) | Settings → Trackers → *tracker* → **Change the status in …** (`integrations.<id>.writeStatus`) | off |
+| Edit a Jira issue's title, description, due date, assignee and Smart Checklist from the task (Jira only) | Settings → Trackers → Jira → **Edit the description, checklist and fields** (`integrations.<id>.writeContent`) | off |
+| Publish a new comment on a Jira, GitHub or GitLab ticket, PR or MR | Settings → Trackers → *tracker* → **Publish comments** (`integrations.<id>.writeComments`) | off |
+| Create a Jira, GitLab or GitHub issue | **Create issues** (`writeCreate`) | off |
+| Log a recorded session against a Jira issue | **Log time in Jira** (`writeWorklog`) | off |
+| Approve a GitHub PR or GitLab MR, resolve a thread, or request changes on GitHub | **Submit reviews** (`writeReviews`) | off |
+| Ask a code owner to review a PR or MR | **Request a code review** (`writeRequestReview`) | off |
+| Retry a failed GitHub Actions or GitLab CI job | **Retry failed jobs** (`writeCi`) | off |
+| Mark the matching notification as read on GitHub | **Mark notifications as read on GitHub** (`writeReadState`) | off |
 
-A contributor adding any new write (a label, a PR/MR action, an
-assignee…) adds a new switch for it, off by default, and an entry in this
-table. Being able to write is not permission to: `writesStatus()` in
-`ProviderRegistry` says a tracker *can* take a status, `AppController::
-trackerWriteEnabled()` says the user *let* it.
+### Moving a card
 
-**With the switch off** a move is a local one. The card changes column in
-Tabless, nothing is sent or queued, and no later pull moves it back: the column
-the user picked is theirs (`mergeStatusOnPull(…, localOwnsColumn)`). A card
-the user never moved keeps following the tracker. The tracker's own status is
-shown where it does not clutter the card — the tracker badge's tooltip, the
-card's keyboard tooltip, and **Status in the tracker** in the editor. Moves
-queued by an older version while a tracker was away are not sent either: the
-card says **not sent**, clicking it (or **Send the status to the tracker** in
-the card menu) sends that one move after the check below, and **Drop the
-unsent status** forgets it.
+With status changes off, moving a card changes its local column. A later
+pull keeps your choice. Cards you have never moved follow the tracker's
+status. Check the original status on the tracker badge or in the task.
 
-**With the switch on**, every status write is preceded by a fresh look at the
-issue (`IntegrationProvider::checkIssue`):
+If a card has a previous unsent move, enable status changes and choose
+**Send the status to the tracker** to review that move. Choose **Drop the
+unsent status** to forget it. Tabless checks the issue before each change
+using `IntegrationProvider::checkIssue`.
 
 - *Still in the filter?* An issue that no longer is — reassigned, unassigned,
   moved out of the JQL — is not written. The card is marked **outside filter**
@@ -64,10 +83,9 @@ issue (`IntegrationProvider::checkIssue`):
 | GitLab | `GET /projects/{id}/issues/{iid}` | same, with `GET /user` and `assignees[].username` |
 | Gitea / Forgejo | `GET /api/v1/repos/{repo}/issues/{n}` | same, with `GET /api/v1/user` |
 
-Pull-only trackers (Trello, Redmine, Todoist, Asana, ClickUp, Sentry,
-Bitbucket) have no switch and are never written to. A tracker that cannot be
-asked would get no write at all: a blind write is the thing this rule exists to
-prevent.
+Trello, Redmine, Todoist, Asana, ClickUp and Sentry are read-only.
+Existing Bitbucket Issues cards are available as a local archive. Tabless
+does not sync them or offer new Bitbucket Issues connections.
 
 Updating from 0.7.x turns the write off for every tracker, and the first launch
 says so once: "The status in … no longer changes by itself".
@@ -79,13 +97,40 @@ task document can change the issue's title, description, due date, assignee
 and Smart Checklist items. Only an issue — not a merge or pull request — that
 is still in the filter, on a connected and switched-on tracker, can be edited.
 
-Every edit first reads the issue as Jira holds it now. If the field is no
+Leaving the title field or closing the task saves your title and description
+drafts locally. Use Enter in the title or Ctrl+Enter in the description to
+compare the current and proposed values. You can also use **Save to Jira**.
+Confirm the issue URL, account and change. Escape in the confirmation leaves
+the draft intact. Cancel in the editor discards it.
+
+Each confirmed edit first reads the issue as Jira holds it now. If the field is no
 longer what the card last saw, nothing is sent and the card shows a conflict
 with Jira's value. A description is written block by block: blocks the user
 left as they were go back exactly as Jira sent them (mentions, panels, files);
 an edit that would turn one of those into plain text is refused with the
 reason, so it can be made in Jira instead. The card shows the new value at
-once and goes back if Jira does not take it. Comments are still never sent.
+once and goes back if Jira does not take it.
+
+### Creating, linking and transitioning issues
+
+From the task's **Add** menu, choose the tracker issue action. Look up an
+existing issue to link it locally, or select a project and create one. Jira
+loads the issue types and fields available to your account. Choose the parent
+for a subtask and fill in the required fields. When a status change has more
+than one transition, choose the intended transition and complete the fields
+Jira requests. Missing permissions or unsupported required fields can block
+submission. An interrupted create remains pending until you check the result,
+so a reconnect cannot silently create a duplicate.
+
+### Logging time in Jira
+
+Open a completed timer session on a Jira issue or a task linked to one.
+Choose the exact issue. Review the Jira account, start time, time zones and
+duration before sending. Tabless checks your existing Jira worklogs and
+offers the first uncovered interval. If there are several gaps, confirm
+each one separately. Refresh after an uncertain result to reconcile the
+receipt. The worklog uses `adjustEstimate=leave`. The local plan, estimate
+and recorded session stay unchanged.
 
 ## Finding a ticket, answering it and tracking changes
 
@@ -97,16 +142,43 @@ The task search also accepts Jira-style equality, for example `status = "On Hold
 
 With automatic sync and live updates enabled, Tabless checks Jira, GitLab and GitHub for a recently updated issue every 15 seconds while active and every 30 seconds in the background or tray. These are polling intervals. A change triggers a pull. Coming back online or waking also triggers a catch-up. The regular full sync still catches removals and changes outside the quick probe. Battery saver, server backoff and requests already in progress can delay updates. No webhook receiver or admin privileges are required.
 
-For GitLab, include the appropriate merge request roles in Settings → Integrations and enable CI. Include **Author** for MRs you opened without assigning them to yourself. Tabless also checks one of your open MRs at a time, prioritizing running pipelines. A completed run can trigger a notification even when the issue timestamp stays unchanged. With several runs the wait can exceed a single interval. Pipelines with no tracked MR are outside this check. Focus mode, quiet hours and notification preferences still apply.
+### Reviewing a change and investigating CI
+
+Choose the PR or MR roles in **Settings → Trackers → tracker**. Include
+**Author** for requests you opened without assigning them to yourself. In
+the inbox, filter the review list by role and open a request. One Jira issue
+can have several linked requests. Check the project and revision before
+switching between files, discussions and CI.
+
+Use **Publish comments** for replies and comments on changed lines. Review
+decisions and thread resolution have a separate permission. When the head
+changes, compare the draft with the new diff before submitting. Resolve
+only a thread you are allowed to resolve. Inbox read state stays local
+unless you explicitly confirm an update to a matching GitHub notification.
+That operation needs an OAuth grant or a classic token with the appropriate
+notifications or repository scope.
+
+For GitLab, enable CI to check one open MR at a time. Running pipelines
+and temporarily watched requests get priority. The queue shares the polling
+intervals above. Several requests, battery saver or a server limit can make
+the wait longer. Check the last observation time in the CI panel. A run can
+trigger a notification even when the issue timestamp stays unchanged.
+Pipelines outside tracked MRs are outside this check. Focus mode, quiet
+hours and notification preferences still apply.
+
+Inspect the failed job and log excerpt. A retry can deploy code. GitHub
+Actions may also rerun dependent jobs. Check the revision and job before
+confirming. After an uncertain response, refresh the run before retrying.
+Tabless discards late results for a different connection, revision or run.
 
 ## Connecting a tracker (users)
 
-Open **Settings → Integrations**. Each card is collapsed; click it to expand.
+Open **Settings → Trackers**. Select the tracker to see its connection settings.
 There are three ways to authenticate, depending on the provider:
 
 | Method | Providers | What you do |
 |--------|-----------|-------------|
-| **One-click browser** | GitHub, GitLab, Jira, Trello, Todoist, Asana, ClickUp, Sentry, Bitbucket* | Click **Connect with browser**, authorize, done. |
+| **One-click browser** | GitHub, GitLab, Jira, Trello, Todoist, Asana, ClickUp, Sentry* | Click **Connect with browser**, authorize, done. |
 | **Personal access token** | all | Open **Advanced**, fill in the fields, press **Connect**. Fallback everywhere. |
 | **Device code** | GitHub | The card shows a short code — enter it on the page that opens. |
 
@@ -114,9 +186,8 @@ There are three ways to authenticate, depending on the provider:
 self-hosted GitLab only once you register a client ID on your instance. If the
 button is missing, see "No browser button?" below — the token path always works.
 
-Signing in tells the tracker who you are, not what to sync. Asana, ClickUp,
-Sentry and Bitbucket also need a scope — a workspace, list, org/project or repo;
-the card names what is missing and opens **Advanced** at it. GitHub, GitLab and
+Asana, ClickUp and Sentry also need a workspace, list or organization/project.
+The card names what is missing and opens **Advanced** at it. GitHub, GitLab and
 Jira need nothing: leave the repo/project/JQL blank and they pull the issues
 **assigned to you**, and Jira picks your Atlassian site by itself.
 
@@ -143,7 +214,7 @@ A `client_id` is **public by design** (it ships in every binary — the GitHub C
 does the same), so the ones for public clients are committed in
 [`OAuthClients.h`](../src/integrations/OAuthClients.h). A **client secret is
 not**, and is never committed. But several providers (Atlassian, Todoist,
-ClickUp, Bitbucket, Sentry) refuse a public client and will not do PKCE-only, so
+ClickUp, Sentry) refuse a public client and will not do PKCE-only, so
 for those the choice is "ship a secret" or "no browser sign-in at all". Release
 builds take them from CI:
 
@@ -180,23 +251,21 @@ The loopback redirect URI every OAuth app must register is
 
 ### GitHub — done (Device Flow)
 
-GitHub OAuth Apps can't do PKCE and would need a client secret for the web flow,
-which is unsafe to embed. Instead, Tabless uses the **Device Authorization Grant**
-(client ID only, no secret). The app is registered:
+Tabless uses the **Device Authorization Grant** with its public client ID.
+The registered client is managed by `sectapunterx` in
+[GitHub developer settings](https://github.com/settings/applications/3713650).
+It uses Device Flow and the `repo` scope.
 
-- OAuth App **heap**, owner `sectapunterx` — <https://github.com/settings/applications/3713650>
-- **Enable Device Flow** is checked; scope `repo`.
-
-To recreate: <https://github.com/settings/applications/new> → name `heap`,
+To register a new client, use [GitHub OAuth Apps](https://github.com/settings/applications/new)
+with the name `Tabless`,
 homepage `https://github.com/sectapunterx/tabless`, callback `http://127.0.0.1:51789/`,
 tick **Enable Device Flow** → Register → copy the **Client ID** into
 `HEAP_OAUTH_GITHUB_CLIENT_ID` in `OAuthClients.h`.
 
 ### GitLab — done (PKCE, no secret)
 
-Registered on gitlab.com as app **heap** (owner `sectapunterx`), Confidential=No,
-scope `api`, callback `http://127.0.0.1:51789/`; the Application ID is committed
-as `HEAP_OAUTH_GITLAB_CLIENT_ID`. To recreate:
+The GitLab.com client uses PKCE and the `api` scope. Its public ID is
+`HEAP_OAUTH_GITLAB_CLIENT_ID`. Use the following steps to register a separate client named `Tabless`.
 
 1. <https://gitlab.com/-/user_settings/applications>
 2. **Redirect URI:** `http://127.0.0.1:51789/`
@@ -213,9 +282,9 @@ These are self-hosted, so there is no single client ID to ship. Users create an
 OAuth2 application under **Settings → Applications** on their instance
 (redirect `http://127.0.0.1:51789/`) and paste the client ID under **Advanced**.
 
-### The confidential five
+### Providers requiring an application secret
 
-Todoist, Asana, ClickUp, Sentry and Bitbucket all refuse a public client, so each
+Todoist, Asana, ClickUp and Sentry all refuse a public client, so each
 needs both halves in `HEAP_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET`.
 Register at:
 
@@ -225,7 +294,6 @@ Register at:
 | Asana | <https://app.asana.com/0/my-apps> | PKCE *and* a secret; 1h token + refresh |
 | ClickUp | Workspace **Settings → Apps** | Scopes are picked on ClickUp's consent screen, not in the URL; token exchange is JSON |
 | Sentry | **Settings → Developer Settings → New Public Integration** | Scopes `org:read project:read event:read` |
-| Bitbucket | Workspace **Settings → OAuth consumers** | Client credentials go in an HTTP Basic header; tick the `issue` permission; 2h token + refresh |
 
 ### Jira — Atlassian 3LO
 
@@ -309,42 +377,101 @@ the browser button: open **Advanced** and the **Connect** button appears beside
 **Test connection**, which is how you reach a self-hosted instance the vendor's
 OAuth gateway has never heard of.
 
-## Mattermost — people, not issues
+## Mattermost
 
-The one integration that imports **contacts** instead of tasks. Its descriptor
-is a `Directory` kind: no issues to pull, no status to map to a column, nothing
-to push back.
+In **Settings → Trackers → Mattermost**, enter your server address and
+sign in with your Mattermost credentials. Tabless sends the password to
+`POST /api/v4/users/login` over HTTPS or loopback. It stores only the session
+token the server returns. A personal access token also works where your
+administrator permits one.
 
-**Signing in.** Most corporate servers switch personal access tokens off and
-leave the OAuth provider disabled (both are System Console settings), so the
-primary path is the same credentials you use in the Mattermost app. The password
-is sent once to `POST /api/v4/users/login` and never stored — only the session
-token it returns, which is stored like any other token. Unless the server URL is
-`https` (or loopback), Tabless refuses to send it at all. A personal access
-token works too, where your admin allows them.
+The local directory includes your direct message contacts, members of group
+DMs and members of channels you name in **Also import members of**. A channel
+read covers up to 1000 members. Tabless skips bots, deactivated accounts and
+your own account. It keeps names, roles, handles and channels. Direct message
+contacts start in People as `idle` so they appear in completion without
+adding to the pending count.
 
-**What is imported.** Everyone you have a direct-message conversation with, plus
-the members of your group DMs, plus the members of any channels you name in
-**Also import members of**. Ordinary channels are opt-in on purpose: one
-company-wide channel would otherwise import the entire company. Bots,
-deactivated accounts and you are skipped, and a channel is read at most 1000
-members deep.
+A sync follows server changes to fields you have left untouched. Your own
+edits stay in place. A colleague who leaves stays in the local directory.
+Deleting an imported contact prevents the next sync from bringing them back.
+Undo restores that link.
 
-**Where they land.** Docs → Contacts, with the person's name, job title (or the
-role their permissions imply), handle and where you met them. People you have
-DM'd also get an entry in the People rail with the state `idle` — so
-`@their.handle` autocompletes, and the rail's pending badge keeps meaning
-"people you owe an answer to".
+The first sync binds this connection to a profile. Check the profile under
+the integration’s sync settings before importing contacts. Moving the
+connection to a different profile requires confirmation.
 
-**Your edits win.** Each imported contact remembers what the server last said.
-A field still matching that follows the server; a field you changed is yours and
-stays. Deleting an imported contact is remembered, so the next sync does not
-bring it back — undo reverses that too. Nothing is ever deleted by a sync: a
-colleague who leaves simply stops being updated.
+### Read a conversation and reply
 
-**One workspace.** The card binds to the profile it was first synced in, so a
-background sync cannot pour your colleagues into an unrelated workspace. A
-manual **Sync now** rebinds it to wherever you are.
+Open **Who to message**, choose a person and the conversation on their card.
+For a colleague imported from a channel, select **Mattermost** in the contact
+picker or press **Ctrl+Enter** to open their card without creating a pending
+question. Check the server and account if two people share a name.
+A missing direct channel requires separate permission to open. Opening it
+sends no message. Imported group and team channels allow thread replies
+visible to that channel. Open the thread to see the audience.
+
+Use **↑** and **↓** in the message list, then **Enter** to open a thread.
+**Alt+←** returns to the channel and **F5** refreshes the conversation.
+Tabless shows attachment counts. Posts stay in memory while the conversation
+is open. Unsent drafts stay in memory separately for each local question
+and conversation thread. A local pin records the thread ID. Your local
+question, reminder and reply status stay independent of the conversation.
+
+Allow that message and press **Ctrl+Enter** to review. Check the recipient
+or channel, account, thread and text, then confirm **Send**. Tabless checks
+the account, membership, recipient and thread again. It reports success
+only after Mattermost returns the new post with a matching destination and
+author. If your session expires, sign in again. For a changed thread, a
+network failure or an uncertain result, refresh and check the latest posts
+before trying again. Tabless never automatically retries a message.
+
+## Calendars
+
+Open **Settings → Calendar → Calendar sources**. Use **Refresh now** to check
+a source after connecting or after resuming your VPN. Check the last
+successful refresh before relying on a gap in Today. The refresh interval
+is a polling interval. The server may publish changes later.
+
+| Source | Reading | Changes you can confirm |
+| --- | --- | --- |
+| ICS link | The feed supplies the dates. Polling starts at 5 minutes. | Personal alerts in Tabless only. |
+| CalDAV | Enter a DAV root, principal, calendar home or calendar URL. Tabless discovers event collections on that server. Polling starts at 5 minutes. | Move a timed appointment, reschedule as organizer or answer a supported invitation. |
+| Classic Outlook on Windows | The default calendar of the local desktop app. Polling starts at 1 minute. When Outlook reports changes, a safety poll runs every 30 minutes or longer. | Change your Outlook reminder, move or delete a personal appointment, reschedule or cancel as organizer, or answer an invitation. |
+
+CalDAV and Outlook read from midnight 14 days ago up to midnight 92 days
+ahead. The end is exclusive. A personal alert in Tabless applies only to
+the selected occurrence on this device. Meeting data, response matching and
+export settings are described in [Calendar data](DATA.md#calendar-data-and-time-blocks).
+
+If your CalDAV password expires, use **Update password** next to the source.
+Check the account and address, then retry. Tabless tries the replacement
+once and keeps the previous credential until a complete read succeeds.
+Your personal reminders and local meeting links stay in place. Calendar
+changes return to read-only mode.
+
+### Respond or reschedule
+
+Open the meeting, verify the account and choose **Allow changes this
+session**. The permission belongs to this source and profile. Each change
+has its own confirmation with its scope and who may receive a message.
+**Switch to read only** revokes permission. Restarting also clears it.
+
+* Outlook checks the appointment again before acting. A response submitted
+  to desktop Outlook can still await delivery. A reminder change saves your
+  own alert without sending a meeting update.
+* CalDAV requires verified write access and a strong ETag. Sending an
+  invitation update or response also requires automatic scheduling,
+  matching ownership or a unique guest, and the corresponding scheduling
+  permission. A reply to a simple series applies to the whole series.
+  Events with unsupported exceptions remain read-only. Tabless checks the
+  current version, writes conditionally with `If-Match` and reads the event
+  back to verify it. A saved response does not prove delivery to an inbox.
+
+If the event changed, the server refused access or the result is uncertain,
+refresh the source and inspect the current meeting before deciding whether
+to confirm a new change. A calendar that only publishes an ICS feed cannot
+accept an RSVP. You can still change its reminder in Tabless.
 
 ## How auth is applied
 
@@ -373,15 +500,22 @@ nothing to refresh.
 
 ## Where secrets live
 
-The OS keychain, service `tabless.integrations`, key `<provider>/<field>`
-(`github/token`, `gitlab/refreshToken`). Values over ~2 KB (Windows Credential
-Manager caps a blob at 2560 bytes) are split across `<key>#0`, `<key>#1`, … .
-Tokens a lowkey (`lowkey.integrations`) or heap (`heap.integrations`) install left
-in the keychain are moved over on the first start, so there is no signing in again.
-A run that must not touch your real data — `--data-dir` / `HEAP_DATA_DIR`, or
-the test suites — never opens the keychain: it keeps a `secrets.json` next to its
-own `state.json` instead. Builds without QtKeychain always use that file — today
-that is the macOS and Linux release builds; the file is readable only by your user.
+The keychain service is `tabless.integrations`. Each field has a separate
+entry such as `github/token` or `gitlab/refreshToken`. Long values are stored
+in parts. Tabless publishes the new set after all parts have been written.
+Older entries are still readable.
+
+On upgrade, Tabless migrates each usable entry from an existing
+`secrets.json` and checks the value read back from the keychain before
+removing that entry from the file. If the keychain is locked, unlock it and
+retry. The old file can still contain unencrypted credentials until this
+succeeds. Keep it private and out of shared folders and backups.
+
+A redirected data folder (`--data-dir` or `HEAP_DATA_DIR`), Qt test profile
+or developer build without QtKeychain keeps new credentials only in memory.
+These configurations cannot migrate a previous credentials file. To rotate
+credentials for that folder, forget the old connection, then sign in again
+for this session.
 
 ## What a pulled issue brings with it
 
@@ -423,9 +557,9 @@ kept as they are. The integration card offers to archive them in one go.
 ## Moves while a tracker is away
 
 With **Change the status in …** on, moving a mirrored card while its tracker
-is disconnected or unreachable no longer vanishes: the card shows **not
-synced**, and the move is sent after the next successful pull (and its check).
-A move made in the tracker in the meantime is a conflict, not an overwrite. On Jira,
+is disconnected or unreachable leaves the move on the card. Once the tracker
+is available, check the current status and confirm the move. If the status
+changed upstream, resolve the conflict first. On Jira,
 where the workflow decides which moves exist, each pull also asks for every
 issue's available transitions; a drop into a column none of them maps to is
 refused on the spot, with a toast naming the columns the issue can go to.
@@ -451,7 +585,6 @@ page.
 | Tracker | How it says "there is more" |
 | --- | --- |
 | GitHub, GitLab, Gitea, Forgejo, Sentry | `Link: <…>; rel="next"` header |
-| Bitbucket | `next` URL in the body |
 | Todoist, Asana | a cursor in the body, handed back as a query parameter |
 | Redmine, ClickUp | neither — the offset is stepped until a page comes back short |
 | Jira Cloud | `nextPageToken` |
@@ -467,9 +600,8 @@ merged and a second toast says how far it got — losing 100 real issues because
 page 3 timed out would be the worse answer. Hitting the 20-page cap reports the
 same way, so a truncated sync is never silent.
 
-**Rate limits.** A `429` or a `5xx` is retried up to three times, waiting as
-long as the server's `Retry-After` header asks (in either the seconds or the
-HTTP-date form) and otherwise backing off 1s, 2s, 4s, capped at 30s. A rate
-limit that clears this way is not reported — nothing went wrong. A `401`,
-`403` or `404` is not retried: it will answer the same however long you wait,
-and retrying only delays the message telling you what to fix.
+**Rate limits.** A throttled source may delay both full pulls and quick
+checks. GitLab and GitHub can supply a retry time or a rate-limit reset time.
+The CI panel shows when the next check can run. A permissions error may
+require signing in again or enabling the relevant action after access is
+restored. A retry of a read never authorizes a new write.

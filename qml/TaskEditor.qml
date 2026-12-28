@@ -40,7 +40,7 @@ Popup {
     // Shown when opened via Ctrl+N inside the app: lets the user switch back
     // to Quick Capture while keeping what they typed.
     property bool canSwitchToQuick: false
-    signal switchToQuickRequested(string text, string statusId, string pickedProfileId)
+    signal switchToQuickRequested(string text, string statusId, string pickedProfileId, var options)
     // The "seen this before" hint under the description was clicked (APP-159).
     signal seenBeforeActivated(var hit)
     // Ctrl+click on a note, a task, a tag in the drawn description.
@@ -68,6 +68,8 @@ Popup {
     // the stored task at once (each its own undo step, like a drag on the
     // board); a new one keeps them here until Create.
     property var _attachments: []
+    property int _fileOwner: 0
+    AttachmentImport { id: draftImport }
 
     function _refreshAttachments() {
         if (!root.isNew && root._originalId.length > 0)
@@ -79,17 +81,20 @@ Popup {
         const list = [];
         for (let i = 0; i < urls.length; ++i) list.push(urls[i]);
         if (!root.isNew && root._originalId.length > 0) {
-            const n = AppController.attachFilesToTask(root._originalId, list);
+            const n = AppController.attachFilesToTask(root._originalId, list, true);
             root._refreshAttachments();
             return n;
         }
-        const added = AppController.importAttachments(list);
-        const next = root._attachments.slice();
-        for (let j = 0; j < added.length; ++j) {
-            if (!next.some(a => a.id === added[j].id)) next.push(added[j]);
-        }
-        root._attachments = next;
-        return added.length;
+        const owner = root._fileOwner;
+        return draftImport.read(list, false, false, added => {
+            if (owner !== root._fileOwner) return false;
+            const next = root._attachments.slice();
+            for (let j = 0; j < added.length; ++j) {
+                if (!next.some(a => a.id === added[j].id)) next.push(added[j]);
+            }
+            root._attachments = next;
+            return true;
+        });
     }
     function removeAttachment(attachmentId) {
         if (!root.isNew && root._originalId.length > 0) {
@@ -104,7 +109,20 @@ Popup {
     // when the clipboard holds nothing to attach, so the paste stays a paste.
     function pasteAttachment(field) {
         if (!AppController.clipboardHasAttachment()) return false;
-        const added = AppController.importClipboardAttachments();
+        const files = AppController.clipboardAttachmentUrls();
+        if (files.length > 0) {
+            const owner = root._fileOwner, text = field.text;
+            const start = field.selectionStart, end = field.selectionEnd;
+            draftImport.read(files, true, false, added => {
+                if (owner !== root._fileOwner || !field || field.text !== text) return false;
+                field.select(start, end);
+                return root._insertPastedFiles(field, added);
+            });
+            return true;
+        }
+        return root._insertPastedFiles(field, AppController.importClipboardAttachments());
+    }
+    function _insertPastedFiles(field, added) {
         if (added.length === 0) return true;
         const refs = added.map(a => a.ref).join("\n\n");
         field.remove(field.selectionStart, field.selectionEnd);
@@ -322,7 +340,8 @@ Popup {
         }
     }
 
-    function showFor(initialDraft, initialProfileId) {
+    function showFor(initialDraft: var, initialProfileId: var, options: var) {
+        root._fileOwner++;
         // Never carry one ticket's comments over to the next.
         _comments = [];
         _commentsError = "";
@@ -366,6 +385,16 @@ Popup {
         _error = "";
         discardPrompt.close();
         remind.reset();
+        remind.rejected = options && options.rejected || [];
+        if (options) {
+            remind.refresh();
+            remind.dismissed = !!options.dismissed;
+            remind.restoreChoice(options.choice || "");
+            if (options.priority) {
+                priBox.currentIndex = Math.max(0, ["P0", "P1", "P2", "P3"].indexOf(options.priority));
+                root._priorityPicked = true;
+            }
+        }
         _baseline = _snapshot();
         _refreshTitleChips();
         open();
@@ -389,8 +418,11 @@ Popup {
         const carry = body.length > 0 ? (head + "\n" + body) : titleField.text;
         const st = statusList()[statusBox.currentIndex] || "todo";
         const prof = root._pickedProfileId;
+        const options = {choice: remind.choosing ? remind.choiceKey() : "", rejected: remind.rejected,
+                         dismissed: remind.dismissed, branch: branchField.text,
+                         priority: root._priorityPicked ? priBox.currentText : ""};
         root.close();
-        root.switchToQuickRequested(carry, st, prof);
+        root.switchToQuickRequested(carry, st, prof, options);
     }
 
     function _selectedStatusCategory() {
@@ -624,24 +656,24 @@ Popup {
     function _readTitle(raw) {
         if (!root.isNew || !raw || String(raw).trim().length === 0) return ({});
         const now = new Date();
-        let p = AppController.captureParse(raw, now, []);
+        let p = AppController.captureParse(raw, now, remind.rejected, root._pickedProfileId);
         const schedTyped = scheduledField.text.trim().length > 0;
         const dueTyped = deadlineField.text.trim().length > 0;
         const estTyped = (parseInt(estimateField.text || "0") || 0) > 0;
         const recurTyped = recurBox.currentIndex > 0;
-        const rejected = [];
+        const rejected = remind.rejected.slice();
         const spans = p.spans || [];
         for (let i = 0; i < spans.length; ++i) {
             const k = spans[i].kind;
             if ((k === "when" && (schedTyped || (recurTyped && p.recurrence))) || (k === "due" && dueTyped)
                 || (k === "estimate" && estTyped)
                 // The editor sets no reminder of its own: "напомни в 15:00"
-                // is a reminder to self (ReminderCapture) or, after Tab,
+                // is a reminder to self (ReminderCapture) or, after a type change,
                 // words in the title — never silently cut out.
                 || k === "remind")
                 rejected.push(spans[i].text);
         }
-        if (rejected.length > 0) p = AppController.captureParse(raw, now, rejected);
+        if (rejected.length > 0) p = AppController.captureParse(raw, now, rejected, root._pickedProfileId);
         return p;
     }
 
@@ -846,6 +878,16 @@ Popup {
             titleField.forceActiveFocus();
             return false;
         }
+        if (!remind.confirmPreview()) {
+            root._error = I18n.t(remind.info.expired ? "self.expired" : "self.checkTime");
+            return false;
+        }
+        const target = root._targetProfileId;
+        if (target !== AppController.activeProfileId) AppController.activeProfileId = target;
+        if (AppController.activeProfileId !== target) {
+            root._error = I18n.t("editor.err.refused");
+            return false;
+        }
         const d = remind.draft();
         root._profileId = String(d._targetProfileId || root._pickedProfileId || root._profileId);
         d._profileId = root._profileId;
@@ -871,16 +913,7 @@ Popup {
     }
 
     function _saveDraft(d, cleanedTitle, handleNames) {
-        // A refused save (id taken, review without a branch) keeps the editor
-        // open on the draft; closing it threw the user's edits away. The
-        // controller's toast says why.
-        if (!AppController.saveTask(d)) {
-            root._error = I18n.t("editor.err.refused");
-            return false;
-        }
-        if (root.isNew && root._newChecklist.length > 0 && d.id) {
-            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
-        }
+        let meeting = null;
         // The parsed clock time now lives on the task itself, so a
         // focus block is no longer needed to keep it. A "sync" still
         // means a meeting, and a meeting is a calendar event.
@@ -909,10 +942,19 @@ Popup {
                 ev.taskId    = d.id;
                 ev.date      = dt;
                 ev.attendees = handleNames.join(", ");
-                AppController.saveEvent(ev);
+                meeting = ev;
             }
             // The calendar stays on the day the user was looking at: jumping
             // it to the task's date on save was a surprise, not a feature.
+        }
+        // Only a task and meeting created together can be removed as
+        // one. A refused save leaves the draft in this editor.
+        if (!(meeting ? AppController.saveCapturedTask(d, meeting) : AppController.saveTask(d))) {
+            root._error = I18n.t("editor.err.refused");
+            return false;
+        }
+        if (root.isNew && root._newChecklist.length > 0 && d.id) {
+            AppController.setTaskChecklistText(d.id, root._newChecklist.map(s => "- [ ] " + s).join("\n"));
         }
         return true;
     }
@@ -1391,7 +1433,7 @@ Popup {
                                 return;
                             }
                         }
-                        // A reminder to self: Tab makes it an ordinary task, ↓
+                        // A reminder to self: ↓
                         // steps into the times (ReminderCapture).
                         if (root.isNew && remind.handleKey(event)) return;
                         if (DesktopKeys.atEdge(titleField, event)) return;
@@ -2147,47 +2189,12 @@ Popup {
                     }
                 }
 
-                // ── Waiting on a reply (APP-158): who this task waits on ──
-                // Only for a saved task, and only once the heads-up is on in
-                // Settings → Safety net. Applies at once, like the timer.
-                RowLayout {
-                    id: waitingRow
-                    objectName: "te-waiting"
-                    readonly property var link: AppController.waitingOn[root._originalId]
-                    visible: !root.isNew && root._originalId.length > 0
-                             && !!(AppController.safety && AppController.safety.waitingOn)
+                WaitingQuestion {
+                    taskId: root.isNew ? "" : root._originalId
+                    profileId: root._profileId
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                    spacing: Theme.spSm
-                    FieldLabel { text: I18n.t("waiting.label") }
-                    Text {
-                        objectName: "te-waiting-who"
-                        Layout.fillWidth: true
-                        text: waitingRow.link
-                              ? I18n.t("waiting.since").arg(waitingRow.link.name).arg(waitingRow.link.days)
-                              : I18n.t("waiting.none")
-                        textFormat: Text.PlainText
-                        color: waitingRow.link ? Theme.text : Theme.textDim
-                        font.pixelSize: Theme.fsSm
-                        elide: Text.ElideRight
-                    }
-                    PillButton {
-                        objectName: "te-waiting-pick"
-                        text: waitingRow.link ? I18n.t("waiting.change") : I18n.t("waiting.pick")
-                        onClicked: waitingPicker.open_()
-                    }
-                    PillButton {
-                        objectName: "te-waiting-clear"
-                        visible: !!waitingRow.link
-                        text: I18n.t("waiting.clear")
-                        onClicked: AppController.clearWaitingOn(root._originalId)
-                    }
-                    PersonPicker {
-                        id: waitingPicker
-                        pickOnly: true
-                        title: I18n.t("waiting.pickTitle")
-                        onPersonPicked: (personId) => AppController.setWaitingOn(root._originalId, personId)
-                    }
+                    Layout.leftMargin: Theme.inset
+                    Layout.rightMargin: Theme.inset
                 }
 
                 // ── Details: everything that is not needed to pick the task up ──
@@ -2312,7 +2319,7 @@ Popup {
                         }
                         SegChip {
                             objectName: "te-branch-current"
-                            visible: AppController.focusedBranch.length > 0 && branchField.text.length === 0
+                            visible: AppController.focusedBranch.length > 0 && AppController.focusedBranch !== "(detached HEAD)" && branchField.text.length === 0
                             iconName: "branch"
                             text: I18n.t("editor.branch.useCurrent").arg(AppController.focusedBranch)
                             onClicked: branchField.text = AppController.focusedBranch
@@ -2889,6 +2896,7 @@ Popup {
     // markup shown only on the line being edited. It replaced Text / Preview.
     MdLivePreview {
         editor: descField
+        flickable: descScroll.contentItem as Flickable
         headingScale: 1.3
         onInternalLinkActivated: (kind, target) => root.descLinkActivated(kind, target)
     }

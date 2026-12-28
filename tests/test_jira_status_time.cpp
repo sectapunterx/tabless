@@ -37,6 +37,132 @@ void ensureApp() {
 
 }  // namespace
 
+TEST(JiraWorklog, OnlyTheUncoveredPartIsOfferedAndPostedOnceWithoutChangingTheEstimate) {
+  ensureApp();
+  heap::testing::FakeHttpServer server;
+  const auto list = QByteArrayLiteral("GET /rest/api/3/issue/123/worklog");
+  const auto post = QByteArrayLiteral("POST /rest/api/3/issue/123/worklog");
+  server.route("GET /rest/api/3/myself", {200, R"({"accountId":"me","displayName":"Developer","timeZone":"Asia/Tokyo"})", {}});
+  server.route("GET /rest/api/3/issue/HT-7", {200, R"({"id":"123","key":"HT-7","fields":{"project":{"key":"HT"}}})", {}});
+  server.route("GET /rest/api/3/mypermissions", {200, R"({"permissions":{"WORK_ON_ISSUES":{"havePermission":true}}})", {}});
+  const auto start = QByteArrayLiteral(
+      R"({"startAt":0,"total":2,"worklogs":[{"id":"11","issueId":"123","author":{"accountId":"other"},"started":"2026-03-15T10:00:00.000+0000","timeSpentSeconds":3600}]})");
+  const auto end = QByteArrayLiteral(
+      R"({"startAt":1,"total":2,"worklogs":[{"id":"12","issueId":"123","author":{"accountId":"me"},"started":"2026-03-15T11:00:00.000+0100","timeSpentSeconds":900}]})");
+  const auto posted = QByteArrayLiteral(
+      R"({"startAt":0,"total":2,"worklogs":[{"id":"12","issueId":"123","author":{"accountId":"me"},"started":"2026-03-15T10:00:00.000Z","timeSpentSeconds":900},{"id":"13","issueId":"123","author":{"accountId":"me"},"started":"2026-03-15T19:15:00.000+0900","timeSpentSeconds":2700}]})");
+  server.routeSequence(list,
+                       {{200, start, {}},
+                        {200, end, {}},
+                        {200, start, {}},
+                        {200, QByteArray(end).replace("900", "1800"), {}},
+                        {200, start, {}},
+                        {200, end, {}},
+                        {200, posted, {}}});
+  server.route(post, {201, R"({"id":"13"})", {}});
+  heap::integrations::JiraProvider provider;
+  provider.setConfig(server.base(), QStringLiteral("me@example.com"), QStringLiteral("tok"), {});
+  provider.setDeployment(heap::integrations::JiraDeployment::Cloud);
+  QJsonObject request{{QStringLiteral("site"), server.base()},
+                      {QStringLiteral("key"), QStringLiteral("HT-7")},
+                      {QStringLiteral("project"), QStringLiteral("HT")},
+                      {QStringLiteral("from"), utc(2026, 3, 15, 10, 0).toSecsSinceEpoch()},
+                      {QStringLiteral("duration"), 3600}};
+  QJsonObject answer;
+  QString error;
+  bool finished = false;
+  const auto done = [&](const QJsonObject& form, const QString& message) {
+    answer = form;
+    error = message;
+    finished = true;
+  };
+  const auto current = [] {
+    return true;
+  };
+  provider.worklogForm(request, current, done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+  ASSERT_EQ(answer.value(QStringLiteral("seconds")).toInt(), 2700);
+  const auto preview = answer;
+  EXPECT_EQ(preview.value(QStringLiteral("started")).toString(), QStringLiteral("2026-03-15T19:15:00.000+0900"));
+  for(int n = 0; n < 3; ++n) {
+    finished = false;
+    provider.setWorklogEnabled(n > 0);
+    provider.submitWorklog(request, preview, current, done);
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+    EXPECT_EQ(error.isEmpty(), n == 2) << error.toStdString();
+    EXPECT_EQ(server.seen().count(post), n == 2 ? 1 : 0);
+  }
+  const auto sent = server.lastRequest(post);
+  EXPECT_EQ(sent.query, QByteArray("adjustEstimate=leave"));
+  const auto body = QJsonDocument::fromJson(sent.body).object();
+  EXPECT_EQ(body.size(), 2);
+  EXPECT_EQ(body.value(QStringLiteral("timeSpentSeconds")).toInt(), 2700);
+  EXPECT_EQ(body.value(QStringLiteral("started")), preview.value(QStringLiteral("started")));
+  EXPECT_EQ(answer.value(QStringLiteral("uncovered")).toInt(-1), 0);
+  const auto history = answer.value(QStringLiteral("history")).toArray();
+  ASSERT_EQ(history.size(), 1);
+  EXPECT_EQ(history.first().toObject().value(QStringLiteral("id")).toString(), QStringLiteral("13"));
+  request.insert(QStringLiteral("history"), history);
+  finished = false;
+  provider.submitWorklog(request, answer, current, done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_EQ(server.seen().count(post), 1);
+}
+
+TEST(JiraWorklog, DataCenterDoesNotRepeatAnUnconfirmedPostOrTrustAChangedUser) {
+  ensureApp();
+  heap::testing::FakeHttpServer server;
+  const auto list = QByteArrayLiteral("GET /rest/api/2/issue/777/worklog");
+  const auto post = QByteArrayLiteral("POST /rest/api/2/issue/777/worklog");
+  server.route("GET /rest/api/2/myself", {200, R"({"key":"user-a","displayName":"Developer","timeZone":"UTC"})", {}});
+  server.route("GET /rest/api/2/issue/HT-7", {200, R"({"id":"777","key":"HT-7","fields":{"project":{"key":"HT"}}})", {}});
+  server.route("GET /rest/api/2/mypermissions", {200, R"({"permissions":{"WORK_ON_ISSUES":{"havePermission":true}}})", {}});
+  server.route(list, {200, R"({"startAt":0,"total":0,"worklogs":[]})", {}});
+  server.route(post, {502, "", {}});
+  heap::integrations::JiraProvider provider;
+  provider.setConfig(server.base(), {}, QStringLiteral("tok"), {});
+  provider.setDeployment(heap::integrations::JiraDeployment::Server);
+  provider.setWorklogEnabled(true);
+  QJsonObject request{{QStringLiteral("site"), server.base()},
+                      {QStringLiteral("key"), QStringLiteral("HT-7")},
+                      {QStringLiteral("project"), QStringLiteral("HT")},
+                      {QStringLiteral("from"), utc(2026, 3, 15, 10, 0).toSecsSinceEpoch()},
+                      {QStringLiteral("duration"), 3600}};
+  QJsonObject answer;
+  QString error;
+  bool finished = false;
+  const auto done = [&](const QJsonObject& form, const QString& message) {
+    answer = form;
+    error = message;
+    finished = true;
+  };
+  const auto current = [] {
+    return true;
+  };
+  provider.worklogForm(request, current, done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+  const auto preview = answer;
+  finished = false;
+  provider.submitWorklog(request, preview, current, done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_EQ(error, QStringLiteral("worklog.pending"));
+  EXPECT_TRUE(answer.value(QStringLiteral("uncertain")).toBool());
+  request.insert(QStringLiteral("history"), QJsonArray{preview.value(QStringLiteral("reservation"))});
+  finished = false;
+  provider.worklogForm(request, current, done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_EQ(error, QStringLiteral("worklog.pending"));
+  server.route("GET /rest/api/2/myself", {200, R"({"key":"user-b","displayName":"Developer"})", {}});
+  finished = false;
+  provider.worklogForm(request, current, done);
+  ASSERT_TRUE(heap::testing::waitFor(finished));
+  EXPECT_EQ(error, QStringLiteral("worklog.changed"));
+  EXPECT_EQ(server.seen().count(post), 1);
+}
+
 TEST(JiraStatusTime, TheSearchCarriesTheStatusKindAndWhenItLastChanged) {
   const QByteArray json = R"({"issues":[{"key":"LUX-15","fields":{"summary":"S",
     "status":{"name":"Готово","statusCategory":{"key":"done"}},

@@ -94,8 +94,45 @@ TestCase {
         d.close();
     }
 
+    function test_people_and_event_preview_and_search_are_reachable() {
+        const d = make();
+        d.open();
+        d.snapshots = [{ name: "test", day: "2026-11-05", time: "15:00", profiles: 1, tasks: 0, notes: 0 }];
+        wait(240);
+        d.preview = { ok: true, totals: { peopleChanged: 1, eventsRemoved: 2 }, matches: 1,
+                      changed: [{ kind: "person", id: "p", title: "Ada", profileId: "work", profileName: "Work", profileExists: true }] };
+        tryVerify(() => d.countText("people").indexOf("1") >= 0);
+        verify(d.countText("events").indexOf("2") >= 0);
+        const show = findChild(d.contentItem, "time-machine-individual");
+        tryVerify(() => show && show.visible);
+        // The layout moves the control below the timestamp on the next frame.
+        waitForRendering(show);
+        mouseClick(show);
+        tryVerify(() => d.detailsOpen);
+        const search = findChild(d.contentItem, "time-machine-item-search");
+        tryVerify(() => search.activeFocus);
+        keyClick(Qt.Key_Down);
+        const list = findChild(d.contentItem, "time-machine-items");
+        tryVerify(() => list.activeFocus);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => search.activeFocus);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !d.detailsOpen && d.visible);
+        d.close();
+    }
+
     // A5-12: each row says what a restore would change, and the list opens on
     // the newest snapshot that differs from now, not on "no changes".
+    function test_counts_include_contacts_calendar_and_docs_but_allow_older_headers() {
+        const d = make();
+        d._now = {tasks: 33, people: 7, events: 3, docs: 2, profiles: 1, notes: 6};
+        verify(!d._differs({tasks: 33, notes: 6, people: -1}));
+        verify(d._differs({tasks: 33, notes: 6, people: 8}));
+        verify(d._differs({tasks: 33, notes: 6, events: 0}));
+        verify(d._differs({tasks: 33, notes: 6, docs: 4}));
+        verify(d._differs({tasks: 33, notes: 6, profiles: 2}));
+    }
+
     function test_rows_say_the_difference_from_now() {
         const d = make();
         d._now = { tasks: 360, notes: 4 };

@@ -8,6 +8,49 @@
 #include "hints/CoachMarks.h"
 
 #include <QDebug>
+#include <QHash>
+
+namespace {
+// A hint can take the user to a screen or a dialog, not perform an edit
+// or start a sync. This allow-list serves both "Try it" and the hints list.
+struct HintAction {
+  const char* command = "";
+  const char* module = "";
+
+  bool available(const QVariantMap& tools, bool standup) const {
+    if(!*module) {
+      return true;
+    }
+    if(QLatin1String(module) == QLatin1String("standupDraft")) {
+      return standup;
+    }
+    return tools.value(QString::fromLatin1(module), true).toBool();
+  }
+};
+
+HintAction hintAction(const QString& id) {
+  static const QHash<QString, HintAction> actions{
+      {QStringLiteral("branchLink"), {"settings:git"}},
+      {QStringLiteral("captureDates"), {"quick-capture"}},
+      {QStringLiteral("timeMachine"), {"timeMachine.open"}},
+      {QStringLiteral("waitsIntro"), {"people.open"}},
+      {QStringLiteral("standupDraft"), {"standup.draft", "standupDraft"}},
+      {QStringLiteral("endOfDay"), {"endOfDay.open"}},
+      {QStringLiteral("weekRecap"), {"recap.open"}},
+      {QStringLiteral("timeMachineOpen"), {"timeMachine.open"}},
+      {QStringLiteral("quickCapture"), {"quick-capture"}},
+      {QStringLiteral("commandLine"), {"palette.open"}},
+      {QStringLiteral("eventLog"), {"log.open"}},
+      {QStringLiteral("cheatSheet"), {"hotkeys.open"}},
+      {QStringLiteral("yearRetro"), {"retro.open", "retrospective"}},
+      {QStringLiteral("devUtils"), {"devtools.open", "devUtils"}},
+      {QStringLiteral("errorMemory"), {"palette.open", "errorMemory"}},
+      {QStringLiteral("debugLog"), {"", "debugLog"}},
+      {QStringLiteral("toolsHub"), {"palette.open"}},
+  };
+  return actions.value(id);
+}
+}  // namespace
 
 QDateTime AppController::hintNow() const {
   return m_hintClock.isValid() ? m_hintClock : QDateTime::currentDateTime();
@@ -24,7 +67,13 @@ bool AppController::offerCoachMark(const QString& id, const QVariantMap& payload
   if(!heap::hints::mayOfferCoachMark(m_settingsExtra, id, !m_coachMark.isEmpty(), m_coachMarkShownThisSession, hintNow().date())) {
     return false;
   }
+  const auto action = hintAction(id);
+  if(*action.module && !action.available(devToolsSettings(), safetySettings().value(QStringLiteral("standupDraft")).toBool())) {
+    return false;
+  }
   m_coachMark = payload;
+  // Never run an id supplied by a payload, e.g. a tracker field.
+  m_coachMark.insert(QStringLiteral("hintCommand"), QString::fromLatin1(action.command));
   m_coachMark.insert(QStringLiteral("id"), id);
   emit coachMarkChanged();
   return true;
@@ -200,8 +249,16 @@ int AppController::coachMarkCount() const {
 
 QVariantList AppController::coachMarkList() const {
   QVariantList out;
+  const auto tools = devToolsSettings();
+  const bool standup = safetySettings().value(QStringLiteral("standupDraft")).toBool();
   for(const QString& id : heap::hints::coachMarkIds()) {
-    out.append(QVariantMap{{QStringLiteral("id"), id}, {QStringLiteral("seen"), heap::hints::coachMarkSeen(m_settingsExtra, id)}});
+    const auto action = hintAction(id);
+    const bool enabled = action.available(tools, standup);
+    out.append(
+        QVariantMap{{QStringLiteral("id"), id},
+                    {QStringLiteral("seen"), heap::hints::coachMarkSeen(m_settingsExtra, id)},
+                    {QStringLiteral("available"), enabled},
+                    {QStringLiteral("hintCommand"), enabled ? QString::fromLatin1(action.command) : QStringLiteral("settings:safety")}});
   }
   return out;
 }

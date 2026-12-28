@@ -3,6 +3,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <utility>
 
 namespace heap::md {
 
@@ -52,17 +53,26 @@ bool looksLikeLog(const QString& text) {
   return (matches >= 2 || (matches == 1 && frames >= 2)) && (matches + frames) * 2 >= lines;
 }
 
-QString logMarkdown(QString text) {
+QString logMarkdown(QString text, bool literal) {
   text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
   static const QRegularExpression fence(QStringLiteral("^[ \\t]*(?:```|~~~)"), QRegularExpression::MultilineOption);
-  if(text.isEmpty() || text.contains(QChar::Null) || text.contains(fence)) {
+  if(text.isEmpty() || text.contains(QChar::Null) || (!literal && text.contains(fence))) {
     return {};
   }
   if(!text.endsWith(QLatin1Char('\n'))) {
     text += QLatin1Char('\n');
   }
-  return QStringLiteral("```log\n") + text + QStringLiteral("```");
+  qsizetype longest = 2;
+  if(literal) {
+    qsizetype run = 0;
+    for(const QChar ch : std::as_const(text)) {
+      run = ch == QLatin1Char('`') ? run + 1 : 0;
+      longest = std::max(longest, run);
+    }
+  }
+  const QString marker(longest + 1, QLatin1Char('`'));
+  return marker + QStringLiteral("log\n") + text + marker;
 }
 
 QList<LogSpan> logSpans(const QString& line) {

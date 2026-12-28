@@ -164,6 +164,20 @@ TEST_F(SelfReminder, ThePhraseAsTyped) {
 
 // ── the times offered ──
 
+TEST_F(SelfReminder, CompoundMinutesOverrideMorningEvenOnFridayEvening) {
+  const QDateTime now(QDate(2026, 10, 23), QTime(20, 30));
+  for(const QString& offset : QStringList{"через 1 ч 30 мин", "через 1 час 30 минут", "через 1ч30м", "через полтора часа"}) {
+    const auto text = QStringLiteral("проверить ") + offset;
+    const auto parsed = heap::capture::parse(text, ru, now);
+    EXPECT_EQ(parsed.estimateMinutes, 0) << offset.toStdString();
+    EXPECT_EQ(parsed.when, now.addSecs(90 * 60)) << offset.toStdString();
+    EXPECT_EQ(parsed.title, "проверить") << offset.toStdString();
+  }
+  EXPECT_EQ(read("remind me to check in 1 hour and 30 minutes", en, now).at, now.addSecs(90 * 60));
+  EXPECT_EQ(read("напомни проверить завтра в 11:00", ru, now).at, QDateTime(now.date().addDays(1), QTime(11, 0)));
+  EXPECT_EQ(reminderOptions(now, work).first().at, QDateTime(now.date().addDays(3), QTime(9, 0)));
+}
+
 TEST_F(SelfReminder, InTheDayAnHourFromNowComesFirst) {
   const QDateTime now(QDate(2026, 10, 22), QTime(13, 40, 25));  // Thursday
   const QVector<ReminderOption> o = reminderOptions(now, work);
@@ -176,7 +190,8 @@ TEST_F(SelfReminder, InTheDayAnHourFromNowComesFirst) {
 
 TEST_F(SelfReminder, AnHourThatEndsWithTheDayIsStillIn) {
   const QDateTime now(QDate(2026, 10, 22), QTime(16, 0));
-  EXPECT_EQ(keys(reminderOptions(now, work)), (QStringList{"hour", "endOfDay", "nextDay", "none"}));
+  EXPECT_EQ(keys(reminderOptions(now, work)), (QStringList{"hour", "nextDay", "none"}));
+  EXPECT_EQ(keys(reminderOptions(QDateTime(now.date(), QTime(8, 0)), work)), (QStringList{"hour", "endOfDay", "none"}));
 }
 
 TEST_F(SelfReminder, PastTheEndTomorrowComesFirst) {

@@ -22,12 +22,80 @@ TestCase {
         verify(tc.bar !== null);
     }
 
+    function test_lenses_follow_shortcut_changes() {
+        compare(tc.bar.lenses[0].keys, AppController.shortcutText("view.board"));
+        compare(tc.bar.lenses[1].keys, AppController.shortcutText("view.timeline"));
+        const previous = AppController.shortcutFor("view.board");
+        try {
+            verify(AppController.setShortcut("view.board", ""));
+            tryVerify(() => tc.bar.lenses[0].keys === AppController.shortcutText("view.board"));
+        } finally {
+            AppController.setShortcut("view.board", previous);
+        }
+    }
+
+    function test_oversized_profile_and_long_expression_stay_inside_the_field() {
+        const before = AppController.appSettingsJson;
+        try {
+            const cfg = JSON.parse(before || "{}");
+            cfg.appearance = Object.assign({}, cfg.appearance || {}, {uiScale: 1.5});
+            AppController.appSettingsJson = JSON.stringify(cfg);
+            tc.bar.width = 420;
+            tc.bar.profileName = "Payments · Длинное имя рабочего профиля с несколькими проектами";
+            const query = 'status:"On Hold" OR is:blocked tag:fire';
+            tc.bar.searchText = query;
+            const profile = findChild(tc.bar, "query-chip-profile");
+            const label = findChild(profile, "property-chip-value");
+            const input = findChild(tc.bar, "topbar-search");
+            const summary = findChild(tc.bar, "query-preview");
+            // Text re-elides immediately but the parent Row positions on polish.
+            tryVerify(() => profile.visible && label.truncated && label.width > 0
+                && label.mapToItem(profile, 0, 0).x >= 0
+                && label.mapToItem(profile, label.width, 0).x <= profile.width + 1);
+            tryVerify(() => summary.visible && summary.truncated);
+            compare(summary.text, query);
+            input.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => !summary.visible && input.autoScroll);
+            compare(input.text, query);
+        } finally {
+            AppController.appSettingsJson = before;
+        }
+    }
+
+    function test_narrow_calendar_keeps_period_and_zoom_inside_the_pane() {
+        tc.bar.section = "calendar";
+        tc.bar.view = "week";
+        const title = findChild(tc.bar, "view-header-title");
+        const nav = findChild(tc.bar, "calendar-nav");
+        const zoom = findChild(tc.bar, "view-header-zoom");
+        const within = item => item.visible && item.width > 0
+            && item.mapToItem(tc.bar, 0, 0).x >= 0
+            && item.mapToItem(tc.bar, item.width, 0).x <= tc.bar.width;
+        tc.bar.width = 450;
+        tryVerify(() => within(title) && within(nav) && within(zoom)
+            && zoom.mapToItem(tc.bar, 0, 0).y >= title.mapToItem(tc.bar, 0, title.height).y);
+        tc.bar.width = 1000;
+        tryVerify(() => within(title) && within(nav) && within(zoom)
+            && zoom.mapToItem(tc.bar, 0, 0).y < title.mapToItem(tc.bar, 0, title.height).y);
+    }
+
     function test_a_query_from_outside_is_split_into_chips() {
         tc.bar.searchText = "status:blocked fix login priority:P0";
         compare(tc.bar.conditions.length, 2);
         compare(tc.bar.conditions[0].raw, "status:blocked");
         compare(tc.bar.conditions[1].raw, "priority:P0");
         compare(tc.bar.conditions[1].value, "P0");
+    }
+
+    function test_a_group_of_named_cards_keeps_exact_ids_in_one_editable_chip() {
+        const ids = "id:APP-3,APP-13,team%2F54,ABC-77";
+        tc.bar.searchText = ids;
+        compare(tc.bar.conditions.length, 1);
+        compare(tc.bar.conditions[0].value, "APP-3, APP-13, team/54  +1");
+        compare(tc.bar.conditions[0].raw, ids);
+        compare(tc.bar.conditions[0].bad, false);
+        tc.bar.removeCondition(0);
+        compare(tc.bar.searchText, "");
     }
 
     function test_removing_a_chip_keeps_the_rest() {
@@ -169,6 +237,51 @@ TestCase {
         compare(tc.bar.searchText, 'tag:ui "red OR blue" is:blocked OR tag:api is:blocked');
         tc.bar.changePreset("blocked");
         compare(tc.bar.searchText, query);
+    }
+
+    function test_typing_boolean_filters_keeps_spaces_and_order() {
+        tc.bar.focusEnd();
+        const field = findChild(tc.bar, "topbar-search");
+        typeText("source:jira ");
+        compare(tc.bar.conditions.length, 1);
+        typeText("AND priority:p1 OR source:local priority:p0");
+        const query = "source:jira AND priority:p1 OR source:local priority:p0";
+        compare(tc.bar.searchText.trim(), query);
+        compare(tc.bar.conditions.length, 0);
+        tc.bar.commitTyped();
+        compare(field.text, query);
+        compare(tc.bar.searchProblems.length, 0);
+    }
+
+    function test_grouped_status_completion_and_filters_preserve_scope() {
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["On Hold", "In Review"] };
+        const field = findChild(tc.bar, "topbar-search");
+        field.text = "source:jira (status On H OR p1) is:open";
+        field.cursorPosition = field.text.indexOf(" OR");
+        const entry = tc.bar.proposals.findIndex(p => p.insert === 'remote:"On Hold" ');
+        verify(entry >= 0);
+        tc.bar.useOffer(entry);
+        const query = 'source:jira (remote:"On Hold" OR p1) is:open';
+        compare(tc.bar.searchText, query);
+        compare(tc.bar.searchProblems.length, 0);
+        tc.bar.changePreset("blocked");
+        compare(tc.bar.searchText, query + " is:blocked");
+        tc.bar.changePreset("blocked");
+        compare(tc.bar.searchText, query);
+        field.text = "(status On Hold OR remote:In Review)";
+        compare(tc.bar.searchText, '(remote:"On Hold" OR remote:"In Review")');
+    }
+
+    function test_invalid_priority_offers_real_corrections() {
+        tc.bar.focusEnd();
+        typeText("priority:px");
+        compare(tc.bar.searchProblems.length, 1);
+        const index = tc.bar.proposals.findIndex(p => p.correction && p.insert.toLowerCase() === "priority:p2 ");
+        verify(index >= 0);
+        tc.bar.useOffer(index);
+        compare(tc.bar.searchProblems.length, 0);
+        compare(tc.bar.searchText.toLowerCase(), "priority:p2");
     }
 
     function test_an_unknown_clause_is_marked_not_dropped() {

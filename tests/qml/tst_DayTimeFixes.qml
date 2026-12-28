@@ -459,6 +459,21 @@ TestCase {
         verify(chip.items.some(x => x.title === "early sync probe"));
     }
 
+    function test_shared_meeting_and_earlier_focus_never_hide_separate_time_for_work() {
+        const day = tc.probeDay();
+        AppController.selectedDate = day;
+        const start = new Date(day);
+        start.setHours(15, 0);
+        const id = addTask("implementation", {scheduledAt:start, scheduledHasTime:true});
+        addEvent("call", day, 9, 10, {taskId:id});
+        addEvent("earlier work", day, 11, 12, {taskId:id, type:"focus"});
+        addEvent("shared", day, 15, 16, {taskId:id, type:"focus", profileId:""});
+        const week = createTemporaryQmlObject('import TodoCpp; WeekView { anchors.fill: parent; zoom: "day" }', host);
+        tryVerify(() => week.days.length && week.days[0].blocks.some(row => row.id === id && row.start === 15));
+        addEvent("actual reservation", day, 15, 16, {taskId:id, type:"focus"});
+        tryVerify(() => !week.days[0].blocks.some(row => row.id === id));
+    }
+
     // A7-14: the empty day zoom says "this day", not "this week".
     function test_empty_day_zoom_says_day() {
         const saved = AppController.appSettingsJson;

@@ -75,6 +75,47 @@ TEST_F(UndoTest, MoveTaskThenUndoRestoresStatus) {
   EXPECT_FALSE(app_->hasPendingUndo());
 }
 
+TEST_F(UndoTest, AStaleLogActionCannotUndoTheTaskBelowIt) {
+  app_->setTaskPriority("T-1", "P0");
+  const auto earlier = app_->pendingUndoSerial();
+  ASSERT_GT(earlier, 0);
+  app_->setTaskPriority("T-1", "P1");
+  const auto latest = app_->pendingUndoSerial();
+  ASSERT_NE(latest, earlier);
+  ASSERT_FALSE(app_->eventLog().isEmpty());
+  EXPECT_EQ(app_->eventLog().first().toMap().value("undoSerial").toDouble(), latest);
+  ASSERT_TRUE(app_->undoEntry(latest));
+  EXPECT_FALSE(app_->undoEntry(latest));
+  EXPECT_FALSE(app_->undoEntry(0));
+  EXPECT_EQ(app_->pendingUndoSerial(), earlier);
+  EXPECT_EQ(app_->tasks()->items().first().priority, "P0");
+}
+
+TEST_F(UndoTest, ReversingAResetDoesNotRewindOtherSettingsOrEnableAnOldConnection) {
+  app_->setAppSettingsJson(R"({"appearance":{"darkPreset":"orchid"},"window":{"width":1040}})");
+  app_->resetSettingsToDefaults();
+  const double serial = app_->settingsUndoSerial();
+  ASSERT_GT(serial, 0);
+  auto fresh = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  fresh["window"] = QJsonObject{{"width", 1400}};
+  fresh["integrations"] = QJsonObject{{"jira", QJsonObject{{"connected", false}}}};
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(fresh).toJson()));
+  ASSERT_TRUE(app_->undoSettingsReset(serial));
+  const auto restored = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  EXPECT_EQ(restored.value("appearance").toObject().value("darkPreset").toString(), "orchid");
+  EXPECT_EQ(restored.value("window").toObject().value("width").toInt(), 1400);
+  EXPECT_EQ(restored.value("integrations"), fresh.value("integrations"));
+  EXPECT_EQ(app_->settingsUndoSerial(), 0);
+  app_->resetSettingsToDefaults();
+  EXPECT_FALSE(app_->undoSettingsReset(serial));
+  auto changed = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  changed["appearance"] = QJsonObject{{"darkPreset", "deepwater"}};
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(changed).toJson()));
+  const auto before = app_->appSettingsJson();
+  EXPECT_FALSE(app_->undoSettingsReset());
+  EXPECT_EQ(app_->appSettingsJson(), before);
+}
+
 TEST_F(UndoTest, ArchiveThenUndoRestores) {
   app_->setArchived(QStringLiteral("T-1"), true);
   EXPECT_TRUE(archivedOf(QStringLiteral("T-1")));
@@ -82,6 +123,109 @@ TEST_F(UndoTest, ArchiveThenUndoRestores) {
 
   app_->undoLastDeletion();
   EXPECT_FALSE(archivedOf(QStringLiteral("T-1")));
+}
+
+TEST_F(UndoTest, PriorityUndoAndRedoKeepDraftsAndWorkReceiptsFromAfterTheEdit) {
+  auto ticket = makeTask("T-1", "todo");
+  ticket.externalProvider = "jira";
+  ticket.externalId = "TOOLS-7";
+  ticket.externalUrl = "https://jira.invalid/browse/TOOLS-7";
+  ticket.externalMeta.project = "TOOLS";
+  app_->tasks()->reset({ticket});
+  app_->setTaskPriority(ticket.id, "P0");
+  auto current = app_->tasks()->items().first();
+  ASSERT_EQ(current.local.myPriority, "P0");
+  current.externalMeta.commentCount = 15;
+  current.local.worklogs.insert("session", "receipt");
+  app_->tasks()->upsert(current);
+  app_->setTaskCommentDraft(ticket.id, "response");
+  ASSERT_TRUE(app_->undoEntry(app_->undoSerialForToast()));
+  EXPECT_TRUE(app_->tasks()->items().first().local.myPriority.isEmpty());
+  EXPECT_EQ(app_->taskCommentDraft(ticket.id), "response");
+  EXPECT_EQ(app_->tasks()->items().first().local.worklogs, current.local.worklogs);
+  EXPECT_EQ(app_->tasks()->items().first().externalMeta.commentCount, 15);
+  app_->setTaskCommentDraft(ticket.id, "edited response");
+  app_->redo();
+  EXPECT_EQ(app_->tasks()->items().first().local.myPriority, "P0");
+  EXPECT_EQ(app_->taskCommentDraft(ticket.id), "edited response");
+  EXPECT_EQ(app_->tasks()->items().first().local.worklogs, current.local.worklogs);
+}
+
+TEST_F(UndoTest, ACompetingEditStopsTheWholeBulkUndoOrRedo) {
+  for(const bool backward : {true, false}) {
+    app_->clearPendingUndo();
+    app_->tasks()->reset({makeTask("T-1", "todo"), makeTask("T-2", "todo")});
+    app_->setSelectedTaskIds({"T-1", "T-2"});
+    app_->setSelectedTasksPriority("P0");
+    ASSERT_EQ(app_->tasks()->items().first().priority, "P0");
+    if(!backward) {
+      app_->undo();
+      ASSERT_TRUE(app_->canRedo());
+    }
+    auto last = app_->tasks()->items().last();
+    last.priority = "P3";
+    app_->tasks()->upsert(last);
+    const auto before = app_->tasks()->items();
+    if(backward) {
+      EXPECT_FALSE(app_->undoEntry(app_->undoSerialForToast()));
+    } else {
+      app_->redo();
+    }
+    EXPECT_EQ(app_->tasks()->items(), before);
+    EXPECT_FALSE(app_->canRedo());
+  }
+}
+
+TEST_F(UndoTest, AReusedKeyCannotRestoreADuplicateOrRemoveTheReplacement) {
+  app_->deleteTask("T-1");
+  auto replacement = makeTask("T-1", "todo");
+  replacement.title = "someone else";
+  app_->tasks()->upsert(replacement);
+  EXPECT_FALSE(app_->undoEntry(app_->undoSerialForToast()));
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_EQ(app_->tasks()->items().first(), replacement);
+  app_->deleteTask("T-1");
+  app_->undo();
+  ASSERT_TRUE(app_->canRedo());
+  app_->setTaskCommentDraft("T-1", "newer");
+  app_->redo();
+  EXPECT_EQ(app_->taskCommentDraft("T-1"), "newer");
+}
+
+TEST_F(UndoTest, CalendarReassignmentPreventsPartialRestorationOfDeletedTask) {
+  CalEvent event;
+  event.id = "local-block";
+  event.profileId = app_->activeProfileId();
+  event.taskId = "T-1";
+  event.date = QDate::currentDate();
+  event.start = 11;
+  event.end = 12;
+  app_->events()->reset({event});
+  app_->deleteTask("T-1");
+  ASSERT_EQ(app_->events()->rowCount(), 1);
+  ASSERT_TRUE(app_->events()->items().first().taskId.isEmpty());
+  event.profileId = "other";
+  event.taskId = "other task";
+  app_->events()->upsert(event);
+  EXPECT_FALSE(app_->undoEntry(app_->undoSerialForToast()));
+  EXPECT_EQ(app_->tasks()->rowCount(), 0);
+  EXPECT_EQ(app_->events()->items().first(), event);
+}
+
+TEST_F(UndoTest, AnUndoOfDeletionCannotRestoreAnOldTrackerQueue) {
+  auto ticket = makeTask("T-1", "todo");
+  ticket.externalProvider = "gitlab";
+  ticket.externalId = "17";
+  ticket.externalMeta.pushQueued = true;
+  ticket.externalMeta.unsyncedStatus = "todo";
+  app_->tasks()->reset({ticket});
+  app_->deleteTask("T-1");
+  app_->undo();
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_FALSE(app_->tasks()->items().first().externalMeta.pushQueued);
+  EXPECT_EQ(app_->tasks()->items().first().externalMeta.unsyncedStatus, "todo");
+  app_->redo();
+  EXPECT_EQ(app_->tasks()->rowCount(), 0);
 }
 
 TEST_F(UndoTest, NoOpMoveDoesNotArmUndo) {
@@ -326,12 +470,12 @@ TEST(UndoRebase, ADocsDeletionIsUndoneById) {
   const QString after = QStringLiteral(R"({"sections":[{"id":"s","items":[{"id":"a"},{"id":"c"}]}],"snippets":[]})");
   const QString now = QStringLiteral(R"({"sections":[{"id":"s","items":[{"id":"a","t":"edited"},{"id":"c"},{"id":"d"}]}],"snippets":[]})");
   bool ok = false;
-  const QString undone = heap::undo::rebaseDocsState(now, after, before, &ok);
+  const QString undone = heap::undo::rebaseJsonState(now, after, before, &ok);
   EXPECT_TRUE(ok);
   EXPECT_EQ(QJsonDocument::fromJson(undone.toUtf8()),
             QJsonDocument::fromJson(
                 R"({"sections":[{"id":"s","items":[{"id":"a","t":"edited"},{"id":"b"},{"id":"c"},{"id":"d"}]}],"snippets":[]})"));
-  const QString redone = heap::undo::rebaseDocsState(undone, before, after, &ok);
+  const QString redone = heap::undo::rebaseJsonState(undone, before, after, &ok);
   EXPECT_EQ(QJsonDocument::fromJson(redone.toUtf8()), QJsonDocument::fromJson(now.toUtf8()));
 }
 
@@ -344,11 +488,11 @@ TEST(UndoRebase, AnEditedDocsContactIsUndoneInPlace) {
   const QString now =
       QStringLiteral(R"({"contacts":[{"name":"Ann","mattermost":"@ann","role":"lead","personId":"ann","mm":{"role":"lead"}}]})");
   bool ok = false;
-  const QString undone = heap::undo::rebaseDocsState(now, after, before, &ok);
+  const QString undone = heap::undo::rebaseJsonState(now, after, before, &ok);
   EXPECT_TRUE(ok);
   EXPECT_EQ(QJsonDocument::fromJson(undone.toUtf8()),
             QJsonDocument::fromJson(R"({"contacts":[{"name":"Ann","mattermost":"@ann","role":"lead","mm":{"role":"lead"}}]})"));
-  const QString redone = heap::undo::rebaseDocsState(undone, before, after, &ok);
+  const QString redone = heap::undo::rebaseJsonState(undone, before, after, &ok);
   EXPECT_EQ(QJsonDocument::fromJson(redone.toUtf8()), QJsonDocument::fromJson(now.toUtf8()));
 }
 

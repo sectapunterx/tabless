@@ -398,6 +398,18 @@ TEST(ProfileSigil, TheWholeNameAnyCaseTheLongestWins) {
             QStringLiteral("call mom"));
 }
 
+TEST(ProfileSigil, DuplicateNamesNeedAnExplicitPickAndALongerUniqueMatchStillWins) {
+  const QStringList names{"Office", "office", "Office West"};
+  const auto ambiguous = heap::capture::findProfileSigil("Call +OFFICE", names);
+  EXPECT_EQ(ambiguous.index, -1);
+  EXPECT_TRUE(ambiguous.ambiguous);
+  EXPECT_EQ(ambiguous.text, QStringLiteral("+OFFICE"));
+  EXPECT_EQ(heap::capture::withoutSigil("Call +OFFICE", ambiguous), QStringLiteral("Call +OFFICE"));
+  const auto unique = heap::capture::findProfileSigil("Call +OFFICE WEST", names);
+  EXPECT_EQ(unique.index, 2);
+  EXPECT_FALSE(unique.ambiguous);
+}
+
 TEST(ProfileSigil, AnUnknownWordAPartWordOrANoteIsText) {
   const QStringList names{"Side project", "Inbox"};
   EXPECT_EQ(heap::capture::findProfileSigil("learn C++ +Inboxes", names).index, -1);
@@ -424,6 +436,10 @@ TEST(ProfileMoveApp, CaptureReadsTheSigilAndHashStaysALabel) {
   const QVariantMap d = app.quickTaskDraft(QStringLiteral("Write blog post +Side project"), QDateTime::currentDateTime(), {});
   EXPECT_EQ(d.value("_targetProfileId").toString(), QStringLiteral("side"));
   EXPECT_EQ(d.value("title").toString(), QStringLiteral("Write blog post"));
+  EXPECT_FALSE(app.saveTask(d)) << "a caller must not silently save a +Side project line into inbox";
+  EXPECT_FALSE(app.saveCapturedTask(d, {}));
+  EXPECT_EQ(app.tasks()->rowCount(), 0);
+  EXPECT_EQ(app.activeProfileId(), QStringLiteral("inbox"));
   const QVariantMap hash = app.quickTaskDraft(QStringLiteral("Write #blog post"), QDateTime::currentDateTime(), {});
   EXPECT_TRUE(hash.value("_targetProfileId").toString().isEmpty());
   EXPECT_EQ(hash.value("labels").toStringList(), QStringList{"blog"});

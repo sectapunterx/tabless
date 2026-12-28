@@ -83,6 +83,19 @@ QtObject {
         }
         return forms[Math.min(i, forms.length - 1)].replace("%1", n);
     }
+    // One elapsed duration format for the sidebar, task, day and focus
+    // surfaces. Timings are absolute so a suspended window catches up.
+    function elapsedAt(task: var, nowMs: real) : real {
+        const base = Number(task.trackedSeconds || 0);
+        const start = task.startedAt && task.startedAt.getTime ? task.startedAt.getTime() : NaN;
+        return base + (Number.isFinite(start) ? Math.max(0, Math.floor((nowMs - start) / 1000)) : 0);
+    }
+    function fmtElapsed(value: real) : string {
+        const s = Math.max(0, Math.floor(value || 0));
+        const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+        const pad = n => String(n).padStart(2, "0");
+        return (h > 0 ? h + ":" + pad(m) : String(m)) + ":" + pad(s % 60);
+    }
     function fmtMinutes(m) {
         const n = Math.max(0, Math.round(Number(m) || 0));
         const h = Math.floor(n / 60), r = n % 60;

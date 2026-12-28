@@ -19,6 +19,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     signal signInRequested(string providerId)
+    signal profileRequested(string providerId)
 
     property var sources: AppController.syncSources
     readonly property var calendars: AppController.calendarSubscriptions
@@ -51,7 +52,11 @@ Popup {
         const out = [];
         for (const s of root.sources || []) {
             let state = "ok", detail = "", action = "";
-            if (s.offline || s.kind === "network") {
+            if (s.elsewhere) {
+                state = "never";
+                detail = s.profileName;
+                action = "profile";
+            } else if (s.offline || s.kind === "network") {
                 state = "offline";
                 detail = I18n.t("sync.src.offline") + ((s.waiting || 0) > 0 ? " · " + I18n.count(s.waiting, "sync.src.queued") : "");
             } else if (s.failing && s.kind === "auth") {
@@ -182,7 +187,8 @@ Popup {
                             visible: src.modelData.action.length > 0
                             Layout.alignment: Qt.AlignVCenter
                             textFormat: Text.PlainText
-                            text: src.modelData.action === "signIn" ? I18n.t("sync.src.signIn") : I18n.t("sync.src.retry")
+                            text: src.modelData.action === "profile" ? I18n.t("settings.trk.profile") :
+                                  src.modelData.action === "signIn" ? I18n.t("sync.src.signIn") : I18n.t("sync.src.retry")
                             color: Theme.text
                             font.family: Theme.fontUi
                             font.pixelSize: Theme.fsMd
@@ -195,6 +201,7 @@ Popup {
                                 onActivated: {
                                     root.close();
                                     if (src.modelData.action === "signIn") root.signInRequested(src.modelData.id);
+                                    else if (src.modelData.action === "profile") root.profileRequested(src.modelData.id);
                                     else AppController.syncProvider(src.modelData.id);
                                 }
                             }

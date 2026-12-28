@@ -122,6 +122,9 @@ Keys go to the innermost thing that holds the keyboard:
 | Quick-capture note | `Ctrl+Shift+N` |
 | Mini-panel (from any app) | `Ctrl+Alt+Space` |
 | Dev utilities (from any app) | `Ctrl+Alt+U` |
+| Quit Tabless, including background capture | `Ctrl+Q` |
+| Switch profile (`profile.open`) | Assign a shortcut in Settings → Hotkeys |
+| Preview an issue report (`app.report`) | Assign a shortcut in Settings → Hotkeys |
 | Undo | `U` or `Ctrl+Z` (not while a dialog is open; in a text field `Ctrl+Z` undoes the typing) |
 | Redo | `Ctrl+R` or `Ctrl+Shift+Z` |
 | Cheat sheet | `?` or `Ctrl+/` |
@@ -185,11 +188,24 @@ to create the task.
 | Action | Key |
 |---|---|
 | Next / previous result | `↓` / `↑` |
+| Next / previous page of text or error matches | `Ctrl+PgDown` / `Ctrl+PgUp` |
 | Run | `Enter` |
 | Everything found as a list in Tasks | `Ctrl+Enter` |
 | Save the filter as a view | `Ctrl+S` |
 | Take the hint | `Tab` |
 | Close | `Esc` |
+
+### Find an earlier incident
+
+Type `seen connection refused` or `было: connection refused`. This searches
+notes, Docs pages, task descriptions and personal task notes across profiles.
+Use `Enter` on a match to open its profile and jump to the source. A title
+match opens the document. The counter covers every matching document or task
+section. Each page contains up to 20 results.
+
+Pasting an error into the regular command line can also show three suggested
+matches. Choose **Show all matches in error memory** to page through the rest.
+For log streams and the shell equivalent see [Terminal](CLI.md).
 
 ## Task under the cursor
 
@@ -248,6 +264,7 @@ own: the filter opens with it and the board narrows as you go.
 
 | Action | Default |
 |--------|---------|
+| Find a meeting by title, participant, room or date | `Ctrl+Alt+F` |
 | Back to today | `0`; on the Calendar's grid also `T` (the timer's `T` stands down there) |
 | Previous / next period (a day on Today; a day, week or month in the Calendar, as it shows) | `[` / `]`, `P` / `N` |
 | Calendar: day / week / month | `Z, D` / `Z, W` / `Z, M` |
@@ -431,8 +448,8 @@ what was done to notes and pages; a change made on another screen is
 
 ## Notes and doc page editor
 
-These work while the cursor is in the notes editor or a Docs page, and only
-there — `Ctrl+K` still opens the command line everywhere else. With text
+With the cursor in a Markdown editor, `Ctrl+K` inserts a link. Use `Ctrl+P`
+to open the command line while editing a note or Docs page. With text
 selected, the formatting keys wrap the selection, and `Tab`, `Shift+Tab` and
 the heading key act on every selected line. `Ctrl+Z` with nothing left to undo
 in the text undoes the last app action (a deleted note or page, an import).
@@ -443,6 +460,9 @@ in the text undoes the last app action (a deleted note or page, an import).
 | Italic | `Ctrl+I` |
 | Inline code | `Ctrl+E` |
 | Link | `Ctrl+K` |
+| Find in the open document | `Ctrl+F` |
+| Next / previous match while typing the search | `Enter` / `Shift+Enter` or `↓` / `↑` |
+| Return to the selected match | `Esc` |
 | Strikethrough | `Ctrl+Shift+X` |
 | Highlight (`==text==`) | `Ctrl+Shift+H` |
 | Heading level — cycles none → H1 … H6 → none | `Ctrl+Shift+L` |
@@ -454,6 +474,41 @@ in the text undoes the last app action (a deleted note or page, an import).
 | Paste a screenshot or copied files as attachments | `Ctrl+V` (notes editor; text pastes as text) |
 | Paste a copied table (web page, spreadsheet, spec) as a markdown table | `Ctrl+V` (notes editor) |
 | Paste as plain text (no table, no attachment) | `Ctrl+Shift+V` (notes editor) |
+
+Use `[[Support/Runbook#Rollback]]` to link to a heading in a particular
+folder. If several documents or tracker tickets share the same name or key,
+use `↑`, `↓` and `Enter` to choose the destination. `Esc` closes the chooser.
+
+### Original Markdown files and attachments
+
+After importing a folder, open **Markdown file** on an imported note. Compare
+the two texts with `F7` for the next change and `Shift+F7` for the previous one.
+**Watch file** enables automatic reloads for this particular file on this
+device. Without file notifications, Tabless checks again after a minute.
+**Save to file** requires confirmation and saves a backup. If both copies
+changed, **Keep both** puts local edits in a separate note and loads the file
+into the original note. `Ctrl+Z` can undo a reload.
+
+An attachment opens in a separate viewer. Use `Ctrl+F` to search the entire
+text or workbook. `Ctrl+PgDown` and `Ctrl+PgUp` move between text pages or
+groups of rows. In a table, the arrow keys move between cells, including
+across page boundaries. The selected cell's full value appears below the grid.
+
+For an incident outside a log preview, open the attached file, find the event
+with `Ctrl+F` and press `Esc` to keep the selection. Right-click it and choose
+**Create post-mortem from selection**. The report includes the selected text
+and a link back to its line and column. The original log stays attached, so
+check an export for private data before sharing it. **Preview for sharing**
+uses the completed cause and fix sections only.
+
+### Markdown table editing
+
+When importing a table, check the worksheet, header and any skipped lines in
+the preview. You can step through all skipped lines in groups of 100. Long
+values appear as excerpts. The inserted table uses the complete values with
+in-cell line breaks converted to spaces. Keep the original file alongside the
+table to preserve line breaks and other sheets. For a large workbook you can
+also choose **Attach the original without converting**.
 
 In a table of the notes editor (rebindable in Settings → Hotkeys; also in the
 right-click menu, the command line, and the `/` menu in an empty cell or on

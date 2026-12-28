@@ -344,6 +344,127 @@ TEST_F(AuditTasksTest, TheNextOccurrenceResetsItsChecklistAndFindsAColumn) {
   EXPECT_EQ(task(QStringLiteral("R-1-r1")).desc, QStringLiteral("- [ ] one\n- [ ] two\n- [ ] three\nnot [x] a list"));
 }
 
+TEST_F(AuditTasksTest, RepeatedPlanHasIndependentStepsAndNoTicketState) {
+  Task t = makeTask(QStringLiteral("R-1"), QStringLiteral("todo"));
+  t.recurrence = QStringLiteral("every:week");
+  t.dueAt = QDateTime(QDate::currentDate().addDays(1), QTime(8, 0));
+  t.local.myDueAt = t.dueAt.addDays(2);
+  t.local.myDueHasTime = true;
+  t.local.myPriority = QStringLiteral("P0");
+  t.priority = QStringLiteral("P2");
+  t.estimateMinutes = 75;
+  t.scheduledAt = t.local.myDueAt.addDays(-1);
+  t.scheduledHasTime = true;
+  t.scheduledMinutes = 25;
+  t.desc = QStringLiteral("Проверка\n\n- [x] 🐙\n\n~~~text\n- [X] literal\n~~~");
+  t.local.notes = QStringLiteral("private report");
+  t.local.commentDraft = QStringLiteral("do not send");
+  t.local.reviewDrafts = QJsonObject{{QStringLiteral("mr:41"), 2}};
+  t.local.issueDrafts = QJsonObject{{QStringLiteral("new"), true}};
+  t.local.worklogs = QJsonObject{{QStringLiteral("spent"), 7}};
+  t.local.checklist = {{QStringLiteral("one"), QStringLiteral("Release"), 1, true, true, {}},
+                       {QStringLiteral("two"), QStringLiteral("CI"), 2, true, false, QStringLiteral("CI-4")}};
+  t.local.related = {{QStringLiteral("link"), QStringLiteral("partOf"), QStringLiteral("OLD-5"), {}}};
+  t.branch = QStringLiteral("weekly/last");
+  t.formerIds = {QStringLiteral("R-0")};
+  app_->tasks()->reset({t});
+  app_->moveTask(t.id, QStringLiteral("done"));
+  const QString id = QStringLiteral("R-1-r1");
+  ASSERT_TRUE(has(id));
+  const Task copy = task(id);
+  EXPECT_EQ(copy.local.checklist.size(), 2);
+  for(qsizetype i = 0; i < copy.local.checklist.size(); ++i) {
+    const auto& row = copy.local.checklist.at(i);
+    EXPECT_EQ(row.text, t.local.checklist.at(i).text);
+    EXPECT_EQ(row.level, t.local.checklist.at(i).level);
+    EXPECT_NE(row.id, t.local.checklist.at(i).id);
+    EXPECT_FALSE(row.id.isEmpty());
+    EXPECT_FALSE(row.done || row.autoDone);
+    EXPECT_TRUE(row.cardId.isEmpty());
+  }
+  EXPECT_EQ(copy.desc, QStringLiteral("Проверка\n\n- [ ] 🐙\n\n~~~text\n- [X] literal\n~~~"));
+  EXPECT_TRUE(copy.local.notes.isEmpty() && copy.local.commentDraft.isEmpty() && copy.local.related.isEmpty());
+  EXPECT_TRUE(copy.local.issueDrafts.isEmpty() && copy.local.reviewDrafts.isEmpty() && copy.local.worklogs.isEmpty());
+  EXPECT_TRUE(copy.formerIds.isEmpty() && copy.branch.isEmpty());
+  EXPECT_EQ(copy.dueAt, t.local.myDueAt.addDays(7));
+  EXPECT_TRUE(copy.dueHasTime && copy.local.myDueAt.isNull());
+  EXPECT_EQ(copy.priority, t.local.myPriority);
+  EXPECT_EQ(copy.scheduledAt, t.scheduledAt.addDays(7));
+  EXPECT_EQ(copy.scheduledMinutes, 25);
+  EXPECT_EQ(copy.estimateMinutes, 75);
+  EXPECT_EQ(task(t.id).local.checklist, t.local.checklist);
+  app_->undo();
+  EXPECT_FALSE(has(id));
+  EXPECT_EQ(task(t.id).local.checklist, t.local.checklist);
+  EXPECT_EQ(task(t.id).local.commentDraft, t.local.commentDraft);
+}
+
+TEST_F(AuditTasksTest, ARescheduledRenamedSuccessorIsNotSpawnedAgain) {
+  Task t = makeTask(QStringLiteral("R-1"), QStringLiteral("todo"));
+  t.recurrence = QStringLiteral("every:day");
+  t.dueAt = QDateTime(QDate::currentDate(), QTime(10, 0));
+  app_->tasks()->reset({t});
+  app_->moveTask(t.id, QStringLiteral("done"));
+  const QString id = task(t.id).local.nextOccurrenceId;
+  ASSERT_TRUE(has(id));
+  auto next = editDraft(id);
+  next["id"] = QStringLiteral("PLANNED-15");
+  next["dueAt"] = t.dueAt.addDays(7);
+  ASSERT_TRUE(app_->saveTask(next));
+  ASSERT_EQ(task(t.id).local.nextOccurrenceId, QStringLiteral("PLANNED-15"));
+  app_->moveTask(t.id, QStringLiteral("prog"));
+  app_->moveTask(t.id, QStringLiteral("done"));
+  EXPECT_EQ(app_->tasks()->rowCount(), 2);
+}
+
+TEST_F(AuditTasksTest, ManualRepeatOnlyCopiesReviewedFieldsAndUndoesAsOneAction) {
+  Task t = makeTask(QStringLiteral("R-1"), QStringLiteral("done"));
+  t.recurrence = QStringLiteral("every:day");
+  t.estimateMinutes = 90;
+  t.desc = QStringLiteral("private report");
+  t.local.notes = QStringLiteral("operator log");
+  t.local.checklist = {{QStringLiteral("old"), QStringLiteral("prepare"), 1, true, false, QStringLiteral("linked")}};
+  t.local.remindAt = QDateTime::currentDateTime();
+  t.local.reminder = true;
+  app_->tasks()->reset({t});
+  const QVariantMap options{{QStringLiteral("plan"), true}, {QStringLiteral("estimate"), true}};
+  EXPECT_TRUE(app_->repeatPersonalTask(QStringLiteral("gone"), t.id, QStringLiteral("Next"), options).isEmpty());
+  EXPECT_TRUE(app_->repeatPersonalTask(app_->activeProfileId(), t.id, QStringLiteral("   "), options).isEmpty());
+  const auto id = app_->repeatPersonalTask(app_->activeProfileId(), t.id, QStringLiteral("Next"), options);
+  ASSERT_TRUE(has(id));
+  const auto repeated = task(id);
+  EXPECT_EQ(repeated.title, QStringLiteral("Next"));
+  EXPECT_TRUE(repeated.local.notes.isEmpty() && repeated.desc.isEmpty() && repeated.recurrence.isEmpty());
+  EXPECT_FALSE(repeated.local.reminder);
+  EXPECT_EQ(repeated.estimateMinutes, 90);
+  ASSERT_EQ(repeated.local.checklist.size(), 1);
+  EXPECT_NE(repeated.local.checklist.first().id, QStringLiteral("old"));
+  EXPECT_TRUE(repeated.local.checklist.first().cardId.isEmpty() && !repeated.local.checklist.first().done);
+  app_->undo();
+  EXPECT_FALSE(has(id));
+  ASSERT_TRUE(has(t.id));
+  EXPECT_EQ(task(t.id), t);
+}
+
+TEST_F(AuditTasksTest, ExplicitArchiveQueryRestoresOnlyArchivedRowsAndKeepsTheRestSelected) {
+  Task first = makeTask(QStringLiteral("A-1"), QStringLiteral("done"));
+  Task second = makeTask(QStringLiteral("A-2"), QStringLiteral("done"));
+  Task active = makeTask(QStringLiteral("A-3"), QStringLiteral("todo"));
+  first.archived = second.archived = true;
+  active.priority = QStringLiteral("P0");
+  app_->tasks()->reset({first, second, active});
+  app_->setSelectionFilter(QStringLiteral("is:archived OR priority:p0"), {}, false);
+  app_->setSelectedTaskIds({first.id, second.id, active.id});
+  EXPECT_EQ(app_->selectedArchivedCount(), 2);
+  EXPECT_TRUE(app_->taskInCurrentFilter(first.id));
+  app_->setSelectedTasksArchived(false);
+  EXPECT_FALSE(task(first.id).archived || task(second.id).archived || task(active.id).archived);
+  EXPECT_EQ(app_->selectedTaskIds(), QStringList{active.id});
+  app_->undo();
+  EXPECT_TRUE(task(first.id).archived && task(second.id).archived);
+  EXPECT_FALSE(task(active.id).archived);
+}
+
 TEST_F(AuditTasksTest, TheRecurrenceIsNamedInTheMoveToast) {
   Task t = makeTask(QStringLiteral("R-1"), QStringLiteral("todo"));
   t.recurrence = QStringLiteral("every:day");

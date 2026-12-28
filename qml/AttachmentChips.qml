@@ -27,16 +27,23 @@ Flow {
 
     // Opens through the controller, which asks first about a file that would
     // run something rather than show (a script, a program, a shortcut).
+    function openLink(link: string): bool {
+        const match = /^attachments\/([0-9a-f]{32}(?:\.[a-z0-9]{1,12})?)(?:#L([1-9][0-9]{0,8})C([1-9][0-9]{0,8}))?$/.exec(link);
+        if (!match) return false;
+        if (match[2]) root._view(match[1], match[1], { line: Number(match[2]), column: Number(match[3]) });
+        else root.open(match[1], match[1]);
+        return true;
+    }
     function open(attachmentId, name) {
         const r = AppController.openAttachment(attachmentId, false);
         if (r === "confirm") root._askOpen(attachmentId, name || attachmentId);
         // A table or a text file: shown in the app (APP-315).
-        else if (r === "view") root._view(attachmentId, name || attachmentId);
+        else if (r === "view") root._view(attachmentId, name || attachmentId, {});
     }
     property var _viewer: null
-    function _view(attachmentId, name) {
+    function _view(attachmentId, name, options) {
         if (!root._viewer) root._viewer = viewerComponent.createObject(root);
-        root._viewer.show(attachmentId, name);
+        root._viewer.show(attachmentId, name, options || {});
     }
     Component {
         id: viewerComponent

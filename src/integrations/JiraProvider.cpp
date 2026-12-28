@@ -6,6 +6,7 @@
 #include "integrations/SmartChecklist.h"
 #include "integrations/SmartChecklistEdit.h"
 #include "integrations/StatusMap.h"
+#include "integrations/TicketForm.h"
 #include "integrations/TrackerFields.h"
 #include "net/Network.h"
 
@@ -608,6 +609,10 @@ QJsonObject jiraCurrentSprint(const QJsonValue& sprintFieldValue) {
     bestRank = rank;
     bestStart = start;
     best = QJsonObject{{QStringLiteral("name"), s.value(QStringLiteral("name")).toString()}, {QStringLiteral("state"), state}};
+    const auto id = s.value(QStringLiteral("id")).toVariant().toString().trimmed();
+    if(!id.isEmpty()) {
+      best.insert(QStringLiteral("id"), id);
+    }
     const QString startText = s.value(QStringLiteral("startDate")).toString();
     const QString endText = s.value(QStringLiteral("endDate")).toString();
     if(!startText.isEmpty()) {
@@ -1581,46 +1586,62 @@ void JiraProvider::notePulledProjects(const QVector<ExternalTask>& tasks) {
       Qt::QueuedConnection);
 }
 
-void JiraProvider::postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) {
-  if(!isConfigured() || externalId.isEmpty() || body.trimmed().isEmpty()) {
+void JiraProvider::postComment(
+    const QString& externalId, const QString& project, const QString& body, const TicketCurrent& current, const CommentResult& done) {
+  if(retired() || !isConfigured() || !current || !current() || externalId.isEmpty() || body.trimmed().isEmpty()) {
     done(false, QStringLiteral("not configured"));
     return;
   }
-  if(m_deployment == JiraDeployment::Unknown) {
-    ensureDeployment([this, externalId, project, body, done]() {
-      postComment(externalId, project, body, done);
-    });
-    return;
-  }
-  const auto text = m_deployment == JiraDeployment::Server ? jiraDescriptionForServer(body, {}) : jiraDescriptionForCloud(body, {});
-  if(!text.ok || text.value.isNull() || text.value.isUndefined()) {
-    done(false, QStringLiteral("format"));
-    return;
-  }
-  const auto path = QStringLiteral("/issue/") + QString::fromLatin1(QUrl::toPercentEncoding(externalId)) + QStringLiteral("/comment");
-  const auto payload = QJsonDocument(QJsonObject{{QStringLiteral("body"), text.value}}).toJson(QJsonDocument::Compact);
-  send("POST", path, payload, [done](const ApiResult& r) {
-    const auto id = QJsonDocument::fromJson(r.body).object().value(QStringLiteral("id"));
-    done(r.ok && r.status == 201 && !id.toVariant().toString().isEmpty(), r.status > 0 ? r.error : QString());
-  });
+  // A GET may discover the Cloud gateway. The comment itself is sent once
+  // and only if Jira still resolves this exact issue in this project.
+  const auto path = QStringLiteral("/issue/") + QString::fromLatin1(QUrl::toPercentEncoding(externalId));
+  send(
+      "GET", path + QStringLiteral("?fields=project"), {}, [this, path, externalId, project, body, current, done](const ApiResult& answer) {
+        const auto issue = QJsonDocument::fromJson(answer.body).object();
+        const auto target = issue.value("fields").toObject().value("project").toObject().value("key").toString();
+        if(!answer.ok || retired() || !current() || issue.value("key").toString() != externalId || target.isEmpty() ||
+           !externalId.startsWith(target + QChar('-')) || (!project.isEmpty() && target != project)) {
+          done(false, answer.ok ? QStringLiteral("ticketForm.changed") : answer.error);
+          return;
+        }
+        const auto text = m_deployment == JiraDeployment::Server ? jiraDescriptionForServer(body, {}) : jiraDescriptionForCloud(body, {});
+        if(!text.ok || text.value.isNull() || text.value.isUndefined()) {
+          done(false, QStringLiteral("format"));
+          return;
+        }
+        const auto payload = QJsonDocument(QJsonObject{{QStringLiteral("body"), text.value}}).toJson(QJsonDocument::Compact);
+        sendOnce("POST", path + QStringLiteral("/comment"), payload, [done](const ApiResult& r) {
+          const auto id = QJsonDocument::fromJson(r.body).object().value(QStringLiteral("id"));
+          done(r.ok && r.status == 201 && !id.toVariant().toString().isEmpty(), r.status > 0 ? r.error : QString());
+        });
+      });
 }
 
-void JiraProvider::fetchComments(const QString& externalId, const QString& /*project*/) {
+void JiraProvider::fetchComments(const QString& externalId, const QString& /*project*/, int cursor, const CommentsResult& done) {
   // A Jira key already names its project, so the site is all that is needed.
-  if(!isConfigured() || externalId.isEmpty()) {
-    emit commentsFetched(externalId, {}, QStringLiteral("not configured"));
+  if(!isConfigured() || externalId.isEmpty() || cursor < 0 || retired()) {
+    done({}, -1, 0, QStringLiteral("not configured"));
     return;
   }
-  const QString path = QStringLiteral("/issue/") + externalId + QStringLiteral("/comment?orderBy=-created&maxResults=30");
-  send("GET", path, {}, [this, externalId](const ApiResult& r) {
+  QString path = QStringLiteral("/issue/") + QString::fromLatin1(QUrl::toPercentEncoding(externalId)) +
+                 QStringLiteral("/comment?orderBy=-created&maxResults=30");
+  if(cursor > 0) {
+    path += QStringLiteral("&startAt=") + QString::number(cursor);
+  }
+  send("GET", path, {}, [this, cursor, done](const ApiResult& r) {
     if(!r.ok) {
-      emit commentsFetched(externalId, {}, r.error);
+      done({}, -1, 0, r.error);
+      return;
+    }
+    const auto list = QJsonDocument::fromJson(r.body).object().value(QStringLiteral("comments"));
+    if(!list.isArray()) {
+      done({}, -1, 0, QStringLiteral("invalid response"));
       return;
     }
     int total = -1;
     const QVector<ExternalComment> comments = parseJiraComments(r.body, &total, m_email);
-    setLastCommentTotal(total);
-    emit commentsFetched(externalId, comments, QString());
+    const auto next = cursor + list.toArray().size();
+    done(comments, total, next > cursor && next < total ? static_cast<int>(next) : 0, {});
   });
 }
 
@@ -1906,41 +1927,22 @@ void JiraProvider::fetchAvatar(const QString& url) {
 }
 
 void JiraProvider::pushStatusChange(const QString& externalId, const QString& newStatus, const QString& project) {
-  if(!isConfigured() || externalId.isEmpty()) {
-    emit taskPushed(externalId, project, false, QStringLiteral("not configured"), QString());
-    return;
-  }
-  // Jira has no direct "set status" — you POST one of the issue's available
-  // workflow transitions. Fetch them, pick the one whose target status maps to
-  // the requested heap column, then execute it.
-  const QString path = QStringLiteral("/issue/") + externalId + QStringLiteral("/transitions");
-  send("GET", path, {}, [this, path, externalId, newStatus, project](const ApiResult& r) {
-    if(!r.ok) {
-      emit taskPushed(externalId, project, false, r.error, QString());
+  // A direct, explicitly selected column is only sufficient if there is
+  // exactly one possible workflow step and no screen to fill out. The task
+  // UI always uses the detailed, confirmed form.
+  transitionForm(externalId, newStatus, [this, externalId, project](const QJsonObject& form, const QString& error) {
+    const auto choices = form.value(QStringLiteral("choices")).toArray();
+    const auto selected = choices.isEmpty() ? QJsonObject{} : choices.first().toObject();
+    if(!error.isEmpty() || choices.size() != 1 || !selected.value(QStringLiteral("fields")).toArray().isEmpty()) {
+      emit taskPushed(externalId, project, false, error.isEmpty() ? QStringLiteral("transition requires confirmation") : error, {});
       return;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(r.body);
-    const QJsonArray transitions = doc.object().value(QStringLiteral("transitions")).toArray();
-    QString targetStatus;
-    const QString transitionId = pickJiraTransition(transitions, newStatus, m_statusOverrides, &targetStatus);
-    if(transitionId.isEmpty()) {
-      emit taskPushed(
-          externalId,
-          project,
-          false,
-          QStringLiteral("this issue has no transition to a status mapped to '%1' — map one in Settings → Integrations").arg(newStatus),
-          QString());
-      return;
-    }
-    QJsonObject body;
-    QJsonObject tr;
-    tr.insert(QStringLiteral("id"), transitionId);
-    body.insert(QStringLiteral("transition"), tr);
-    // The transition's target is the status a pull will report from now on,
-    // and so the base the next one compares against (INT-3).
-    send(
-        "POST", path, QJsonDocument(body).toJson(QJsonDocument::Compact), [this, externalId, project, targetStatus](const ApiResult& post) {
-          emit taskPushed(externalId, project, post.ok, post.error, post.ok ? targetStatus : QString());
+    const QJsonObject body{{QStringLiteral("transition"), QJsonObject{{QStringLiteral("id"), selected.value(QStringLiteral("id"))}}}};
+    const auto path = QStringLiteral("/issue/") + QString::fromLatin1(QUrl::toPercentEncoding(externalId)) + QStringLiteral("/transitions");
+    sendOnce(
+        "POST", path, QJsonDocument(body).toJson(QJsonDocument::Compact), [this, externalId, project, selected](const ApiResult& reply) {
+          const bool ok = reply.ok && reply.status == 204;
+          emit taskPushed(externalId, project, ok, reply.error, ok ? selected.value(QStringLiteral("status")).toString() : QString());
         });
   });
 }
@@ -2170,19 +2172,25 @@ QJsonArray checklistItemsOf(const QJsonValue& v) {
 
 }  // namespace
 
-void JiraProvider::editContent(const ContentEdit& edit) {
-  if(!isConfigured() || edit.externalId.isEmpty()) {
+void JiraProvider::editContent(const ContentEdit& edit, const TicketCurrent& current) {
+  const auto project = edit.project.isEmpty() ? edit.externalId.section(QChar('-'), 0, 0) : edit.project;
+  if(retired() || !isConfigured() || !current || !tickets::jiraKey(project, edit.externalId)) {
     emit contentEdited(editResultFor(edit, QStringLiteral("error"), QStringLiteral("not configured")));
+    return;
+  }
+  if(!current()) {
+    emit contentEdited(editResultFor(edit, QStringLiteral("error"), QStringLiteral("ticketForm.changed")));
     return;
   }
   // Wiki or ADF, v2 or v3: settled before anything is built.
   if(m_deployment == JiraDeployment::Unknown) {
-    ensureDeployment([this, edit]() {
-      editContent(edit);
+    ensureDeployment([this, edit, current]() {
+      editContent(edit, current);
     });
     return;
   }
   QStringList fields{QStringLiteral("summary"),
+                     QStringLiteral("project"),
                      QStringLiteral("description"),
                      QStringLiteral("duedate"),
                      QStringLiteral("assignee"),
@@ -2195,12 +2203,16 @@ void JiraProvider::editContent(const ContentEdit& edit) {
   }
   // The issue as the tracker holds it now: what the edit is checked against,
   // and what an unchanged block of the description is taken from.
-  send("GET", QStringLiteral("/issue/") + edit.externalId + query, {}, [this, edit](const ApiResult& r) {
+  send("GET", QStringLiteral("/issue/") + edit.externalId + query, {}, [this, edit, current](const ApiResult& r) {
     if(!r.ok) {
       ContentEditResult out = editResultFor(edit, QStringLiteral("error"), r.error);
       out.httpStatus = r.status;
       out.retryAfterSecs = live::retryAfterSecs(r.retryAfter, QDateTime::currentDateTimeUtc());
       emit contentEdited(out);
+      return;
+    }
+    if(retired() || !current()) {
+      emit contentEdited(editResultFor(edit, QStringLiteral("error"), QStringLiteral("ticketForm.changed")));
       return;
     }
     editLoaded(edit, r.body);
@@ -2210,6 +2222,14 @@ void JiraProvider::editContent(const ContentEdit& edit) {
 void JiraProvider::editLoaded(const ContentEdit& edit, const QByteArray& issueJson) {
   const QJsonObject issue = QJsonDocument::fromJson(issueJson).object();
   const QJsonObject fields = issue.value(QStringLiteral("fields")).toObject();
+  // Jira can resolve an old key to a different project after a move.
+  // An omitted field may also indicate restricted visibility, not null.
+  const auto project = fields.value(QStringLiteral("project")).toObject().value(QStringLiteral("key")).toString();
+  if(issue.value(QStringLiteral("key")).toString() != edit.externalId || !tickets::jiraKey(project, edit.externalId) ||
+     (edit.field != QLatin1String("checklist") && !fields.contains(edit.field))) {
+    emit contentEdited(editResultFor(edit, QStringLiteral("error"), QStringLiteral("ticketForm.changed")));
+    return;
+  }
   const QStringList checklistFields = m_checklistFields.isEmpty() ? siteCache(m_baseUrl).checklistFields : m_checklistFields;
   const QVector<ExternalTask> parsed =
       parseJiraIssues(QJsonDocument(QJsonObject{{QStringLiteral("issues"), QJsonArray{issue}}}).toJson(QJsonDocument::Compact),
@@ -2395,10 +2415,21 @@ void JiraProvider::editLoaded(const ContentEdit& edit, const QByteArray& issueJs
 
 void JiraProvider::putEdit(
     const ContentEdit& edit, const QString& path, const QByteArray& body, const QString& stored, const QJsonArray& items) {
-  send("PUT", path, body, [this, edit, stored, items](const ApiResult& r) {
-    ContentEditResult out = editResultFor(edit, r.ok ? QStringLiteral("ok") : QStringLiteral("error"), r.error);
+  // The preflight GET already settled the API gateway and deployment.
+  // A mutation must not be replayed through another route after a 401.
+  const auto expectedKey = path.contains(QStringLiteral("/properties/")) ? smartchecklist::propertyKey() : edit.externalId;
+  sendOnce("PUT", path, body, [this, edit, stored, items, expectedKey](const ApiResult& r) {
+    const auto reply = QJsonDocument::fromJson(r.body);
+    const auto result = reply.object();
+    const bool validBody =
+        r.body.trimmed().isEmpty() || (reply.isObject() && !result.contains("errorMessages") && !result.contains("errors") &&
+                                       (!result.contains("key") || result.value("key").toString() == expectedKey));
+    const bool accepted = r.ok && (r.status == 200 || r.status == 201 || r.status == 204) && validBody;
+    ContentEditResult out = editResultFor(edit,
+                                          accepted ? QStringLiteral("ok") : QStringLiteral("error"),
+                                          r.ok && !accepted ? QStringLiteral("Jira answered something that is not an issue") : r.error);
     out.httpStatus = r.status;
-    if(r.ok) {
+    if(accepted) {
       out.remote = stored;
       out.remoteChecklist = items;
     } else {
@@ -2409,26 +2440,45 @@ void JiraProvider::putEdit(
 }
 
 void JiraProvider::searchAssignableUsers(const QString& externalId, const QString& query) {
-  if(!isConfigured() || externalId.isEmpty()) {
-    emit assignableUsersFound(externalId, query, {}, QStringLiteral("not configured"));
+  searchTicketUsers({}, externalId, true, query, [this, externalId, query](const QVariantList& users, const QString& error) {
+    emit assignableUsersFound(externalId, query, users, error);
+  });
+}
+
+void JiraProvider::searchTicketUsers(
+    const QString& project, const QString& issue, bool assignable, const QString& query, const PeopleResult& done) {
+  if(!isConfigured() || retired() || (assignable && project.isEmpty() == issue.isEmpty()) || (!assignable && query.trimmed().isEmpty())) {
+    done({}, QStringLiteral("not configured"));
     return;
   }
   if(m_deployment == JiraDeployment::Unknown) {
-    ensureDeployment([this, externalId, query]() {
-      searchAssignableUsers(externalId, query);
+    ensureDeployment([this, project, issue, assignable, query, done]() {
+      searchTicketUsers(project, issue, assignable, query, done);
     });
     return;
   }
   const bool server = m_deployment == JiraDeployment::Server;
   QUrlQuery q;
-  q.addQueryItem(QStringLiteral("issueKey"), externalId);
-  q.addQueryItem(server ? QStringLiteral("username") : QStringLiteral("query"), query.trimmed());
+  if(assignable) {
+    // Jira uses the issue's workflow for edits, the project for new issues.
+    if(!issue.isEmpty()) {
+      q.addQueryItem(QStringLiteral("issueKey"), issue);
+    } else {
+      q.addQueryItem(QStringLiteral("project"), project);
+    }
+  }
+  q.addQueryItem(server ? QStringLiteral("username") : QStringLiteral("query"),
+                 QString::fromLatin1(QUrl::toPercentEncoding(query.trimmed())));
   q.addQueryItem(QStringLiteral("maxResults"), QStringLiteral("20"));
   send("GET",
-       QStringLiteral("/user/assignable/search?") + q.toString(QUrl::FullyEncoded),
+       (assignable ? QStringLiteral("/user/assignable/search?") : QStringLiteral("/user/search?")) + q.toString(QUrl::FullyEncoded),
        {},
-       [this, externalId, query, server](const ApiResult& r) {
-         emit assignableUsersFound(externalId, query, r.ok ? parseJiraAssignableUsers(r.body, server) : QVariantList{}, r.error);
+       [this, done, server](const ApiResult& r) {
+         if(retired() || !r.ok || !QJsonDocument::fromJson(r.body).isArray()) {
+           done({}, r.ok ? QStringLiteral("ticketForm.changed") : r.error);
+           return;
+         }
+         done(parseJiraAssignableUsers(r.body, server), {});
        });
 }
 

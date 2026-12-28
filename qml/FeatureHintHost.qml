@@ -23,57 +23,53 @@ import TodoCpp
 Item {
     id: fh
     // Main.qml's window: where the anchors are looked for, and its actions
-    // (runCommand, showTask, navStep).
+    // (runCommand, navStep).
     property var win: null
 
-    // Through the command line when the action has no key of its own.
-    function _viaPalette(cmdKey) {
-        return { keysId: "palette.open", caption: I18n.t("coach.f.viaPalette").arg(I18n.t(cmdKey)) };
+    function _key(id) {
+        return AppController.shortcuts.length > 0 ? AppController.shortcutText(id) : "";
     }
-    function _run(cmd) {
-        return function (w) { if (w && w.runCommand) w.runCommand(cmd); };
+    // A user binding takes precedence over the path through the command line.
+    function _viaPalette(id, cmdKey) {
+        return _key(id) ? { keysId: id }
+                        : { keysId: "palette.open", caption: I18n.t("coach.f.viaPalette").arg(I18n.t(cmdKey)) };
     }
 
     // id → where it stands, its key, and what "Try it" does.
     readonly property var catalogue: ({
-        ciPanel: { anchors: ["tc-ci"], side: "right", isNew: true, unique: true, keysId: "board.open",
+        ciPanel: { anchors: ["tc-ci"], side: "right", isNew: true, unique: true, keysId: "board.ciPopover",
                    caption: I18n.t("coach.f.ciPanel.caption"),
                    tryIt: function (w, a) {
                        for (let p = a; p; p = p.parent)
-                           if (p.task && p.task.id) { if (w && w.showTask) w.showTask(p.task); return; }
+                           if (typeof p.openCi === "function") { p.openCi(); return; }
                    } },
-        standupDraft: Object.assign({ anchors: ["today-header", "view-header-title"], side: "below",
-                                      tryIt: fh._run("standup.draft") }, fh._viaPalette("palette.cmd.standupDraft")),
-        endOfDay: Object.assign({ anchors: ["today-header", "view-header-title"], side: "below",
-                                  tryIt: fh._run("endOfDay.open") }, fh._viaPalette("palette.cmd.endOfDay")),
-        weekRecap: { anchors: ["recap-button", "today-header", "view-header-title"], side: "below", keysId: "recap.open",
-                     tryIt: fh._run("recap.open") },
-        timeMachineOpen: Object.assign({ anchors: ["today-header", "view-header-title"], side: "below",
-                                         tryIt: fh._run("timeMachine.open") }, fh._viaPalette("palette.cmd.timeMachine")),
+        standupDraft: Object.assign({ anchors: ["today-header", "view-header-title"], side: "below" },
+                                      fh._viaPalette("standup.draft", "palette.cmd.standupDraft")),
+        endOfDay: Object.assign({ anchors: ["today-header", "view-header-title"], side: "below" },
+                                      fh._viaPalette("endOfDay.open", "palette.cmd.endOfDay")),
+        weekRecap: { anchors: ["recap-button", "today-header", "view-header-title"], side: "below", keysId: "recap.open" },
+        timeMachineOpen: Object.assign({ anchors: ["today-header", "view-header-title"], side: "below" },
+                                      fh._viaPalette("timeMachine.open", "palette.cmd.timeMachine")),
         savedViews: { anchors: ["save-view", "query-save-view", "view-header-title"], side: "below", keysId: "savedView.1",
-                      caption: I18n.t("coach.f.savedViews.caption"), tryIt: fh._run("savedview.save") },
+                      caption: I18n.t("coach.f.savedViews.caption"), tryIt: function (w) { if (w && w.runCommand) w.runCommand("savedview.save"); } },
         quickCapture: { anchors: ["view-header-title"], side: "below", keysId: "quick-capture",
-                        caption: I18n.t("coach.f.quickCapture.caption"), tryIt: fh._run("quick-capture") },
-        commandLine: { anchors: ["topbar-search", "view-header-title"], side: "below", keysId: "palette.open",
-                       tryIt: fh._run("palette.open") },
+                        caption: I18n.t("coach.f.quickCapture.caption") },
+        commandLine: { anchors: ["topbar-search", "view-header-title"], side: "below", keysId: "palette.open" },
         navBack: { anchors: ["view-header-title"], side: "below", keysId: "nav.back",
-                   caption: I18n.t("coach.f.navBack.caption").arg(AppController.shortcutText("nav.forward")),
+                   caption: fh._key("nav.forward") ? I18n.t("coach.f.navBack.caption").arg(fh._key("nav.forward")) : "",
                    canTry: function (w) { return !!w && !!w._navBack && w._navBack.length > 0; },
                    tryIt: function (w) { if (w && w.navStep) w.navStep(-1); } },
-        eventLog: { anchors: ["view-header-title"], side: "below", keysId: "log.open", tryIt: fh._run("log.open") },
-        // Ctrl+Tab is the field's own key (NotesView), not a catalogue one.
-        notesRegions: { anchors: ["notes-list-pane"], side: "right", keys: "Ctrl+Tab",
+        eventLog: { anchors: ["view-header-title"], side: "below", keysId: "log.open" },
+        // F6 walks the panes. Ctrl+Tab switches between recent notes.
+        notesRegions: { anchors: ["notes-list-pane"], side: "right", keys: "F6",
                         caption: I18n.t("coach.f.notesRegions.caption") },
-        cheatSheet: { anchors: ["view-header-title"], side: "below", keysId: "hotkeys.open.alt",
-                      tryIt: fh._run("hotkeys.open") },
+        cheatSheet: { anchors: ["view-header-title"], side: "below", keysId: fh._key("hotkeys.open") ? "hotkeys.open" : "hotkeys.open.alt" },
         yearRetro: { anchors: ["recap-button", "today-header", "view-header-title"], side: "below", isNew: true,
-                     keysId: "retro.open", tryIt: fh._run("retro.open") },
+                     keysId: "retro.open" },
         devUtils: { anchors: ["topbar-search", "view-header-title"], side: "below", isNew: true,
-                    keysId: "devtools.open", caption: I18n.t("coach.f.devUtils.caption"),
-                    tryIt: fh._run("devtools.open") },
+                    keysId: "devtools.open", caption: I18n.t("coach.f.devUtils.caption") },
         errorMemory: { anchors: ["topbar-search", "view-header-title"], side: "below", isNew: true,
-                       keysId: "palette.open", caption: I18n.t("coach.f.errorMemory.caption"),
-                       tryIt: fh._run("palette.open") },
+                       keysId: "palette.open", caption: I18n.t("coach.f.errorMemory.caption") },
         debugLog: { anchors: ["notes-list-pane", "view-header-title"], side: "right", isNew: true,
                     keys: "/hyp", caption: I18n.t("coach.f.debugLog.caption") },
         toolsHub: { anchors: ["sidebar-tools-btn", "view-header-title"], side: "right", isNew: true,
@@ -165,12 +161,15 @@ Item {
             id: card
             // Kept as made: the offer clears while the card closes.
             property var e: fh.entry || ({})
-            readonly property bool tryable: !!card.e.tryIt && (!card.e.canTry || card.e.canTry(fh.win))
+            property string command: String(AppController.coachMark.hintCommand || "")
+            readonly property bool tryable: (card.command.length > 0 || !!card.e.tryIt)
+                                           && (!card.e.canTry || card.e.canTry(fh.win))
             // Made only once its anchor was found (the host's `when`): stand
             // by it from the start, and keep it while the offer clears.
             Component.onCompleted: {
                 card.markId = String(card.markId);
                 card.e = card.e;
+                card.command = card.command;
                 card.anchor = fh.anchorItem;
             }
 
@@ -181,7 +180,7 @@ Item {
                                     : I18n.t("coach.f.untried")
             title: I18n.t("coach.f." + card.markId + ".title")
             body: I18n.t("coach.f." + card.markId + ".body")
-            keys: card.e.keys || (card.e.keysId ? AppController.shortcutText(card.e.keysId) : "")
+            keys: card.e.keys || (card.e.keysId ? fh._key(card.e.keysId) : "")
             keysCaption: card.e.caption || ""
             secondaryText: I18n.t("coach.later")
             primaryText: card.tryable ? I18n.t("coach.f.try") : I18n.t("coach.gotIt")
@@ -194,10 +193,21 @@ Item {
             // then the action, once.
             onPrimaryClicked: {
                 const act = card.tryable ? card.e.tryIt : null;
+                const command = card.command;
+                const id = card.markId;
                 const a = card.anchor;
                 const w = fh.win;
                 card.close();
-                if (act) Qt.callLater(function () { act(w, a); });
+                if (act) {
+                    Qt.callLater(() => act(w, a));
+                } else if (command) {
+                    Qt.callLater(function () {
+                        // A pending hint may outlive a settings change.
+                        const now = AppController.coachMarkList().find((m) => m.id === id);
+                        if (w && w.runCommand && now && now.available && now.hintCommand === command)
+                            w.runCommand(command);
+                    });
+                }
             }
         }
     }

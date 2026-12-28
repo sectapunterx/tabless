@@ -7,7 +7,7 @@
 //              dialog to confirm (or change) it and reports each press.
 //
 // Wayland without the portal (or another session type) gets the no-op
-// backend; Settings then says how to bind `heap --capture` in the desktop's
+// backend; Settings then says how to bind `tabless --capture` in the desktop's
 // own keyboard settings instead.
 #include "platform/GlobalHotkey.h"
 #include "platform/X11Keys.h"
@@ -312,7 +312,8 @@ class PortalHotkey : public GlobalHotkey {
     if(session.path() != session_) {
       return;
     }
-    const QString prefix = QStringLiteral("heap-");
+    // A portal may still deliver an earlier binding during an upgrade.
+    const QString prefix = shortcut_id.startsWith(QLatin1String("heap-")) ? QStringLiteral("heap-") : QStringLiteral("tabless-");
     if(!shortcut_id.startsWith(prefix)) {
       return;
     }
@@ -362,7 +363,7 @@ class PortalHotkey : public GlobalHotkey {
   void bind() {
     QList<PortalShortcut> shortcuts;
     for(auto it = wanted_.constBegin(); it != wanted_.constEnd(); ++it) {
-      shortcuts.append(PortalShortcut{.id = QStringLiteral("heap-%1").arg(it.key()),
+      shortcuts.append(PortalShortcut{.id = QStringLiteral("tabless-%1").arg(it.key()),
                                       .properties = QVariantMap{{QStringLiteral("description"), QStringLiteral("Tabless: quick capture")},
                                                                 {QStringLiteral("preferred_trigger"), it.value()}}});
     }

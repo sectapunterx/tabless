@@ -74,5 +74,6 @@ version used are available from https://download.qt.io.
 - Source: https://github.com/frankosterfeld/qtkeychain
 - License: Modified BSD (2-clause)
 
-Used, when available at build time, to store integration tokens in the operating
-system's keychain rather than on disk.
+Release builds use QtKeychain for system credential storage. The Linux and
+macOS builds use [QtKeychain 0.18.0](https://github.com/frankosterfeld/qtkeychain/releases/tag/0.18.0).
+Windows uses the MSYS2 package.

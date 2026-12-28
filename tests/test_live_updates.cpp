@@ -7,6 +7,7 @@
 #include "FakeHttpServer.h"
 
 #include "integrations/LiveSync.h"
+#include "platform/Paths.h"
 
 #include <QApplication>
 #include <QFile>
@@ -32,6 +33,8 @@ QByteArray searchAnswer(const char* updated) {
 class LiveUpdates : public ::testing::Test {
  protected:
   void SetUp() override {
+    ASSERT_TRUE(dir_.isValid());
+    heap::paths::setDataDir(dir_.path());
     app_ = std::make_unique<::AppController>();
     app_->tasks()->reset({});
     app_->setLanguage(QStringLiteral("en"));
@@ -87,8 +90,10 @@ class LiveUpdates : public ::testing::Test {
   static int writes(const FakeHttpServer& server) {
     int n = 0;
     for(const auto& r : server.requests()) {
-      n += (r.method == "PUT" || r.method == "PATCH" || r.method == "DELETE" || r.path.endsWith("/transitions") ||
-            r.path.endsWith("/comment"))
+      // The success callback reloads the comments, sometimes before
+      // waitUntil runs again. Neither that GET nor a preflight is a write.
+      n += (r.method == "PUT" || r.method == "PATCH" || r.method == "DELETE" ||
+            (r.method == "POST" && (r.path.endsWith("/transitions") || r.path.endsWith("/comment"))))
                ? 1
                : 0;
     }
@@ -102,8 +107,98 @@ class LiveUpdates : public ::testing::Test {
     });
   }
 
+  QTemporaryDir dir_;
   std::unique_ptr<::AppController> app_;
 };
+
+TEST_F(LiveUpdates, ProfileSwitchDuringFirstPullDoesNotRedirectItAndOnlyAnExplicitMoveCanResumeHere) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  const QString owner = app_->activeProfileId();
+  const auto now = QDateTime::currentDateTime();
+  app_->syncProvider("jira");
+  ASSERT_TRUE(app_->syncing());
+  const auto cfg = [this]() {
+    return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value("jira").toObject();
+  };
+  ASSERT_EQ(cfg().value("profileId").toString(), owner);
+  const QString other = app_->createProfile(QStringLiteral("Other-") + QString::number(now.toMSecsSinceEpoch()));
+  ASSERT_FALSE(other.isEmpty());
+  ASSERT_EQ(app_->activeProfileId(), other);
+  ASSERT_TRUE(heap::testing::waitUntil([this]() {
+    return !app_->syncing();
+  }));
+  EXPECT_FALSE(app_->liveProbeState("jira").lastPull.isValid());
+  EXPECT_EQ(app_->tasks()->rowCount(), 0);
+  EXPECT_EQ(pulls(server), 1);
+  const auto count = server.requests().size();
+  app_->liveTickAt(now);
+  app_->liveCatchUpAt(now.addSecs(3600));
+  app_->syncNow(false);
+  app_->syncNow(true);
+  app_->syncProvider("jira");
+  EXPECT_FALSE(app_->syncing());
+  EXPECT_TRUE(app_->integrationHealth().first().toMap().value("elsewhere").toBool());
+  EXPECT_EQ(cfg().value("profileId").toString(), owner);
+  const auto request = app_->trackerProfileChange("jira", other);
+  const auto key = request.value("key").toString();
+  ASSERT_FALSE(key.isEmpty());
+  app_->setActiveProfileId(owner);
+  EXPECT_FALSE(app_->changeTrackerProfile("jira", other, key));
+  app_->setActiveProfileId(other);
+  EXPECT_EQ(server.requests().size(), count);
+  ASSERT_TRUE(app_->changeTrackerProfile("jira", other, app_->trackerProfileChange("jira", other).value("key").toString()));
+  app_->syncProvider("jira");
+  ASSERT_TRUE(pulledOnce());
+  EXPECT_EQ(pulls(server), 2);
+  EXPECT_EQ(probes(server), 0);
+  EXPECT_EQ(writes(server), 0);
+  EXPECT_EQ(app_->tasks()->rowCount(), 1);
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->tasks()->rowCount(), 0);
+  app_->deleteProfile(other);
+}
+
+TEST_F(LiveUpdates, SwitchingJiraDropsThePreviousPullAndOnlyTheActiveSlotCanResume) {
+  FakeHttpServer first;
+  FakeHttpServer second;
+  connectJira(first, true);
+  const auto id = QStringLiteral("jira");
+  const auto change = [&](const QString& slot, const QString& name = QString()) {
+    const auto preview = app_->trackerConnectionChange(id, slot, name);
+    return app_->changeTrackerConnection(id, slot, name, preview.value("key").toString());
+  };
+  app_->syncProvider(id);
+  ASSERT_TRUE(app_->syncing());
+  ASSERT_TRUE(change("add", "Second"));
+  ASSERT_FALSE(app_->syncing());
+  EXPECT_FALSE(app_->hasIntegrationSecret(id, "token"));
+  EXPECT_TRUE(app_->tasks()->items().isEmpty());
+  second.route("GET /rest/api/2/serverInfo", {200, R"({"deploymentType":"Cloud"})", {}});
+  second.route("POST /rest/api/3/search/jql", {200, searchAnswer("2026-10-19T10:00:00.000+0000"), {}});
+  auto settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  auto integrations = settings.value("integrations").toObject();
+  auto jira = integrations.value(id).toObject();
+  jira.insert("baseUrl", second.base());
+  jira.insert("email", "two@example.invalid");
+  integrations.insert(id, jira);
+  settings.insert("integrations", integrations);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
+  app_->setIntegrationSecret(id, "token", "second-pat");
+  app_->connectIntegrationManually(id);
+  app_->syncProvider(id);
+  ASSERT_TRUE(pulledOnce());
+  EXPECT_EQ(pulls(second), 1);
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  EXPECT_EQ(app_->tasks()->items().first().externalUrl, second.base() + "/browse/HT-5");
+  ASSERT_TRUE(change("primary"));
+  EXPECT_EQ(app_->integrationSecret(id, "token"), "tok");
+  app_->syncProvider(id);
+  ASSERT_TRUE(pulledOnce());
+  ASSERT_EQ(app_->tasks()->rowCount(), 2);
+  EXPECT_EQ(writes(first), 0);
+  EXPECT_EQ(writes(second), 0);
+}
 
 TEST_F(LiveUpdates, OnlyTheConfirmedCommentIsPublishedAndFailuresKeepTheDraft) {
   FakeHttpServer server;
@@ -114,7 +209,7 @@ TEST_F(LiveUpdates, OnlyTheConfirmedCommentIsPublishedAndFailuresKeepTheDraft) {
   const auto id = app_->tasks()->items().first().id;
   app_->setTaskCommentDraft(id, QStringLiteral("Fixed in MR 73"));
   ASSERT_FALSE(app_->canPostTicketComment(id));
-  app_->postTicketComment(id);
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
   EXPECT_EQ(writes(server), 0);
   EXPECT_FALSE(app_->taskCommentDraft(id).isEmpty());
 
@@ -127,23 +222,34 @@ TEST_F(LiveUpdates, OnlyTheConfirmedCommentIsPublishedAndFailuresKeepTheDraft) {
   app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
   ASSERT_TRUE(app_->canPostTicketComment(id));
   const auto path = QByteArrayLiteral("POST /rest/api/3/issue/HT-5/comment");
+  server.route("GET /rest/api/3/issue/HT-5", {200, R"({"key":"HT-5","fields":{"project":{"key":"HT"}}})", {}});
   server.route(path, {403, R"({"errorMessages":["Not allowed"]})", {}});
-  app_->postTicketComment(id);
-  app_->postTicketComment(id);
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return !app_->postingTicketComment(id);
   }));
   EXPECT_EQ(writes(server), 1);
   EXPECT_EQ(app_->taskCommentDraft(id), QStringLiteral("Fixed in MR 73"));
+  // A 403 revokes the grant. Restoring access on the server alone must
+  // not publish this draft until the user also opts back into comments.
   server.route(path, {201, R"({"id":"20"})", {}});
   server.route("GET /rest/api/3/issue/HT-5/comment", {200, R"({"comments":[],"total":0})", {}});
-  app_->postTicketComment(id);
+  ASSERT_FALSE(app_->canPostTicketComment(id));
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
+  EXPECT_EQ(writes(server), 1);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
+  ASSERT_TRUE(app_->canPostTicketComment(id));
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return writes(server) == 2;
+  }));
   app_->setTaskCommentDraft(id, QStringLiteral("Another update"));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return !app_->postingTicketComment(id);
   }));
   EXPECT_EQ(app_->taskCommentDraft(id), QStringLiteral("Another update"));
-  app_->postTicketComment(id);
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return !app_->postingTicketComment(id);
   }));
@@ -175,10 +281,11 @@ TEST_F(LiveUpdates, CorporateJiraPostsWikiToVersionTwo) {
   ASSERT_EQ(app_->tasks()->rowCount(), 1);
   const auto id = app_->tasks()->items().first().id;
   const auto path = QByteArrayLiteral("POST /rest/api/2/issue/HT-5/comment");
+  server.route("GET /rest/api/2/issue/HT-5", {200, R"({"key":"HT-5","fields":{"project":{"key":"HT"}}})", {}});
   server.route(path, {201, R"({"id":"42"})", {}});
   server.route("GET /rest/api/2/issue/HT-5/comment", {200, R"({"comments":[],"total":0})", {}});
   app_->setTaskCommentDraft(id, QStringLiteral("Resolved"));
-  app_->postTicketComment(id);
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return !app_->postingTicketComment(id);
   }));
@@ -191,6 +298,45 @@ TEST_F(LiveUpdates, CorporateJiraPostsWikiToVersionTwo) {
     }
   }
   EXPECT_EQ(posted, 1);
+}
+
+TEST_F(LiveUpdates, TicketCommentPreviewCannotFollowAChangedDraftWrongProjectOrPause) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  app_->syncProvider("jira");
+  ASSERT_TRUE(pulledOnce());
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  const auto id = app_->tasks()->items().first().id;
+  auto settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  auto integrations = settings.value("integrations").toObject();
+  auto jira = integrations.value("jira").toObject();
+  jira.insert("writeComments", true);
+  integrations.insert("jira", jira);
+  settings.insert("integrations", integrations);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
+  app_->setTaskCommentDraft(id, "First draft");
+  const auto original = app_->ticketCommentPreview(id);
+  ASSERT_EQ(original.value("url").toString(), server.base() + "/browse/HT-5");
+  app_->setTaskCommentDraft(id, "Second draft");
+  app_->postTicketComment(id, original);
+  EXPECT_FALSE(app_->postingTicketComment(id));
+  EXPECT_EQ(writes(server), 0);
+  server.route("GET /rest/api/3/issue/HT-5", {200, R"({"key":"OTHER-5","fields":{"project":{"key":"OTHER"}}})", {}});
+  const auto before = app_->ticketCommentPreview(id);
+  app_->postTicketComment(id, before);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_EQ(writes(server), 0);
+  EXPECT_EQ(app_->taskCommentDraft(id), "Second draft");
+  server.route("GET /rest/api/3/issue/HT-5", {200, R"({"key":"HT-5","fields":{"project":{"key":"HT"}}})", {}});
+  app_->postTicketComment(id, before);
+  ASSERT_TRUE(app_->postingTicketComment(id));
+  app_->setTrackerEnabled("jira", false);
+  EXPECT_FALSE(app_->postingTicketComment(id));
+  app_->postTicketComment(id, before);
+  EXPECT_EQ(writes(server), 0);
+  EXPECT_EQ(app_->taskCommentDraft(id), "Second draft");
 }
 
 TEST_F(LiveUpdates, OnByDefault) {
@@ -295,6 +441,13 @@ TEST_F(LiveUpdates, TraySeesGitlabPipelineFinishWithoutPullingAllIssues) {
     return app_->tasks()->items().first().externalMeta.details.value(QStringLiteral("pipeline")).toString();
   };
   ASSERT_EQ(state(), QStringLiteral("running"));
+  const auto task = app_->tasks()->items().first().id;
+  const auto poll = app_->ciPolling(task);
+  EXPECT_TRUE(poll.value("queued").toBool());
+  EXPECT_EQ(poll.value("queueSize").toInt(), 1);
+  EXPECT_GE(poll.value("slotSecs").toInt(), 30);
+  EXPECT_TRUE(poll.value("checked").toDateTime().isValid());
+  EXPECT_EQ(poll.value("intervalSecs").toInt(), -1);
   const auto firstPull = app_->liveProbeState(id).lastPull;
   server.route(mrPath, {200, R"({"sha":"abcdef","head_pipeline":{"id":12,"status":"success"}})", {}});
   app_->liveTickAt(now.addSecs(30));
@@ -302,6 +455,7 @@ TEST_F(LiveUpdates, TraySeesGitlabPipelineFinishWithoutPullingAllIssues) {
     return state() == QLatin1String("success");
   }));
   EXPECT_EQ(notifications, 1);
+  EXPECT_GE(app_->ciPolling(task).value("intervalSecs").toInt(), 0);
   server.route("GET /api/v4/issues", {304, "", {}});
   app_->liveTickAt(now.addSecs(60));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
@@ -390,8 +544,15 @@ TEST_F(LiveUpdates, SyncEverythingRightAfterLaunchPullsEveryTracker) {
       QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("integrations"), integrations}}).toJson(QJsonDocument::Compact)));
   app_->flushSave();
 
-  // The launch: a new controller reads the settings and the secrets back.
+  // The isolated test store deliberately never saves new credentials to
+  // disk. Model an existing installation on upgrade with fake fixture data,
+  // so this still exercises a genuine initial read followed by an immediate sync.
   app_.reset();
+  QFile legacy(dir_.filePath(QStringLiteral("secrets.json")));
+  ASSERT_TRUE(legacy.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  const QByteArray fixture = R"({"jira/token":"tok","gitlab/token":"glpat"})";
+  ASSERT_EQ(legacy.write(fixture), fixture.size());
+  legacy.close();
   app_ = std::make_unique<::AppController>();
   app_->tasks()->reset({});
   app_->syncNow();
@@ -429,12 +590,6 @@ int main(int argc, char** argv) {
   qputenv("XDG_DATA_HOME", scratch.path().toUtf8());
 
   QApplication qapp(argc, argv);
-
-  const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-  if(!appData.isEmpty()) {
-    QFile::remove(appData + QStringLiteral("/state.json"));
-    QFile::remove(appData + QStringLiteral("/secrets.json"));
-  }
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

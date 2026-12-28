@@ -70,6 +70,32 @@ TestCase {
         verify(!findChild(row(b, 0), "sidebar-wait-ci").visible, "no ✕ without a failed CI");
     }
 
+    function test_equal_request_numbers_keep_distinct_cards_and_queues_in_their_workspace() {
+        const first = "https://gitlab.example.test/acme/api/-/merge_requests/8";
+        const second = "https://gitlab.example.test/other/api/-/merge_requests/8";
+        for (const url of [first, second]) {
+            verify(AppController.setMrThreadsForTest("gitlab", url, "Retention policy", "fin", [], "fin", tc.answered(2)));
+            AppController.addMrTaskForTest(url, "Retention policy");
+        }
+        const b = make();
+        tryVerify(() => b.rows.length === 2, 1000);
+        verify(b.rows[0].taskId !== b.rows[1].taskId);
+        verify(b.source(b.rows[0]) !== b.source(b.rows[1]));
+        compare(b.rows[0].threads[0].last, "103");
+        const home = AppController.activeProfileId;
+        compare(b.rows[0].profileId, home);
+        const spare = AppController.createProfile("queue isolation");
+        try {
+            verify(!!spare);
+            compare(b.rows.length, 0);
+            compare(AppController.mrWaitsGoneToday().length, 0);
+        } finally {
+            AppController.activeProfileId = home;
+            if (spare) AppController.deleteProfile(spare);
+        }
+        compare(b.rows.length, 2);
+    }
+
     function test_keys_walk_rows_and_return_opens_the_thread() {
         verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Retry webhooks on 5xx", "fin", [], "fin", tc.answered(2)));
         verify(AppController.setMrThreadsForTest("gitlab", tc.url479, "Split ledger export", "ira", ["fin"], "fin", "[]"));

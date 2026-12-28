@@ -1,12 +1,10 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import TodoCpp
 
-// Before a status write (X/N-Dlg-Conflict left, R3-147): only where the
-// user turned writes on for that tracker. "Отправить статус в Jira?", the
-// ticket, "from → to", and "don't ask again for Jira". "Send" is the main
-// button (Enter); "Only here" keeps the column in Tabless and sends nothing.
-// Esc leaves the card marked "not sent", with its own send link.
+// A distinct approval for each status change. A second move, account
+// change or workspace switch invalidates the question on screen.
 SmallDialog {
     id: root
     objectName: "trackerWriteAsk"
@@ -17,46 +15,40 @@ SmallDialog {
     property string providerId: ""
     property string from: ""
     property string to: ""
-    property bool dontAsk: false
-    // Several cards moved at once ask one after another.
-    property var _queue: []
-
+    property string address: ""
+    property string issueUrl: ""
+    property string account: ""
     function ask(taskId, key, title, tracker, providerId, from, to) {
-        const item = { taskId: taskId, key: key, title: title, tracker: tracker, providerId: providerId, from: from, to: to };
-        if (root.opened) { root._queue = root._queue.concat([item]); return; }
-        root._show(item);
-    }
-    function _show(it) {
-        root.taskId = it.taskId;
-        root.key = it.key;
-        root.issueTitle = it.title;
-        root.tracker = it.tracker;
-        root.providerId = it.providerId;
-        root.from = it.from;
-        root.to = it.to;
-        root.dontAsk = false;
+        root.taskId = taskId;
+        root.key = key;
+        root.issueTitle = title;
+        root.tracker = tracker;
+        root.providerId = providerId;
+        root.from = from;
+        root.to = to;
+        root.address = AppController.trackerStatusKey(taskId);
+        root.issueUrl = AppController.externalUrlFor(taskId).toString();
         root.open();
     }
     function _answer(send) {
-        if (root.dontAsk) AppController.setTrackerAskBeforeWrite(root.providerId, false);
+        if (!root.opened) return;
         const id = root.taskId;
         root.close();
-        if (send) AppController.retryTrackerPush(id);
-        else AppController.discardTrackerPush(id);
+        if (send) AppController.confirmTrackerPush(id, root.address, false);
+        else if (root.address === AppController.trackerStatusKey(id)) AppController.discardTrackerPush(id);
     }
-    onClosed: {
-        if (root._queue.length === 0) return;
-        const next = root._queue[0];
-        root._queue = root._queue.slice(1);
-        Qt.callLater(() => root._show(next));
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root.close(); }
     }
 
-    width: Math.min(428, (parent ? parent.width : 428) - 32)
+    width: Theme.popupWidth(428, Overlay.overlay)
     title: I18n.t("tracker.ask.title").arg(root.tracker)
+    eyebrow: [root.account, root.issueUrl].filter(Boolean).join("\n")
     fact: root.key + " · " + root.issueTitle
     factColor: Theme.textMuted
-    onOpened: sendBtn.forceActiveFocus(Qt.TabFocusReason)
-    onAccepted: root._answer(true)
+    onOpened: keepBtn.forceActiveFocus(Qt.TabFocusReason)
+    onAccepted: root._answer(false)
 
     Text {
         objectName: "trackerWriteAskMove"
@@ -69,49 +61,9 @@ SmallDialog {
         font.pixelSize: Theme.fsMd
         elide: Text.ElideRight
     }
-    // "Больше не спрашивать для Jira": a box and its words, one click target.
-    Item {
-        objectName: "trackerWriteAskDontAsk"
-        implicitWidth: dontAskRow.implicitWidth
-        implicitHeight: dontAskRow.implicitHeight
-    Row {
-        id: dontAskRow
-        spacing: Theme.spSm
-        Rectangle {
-            anchors.verticalCenter: parent.verticalCenter
-            width: Theme.px(14); height: Theme.px(14)
-            radius: Theme.radiusXs
-            color: root.dontAsk ? Theme.text : "transparent"
-            border.width: 1
-            border.color: root.dontAsk ? Theme.text : Theme.borderStrong
-            Icon {
-                anchors.centerIn: parent
-                visible: root.dontAsk
-                name: "check"
-                size: Theme.px(10)
-                color: Theme.bg
-            }
-        }
-        Text {
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: I18n.t("tracker.ask.dontAsk").arg(root.tracker)
-            color: Theme.textMuted
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-        }
-    }
-        ClickArea {
-            label: I18n.t("tracker.ask.dontAsk").arg(root.tracker)
-            role: Accessible.CheckBox
-            checkable: true
-            checked: root.dontAsk
-            onActivated: root.dontAsk = !root.dontAsk
-        }
-    }
-
     buttons: [
         PillButton {
+            id: keepBtn
             objectName: "trackerWriteAskKeep"
             text: I18n.t("tracker.ask.keep")
             onClicked: root._answer(false)

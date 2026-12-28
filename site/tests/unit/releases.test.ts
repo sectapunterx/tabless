@@ -1,80 +1,45 @@
 import { describe, expect, it } from 'vitest';
-import { assetsByOS, classifyAsset, megabytes, primaryAssets, versionOf, type Release } from '../../src/lib/releases';
-import fallback from '../../src/data/releases.fallback.json';
+import { stableRelease, megabytes, versionOf } from '../../src/lib/releases';
+import { RELEASES_URL } from '../../src/lib/site';
 
-const asset = (name: string, size = 1_000_000) => ({ name, size, url: `https://example.test/${name}` });
-
-describe('classifyAsset', () => {
-  it('recognises every file a release ships, under each name the app has had', () => {
-    for (const p of ['heap-v0.7.2', 'lowkey-v0.8.0', 'tabless-v0.9.0']) {
-      expect(classifyAsset(asset(`${p}-windows-setup.exe`))).toMatchObject({ os: 'windows', kind: 'installer', rank: 0 });
-      expect(classifyAsset(asset(`${p}-windows-portable.zip`))).toMatchObject({ os: 'windows', kind: 'portable', rank: 1 });
-      expect(classifyAsset(asset(`${p}-macos.dmg`))).toMatchObject({ os: 'macos', kind: 'dmg' });
-      expect(classifyAsset(asset(`${p}-linux-x86_64.AppImage`))).toMatchObject({ os: 'linux', kind: 'appimage' });
-    }
-  });
-
-  it('ignores files that are not downloads', () => {
-    expect(classifyAsset(asset('SHA256SUMS'))).toBeNull();
-    expect(classifyAsset(asset('lowkey-v0.8.0-sbom.spdx.json'))).toBeNull();
-    // Qt 6.4 builds shipped up to 0.5.1; the UI does not run on them.
-    expect(classifyAsset(asset('heap-v0.5.1-linux-amd64.deb'))).toBeNull();
-    expect(classifyAsset(asset('heap-v0.5.1-linux-x86_64.tar.gz'))).toBeNull();
-  });
+const tag = 'v0.14.1';
+const asset = (name: string) => ({
+  name, size: 1_000_000, state: 'uploaded',
+  browser_download_url: `${RELEASES_URL}/download/${tag}/${name}`,
 });
+const files = ['windows-portable.zip', 'macos.dmg', 'windows-setup.exe', 'linux-x86_64.AppImage']
+  .map((suffix) => asset(`tabless-${tag}-${suffix}`));
+const sums = asset('SHA256SUMS');
+const api = {
+  draft: false, prerelease: false, tag_name: tag,
+  published_at: '2026-01-03T00:00:00Z', html_url: `${RELEASES_URL}/tag/${tag}`,
+  assets: [...files, sums],
+};
 
-describe('the committed release snapshot', () => {
-  const latest = (fallback as Release[]).find((r) => !r.prerelease)!;
-
-  it('has a file for every platform, the installer first on Windows', () => {
-    const by = assetsByOS(latest);
-    expect(by.windows.map((a) => a.kind)).toEqual(['installer', 'portable']);
-    expect(by.macos.map((a) => a.kind)).toEqual(['dmg']);
-    expect(by.linux.map((a) => a.kind)).toEqual(['appimage']);
-    expect(Object.keys(primaryAssets(latest)).sort()).toEqual(['linux', 'macos', 'windows']);
+describe('download page release selection', () => {
+  it('only offers files of this tag and publisher, installer first, with matching checksums', () => {
+    const sbom = asset(`tabless-${tag}-sbom.spdx.json`);
+    const extra = ['tabless-v0.8.0', 'old-brand-' + tag, 'tabless-' + tag + '-feature-a29c58a', 'unknown']
+      .map((prefix) => asset(prefix + '-macos.dmg'));
+    const release = stableRelease({ ...api, assets: [...extra, ...api.assets, sbom] })!;
+    expect(release.packages.windows.map((a) => a.kind)).toEqual(['installer', 'portable']);
+    expect(release.packages.linux.map((a) => a.kind)).toEqual(['appimage']);
+    expect(release.packages.macos.map((a) => a.name)).toEqual([files[1].name]);
+    expect(release.sums.url).toEqual(sums.browser_download_url);
+    expect(release.sbom?.url).toEqual(sbom.browser_download_url);
+    expect(stableRelease(api)?.sbom).toBeNull();
   });
 
-  it('offers the lowkey-* files, not the heap-* copies kept for the 0.7.x updater', () => {
-    const by = assetsByOS(latest);
-    for (const list of Object.values(by)) for (const a of list) expect(a.name).toMatch(/^lowkey-/);
-  });
-
-  // The snapshot predates the rename to Tabless; GitHub redirects the old repository's links.
-  it('points every download at the repository, under its current or its previous name', () => {
-    for (const a of latest.assets) expect(a.url).toMatch(/^https:\/\/github\.com\/sectapunterx\/(tabless|lowkey)\/releases\/download\//);
-  });
-});
-
-describe('a release carrying the feature build', () => {
-  const stable = ['windows-setup.exe', 'windows-portable.zip', 'macos.dmg', 'linux-x86_64.AppImage'].map((s) => asset(`tabless-v0.9.2-${s}`));
-  const feature = ['windows-portable.zip', 'macos.dmg', 'linux-x86_64.AppImage'].map((s) => asset(`tabless-v0.9.2-feature-a29c58a-${s}`));
-  const release: Release = { tag: 'v0.9.2', name: 'Tabless v0.9.2', date: '2026-10-14T00:00:00Z', body: '', url: '', prerelease: false,
-    assets: [...feature, ...stable, asset('SHA256SUMS-feature')] };
-
-  it('offers only the release files, never the feature build', () => {
-    const by = assetsByOS(release);
-    const names = Object.values(by).flat().map((a) => a.name);
-    expect(names).toHaveLength(4);
-    for (const n of names) expect(n).not.toMatch(/-feature-/);
-    expect(primaryAssets(release).windows?.name).toBe('tabless-v0.9.2-windows-setup.exe');
-  });
-});
-
-describe('a release made during a rename', () => {
-  const files = (prefix: string) =>
-    ['windows-setup.exe', 'windows-portable.zip', 'macos.dmg', 'linux-x86_64.AppImage'].map((s) => asset(`${prefix}-v0.9.0-${s}`));
-  const release = (assets: ReturnType<typeof asset>[]): Release => ({ tag: 'v0.9.0', name: 'v0.9.0', date: '2026-10-20T00:00:00Z', body: '', url: '', prerelease: false, assets });
-
-  it('offers only the files under the newest name', () => {
-    const by = assetsByOS(release([...files('heap'), ...files('lowkey'), ...files('tabless')]));
-    const names = Object.values(by).flat().map((a) => a.name);
-    expect(names).toHaveLength(4);
-    for (const n of names) expect(n).toMatch(/^tabless-/);
-  });
-
-  it('still offers the lowkey-* files of a release that has no tabless-* ones', () => {
-    const by = assetsByOS(release([...files('heap'), ...files('lowkey')]));
-    for (const n of Object.values(by).flat().map((a) => a.name)) expect(n).toMatch(/^lowkey-/);
+  it('leaves the official release link as the only route when metadata cannot be trusted', () => {
+    for (const raw of [null, [], {}, ...[
+      { draft: true }, { prerelease: true }, { tag_name: tag + '-rc1' }, { published_at: '' },
+      { html_url: 'https://other.invalid/' }, { assets: files }, { assets: [sums] },
+      { assets: [...api.assets, sums] }, { assets: [...files, asset('SHA256SUMS-feature')] },
+      { assets: [...files, { ...sums, browser_download_url: 'https://other.invalid/SHA256SUMS' }] },
+      { assets: [...api.assets.slice(1), { ...files[0], size: 0 }] },
+      { assets: [...api.assets.slice(1), { ...files[0], state: 'new' }] },
+      { assets: [...api.assets.slice(1), asset('tabless-v0.13.10-windows-portable.zip')] },
+    ].map((patch) => ({ ...api, ...patch }))]) expect(stableRelease(raw)).toBeNull();
   });
 });
 

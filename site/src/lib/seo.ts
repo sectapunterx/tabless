@@ -12,7 +12,7 @@ export function softwareApplication(lang: 'en' | 'ru', description: string, url:
     image,
     applicationCategory: 'BusinessApplication',
     applicationSubCategory: lang === 'ru' ? 'Менеджер задач' : 'Task manager',
-    operatingSystem: 'Windows 10, Windows 11, macOS 12+, Linux',
+    operatingSystem: 'Windows x64, macOS 12+ on Apple silicon, Linux x86_64',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     license: LICENSE_URL,
     downloadUrl: RELEASES_URL + '/latest',

@@ -167,6 +167,34 @@ TestCase {
         Workspace.resetToDefault(true);
     }
 
+    function test_02c_pending_file_blocks_exit_even_before_the_first_change() {
+        let exited = 0;
+        Workspace.enterEdit();
+        try {
+            verify(!Workspace.dirty);
+            Workspace._pendingFile = { kind: "open" };
+            tc.win.finishLayout(() => ++exited);
+            compare(exited, 0);
+            verify(Workspace.editMode);
+            Workspace._pendingFile = null;
+            Workspace.toggleCardField("key");
+            tc.win.finishLayout(() => ++exited);
+            tryVerify(() => !!byName("layout-keep") && byName("layout-keep").activeFocus);
+            Workspace._pendingFile = { kind: "save" };
+            mouseClick(byName("layout-save"));
+            verify(Workspace.dirty && Workspace.editMode);
+            verify(byName("layout-save").visible);
+            compare(exited, 0);
+            Workspace._pendingFile = null;
+            mouseClick(byName("layout-save"));
+            tryCompare(Workspace, "editMode", false);
+            tryVerify(() => exited === 1);
+        } finally {
+            Workspace._pendingFile = null;
+            Workspace.resetToDefault(true);
+        }
+    }
+
     function test_03_free_canvas_visual_previews_and_legacy_migration() {
         // Legacy 24-col widget migrates seamlessly into normalized x,y,w,h
         const migrated = WP.normalizeWidget({ id: "leg1", type: "clock", col: 12, row: 2, w: 6, h: 4 }, 0, 24);
@@ -224,6 +252,38 @@ TestCase {
         verify(!!parsed.workspace);
         compare(parsed.workspace.shell.snapEnabled, false);
         compare(parsed.workspace.customPages.length, 2);
+    }
+
+    function test_03a_reject_ambiguous_imports_but_keep_the_original_local_widgets() {
+        Workspace.enterEdit();
+        try {
+            const page = Workspace.addCustomPage("Unsubmitted", "columns", "");
+            Workspace.addWidget(page, "clock", {});
+            const before = Workspace.exportJsonString();
+            const rejected = function (edit) {
+                const raw = JSON.parse(before);
+                edit(raw);
+                verify(!Workspace.importJsonString(JSON.stringify(raw)));
+                compare(Workspace.exportJsonString(), before);
+                verify(Workspace.dirty && Workspace.editMode);
+            };
+            const dup = [{id:"same", type:"clock"}, {id:"same", type:"note"}];
+            rejected((raw) => raw.customPages[0].widgets = dup);
+            rejected((raw) => raw.today.canvasWidgets = dup);
+            rejected((raw) => raw.screens.docs = {enabled: true, widgets: dup});
+            rejected((raw) => raw.customPages[0].id = "__today__");
+            rejected((raw) => raw.customPages.push({id:"A B", widgets:[]}, {id:"A_B", widgets:[]}));
+            rejected((raw) => raw.customPages[0].widgets = [{id:"x", type:"unsupported"}]);
+            const legacy = WP.normalize({ customPages: [{id:"A B", widgets:dup}, {id:"A_B", widgets:[]}] });
+            compare(legacy.customPages.length, 2);
+            verify(legacy.customPages[0].id !== legacy.customPages[1].id);
+            const widgets = legacy.customPages[0].widgets;
+            compare(widgets.length, 2);
+            verify(widgets[0].id !== widgets[1].id);
+            compare(JSON.stringify(WP.normalize(legacy)), JSON.stringify(legacy));
+        } finally {
+            Workspace.cancelDraft();
+        }
     }
 
     function test_04_today_inplace_canvas_zero_autoclone_and_selection() {
@@ -406,6 +466,61 @@ TestCase {
         }
     }
 
+    function test_04da_keyboard_selection_context_and_locked_geometry() {
+        Workspace.resetToDefault(true);
+        Workspace.enterEdit();
+        try {
+            const pid = Workspace.addCustomPage("Keyboard", "clock", "");
+            tc.win.activeCustomPageId = pid;
+            const id = Workspace.addWidget(pid, "quickAdd", {}, 0, 0);
+            Workspace.updateWidgetStyle(pid, id, {locked:true});
+            Workspace.clearSelection();
+            tryVerify(() => !!byName("ws-card-select-quickAdd") && !!byName("studio-quick-add"));
+            const surface = byName("ws-card-select-quickAdd");
+            verify(!byName("studio-quick-add").enabled, "Tab must not reach a live action behind the selection layer");
+            verify(surface.activeFocusOnTab);
+            surface.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(surface, "activeFocus", true);
+            compare(Workspace.selectedWidgetId, "");
+            keyClick(Qt.Key_Return);
+            tryCompare(Workspace, "selectedWidgetId", id);
+            const before = Workspace.exportJsonString();
+            surface.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            compare(Workspace.exportJsonString(), before, "locked geometry cannot resize by key either");
+            keyClick(Qt.Key_F10, Qt.ShiftModifier);
+            const menu = findChild(tc.win.activeViewItem(), "ws-widget-context-menu");
+            tryCompare(menu, "opened", true);
+            compare(menu.targetWidget.id, id);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false);
+            compare(Workspace.selectedWidgetId, id);
+        } finally {
+            Workspace.resetToDefault(true);
+        }
+    }
+
+    function test_04db_send_to_back_and_single_steps_are_not_z_ties() {
+        Workspace.enterEdit();
+        try {
+            const pid = Workspace.addCustomPage("Overlap", "clock", "");
+            const a = Workspace.addWidget(pid, "clock", {}, 0, 0);
+            const b = Workspace.addWidget(pid, "clock", {}, 0, 0);
+            const c = Workspace.addWidget(pid, "clock", {}, 0, 0);
+            const order = () => Workspace.customPageById(pid).widgets.slice().sort((x,y) => x.z-y.z).map(x => x.id);
+            Workspace.setWidgetLayer(pid, c, "back");
+            compare(order(), [c,a,b]);
+            Workspace.setWidgetLayer(pid, c, "up");
+            compare(order(), [a,c,b]);
+            Workspace.setWidgetLayer(pid, b, "down");
+            compare(order(), [a,b,c]);
+            Workspace.undoLayout();
+            compare(order(), [a,c,b]);
+        } finally {
+            Workspace.resetToDefault(true);
+        }
+    }
+
     function test_04e_drag_and_resize_keep_layout() {
         Workspace.resetToDefault(true);
         Workspace.enterEdit();
@@ -527,7 +642,7 @@ TestCase {
         tryVerify(() => inspector.width === inspector.drawerWidth && byName("ws-look-panel") !== null);
         verify(!byName("ws-look-other").expanded);
         verify(!byName("ws-look-transfer").expanded);
-        const next = initial === "paper-warm" ? "tokyo-night" : "paper-warm";
+        const next = initial === "linen" ? "deepwater" : "linen";
         const tile = byName("ws-theme-" + next);
         tryVerify(() => tile.visible && tile.width > 0);
         mouseClick(tile);
@@ -575,19 +690,19 @@ TestCase {
             Workspace.resetLook();
             compare(Workspace.cornerStyle, "normal");
             verify(Workspace.sidebarRight);
-            Workspace.previewTheme("tokyo-night", "dark");
-            Workspace.previewTheme("paper-warm", "light");
+            Workspace.previewTheme("deepwater", "dark");
+            Workspace.previewTheme("linen", "light");
             const existing = JSON.parse(before);
             const originalDark = (existing.appearance || {}).darkPreset;
             const extra = Object.assign({}, existing, { unrelated: 42 });
             AppController.appSettingsJson = JSON.stringify(extra);
             Workspace.saveDraft();
             const saved = JSON.parse(AppController.appSettingsJson);
-            compare(saved.appearance.lightPreset, "paper-warm");
+            compare(saved.appearance.lightPreset, "linen");
             compare(saved.appearance.darkPreset, originalDark);
             compare(saved.unrelated, 42);
             compare(AppController.theme, "light");
-            compare(Theme.activePresetId, "paper-warm");
+            compare(Theme.activePresetId, "linen");
             compare(Workspace.themePreview, null);
             verify(!Workspace.dirty);
         } finally {

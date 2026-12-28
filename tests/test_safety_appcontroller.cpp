@@ -264,6 +264,79 @@ TEST_F(WaitingOnTest, MarkingTheReplyEndsTheWait) {
   EXPECT_TRUE(app_->waitingOnLinks().isEmpty());
 }
 
+TEST_F(WaitingOnTest, TwoQuestionsOneAnswerUndoAndRedoKeepDatesAndDelivery) {
+  app_->setAppSettingsJson(settingsJson({{"waitingOn", true}, {"waitingDays", 2}}));
+  app_->tasks()->reset({task("T-1", "todo"), task("T-2", "todo")});
+  app_->setWaitingOn("T-1", "oleg");
+  app_->setWaitingOn("T-2", "oleg");
+  app_->runAutomationAt(QDateTime::currentDateTime().addDays(3));
+  const auto both = app_->waitingOnLinks();
+  ASSERT_EQ(both.size(), 2);
+  ASSERT_TRUE(both.first().remindedAt.isValid());
+  QSignalSpy choose(app_.get(), &AppController::pingOpenRequested);
+  app_->setPersonState("oleg", "replied");
+  EXPECT_EQ(choose.size(), 1);
+  EXPECT_EQ(app_->waitingOnLinks(), both);
+  EXPECT_FALSE(app_->answerWaitingOn("oleg", "T-1", "wrong", both.first().since));
+  EXPECT_FALSE(app_->answerWaitingOn("oleg", "T-1", app_->activeProfileId(), both.first().since.addSecs(-1)));
+  ASSERT_TRUE(app_->answerWaitingOn("oleg", "T-1", app_->activeProfileId(), both.first().since));
+  ASSERT_EQ(app_->waitingOnLinks().size(), 1);
+  EXPECT_EQ(app_->waitingOnLinks().first(), both.last());
+  EXPECT_EQ(app_->personById("oleg").value("state").toString(), "pinged");
+  EXPECT_EQ(app_->personById("oleg").value("history").toList().size(), 1);
+  app_->undo();
+  EXPECT_EQ(app_->waitingOnLinks(), both);
+  EXPECT_TRUE(app_->personById("oleg").value("history").toList().isEmpty());
+  app_->redo();
+  EXPECT_EQ(app_->waitingOnLinks().size(), 1);
+  app_->setPersonState("oleg", "replied");
+  EXPECT_TRUE(app_->waitingOnLinks().isEmpty());
+  app_->undo();
+  ASSERT_EQ(app_->waitingOnLinks().size(), 1);
+  EXPECT_EQ(app_->waitingOnLinks().first(), both.last());
+}
+
+TEST_F(WaitingOnTest, AContactRenameDoesNotLoseQuestionsOrPrivateHistory) {
+  auto edit = app_->personById("oleg");
+  edit["question"] = "Architecture";
+  ASSERT_TRUE(app_->savePerson(edit));
+  app_->setWaitingOn("T-1", "oleg");
+  const auto before = app_->waitingOnLinks();
+  edit["_originalId"] = "oleg";
+  edit["id"] = "o.petrov";
+  edit["question"] = "Release";
+  ASSERT_TRUE(app_->savePerson(edit));
+  EXPECT_EQ(app_->waitingOnMap().value("T-1").toMap().value("personId").toString(), "o.petrov");
+  const auto history = app_->personById("o.petrov").value("history").toList();
+  ASSERT_EQ(history.size(), 1);
+  EXPECT_EQ(history.first().toMap().value("title").toString(), "Architecture");
+  app_->undo();
+  EXPECT_EQ(app_->waitingOnLinks(), before);
+  EXPECT_EQ(app_->personById("oleg").value("question").toString(), "Architecture");
+}
+
+TEST_F(WaitingOnTest, AnsweringSomeoneDoesNotCloseWhatIStillNeedFromThem) {
+  app_->setWaitingOn("T-1", "oleg");
+  auto person = app_->personById("oleg");
+  person["state"] = "todo";
+  person["question"] = "I promised to send my notes";
+  ASSERT_TRUE(app_->savePerson(person));
+  ASSERT_TRUE(app_->setReplyOwed("oleg", app_->activeProfileId(), true));
+  EXPECT_TRUE(app_->openPings().first().toMap().value("replyOwed").toBool());
+  app_->setPersonState("oleg", "pinged");
+  EXPECT_EQ(app_->waitingOnLinks().size(), 1);
+  auto after = app_->personById("oleg");
+  EXPECT_FALSE(after.value("replyOwed").toBool());
+  EXPECT_EQ(after.value("state").toString(), "pinged");
+  const auto history = after.value("history").toList();
+  ASSERT_FALSE(history.isEmpty());
+  EXPECT_EQ(history.first().toMap().value("state").toString(), "written");
+  EXPECT_EQ(history.first().toMap().value("title").toString(), "I promised to send my notes");
+  app_->undo();
+  EXPECT_TRUE(app_->personById("oleg").value("replyOwed").toBool());
+  EXPECT_EQ(app_->personById("oleg").value("question"), person.value("question"));
+}
+
 TEST_F(WaitingOnTest, ClearingEndsTheWait) {
   app_->setWaitingOn(QStringLiteral("T-1"), QStringLiteral("oleg"));
   app_->clearWaitingOn(QStringLiteral("T-1"));
@@ -353,6 +426,28 @@ TEST_F(SafetyNetTest, FocusModeHoldsNotificationsUntilAsked) {
   EXPECT_EQ(app_->immersionHeldCount(), 0);
 }
 
+TEST_F(SafetyNetTest, AnotherSessionDoesNotConsumeHeldNotificationsOrReleaseThemEarly) {
+  app_->setAppSettingsJson(settingsJson({{"immersion", true}}));
+  const QSignalSpy toasts(app_.get(), &AppController::toast);
+  app_->startImmersion();
+  emit app_->notification(QStringLiteral("First"), QStringLiteral("T-1"), QStringLiteral("deadline"));
+  app_->stopImmersion();
+  app_->startImmersion();
+  EXPECT_EQ(app_->immersionHeldCount(), 1);
+  // A lingering action from the first session must not break focus.
+  EXPECT_EQ(app_->releaseImmersionHeld(), 0);
+  emit app_->notification(QStringLiteral("Second"), QStringLiteral("T-2"), QStringLiteral("deadline"));
+  app_->stopImmersion();
+  EXPECT_EQ(toasts.count(), 0);
+  EXPECT_EQ(app_->immersionHeldCount(), 2);
+  const QSignalSpy changed(app_.get(), &AppController::immersionChanged);
+  EXPECT_EQ(app_->releaseImmersionHeld(), 2);
+  EXPECT_EQ(changed.count(), 1);
+  EXPECT_EQ(app_->immersionHeldCount(), 0);
+  EXPECT_EQ(app_->releaseImmersionHeld(), 0);
+  EXPECT_EQ(toasts.count(), 2);
+}
+
 TEST_F(SafetyNetTest, FocusModeCanHoldMeetingsToo) {
   app_->setAppSettingsJson(settingsJson({{"immersion", true}, {"immersionPassMeetings", false}}));
   const QSignalSpy toasts(app_.get(), &AppController::toast);
@@ -398,6 +493,37 @@ TEST_F(SafetyNetTest, FocusModeWithNoTaskIsOnlyQuiet) {
 
 // ── APP-170 ──
 
+TEST_F(SafetyNetTest, NeitherWeeklyReportNorStandupIncludesPrivateTitlesByDefault) {
+  const QDate monday(2026, 12, 28);
+  CalEvent meeting;
+  meeting.id = "work";
+  meeting.profileId = app_->activeProfileId();
+  meeting.title = "Work meeting";
+  meeting.date = monday;
+  meeting.start = 9;
+  meeting.end = 10;
+  meeting.rrule = "FREQ=DAILY;COUNT=2";
+  CalEvent other = meeting;
+  other.id = "private";
+  other.profileId = "personal-profile";
+  other.title = "Private title";
+  CalEvent shared = meeting;
+  shared.id = "unowned";
+  shared.profileId.clear();
+  shared.title = "Shared title";
+  app_->events()->reset({meeting, other, shared});
+  const auto draft = app_->standupDraftFor(monday);
+  EXPECT_TRUE(draft.contains("Work meeting"));
+  EXPECT_FALSE(draft.contains("Private title"));
+  EXPECT_FALSE(draft.contains("Shared title"));
+  const auto work = app_->weekFacts(monday);
+  EXPECT_EQ(work.value("meetings").toList().size(), 2);
+  EXPECT_EQ(work.value("meetingMinutes").toInt(), 120);
+  const auto optedIn = app_->weekFacts(monday, true);
+  EXPECT_EQ(optedIn.value("meetingMinutes").toInt(), 240);
+  EXPECT_FALSE(QJsonDocument::fromVariant(optedIn).toJson().contains("Private title"));
+}
+
 TEST_F(SafetyNetTest, StandupDraftFromTheWorkspace) {
   app_->events()->reset({});
   const Task blocked = task(QStringLiteral("T-9"), QStringLiteral("blocked"));
@@ -421,6 +547,34 @@ TEST(AttendeeMatch, NamesAPersonByNameHandleOrFirstName) {
   EXPECT_FALSE(attendeesName(QStringLiteral("Олег К."), QStringLiteral("Олег Т."), QString()));
   EXPECT_FALSE(attendeesName(QStringLiteral("Команда продукта"), QStringLiteral("Олег Т."), QString()));
   EXPECT_FALSE(attendeesName(QString(), QStringLiteral("Олег Т."), QStringLiteral("o.t")));
+}
+
+TEST_F(WaitingOnTest, MeetingsPickOnlyTheNamedColleagueAndResolveAnExactRepeatInThisProfile) {
+  auto first = person("one");
+  first.extra["mmLogin"] = "oleg.dev";
+  const auto second = person("two");
+  app_->people()->reset({first, second});
+  CalEvent e;
+  e.id = "mine";
+  e.date = app_->today().addDays(1);
+  e.start = 11;
+  e.end = 11.5;
+  e.rrule = "FREQ=WEEKLY;COUNT=2";
+  e.attendees = "@oleg.dev";
+  e.profileId = app_->activeProfileId();
+  CalEvent ambiguous = e;
+  ambiguous.id = "ambiguous";
+  ambiguous.attendees = "Oleg";
+  CalEvent foreign = e;
+  foreign.id = "foreign";
+  foreign.profileId = "other";
+  app_->events()->reset({foreign, ambiguous, e});
+  const auto links = app_->personLinks(first.id).value("meetings").toList();
+  ASSERT_EQ(links.size(), 2);
+  EXPECT_EQ(links.first().toMap().value("id").toString(), e.id);
+  EXPECT_EQ(links.last().toMap().value("occurrence").toString(), e.date.addDays(7).toString(Qt::ISODate));
+  EXPECT_TRUE(app_->personLinks(second.id).value("meetings").toList().isEmpty());
+  EXPECT_FALSE(heap::people::attendeesName("Alex Smith", "Alex Summers", ""));
 }
 
 TEST_F(WaitingOnTest, PersonLinksListWaitingTasksAndUpcomingMeetings) {
@@ -509,6 +663,64 @@ TEST_F(PingTimeTest, ATimedAskNotifiesOnceWithItsButtons) {
   EXPECT_EQ(toasts.at(0).at(2).toString(), QStringLiteral("ping"));
   // It said so; the ask is as it was.
   EXPECT_EQ(app_->people()->items().at(0).state, QStringLiteral("todo"));
+}
+
+TEST_F(PingTimeTest, DeferRemovesItFromTodayKeepsTomorrowInPeopleAndCanBeUndone) {
+  app_->people()->reset({ask("vera", {}, false)});
+  EXPECT_FALSE(app_->deferPing("vera", "wrong"));
+  ASSERT_TRUE(app_->deferPing("vera", app_->activeProfileId()));
+  EXPECT_TRUE(app_->openPings().isEmpty());
+  ASSERT_EQ(app_->pingRows().size(), 1);
+  EXPECT_TRUE(app_->pingRows().first().toMap().value("future").toBool());
+  EXPECT_TRUE(app_->people()->items().first().remindHasTime);
+  app_->undo();
+  EXPECT_EQ(app_->openPings().size(), 1);
+  EXPECT_FALSE(app_->people()->items().first().remindAt.isValid());
+}
+
+TEST_F(PingTimeTest, AnOldToastCannotWriteAnotherQuestionEvenAtTheSameTime) {
+  const auto at = pingMinute();
+  app_->people()->reset({ask("vera", at, true)});
+  QSignalSpy toasts(app_.get(), &AppController::reminderToast);
+  app_->runAutomationAt(at);
+  ASSERT_EQ(toasts.size(), 1);
+  auto draft = app_->personById("vera");
+  draft["question"] = "Second question";
+  ASSERT_TRUE(app_->savePerson(draft));
+  app_->reminderAction(toasts.first().first().toString(), "wrote");
+  EXPECT_EQ(app_->personById("vera").value("state").toString(), "todo");
+  app_->runAutomationAt(at.addSecs(60));
+  EXPECT_EQ(toasts.size(), 2);
+}
+
+TEST_F(PingTimeTest, TwoProfilesWithTheSameHandleOpenAndChangeOnlyTheIntendedAsk) {
+  const auto at = pingMinute();
+  const auto owner = app_->activeProfileId();
+  app_->people()->reset({ask("vera", at, true)});
+  const auto other = app_->createProfile("Another", {});
+  ASSERT_FALSE(other.isEmpty());
+  app_->setActiveProfileId(other);
+  app_->people()->reset({ask("vera", at, true)});
+  QSignalSpy toasts(app_.get(), &AppController::reminderToast);
+  QSignalSpy open(app_.get(), &AppController::pingOpenRequested);
+  app_->runAutomationAt(at);
+  ASSERT_EQ(toasts.size(), 2);
+  for(const auto& toast : toasts) {
+    const auto ref = toast.first().toString();
+    if(ref.startsWith("ping:" + owner + "/")) {
+      app_->reminderAction(ref, "open");
+      app_->reminderAction(ref, "wrote");
+    }
+  }
+  ASSERT_EQ(open.size(), 1);
+  EXPECT_EQ(open.first().at(1).toString(), owner);
+  EXPECT_EQ(app_->activeProfileId(), other);
+  EXPECT_EQ(app_->personById("vera").value("state").toString(), "todo");
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->personById("vera").value("state").toString(), "pinged");
+  app_->undo();
+  EXPECT_EQ(app_->personById("vera").value("state").toString(), "todo");
+  app_->deleteProfile(other);
 }
 
 TEST_F(PingTimeTest, ADayWithoutATimeSaysNothing) {

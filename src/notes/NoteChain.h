@@ -34,6 +34,9 @@ inline bool chainAppends(const QDateTime& lastAt, const QString& lastLabel, cons
 // The #tags of a note's text, as the editor draws them (MdHtml): lower case,
 // each once, in order. "#HEAP-12" is a ticket, not a tag.
 inline QStringList noteTags(const QString& body) {
+  if(!body.contains(QLatin1Char('#'))) {
+    return {};
+  }
   static const QRegularExpression kTicket(QStringLiteral(R"((?<![A-Za-z0-9_])#[A-Z][A-Z0-9]*-\d+)"));
   static const QRegularExpression kTag(QStringLiteral(R"((?<![\p{L}\p{N}_])#([\p{L}][\p{L}\p{N}_/-]*))"),
                                        QRegularExpression::UseUnicodePropertiesOption);

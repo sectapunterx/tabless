@@ -38,8 +38,6 @@ add_compile_options("${HEAP_WARNING_OPTIONS}")
 # chain (both locales included) behind it. Named once so the two suites that
 # need it cannot drift apart.
 set(HEAP_QUERY_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/QueryParser.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/QueryParser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/TaskQuery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/query/TaskQuery.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/chrono/ChronoTokenizer.cpp
@@ -314,7 +312,7 @@ add_test(NAME heap_md_vault_tests COMMAND heap_md_vault_tests)
 # Links between notes. Gui and Qml for the same reason as above.
 add_executable(heap_note_graph_tests test_note_graph.cpp)
 target_include_directories(heap_note_graph_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
-target_link_libraries(heap_note_graph_tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml GTest::gtest GTest::gtest_main)
+target_link_libraries(heap_note_graph_tests PRIVATE heap_markdown Qt6::Core Qt6::Gui Qt6::Qml GTest::gtest GTest::gtest_main)
 add_test(NAME heap_note_graph_tests COMMAND heap_note_graph_tests)
 
 # Recurrence engine (HEAP-77) — header-only, so only the test TU compiles.
@@ -926,6 +924,8 @@ add_executable(heap_jira_tests
         test_jira_status_time.cpp
         test_jira_edit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraTicket.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraWorklog.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
@@ -976,11 +976,14 @@ add_test(NAME heap_gitlab_tests COMMAND heap_gitlab_tests)
 # ─── Generic REST provider engine + registry + Trello + SecretStore tests ───
 # Covers the descriptor-driven FieldMap parser, the provider registry's field
 # mappings, the bespoke Trello parsers and the SecretStore cache. SecretStore is
-# built here without HEAP_USE_KEYCHAIN so it uses its file fallback (no keychain
+# built here without HEAP_USE_KEYCHAIN to exercise the session-only mode (no keychain
 # dependency in the test). Providers carry QNAM QObjects → AUTOMOC + Network.
 add_executable(heap_rest_providers_tests
         test_rest_providers.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ForgeReview.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ForgeTicket.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OwnerReview.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.h
@@ -999,6 +1002,8 @@ add_executable(heap_rest_providers_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/GithubProvider.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/GitlabProvider.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraTicket.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraWorklog.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklistEdit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraContentWrite.cpp
@@ -1027,6 +1032,9 @@ add_test(NAME heap_rest_providers_tests COMMAND heap_rest_providers_tests)
 # in transitively by Models.h.
 add_executable(heap_sync_tests
         test_sync_serializer.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/StateSerializer.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/Models.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/sync/SyncSerializer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/sync/SyncSerializer.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/local/TaskLocal.cpp
@@ -1034,6 +1042,7 @@ add_executable(heap_sync_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/local/Sessions.cpp
 )
 
+set_target_properties(heap_sync_tests PROPERTIES AUTOMOC ON)
 target_include_directories(heap_sync_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../src
 )
@@ -1049,10 +1058,8 @@ target_link_libraries(heap_sync_tests PRIVATE
 
 add_test(NAME heap_sync_tests COMMAND heap_sync_tests)
 
-# ─── Query (Notes query-language parser) tests ───
-# Pure tokenizer/parser for the embedded Notes query language. Qt6::Core only.
+# Compile and evaluate queries with the same grammar as the app.
 add_executable(heap_query_tests
-        test_query_parser.cpp
         test_task_query.cpp
         ${HEAP_QUERY_SOURCES}
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/Models.cpp
@@ -1321,6 +1328,9 @@ add_custom_target(heap_all_tests DEPENDS ${_heap_test_exes})
 # hand-picked pattern ("dd.MM HH:mm") fails here as well as in CI's ui-tokens.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if (Python3_Interpreter_FOUND)
+    add_test(NAME heap_cli_streams
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/cli_streams.py $<TARGET_FILE:heap>)
+    set_tests_properties(heap_cli_streams PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 120)
     add_test(NAME heap_date_format_check
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../.github/scripts/date_format_check.py
                      ${CMAKE_CURRENT_SOURCE_DIR}/../qml ${CMAKE_CURRENT_SOURCE_DIR}/../src)

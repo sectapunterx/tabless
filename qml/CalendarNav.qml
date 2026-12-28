@@ -1,15 +1,18 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import TodoCpp
 
 // The Calendar's period buttons in its header (dogfood 2026-10-22, sheet
 // "Календарь"): ‹  Сегодня  › — a day, a week or a month back, to today,
 // and on. The range itself is the header's title (`title` below:
-// "Октябрь, 19–23"). Each button's key (p / t / n as bound now) shows
+// "19–23 октября"). Each button's key (p / t / n as bound now) shows
 // only under the pointer or with the keyboard on the button: the owner's
 // call, the row stays quiet otherwise.
 Row {
     id: root
     objectName: "calendar-nav"
+    property bool compact: false
 
     // "day" | "week" | "month"
     property string zoom: "week"
@@ -38,9 +41,23 @@ Row {
         }
         return out;
     }
-    // The range as the sheet writes it: "Октябрь, 19–23"; across two months
-    // "Октябрь, 26 – Ноябрь, 1"; a year other than this one is said once.
-    // The day: "четверг, 22 октября"; the month: "Октябрь 2026".
+    // Use the locale's contextual month and punctuation. A week crossing
+    // New Year always prints both years, even when one is the current year.
+    function weekTitle(a: date, b: date, thisYear: int, lang: string): string {
+        const ru = lang === "ru";
+        const locale = Qt.locale(ru ? "ru_RU" : "en_US");
+        const crossYear = a.getFullYear() !== b.getFullYear();
+        const showYear = b.getFullYear() !== thisYear;
+        const year = showYear ? (ru ? " " : ", ") + b.getFullYear() : "";
+        if (crossYear || a.getMonth() !== b.getMonth()) {
+            const pattern = AppController.datePattern(crossYear ? "dayMonthYear" : "dayMonth", lang);
+            return a.toLocaleDateString(locale, pattern) + " – " + b.toLocaleDateString(locale, pattern)
+                + (crossYear ? "" : year);
+        }
+        const days = a.getDate() + "–" + b.getDate();
+        return (ru ? a.getDate() + "–" + b.toLocaleDateString(locale, AppController.datePattern("longDay", lang))
+                   : locale.standaloneMonthName(a.getMonth(), Locale.LongFormat) + " " + days) + year;
+    }
     readonly property string title: {
         const d = root._sel;
         const thisYear = AppController.today.getFullYear();
@@ -51,10 +68,7 @@ Row {
         if (root.zoom === "month") return root._month(d) + " " + d.getFullYear();
         const a = root._shown[0];
         const b = root._shown[root._shown.length - 1];
-        const year = b.getFullYear() !== thisYear ? " " + b.getFullYear() : "";
-        if (a.getMonth() !== b.getMonth())
-            return root._month(a) + ", " + a.getDate() + " – " + root._month(b) + ", " + b.getDate() + year;
-        return root._month(a) + year + ", " + a.getDate() + "–" + b.getDate();
+        return root.weekTitle(a, b, thisYear, I18n.lang);
     }
     // Whether today is inside what is on screen.
     readonly property bool showsToday: {
@@ -118,10 +132,12 @@ Row {
         property bool keyFirst: false
         property string label: ""
         // The key letter is on screen (hover or keyboard focus only).
-        readonly property bool keyShown: btn.keys.length > 0 && (btnCA.hovered || btnCA.keyboardFocused)
+        readonly property bool inlineKey: !root.compact && keys.length > 0 && keyAfter.implicitWidth <= Theme.px(32)
+        readonly property bool keyShown: inlineKey && (btnCA.hovered || btnCA.keyboardFocused)
         signal clicked()
         anchors.verticalCenter: parent.verticalCenter
-        implicitWidth: content.implicitWidth + 2 * (btn.text.length > 0 ? Theme.spMd : Theme.spSm)
+        implicitWidth: (btn.text.length > 0 ? Math.ceil(caption.implicitWidth) + 2 * Theme.spMd : Theme.px(12) + 2 * Theme.spSm)
+                       + (inlineKey ? keyAfter.implicitWidth + content.spacing : 0)
         implicitHeight: Theme.px(28)
         width: implicitWidth
         height: implicitHeight
@@ -149,6 +165,7 @@ Row {
                 color: btnCA.hovered ? Theme.text : Theme.textMuted
             }
             Text {
+                id: caption
                 visible: btn.text.length > 0
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
@@ -158,6 +175,7 @@ Row {
                 font.pixelSize: Theme.fsSm
             }
             KeyHint {
+                id: keyAfter
                 objectName: btn.objectName + "-key-after"
                 anchors.verticalCenter: parent.verticalCenter
                 always: true
@@ -168,8 +186,7 @@ Row {
         ClickArea {
             id: btnCA
             label: btn.label + (btn.keys.length > 0 ? ", " + btn.keys : "")
-            // The key is on the button itself under the pointer.
-            showTip: false
+            showTip: !btn.inlineKey
             onActivated: btn.clicked()
         }
     }

@@ -1,6 +1,6 @@
 // The event log (APP-187) and a sync's news toast (APP-180) in the real
 // Main.qml: Ctrl+Shift+L opens the log, an entry takes the user to what it is
-// about, and "Show" on a sync's toast filters the board to `is:new`.
+// about, and "Show" on a sync's toast filters the board to that batch.
 import QtQuick
 import QtTest
 import TodoCpp
@@ -80,6 +80,87 @@ TestCase {
         compare(AppController.shortcutFor("log.open"), "Ctrl+Shift+L");
     }
 
+    function test_inbox_is_distinct_from_the_session_log() {
+        const log = popup("EventLogDialog");
+        log.showInbox();
+        tryCompare(log, "opened", true);
+        compare(log.tab, "inbox");
+        const panel = findChild(log.contentItem, "action-inbox");
+        verify(!!panel);
+        compare(panel.filter, "active");
+        verify(!!findChild(panel, "inbox-list"));
+        log.close();
+        tryCompare(log, "opened", false);
+        log.showNow();
+        tryCompare(log, "opened", true);
+        compare(log.tab, "all");
+        log.close();
+    }
+
+    function test_inbox_find_and_context_menu_follow_the_item_through_refresh() {
+        const log = popup("EventLogDialog");
+        log.showInbox();
+        tryCompare(log, "opened", true);
+        const panel = log.currentInbox;
+        const a = { id:"a", revision:"a1", kind:"ci", state:"failed", place:"deploy", provider:"gitlab",
+                    title:"Worker rollout", ref:"!204", at:new Date(), read:false, project:"core/payments" };
+        const b = { id:"b", revision:"b1", kind:"comments", actor:"Elina", provider:"jira", title:"Retry",
+                    ref:"PAY-117", at:new Date(), read:true, url:"https://jira.example.test/browse/PAY-117" };
+        panel.items = [a, b];
+        const list = findChild(panel, "inbox-list");
+        const search = findChild(panel, "inbox-review-search");
+        panel.focusFirst();
+        tryCompare(list, "count", 2);
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        tryVerify(() => search.activeFocus);
+        search.text = "204 GITLAB";
+        tryCompare(list, "count", 1);
+        keyClick(Qt.Key_Escape);
+        tryCompare(list, "count", 2);
+        verify(log.opened);
+        keyClick(Qt.Key_Down);
+        tryVerify(() => list.activeFocus);
+        keyClick(Qt.Key_Down);
+        compare(list.currentIndex, 1);
+        keyClick(Qt.Key_F10, Qt.ShiftModifier);
+        const menu = findChild(panel, "inbox-actions");
+        tryVerify(() => menu.opened);
+        compare(menu.liveEntry.id, "b");
+        verify(!findChild(menu, "inbox-action-github").visible);
+        verify(findChild(menu, "inbox-action-unreadHere").visible);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !menu.visible);
+        verify(log.opened);
+        const first = findChild(list, "inbox-row-0");
+        mouseClick(first, 46, 16, Qt.RightButton);
+        tryVerify(() => menu.opened);
+        compare(menu.liveEntry.id, "a");
+        panel.items = [b, a];
+        tryCompare(list, "currentIndex", 1);
+        compare(menu.liveEntry.id, "a");
+        panel.items = [b, Object.assign({}, a, { revision: "a2" })];
+        tryVerify(() => !menu.visible);
+        verify(log.opened);
+        log.close();
+    }
+
+    function test_event_log_find_clears_before_escape_closes_the_dialog() {
+        AppController.logEvent("error", "missing config ux041");
+        const log = popup("EventLogDialog");
+        log.showNow();
+        tryCompare(log, "opened", true);
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const query = findChild(log.contentItem, "event-log-search");
+        tryVerify(() => query.activeFocus);
+        query.text = "ux041";
+        compare(log.count, 1);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !query.text);
+        verify(log.opened);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !log.visible);
+    }
+
     function test_shortcut_opens_the_log_newest_first() {
         AppController.logEvent("warning", "older probe notice");
         AppController.logEvent("error", "newest probe notice", [], "settings:integrations");
@@ -95,6 +176,67 @@ TestCase {
         keyClick(Qt.Key_Return);
         tryCompare(log, "opened", false);
         tryCompare(AppController, "currentView", "settings");
+    }
+
+    function test_inbox_review_scope_opens_the_selected_tracker() {
+        const log = popup("EventLogDialog");
+        log.showInbox();
+        tryCompare(log, "opened", true);
+        const panel = findChild(log.contentItem, "action-inbox");
+        verify(!!panel);
+        const reviews = findChild(panel, "inbox-filter-reviews");
+        verify(!!reviews);
+        reviews.clicked();
+        compare(panel.filter, "reviews");
+        compare(panel.reviews.profile, AppController.activeProfileId);
+        const mine = findChild(panel, "inbox-role-author");
+        verify(!!mine);
+        mine.clicked();
+        compare(panel.reviewRole, "author");
+        const search = findChild(panel, "inbox-review-search");
+        verify(!!search);
+        search.text = "missing/PR-0000000000";
+        compare(panel.rows.length, 0);
+        panel.configureSource("gitlab");
+        tryCompare(log, "opened", false);
+        tryCompare(AppController, "currentView", "settings");
+        tryVerify(() => tc.win.activeViewItem() && tc.win.activeViewItem().pickedTracker === "gitlab", 4000);
+    }
+
+    function test_log_undo_never_changes_a_different_step() {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.id = "HISTORY-" + Date.now();
+        d.title = "Local history test";
+        verify(AppController.saveTask(d));
+        try {
+            AppController.setTaskPriority(d.id, "P0");
+            const log = popup("EventLogDialog");
+            log.showNow();
+            tryCompare(log, "opened", true);
+            const list = findChild(log.contentItem, "event-log-list");
+            tryVerify(() => list.activeFocus);
+            const earlier = log.entries[0];
+            compare(log.actionOf(earlier), "undo");
+            AppController.setTaskPriority(d.id, "P1");
+            const latest = log.entries[0];
+            tryCompare(list, "currentIndex", 1);
+            compare(log.entries[list.currentIndex].id, earlier.id);
+            keyClick(Qt.Key_Return);
+            compare(AppController.pendingUndoSerial, latest.undoSerial);
+            verify(log.opened);
+            compare(log.actionOf(earlier), "");
+            compare(log.actionOf(latest), "undo");
+            AppController.logEvent("undo", "No target");
+            compare(log.actionOf(AppController.eventLog[0]), "");
+            log.activateEntry(latest);
+            compare(log.actionOf(earlier), "undo");
+            compare(log.actionOf(latest), "");
+            log.activateEntry(latest);
+            compare(AppController.pendingUndoSerial, earlier.undoSerial);
+        } finally {
+            AppController.deleteTask(d.id);
+        }
     }
 
     function test_entry_without_a_target_stays_put() {
@@ -128,6 +270,8 @@ TestCase {
         verify(action !== null);
         mouseClick(action);
         tryCompare(AppController, "currentView", "board");
-        compare(tc.win.searchText, "is:new");
+        // This synthetic batch is not the latest controller pull. Another
+        // sync can finish before the user clicks, so keep the exact ids.
+        compare(tc.win.searchText, "id:jira-HT-1,jira-HT-2");
     }
 }

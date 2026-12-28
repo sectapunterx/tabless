@@ -4,40 +4,110 @@
 
 #include "AppController.h"
 
+#include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
 #include "notes/MeetingNotes.h"
+#include "notes/NoteGraph.h"
 
 #include <QJsonObject>
+#include <QScopedValueRollback>
+
+#include <algorithm>
 
 namespace {
 
-QJsonObject meetingNotesMap(const Profile& p) {
-  return p.extra.value(QStringLiteral("meetingNotes")).toObject();
-}
+using heap::notes::meetingNotesMap;
+using heap::notes::writeMeetingNotesMap;
 
-void writeMeetingNotesMap(Profile& p, const QJsonObject& map) {
-  if(map.isEmpty()) {
-    p.extra.remove(QStringLiteral("meetingNotes"));
-  } else {
-    p.extra.insert(QStringLiteral("meetingNotes"), map);
+// Read the displayed occurrence (including its DST offset) and key an
+// exception by the instance it replaced, even if it moved across midnight.
+struct NoteOccurrence {
+  CalEvent event;
+  QString key;
+};
+
+NoteOccurrence noteOccurrence(const QVector<CalEvent>& events, int row, QDate date) {
+  const auto& src = events.at(row);
+  CalEvent event = heap::cal::localized(src, QTimeZone::systemTimeZone());
+  QString identity = src.masterId.isEmpty() ? src.id : src.masterId;
+  QDate original = src.originalDate.isValid() ? src.originalDate : src.date;
+  if(!src.rrule.isEmpty() && date.isValid()) {
+    QVector<CalEvent> series{src};
+    for(const auto& item : events) {
+      if(item.masterId == src.id) {
+        series.append(item);
+      }
+    }
+    for(const auto& occ : heap::cal::expandEvents(series, date, date)) {
+      if(occ.event.id == src.id) {
+        event = occ.event;
+        original = occ.occurrenceDate;
+        break;
+      }
+    }
   }
+  // A standalone meeting keeps its identity when moved. A recurring
+  // occurrence needs the original date as well as the series id.
+  return {event, heap::notes::meetingNoteKey(identity, {}, src.masterId.isEmpty() && src.rrule.isEmpty() ? QDate() : original)};
 }
 
 }  // namespace
 
 QString AppController::meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const {
-  const int pIdx = profileIndexOf(m_activeProfileId);
+  const int row = m_events.indexOfId(eventId);
+  if(row < 0) {
+    return {};
+  }
+  const auto& owner = m_events.items().at(row).profileId;
+  const int pIdx = profileIndexOf(owner.isEmpty() ? m_activeProfileId : owner);
   if(pIdx < 0) {
     return {};
   }
   const QJsonObject map = meetingNotesMap(m_profiles.at(pIdx));
-  const QString primary = heap::notes::meetingNoteKey(eventId, title, date);
-  QString noteId = map.value(primary).toString();
-  if(noteId.isEmpty() && !title.trimmed().isEmpty()) {
-    const QString fallback = heap::notes::meetingNoteFallbackKey(title, date);
-    noteId = map.value(fallback).toString();
+  QString noteId;
+  if(row >= 0) {
+    noteId = map.value(noteOccurrence(m_events.items(), row, date).key).toString();
+    // Before resource-scoped CalDAV ids, links were sub:<source>:<uid>.
+    // Use that exact mapping only when the UID belongs to one calendar.
+    const auto& event = m_events.items().at(row);
+    const auto sub = heap::cal::subscriptionOfEventId(eventId);
+    const auto uid = event.invitation.value("uid").toString();
+    const auto prefix = heap::cal::subscriptionPrefix(sub);
+    if(noteId.isEmpty() && !sub.isEmpty() && eventId.startsWith(prefix + "dav-") && !uid.isEmpty()) {
+      int matches = 0;
+      for(const auto& other : m_events.items()) {
+        if(other.masterId.isEmpty() && other.id.startsWith(prefix) && other.invitation.value("uid").toString() == uid) {
+          ++matches;
+        }
+      }
+      if(matches == 1) {
+        noteId = map.value(heap::notes::meetingNoteKey(prefix + uid, title, date)).toString();
+      }
+    }
   }
-  if(!noteId.isEmpty() && m_notes.indexOfId(noteId) >= 0) {
+  // Existing versions used the viewer's day. Migrate by exact id only,
+  // never by title: two Daily meetings are different conversations.
+  if(noteId.isEmpty()) {
+    noteId = map.value(heap::notes::meetingNoteKey(eventId, title, date)).toString();
+  }
+  const auto& event = m_events.items().at(row);
+  if(noteId.isEmpty() && event.masterId.isEmpty() && event.rrule.isEmpty()) {
+    // Older versions used the previous day of a moved one-off. A single
+    // exact id is recoverable, a former series with many notes is not.
+    const auto prefix = QStringLiteral("ev:") + event.id + QLatin1Char('@');
+    for(auto it = map.constBegin(); it != map.constEnd(); ++it) {
+      if(it.key().size() != prefix.size() + 10 || !it.key().startsWith(prefix) ||
+         !QDate::fromString(it.key().mid(prefix.size()), Qt::ISODate).isValid()) {
+        continue;
+      }
+      if(!noteId.isEmpty() && noteId != it.value().toString()) {
+        return {};
+      }
+      noteId = it.value().toString();
+    }
+  }
+  const auto& notes = owner.isEmpty() || owner == m_activeProfileId ? m_notes.items() : m_profiles.at(pIdx).notes;
+  if(!noteId.isEmpty() && std::ranges::find(notes, noteId, &Note::id) != notes.cend()) {
     return noteId;
   }
   return {};
@@ -45,25 +115,21 @@ QString AppController::meetingNoteIdFor(const QString& eventId, const QString& t
 
 QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate) {
   const int eRow = m_events.indexOfId(eventId);
-  QString title;
-  double startH = 0.0;
-  double endH = 0.0;
-  QString attendees;
-  QString joinUrl;
-  QDate day = occurrenceDate.isValid() ? occurrenceDate : m_selectedDate;
-  if(eRow >= 0) {
-    const CalEvent& ev = m_events.items().at(eRow);
-    title = ev.title;
-    startH = ev.start;
-    endH = ev.end;
-    attendees = ev.attendees;
-    joinUrl = !ev.url.isEmpty() ? ev.url : heap::cal::firstMeetingUrl(ev.location, ev.notes);
-    if(!day.isValid()) {
-      day = ev.date;
-    }
+  if(eRow < 0) {
+    return {};
   }
-
-  QString noteId = meetingNoteIdFor(eventId, title, day);
+  const QDate viewerDay = occurrenceDate.isValid() ? occurrenceDate : m_selectedDate;
+  const auto owner = m_events.items().at(eRow).profileId;
+  if(!owner.isEmpty() && owner != m_activeProfileId) {
+    // Use the ordinary draft guards in Main before switching workspaces.
+    emit meetingNoteProfileRequested(eventId, viewerDay, owner);
+    return {};
+  }
+  const auto occurrence = noteOccurrence(m_events.items(), eRow, viewerDay);
+  const CalEvent& ev = occurrence.event;
+  const QString title = ev.title;
+  const QDate day = ev.date;
+  QString noteId = meetingNoteIdFor(eventId, title, viewerDay);
   if(noteId.isEmpty()) {
     const QString folder = heap::notes::meetingNoteFolder(m_language);
     const QString cleanTitle = title.trimmed().isEmpty()
@@ -72,13 +138,13 @@ QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDa
     const QString noteTitle = day.isValid() ? QStringLiteral("%1 — %2").arg(day.toString(Qt::ISODate), cleanTitle) : cleanTitle;
     noteId = newNote(noteTitle, folder);
     if(!noteId.isEmpty()) {
-      const QString body = heap::notes::buildMeetingNoteBody(cleanTitle, day, startH, endH, attendees, joinUrl, m_language);
+      const QString body =
+          heap::notes::buildMeetingNoteBody(cleanTitle, day, ev.start, ev.end, ev.attendees, heap::cal::meetingLink(ev), m_language);
       setNoteBody(noteId, body);
       const int pIdx = profileIndexOf(m_activeProfileId);
       if(pIdx >= 0) {
         QJsonObject map = meetingNotesMap(m_profiles.at(pIdx));
-        map.insert(heap::notes::meetingNoteKey(eventId, cleanTitle, day), noteId);
-        map.insert(heap::notes::meetingNoteFallbackKey(cleanTitle, day), noteId);
+        map.insert(occurrence.key, noteId);
         writeMeetingNotesMap(m_profiles[pIdx], map);
         saveStateNow();
       }
@@ -94,37 +160,46 @@ QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDa
 }
 
 int AppController::extractNoteActionItems(const QString& noteId) {
+  if(noteId == m_activeNoteId) {
+    emit aboutToChangeActiveNote();
+    syncActiveNoteBody();
+  }
   const int row = m_notes.indexOfId(noteId);
   if(row < 0) {
     return 0;
   }
   const Note n = m_notes.items().at(row);
-  const QVector<heap::notes::ActionItem> items = heap::notes::extractActionItems(n.body);
+  auto items = heap::notes::extractActionItems(n.body);
   if(items.isEmpty()) {
     return 0;
   }
 
-  QString updatedBody = n.body;
+  const UndoScope scope(this, tr_("notes.actions.undo"));
+  // The target stays unambiguous if two folders contain "Standup", or
+  // someone renames this note after the extraction.
+  const QString label =
+      heap::notes::escapeLinkName(n.title).replace(QLatin1Char(']'), QChar(u'］')).replace(QLatin1Char('['), QChar(u'［'));
+  const QString backlink = label.isEmpty() ? QStringLiteral("[[id:%1]]").arg(n.id) : QStringLiteral("[[id:%1|%2]]").arg(n.id, label);
+  const QDateTime now = QDateTime::currentDateTime();
   int created = 0;
-  beginUndoGroup(QStringLiteral("meeting-actions"));
-  for(const auto& item : items) {
-    QVariantMap draft = quickTaskDraft(item.text, QDateTime::currentDateTime());
-    if(draft.value(QStringLiteral("title")).toString().trimmed().isEmpty()) {
-      draft[QStringLiteral("title")] = item.text;
+  for(auto& item : items) {
+    // Preserve the literal title in imported instructions. A '+name' there
+    // must not redirect a task to another profile or turn into a date.
+    const bool literal = !n.vaultPath.isEmpty() || profileSigilIn(item.text).index >= 0;
+    QVariantMap draft = literal ? newTaskDraft(QString()) : quickTaskDraft(item.text, now);
+    if(literal || draft.value("title").toString().trimmed().isEmpty()) {
+      draft["title"] = item.text;
     }
-    const QString existingDesc = draft.value(QStringLiteral("desc")).toString().trimmed();
-    const QString backlink = QStringLiteral("[[%1]]").arg(n.title);
-    draft[QStringLiteral("desc")] = existingDesc.isEmpty() ? backlink : (existingDesc + QStringLiteral("\n\n") + backlink);
+    const QString existingDesc = draft.value("desc").toString().trimmed();
+    draft["desc"] = existingDesc.isEmpty() ? backlink : (existingDesc + QStringLiteral("\n\n") + backlink);
     if(saveTask(draft)) {
-      const QString taskId = draft.value(QStringLiteral("id")).toString();
-      updatedBody = heap::notes::appendTaskLinkToLine(updatedBody, item.lineIndex, taskId);
+      item.taskId = draft.value("id").toString();
       ++created;
     }
   }
-  endUndoGroup();
-
   if(created > 0) {
-    setNoteBody(noteId, updatedBody);
+    const QScopedValueRollback<bool> appUndo(m_noteAppHistory, true);
+    setNoteBody(noteId, heap::notes::linkActionItems(n.body, items));
   }
   return created;
 }

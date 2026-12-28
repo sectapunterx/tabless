@@ -208,17 +208,16 @@ QtObject {
     // none means the theme's accent. A pick too faint for a surface is
     // strengthened like the accent is. Only focus is drawn in it.
     //
-    // The accent of heap 2 (APP-270): Lavender (the theme's own accent),
-    // Ink or Graphite are stored there by name and drawn per light / dark;
-    // a colour picked from the swatches is "custom".
+    // The default follows the active palette. An explicit cursor pick
+    // stays the user's own when switching themes or previewing a draft.
     readonly property bool _cursorHex: typeof _appearance.cursorColor === "string"
                                        && /^#[0-9a-fA-F]{6}$/.test(_appearance.cursorColor)
     readonly property string accentTone: _cursorHex ? "custom"
-        : (_appearance.cursorColor === "ink" || _appearance.cursorColor === "graphite" ? _appearance.cursorColor : "lavender")
+        : (_appearance.cursorColor === "ink" || _appearance.cursorColor === "graphite" ? _appearance.cursorColor : "theme")
     readonly property string cursorColorPick: _cursorHex ? _appearance.cursorColor.toLowerCase()
         : accentTone === "ink" ? (dark ? "#e6e8ec" : "#14181d")
         : accentTone === "graphite" ? (dark ? "#8f949c" : "#5c626b")
-        : (dark ? "#b1a7f0" : "#5a4fb3")
+        : String(accent)
     readonly property color focusRing: Presets.ensureContrast(cursorColorPick.length ? cursorColorPick : String(accent),
         [String(bg), String(panel), String(panel2), String(panel3)], 3.0)
     // The soft glow just outside the ring, so the cursor reads at a glance

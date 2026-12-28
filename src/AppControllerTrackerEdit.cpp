@@ -21,13 +21,19 @@
 #include "integrations/IntegrationProvider.h"
 #include "integrations/JiraContentWrite.h"
 #include "integrations/JiraProvider.h"
+#include "integrations/RestIssueProvider.h"
 #include "integrations/SmartChecklist.h"
 #include "integrations/SmartChecklistEdit.h"
+#include "integrations/TicketForm.h"
+#include "integrations/TrackerConnections.h"
 #include "markdown/JiraWiki.h"
 #include "net/FeatureGate.h"
 
+#include <QCryptographicHash>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -36,6 +42,14 @@ namespace {
 using heap::integrations::ContentEdit;
 using heap::integrations::ContentEditResult;
 using heap::integrations::JiraDeployment;
+
+// Keep the full commentCacheKey in the confirmation. Only the local
+// text follows a ticket across a filter change, never permission to send.
+QString fieldDraftAddress(const QString& profile, const Task& task, const QVariantMap& cfg, const QString& field) {
+  const auto owner = heap::integrations::connections::accountScope(task.externalProvider, cfg, task.externalMeta.scope);
+  const QJsonArray tuple{profile, owner, task.externalProvider, task.externalMeta.project, task.externalId, task.externalUrl};
+  return QString::fromUtf8(QJsonDocument(tuple).toJson(QJsonDocument::Compact)) + QChar('\n') + field;
+}
 
 // An edit or search whose provider went away before it answered.
 QString interruptedReason() {
@@ -108,6 +122,20 @@ void restoreField(Task& to, const Task& shown, const Task& from, const QString& 
 
 }  // namespace
 
+QVector<Task> AppController::committedTrackerTasks() const {
+  // An optimistic edit belongs only on the active card. The profile on
+  // disk, an export or a sync still needs the last confirmed value plus
+  // the local draft. Preserve unrelated edits made while waiting for Jira.
+  auto tasks = m_tasks.items();
+  for(const auto& edit : m_trackerEdits) {
+    const auto row = m_tasks.indexOfId(edit.taskId);
+    if(row >= 0 && edit.address == commentCacheKey(tasks.at(row))) {
+      restoreField(tasks[row], edit.shown, edit.before, edit.field);
+    }
+  }
+  return tasks;
+}
+
 bool AppController::trackerCanEditContent(const QString& providerId) const {
   // Jira only for now: the one tracker with a write for each of these
   // (JiraProvider::editContent). Another provider answers "unsupported".
@@ -173,10 +201,55 @@ QString AppController::trackerEditBlock(const Task& t) const {
   }
   // Outside the filter or gone: read only for the tracker (APP-204), and an
   // issue whose own project is unknown has nowhere to be written.
-  if(t.externalMeta.outOfScope || t.externalMeta.goneUpstream || (t.externalMeta.crossProject && t.externalMeta.project.isEmpty())) {
+  const auto owner = integrationConfig(t.externalProvider).value(QStringLiteral("profileId")).toString();
+  if((!owner.isEmpty() && owner != activeProfileId()) || !trackerMatchesScope(t.externalProvider, t.externalMeta.scope) ||
+     t.externalMeta.outOfScope || t.externalMeta.goneUpstream || (t.externalMeta.crossProject && t.externalMeta.project.isEmpty())) {
     return QStringLiteral("readOnly");
   }
+  // A legacy card may have no scope yet. Its issue key exists on many
+  // sites, so require the canonical address even on the first edit.
+  if(t.externalProvider == QLatin1String("jira")) {
+    const auto project = t.externalMeta.project.isEmpty() ? t.externalId.section(QChar('-'), 0, 0) : t.externalMeta.project;
+    if(!heap::integrations::tickets::jiraKey(project, t.externalId)) {
+      return QStringLiteral("readOnly");
+    }
+    for(const auto& provider : m_syncProviders) {
+      if(provider->id() == t.externalProvider &&
+         (provider->ticketSite().isEmpty() || t.externalUrl != provider->ticketSite() + QStringLiteral("/browse/") + t.externalId)) {
+        return QStringLiteral("readOnly");
+      }
+    }
+  }
   return {};
+}
+
+bool AppController::matchesCommentAddress(const Task& t) const {
+  const auto& provider = t.externalProvider;
+  const auto& meta = t.externalMeta;
+  if(t.externalUrl.isEmpty() || !trackerInWorkspace(provider) || !trackerEnabled(provider) || !trackerMatchesScope(provider, meta.scope) ||
+     heap::net::FeatureGate::instance().isPaused(heap::net::features::sync(provider))) {
+    return false;
+  }
+  if(provider == QLatin1String("jira")) {
+    const auto project = meta.project.isEmpty() ? t.externalId.section(QChar('-'), 0, 0) : meta.project;
+    for(const auto& jira : m_syncProviders) {
+      if(jira->id() == provider) {
+        return !jira->retired() && !jira->ticketSite().isEmpty() && heap::integrations::tickets::jiraKey(project, t.externalId) &&
+               t.externalUrl == jira->ticketSite() + QStringLiteral("/browse/") + t.externalId;
+      }
+    }
+    return false;
+  }
+  if(const auto* forge = reviewProvider(provider)) {
+    heap::integrations::ExternalTask issue;
+    issue.providerId = provider;
+    issue.url = t.externalUrl;
+    issue.externalId = t.externalId;
+    issue.project = meta.project;
+    issue.details = meta.details;
+    return forge->matchesCommentTarget(issue);
+  }
+  return false;
 }
 
 bool AppController::canPostTicketComment(const QString& id) const {
@@ -188,44 +261,77 @@ bool AppController::canPostTicketComment(const QString& id) const {
   const auto& provider = t.externalProvider;
   if((provider != QLatin1String("jira") && provider != QLatin1String("gitlab") && provider != QLatin1String("github")) ||
      t.externalId.isEmpty() || t.externalMeta.goneUpstream || t.externalMeta.outOfScope || t.externalMeta.scope.isEmpty() ||
-     (provider != QLatin1String("jira") && t.externalMeta.project.isEmpty())) {
+     (provider != QLatin1String("jira") && t.externalMeta.project.isEmpty()) || !matchesCommentAddress(t) ||
+     heap::net::FeatureGate::instance().isPaused(heap::net::features::edit(provider))) {
     return false;
   }
+  if(isReviewItem(t)) {
+    const auto target = reviewTarget(id);
+    return target.value(QStringLiteral("canComment")).toBool() && !target.value(QStringLiteral("head")).toString().isEmpty();
+  }
   const auto cfg = settingsMap().value(QStringLiteral("integrations")).toMap().value(provider).toMap();
-  return cfg.value(QStringLiteral("writeComments")).toBool() && cfg.value(QStringLiteral("profileId")).toString() == activeProfileId() &&
-         trackerEnabled(provider) && t.externalMeta.scope == scopeFingerprintFor(provider) &&
-         std::any_of(m_syncProviders.cbegin(), m_syncProviders.cend(), [&provider](const auto& p) {
-           return p->id() == provider;
-         });
+  return cfg.value(QStringLiteral("writeComments")).toBool() && cfg.value(QStringLiteral("profileId")).toString() == activeProfileId();
+}
+
+QVariantMap AppController::ticketCommentPreview(const QString& id) const {
+  if(!canPostTicketComment(id) || taskInput(id, QStringLiteral("comment")).contains(QStringLiteral("conflict"))) {
+    return {};
+  }
+  const auto& task = m_tasks.items().at(m_tasks.indexOfId(id));
+  const auto& meta = task.externalMeta;
+  const auto head = meta.details.value(QStringLiteral("headSha")).toString();
+  const QJsonArray address{commentCacheKey(task),
+                           id,
+                           QString::number(m_accessEpoch.value(task.externalProvider)),
+                           QString::number(m_ciEpoch),
+                           meta.details.value(QStringLiteral("kind")).toString(),
+                           meta.updatedAt.toString(Qt::ISODateWithMs),
+                           head};
+  return {{QStringLiteral("key"), QString::fromUtf8(QJsonDocument(address).toJson(QJsonDocument::Compact))},
+          {QStringLiteral("url"), task.externalUrl},
+          {QStringLiteral("profile"), trackerProfileName(activeProfileId())},
+          {QStringLiteral("account"), trackerConnectionLabel(task.externalProvider)},
+          {QStringLiteral("head"), head},
+          {QStringLiteral("body"), task.local.commentDraft}};
 }
 
 bool AppController::postingTicketComment(const QString& id) const {
   return m_postingComments.contains(activeProfileId() + QChar('\n') + id);
 }
 
-void AppController::postTicketComment(const QString& id) {
+void AppController::postTicketComment(const QString& id, const QVariantMap& preview) {
   if(postingTicketComment(id)) {
     return;
   }
-  if(!canPostTicketComment(id) || taskCommentDraft(id).trimmed().isEmpty()) {
+  if(preview.isEmpty() || preview != ticketCommentPreview(id) || taskCommentDraft(id).trimmed().isEmpty()) {
     emit ticketCommentPosted(id, false, tr_("draft.notAllowed"));
     return;
   }
   const auto task = m_tasks.items().at(m_tasks.indexOfId(id));
   const auto profile = activeProfileId();
   const auto key = profile + QChar('\n') + id;
-  m_postingComments.insert(key);
+  const auto serial = ++m_commentSequence;
+  m_postingComments.insert(key, serial);
   const auto sameTask = [this, profile, id, task]() {
     const int row = m_tasks.indexOfId(id);
     if(activeProfileId() != profile || row < 0) {
       return false;
     }
     const auto& now = m_tasks.items().at(row);
-    return now.externalProvider == task.externalProvider && now.externalId == task.externalId &&
-           now.externalMeta.project == task.externalMeta.project && now.externalMeta.scope == task.externalMeta.scope;
+    return now.externalProvider == task.externalProvider && now.externalId == task.externalId && now.externalUrl == task.externalUrl &&
+           now.externalMeta.project == task.externalMeta.project && now.externalMeta.scope == task.externalMeta.scope &&
+           now.externalMeta.details.value(QStringLiteral("kind")) == task.externalMeta.details.value(QStringLiteral("kind"));
   };
-  const auto finish = [this, id, key, task, sameTask](bool ok, const QString& error) {
-    if(!m_postingComments.remove(key) || !sameTask()) {
+  const auto current = [this, id, key, serial, preview] {
+    return m_postingComments.value(key) == serial && preview == ticketCommentPreview(id);
+  };
+  const auto finish = [this, id, key, serial, task, sameTask](bool ok, const QString& error) {
+    if(m_postingComments.value(key) != serial) {
+      return;
+    }
+    m_postingComments.remove(key);
+    if(!sameTask()) {
+      emit ticketCommentPosted(id, false, tr_("draft.unknown"));
       return;
     }
     if(ok) {
@@ -239,32 +345,41 @@ void AppController::postTicketComment(const QString& id) {
     } else {
       const auto message = error == QLatin1String("format") ? tr_("draft.format")
                            : error.isEmpty()                ? tr_("draft.unknown")
-                                                            : tr_("draft.failed").arg(providerReason(error));
+                           : error == QLatin1String("review.changed") || error == QLatin1String("ticketForm.changed")
+                               ? tr_(error)
+                               : tr_("draft.failed").arg(providerReason(error));
       emit ticketCommentPosted(id, false, message);
       emit toast(message, QStringLiteral("warning"));
     }
   };
   ensureFreshToken(
       task.externalProvider,
-      [this, id, task, sameTask, finish]() {
-        if(!sameTask() || !canPostTicketComment(id) || taskCommentDraft(id) != task.local.commentDraft) {
+      [this, id, task, current, finish]() {
+        if(!current()) {
           finish(false, tr_("draft.notAllowed"));
+          return;
+        }
+        if(isReviewItem(task)) {
+          auto* forge = reviewProvider(task.externalProvider);
+          if(!forge) {
+            finish(false, tr_("ticket.notConnected"));
+            return;
+          }
+          const auto& details = task.externalMeta.details;
+          const QJsonObject comment{{QStringLiteral("action"), QStringLiteral("comment")},
+                                    {QStringLiteral("body"), task.local.commentDraft},
+                                    {QStringLiteral("head"), details.value(QStringLiteral("headSha"))},
+                                    {QStringLiteral("target"), details.value(QStringLiteral("targetBranch"))}};
+          forge->submitReview(reviewTask(reviewSourceOf(id)), comment, current, [finish](const QJsonValue&, const QString& error) {
+            finish(error.isEmpty(), error);
+          });
           return;
         }
         for(const auto& provider : m_syncProviders) {
           if(provider->id() != task.externalProvider) {
             continue;
           }
-          const auto interrupted = connect(provider.get(), &QObject::destroyed, this, [finish]() {
-            finish(false, {});
-          });
-          provider->postComment(task.externalId,
-                                task.externalMeta.project,
-                                task.local.commentDraft.trimmed(),
-                                [finish, interrupted](bool ok, const QString& error) {
-                                  QObject::disconnect(interrupted);
-                                  finish(ok, error);
-                                });
+          provider->postComment(task.externalId, task.externalMeta.project, task.local.commentDraft.trimmed(), current, finish);
           return;
         }
         finish(false, tr_("ticket.notConnected"));
@@ -322,6 +437,108 @@ void AppController::finishTrackerEdit(
     }
   }
   emit trackerEditFinished(taskId, field, outcome, message, detail);
+}
+
+QVariantMap AppController::trackerEditPreview(const QString& taskId, const QString& field) const {
+  const int row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return {};
+  }
+  const auto& task = m_tasks.items().at(row);
+  if(task.externalProvider != QLatin1String("jira") || task.externalId.isEmpty() || task.externalUrl.isEmpty()) {
+    return {};
+  }
+  const auto& meta = task.externalMeta;
+  QString current;
+  QJsonArray version;
+  if(field == QLatin1String("description")) {
+    current = trackerDescriptionSource(taskId);
+    version.append(meta.body);
+    version.append(trackerWikiToMarkdown(task.externalProvider));
+  } else if(field == QLatin1String("title")) {
+    current = meta.title.isEmpty() ? task.title : meta.title;
+  } else if(field == QLatin1String("assignee")) {
+    current = task.assignee;
+  } else if(field == QLatin1String("due")) {
+    current = dueText(meta.dueAt);
+  } else if(field == QLatin1String("checklist")) {
+    version.append(checklistOf(task));
+  } else {
+    return {};
+  }
+  version.append(current);
+  const QString digest = QString::fromLatin1(
+      QCryptographicHash::hash(QJsonDocument(version).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+  const auto address = commentCacheKey(task) + QChar('\n') + field;
+  const auto local = trackerMatchesScope(task.externalProvider, meta.scope)
+                         ? fieldDraftAddress(activeProfileId(), task, integrationConfig(task.externalProvider), field)
+                         : address;
+  const auto& drafts = task.local.trackerDrafts;
+  const auto draft = drafts.value(drafts.contains(local) ? local : address).toObject();
+  // Another view or a device sync may replace the draft while the
+  // confirmation is open, without touching the issue itself.
+  const auto draftHash = QCryptographicHash::hash(QJsonDocument(draft).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+  const QJsonArray stamp{address,
+                         taskId,
+                         digest,
+                         QString::fromLatin1(draftHash.toHex()),
+                         QString::number(m_accessEpoch.value(task.externalProvider)),
+                         QString::number(m_ciEpoch),
+                         meta.updatedAt.toString(Qt::ISODateWithMs)};
+  return {{QStringLiteral("key"), QString::fromUtf8(QJsonDocument(stamp).toJson(QJsonDocument::Compact))},
+          {QStringLiteral("field"), field},
+          {QStringLiteral("address"), address},
+          {QStringLiteral("draftAddress"), local},
+          {QStringLiteral("version"), digest},
+          {QStringLiteral("current"), current},
+          {QStringLiteral("url"), task.externalUrl},
+          {QStringLiteral("profile"), trackerProfileName(activeProfileId())},
+          {QStringLiteral("account"), trackerConnectionLabel(task.externalProvider)},
+          {QStringLiteral("draft"), draft.toVariantMap()}};
+}
+
+bool AppController::saveTrackerFieldDraft(const QString& taskId, const QVariantMap& preview, const QString& value, bool discard) {
+  const int row = m_tasks.indexOfId(taskId);
+  const auto field = preview.value(QStringLiteral("field")).toString();
+  if(row < 0 || (field != QLatin1String("title") && field != QLatin1String("description"))) {
+    return false;
+  }
+  Task task = m_tasks.items().at(row);
+  const auto address = commentCacheKey(task) + QChar('\n') + field;
+  const auto version = preview.value(QStringLiteral("version")).toString();
+  const auto local = preview.value(QStringLiteral("draftAddress")).toString();
+  if(version.isEmpty() || local.isEmpty() || address != preview.value(QStringLiteral("address")).toString() ||
+     task.externalProvider != QLatin1String("jira")) {
+    return false;
+  }
+  // An outgoing editor can still flush to its original address while a
+  // filter change revokes its write grant. Never redirect it to a new one.
+  if(trackerMatchesScope(task.externalProvider, task.externalMeta.scope)) {
+    if(local != fieldDraftAddress(activeProfileId(), task, integrationConfig(task.externalProvider), field)) {
+      return false;
+    }
+  } else if(discard || local == address) {
+    return false;
+  }
+  auto& drafts = task.local.trackerDrafts;
+  if(!drafts.contains(local) && drafts.contains(address) && local != address) {
+    drafts.insert(local, drafts.take(address));
+  }
+  if(discard) {
+    if(!drafts.contains(local)) {
+      return true;
+    }
+    drafts.remove(local);
+  } else {
+    const QJsonObject draft{{QStringLiteral("version"), version}, {QStringLiteral("value"), value}};
+    if(drafts.value(local).toObject() == draft) {
+      return true;
+    }
+    drafts.insert(local, draft);
+  }
+  m_tasks.upsert(task);
+  scheduleSave();
+  return true;
 }
 
 void AppController::editTrackerDescription(const QString& taskId, const QString& text) {
@@ -599,6 +816,8 @@ void AppController::sendTrackerEdit(PendingTrackerEdit p) {
     return;
   }
   p.providerId = providerId;
+  p.address = commentCacheKey(t);
+  p.serial = ++m_trackerEditSerial;
   p.edit.externalId = t.externalId;
   p.edit.project = t.externalMeta.project;
   const QString key = pushKey(providerId, p.edit.project, p.edit.externalId) + QChar('\n') + p.edit.field;
@@ -642,7 +861,8 @@ void AppController::sendTrackerEdit(PendingTrackerEdit p) {
     return;
   }
   // The negative cache: this very write failed or was refused a moment ago.
-  p.noRepeat = key + QChar('\n') + p.edit.checklistOp + QChar('\n') + QString::number(p.edit.index) + QChar('\n') + p.edit.value;
+  p.noRepeat = p.address + QChar('\n') + key + QChar('\n') + p.edit.checklistOp + QChar('\n') + QString::number(p.edit.index) +
+               QChar('\n') + p.edit.value;
   if(!m_trackerEditBackoff.due(p.noRepeat, now, 0)) {
     const QString why = m_trackerEditBackoff.error(p.noRepeat);
     finishTrackerEdit(p.taskId,
@@ -659,14 +879,14 @@ void AppController::sendTrackerEdit(PendingTrackerEdit p) {
   times.append(now);
   m_trackerEditBackoff.asked(p.noRepeat, now);
   // The card shows it at once; the answer settles it.
+  m_trackerEdits.insert(key, p);
   if(!(p.shown == t)) {
     m_tasks.upsert(p.shown);
     scheduleSave();
   }
-  m_trackerEdits.insert(key, p);
-  const auto failNow = [this, providerId, key](const QString& error) {
+  const auto failNow = [this, providerId, key, serial = p.serial](const QString& error) {
     const auto it = m_trackerEdits.constFind(key);
-    if(it == m_trackerEdits.constEnd()) {
+    if(it == m_trackerEdits.constEnd() || it->serial != serial) {
       return;
     }
     ContentEditResult r;
@@ -679,15 +899,38 @@ void AppController::sendTrackerEdit(PendingTrackerEdit p) {
   };
   ensureFreshToken(
       providerId,
-      [this, providerId, key, failNow]() {
+      [this, providerId, key, failNow, serial = p.serial, access = m_accessEpoch.value(providerId)]() {
         const auto it = m_trackerEdits.constFind(key);
-        if(it == m_trackerEdits.constEnd()) {
+        if(it == m_trackerEdits.constEnd() || it->serial != serial) {
+          return;
+        }
+        const auto row = m_tasks.indexOfId(it->taskId);
+        if(row < 0 || serial <= m_trackerEditsBeforeProfileChange || access != m_accessEpoch.value(providerId) ||
+           it->address != commentCacheKey(m_tasks.items().at(row)) || !trackerEditBlock(m_tasks.items().at(row)).isEmpty()) {
+          failNow(interruptedReason());
           return;
         }
         const ContentEdit edit = it->edit;
         for(const auto& provider : m_syncProviders) {
           if(provider->id() == providerId) {
-            provider->editContent(edit);
+            // Renewal can rebuild a provider before this first dispatch.
+            // A queued cancellation of its predecessor must leave this
+            // new request in flight.
+            const auto sent = ++m_trackerEditSerial;
+            m_trackerEdits[key].serial = sent;
+            provider->editContent(edit, [this, providerId, key, sent, epoch = m_ciEpoch, access] {
+              const auto pending = m_trackerEdits.constFind(key);
+              if(pending == m_trackerEdits.constEnd() || pending->serial != sent || epoch != m_ciEpoch ||
+                 access != m_accessEpoch.value(providerId)) {
+                return false;
+              }
+              const auto index = m_tasks.indexOfId(pending->taskId);
+              if(index < 0) {
+                return false;
+              }
+              const auto& card = m_tasks.items().at(index);
+              return pending->address == commentCacheKey(card) && trackerEditBlock(card).isEmpty();
+            });
             return;
           }
         }
@@ -711,7 +954,8 @@ void AppController::onContentEdited(const QString& providerId, const ContentEdit
   const bool answered = wrote || r.outcome == QLatin1String("conflict") || r.outcome == QLatin1String("refused");
   // Cut off on our side (abandonTrackerEdits): says nothing about the
   // tracker's health, and the same edit may go again at once.
-  const bool interrupted = r.outcome == QLatin1String("error") && r.error == interruptedReason();
+  const bool interrupted =
+      r.outcome == QLatin1String("error") && (r.error == interruptedReason() || r.error == QLatin1String("ticketForm.changed"));
   // The tracker's health: a conflict or a refusal is a read that went fine.
   if(r.outcome != QLatin1String("unsupported") && !interrupted) {
     heap::net::FeatureGate::instance().report(
@@ -729,6 +973,9 @@ void AppController::onContentEdited(const QString& providerId, const ContentEdit
     return;
   }
   Task cur = m_tasks.items().at(row);
+  if(p.address != commentCacheKey(cur)) {
+    return;
+  }
   const QString tracker = providerDisplayName(providerId);
   const QString keyName = externalKeyOf(cur);
   const QString field = p.field.isEmpty() ? uiFieldOf(r.field) : p.field;
@@ -763,6 +1010,25 @@ void AppController::onContentEdited(const QString& providerId, const ContentEdit
     } else if(field == QLatin1String("checklist")) {
       setChecklist(cur, r.remoteChecklist);
       detail.insert(QStringLiteral("items"), r.remoteChecklist.toVariantList());
+    }
+    if(field == QLatin1String("title") || field == QLatin1String("description")) {
+      auto address = fieldDraftAddress(activeProfileId(), cur, integrationConfig(providerId), field);
+      if(!cur.local.trackerDrafts.contains(address)) {
+        address = p.address + QChar('\n') + field;
+      }
+      const auto draft = cur.local.trackerDrafts.value(address).toObject();
+      auto value = draft.value(QStringLiteral("value")).toString();
+      if(field == QLatin1String("title")) {
+        // The confirmation shows a one-line summary. Keep the original
+        // pasted input intact if Jira refuses it.
+        static const QRegularExpression lines(QStringLiteral("\\s*\\n\\s*"));
+        value = value.replace(lines, QStringLiteral(" ")).trimmed();
+      }
+      if(!draft.isEmpty() && draft == p.before.local.trackerDrafts.value(address).toObject() && value == p.mine) {
+        cur.local.trackerDrafts.remove(address);
+      } else if(!draft.isEmpty()) {
+        detail.insert(QStringLiteral("draftPreserved"), true);
+      }
     }
     m_tasks.upsert(cur);
     scheduleSave();
@@ -809,7 +1075,8 @@ void AppController::onContentEdited(const QString& providerId, const ContentEdit
   } else {
     outcome = QStringLiteral("error");
     detail.insert(QStringLiteral("httpStatus"), r.httpStatus);
-    message = tr_("int.edit.failed").arg(keyName, tracker, providerReason(r.error));
+    const auto reason = r.error == QLatin1String("ticketForm.changed") ? tr_(r.error) : providerReason(r.error);
+    message = tr_("int.edit.failed").arg(keyName, tracker, reason);
   }
   m_tasks.upsert(cur);
   scheduleSave();
@@ -829,6 +1096,10 @@ void AppController::overwriteTrackerEdit(const QString& taskId, const QString& f
   }
   // From the card as it is now, with the user's value shown again.
   const Task& t = m_tasks.items().at(row);
+  if(p.address != commentCacheKey(t)) {
+    finishTrackerEdit(taskId, field, QStringLiteral("readOnly"), tr_("ticketForm.changed"));
+    return;
+  }
   const Task shownBefore = p.shown;
   p.before = t;
   p.shown = t;
@@ -847,6 +1118,11 @@ void AppController::overwriteTrackerEdit(const QString& taskId, const QString& f
 
 void AppController::discardTrackerEdit(const QString& taskId, const QString& field) {
   m_trackerEditConflicts.remove(taskId + QChar('\n') + field);
+}
+
+QString AppController::assigneeSearchKey(const QString& providerId, const QString& externalId, const QString& query) const {
+  const QJsonArray tuple{activeProfileId(), scopeFingerprintFor(providerId), QString::number(m_accessEpoch.value(providerId)), externalId};
+  return providerId + QChar('\n') + QString::fromUtf8(QJsonDocument(tuple).toJson(QJsonDocument::Compact)) + QChar('\n') + query;
 }
 
 void AppController::searchTrackerAssignees(const QString& taskId, const QString& query) {
@@ -868,7 +1144,7 @@ void AppController::searchTrackerAssignees(const QString& taskId, const QString&
     emit trackerAssigneesFound(taskId, q, {}, why);
     return;
   }
-  const QString key = providerId + QChar('\n') + t.externalId + QChar('\n') + q;
+  const auto key = assigneeSearchKey(providerId, t.externalId, q);
   const QDateTime now = fetchNow();
   // A minute's answer is reused; a failure waits out its back-off.
   if(!m_assigneeSearchBackoff.due(key, now, 60)) {
@@ -900,18 +1176,29 @@ void AppController::searchTrackerAssignees(const QString& taskId, const QString&
   }
   times.append(now);
   m_assigneeSearchBackoff.asked(key, now);
-  m_assigneeSearches.insert(key, taskId);
+  const auto serial = ++m_trackerEditSerial;
+  m_assigneeSearches.insert(key, {taskId, serial});
   const QString externalId = t.externalId;
-  const auto fail = [this, key, taskId, q](const QString& error) {
+  const auto fail = [this, key, taskId, q, serial](const QString& error) {
+    if(m_assigneeSearches.value(key).serial != serial) {
+      return;
+    }
     m_assigneeSearches.remove(key);
     m_assigneeSearchBackoff.failed(key, error);
     emit trackerAssigneesFound(taskId, q, {}, providerReason(error));
   };
   ensureFreshToken(
       providerId,
-      [this, providerId, externalId, q, fail]() {
+      [this, providerId, externalId, taskId, q, key, serial, fail]() {
+        const auto row = m_tasks.indexOfId(taskId);
+        if(row < 0 || key != assigneeSearchKey(providerId, externalId, q) || m_assigneeSearches.value(key).serial != serial ||
+           !trackerEditBlock(m_tasks.items().at(row)).isEmpty()) {
+          fail(interruptedReason());
+          return;
+        }
         for(const auto& provider : m_syncProviders) {
           if(provider->id() == providerId) {
+            m_assigneeSearches[key].serial = ++m_trackerEditSerial;
             provider->searchAssignableUsers(externalId, q);
             return;
           }
@@ -923,14 +1210,14 @@ void AppController::searchTrackerAssignees(const QString& taskId, const QString&
       });
 }
 
-void AppController::abandonTrackerEdits(const QString& providerId) {
+void AppController::abandonTrackerEdits(const QString& providerId, quint64 through) {
   // The provider that was asked is gone (switched off, signed out, or
   // rebuilt by a settings write): it will not answer. Each edit ends as a
   // failure — the card goes back, the user sees why — and each search
   // answers empty.
   QList<PendingTrackerEdit> lost;
   for(auto it = m_trackerEdits.cbegin(); it != m_trackerEdits.cend(); ++it) {
-    if(it->providerId == providerId) {
+    if(it->providerId == providerId && it->serial <= through) {
       lost.append(*it);
     }
   }
@@ -946,12 +1233,12 @@ void AppController::abandonTrackerEdits(const QString& providerId) {
   const QString prefix = providerId + QChar('\n');
   QStringList searches;
   for(auto it = m_assigneeSearches.cbegin(); it != m_assigneeSearches.cend(); ++it) {
-    if(it.key().startsWith(prefix)) {
+    if(it.key().startsWith(prefix) && it->serial <= through) {
       searches.append(it.key());
     }
   }
   for(const QString& key : std::as_const(searches)) {
-    const QString taskId = m_assigneeSearches.take(key);
+    const QString taskId = m_assigneeSearches.take(key).task;
     m_assigneeSearchBackoff.forget(key);
     const QString query = key.section(QChar('\n'), 2);
     emit trackerAssigneesFound(taskId, query, {}, providerReason(interruptedReason()));

@@ -2,6 +2,7 @@
 #include "markdown/MarkdownEditorController.h"
 #include "markdown/TableOps.h"
 
+#include <QQuickItem>
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -11,6 +12,24 @@
 #include <utility>
 
 namespace heap::md {
+
+namespace {
+
+// Qt Quick enables viewport culling for a long TextEdit via setText(), but
+// inserting the same content into a short document bypasses that path. Keep
+// the original document, cursor, selection, IME state and undo history.
+void observeLargeEdit(QQuickTextDocument* target, QTextDocument* document) {
+  if(!target || !document || (document->characterCount() < 4096 && document->blockCount() < 100)) {
+    return;
+  }
+  auto* item = qobject_cast<QQuickItem*>(target->parent());
+  if(item && !item->flags().testFlag(QQuickItem::ItemObservesViewport)) {
+    item->setFlag(QQuickItem::ItemObservesViewport);
+    item->update();
+  }
+}
+
+}  // namespace
 
 MarkdownEditorController::MarkdownEditorController(QObject* parent) : QObject(parent) {
 }
@@ -31,17 +50,35 @@ void MarkdownEditorController::watch(QTextDocument* document) {
   disconnect(m_watchConnection);
   m_watched = document;
   m_changedFrom = m_changedTo = -1;
+  m_previousBlocks = document != nullptr ? document->blockCount() : 0;
   if(document != nullptr) {
+    observeLargeEdit(m_target, document);
     m_watchConnection = connect(document, &QTextDocument::contentsChange, this, &MarkdownEditorController::onContentsChange);
   }
 }
 
 void MarkdownEditorController::onContentsChange(int position, int removed, int added) {
-  Q_UNUSED(removed);
+  if(m_watched == nullptr) {
+    return;
+  }
+  if(added > removed) {
+    observeLargeEdit(m_target, m_watched);
+  }
+  const int blocks = m_watched->blockCount();
+  const bool sameLines = std::exchange(m_previousBlocks, blocks) == blocks;
   // Text set from code (a note opened, a sync) has no undo and is nobody's
   // edit: its numbers are left as written.
-  if(m_renumbering || m_watched == nullptr || !m_watched->isUndoRedoEnabled()) {
+  if(m_renumbering || !m_watched->isUndoRedoEnabled()) {
     return;
+  }
+  // Editing the body of an item cannot change its number or the nesting
+  // of its neighbours. Avoid rescanning an entire list after every letter.
+  // Keep the normal path for a merge, split, or edits to the marker itself.
+  if(sameLines && (added == 0 || removed == 0)) {
+    const QTextBlock block = m_watched->findBlock(position);
+    if(block.isValid() && position > block.position() && inListItemBody(block.text(), position - block.position())) {
+      return;
+    }
   }
   const bool queued = m_changedFrom >= 0;
   m_changedFrom = queued ? std::min(m_changedFrom, position) : position;

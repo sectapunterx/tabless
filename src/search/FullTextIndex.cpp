@@ -40,6 +40,7 @@ FullTextIndex::CachedDoc FullTextIndex::buildDoc(
         .lowerHaystack = head + folded(section.body),
         .bodyStart = head.size(),
         .line = section.line,
+        .bodyLine = section.bodyLine,
     });
     any = true;
   }
@@ -145,7 +146,12 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
                                    int limit,
                                    const QString& notesLabel,
                                    const QString& docsLabel,
-                                   bool paletteSnapshot) const {
+                                   bool paletteSnapshot,
+                                   int skip,
+                                   int* total) const {
+  if(total) {
+    *total = 0;
+  }
   const QStringList terms = folded(query.simplified()).split(QLatin1Char(' '), Qt::SkipEmptyParts);
   QVariantList out;
   if(terms.isEmpty()) {
@@ -172,11 +178,21 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
               break;
             }
             if(first < 0) {
-              first = offset - start;
+              first = offset;
             }
           }
           if(!all) {
             continue;
+          }
+          if(total) {
+            ++*total;
+          }
+          if(skip > 0) {
+            --skip;
+            continue;
+          }
+          if(limit > 0 && out.size() >= limit) {
+            continue;  // count all hits without copying more snippets
           }
           QVariantMap m;
           m.insert(QStringLiteral("kind"), doc.kind);
@@ -185,13 +201,20 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
           // Headings are ranked separately by the palette. Supply just the
           // matching text and enough context for the highlighted fragment.
           m.insert(QStringLiteral("body"),
-                   paletteSnapshot ? s.body.mid(qMax<qsizetype>(0, first - 40), terms.first().size() + 80) : s.body);
+                   paletteSnapshot ? s.body.mid(qMax<qsizetype>(0, first - s.bodyStart - 40), terms.first().size() + 80) : s.body);
           m.insert(QStringLiteral("profileId"), p.id);
           m.insert(doc.idKey, id);
           m.insert(QStringLiteral("line"), s.line);
+          // Keep the heading line as a stable key. The location requested by
+          // Enter is the first matching source line within that section.
+          const auto matchLine =
+              first < s.bodyStart
+                  ? s.line
+                  : s.bodyLine + static_cast<int>(QStringView(s.lowerHaystack).mid(s.bodyStart, first - s.bodyStart).count(QChar('\n')));
+          m.insert(QStringLiteral("matchLine"), matchLine);
           m.insert(QStringLiteral("color"), p.color);
           out.append(std::move(m));
-          if(limit > 0 && out.size() >= limit) {
+          if(!total && limit > 0 && out.size() >= limit) {
             return true;
           }
         }
@@ -208,28 +231,11 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
   return out;
 }
 
-QString FullTextIndex::cachedLowerText(const QString& scopeKey, const QString& id, const QString& title, const QString& body) const {
-  const QString key = scopeKey + QLatin1Char('\x1f') + id;
-  auto it = m_lowerCache.find(key);
-  if(it != m_lowerCache.end() && it->rawTitle == title && it->rawBody == body) {
-    return it->lowerCombined;
-  }
-  QString combined;
-  combined.reserve(title.size() + 1 + body.size());
-  combined.append(title);
-  combined.append(QLatin1Char('\n'));
-  combined.append(body);
-  QString lower = combined.toLower();
-  m_lowerCache.insert(key, CachedLower{.rawTitle = title, .rawBody = body, .lowerCombined = lower});
-  return lower;
-}
-
 void FullTextIndex::clear() const {
   m_notesByProfile.clear();
   m_docsByProfile.clear();
   m_noteOrder.clear();
   m_docOrder.clear();
-  m_lowerCache.clear();
 }
 
 }  // namespace heap::search

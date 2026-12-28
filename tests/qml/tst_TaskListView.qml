@@ -116,9 +116,49 @@ TestCase {
         verify(l.isFolded("none:"));
         verify(!l._rows.some(r => r.kind === "task" && r.id === "TLV-3"));
         compare(l.taskCount, 4);
-        l.toggleGroup("none:");
+        l.selectAllVisible();
+        compare(AppController.selectionCount, 4);
+        compare(l.foldedSelection.rows.length, 1);
+        compare(l.foldedSelection.groups["none:"], 1);
+        compare(l.foldedSelection.rows[0].id, "TLV-3");
+        l.revealSelected();
+        compare(l.foldedSelection.rows.length, 0);
+        compare(AppController.selectionCount, 4);
         verify(l._rows.some(r => r.kind === "task" && r.id === "TLV-3"));
         l.toggleGroup("none:");
+    }
+
+    function test_archived_search_and_keyboard_restore_the_same_set() {
+        const a = add({ title: "actledger one", priority: "P1" });
+        const b = add({ title: "actledger two", priority: "P1" });
+        const c = add({ title: "actledger still open", priority: "P0" });
+        AppController.setArchived(a, true);
+        AppController.setArchived(b, true);
+        const query = "actledger (is:archived OR priority:p0)";
+        AppController.setSelectionFilter(query, [], false, false);
+        try {
+            const l = makeList(query, "status");
+            l.showArchived = true;
+            l.selectAllVisible();
+            compare(AppController.selectedArchivedCount(), 2);
+            compare(AppController.selectionCount, 3);
+            const narrow = createTemporaryQmlObject("import QtQuick; Item { width: 430; height: 300 }", host);
+            const bar = createTemporaryQmlObject("import TodoCpp; SelectionBar { foldedCount: 1 }", narrow);
+            tryVerify(() => bar.restoring && bar.archiveTitle.includes("2"));
+            const more = findChild(bar, "sel-more");
+            verify(more && more.visible && bar.width < narrow.width);
+            l.archiveCursor();
+            verify(!AppController.taskById(a).archived && !AppController.taskById(b).archived);
+            verify(!AppController.taskById(c).archived);
+            compare(AppController.selectionCount, 1);
+            compare(AppController.selectedTaskIds[0], c);
+            tryVerify(() => !bar.restoring);
+            AppController.undo();
+            verify(AppController.taskById(a).archived && AppController.taskById(b).archived);
+            verify(!AppController.taskById(c).archived);
+        } finally {
+            AppController.setSelectionFilter("", [], false, false);
+        }
     }
 
     // EYE-27: every task done and the default "not done" on — the list says

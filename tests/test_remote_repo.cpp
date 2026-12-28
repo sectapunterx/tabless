@@ -198,6 +198,20 @@ TEST(RemoteSpec, WatcherKeyIsCanonical) {
 
 // ---- ssh_config ----
 
+TEST(RemoteSshHosts, OnlyLiteralHostNamePairsCanRedirectAForgeRead) {
+  QHash<QString, QString> aliases;
+  parseSshConfigHosts(QStringLiteral("Host corp work\n HostName LAB.office.net\n"
+                                     "Host corp\n Hostname other.org\n"
+                                     "Host * !legacy\n HostName public.net\n"
+                                     "Host keep\n Match localuser somebody\n HostName elsewhere.net\n"
+                                     "Host git\n HostName %h.internal\n"),
+                      nullptr,
+                      &aliases);
+  EXPECT_EQ(aliases.size(), 2);
+  EXPECT_EQ(aliases.value("corp"), QStringLiteral("lab.office.net"));
+  EXPECT_EQ(aliases.value("work"), QStringLiteral("lab.office.net"));
+}
+
 TEST(SshConfig, HostNamesWithoutPatterns) {
   QStringList includes;
   const QStringList hosts = parseSshConfigHosts(QStringLiteral("# mine\n"
@@ -361,6 +375,11 @@ TEST(ForgeRepoTest, FromOriginUrls) {
   EXPECT_EQ(r.path, QStringLiteral("group/sub/app"));
   EXPECT_EQ(glabRepoArg(r), QStringLiteral("https://gitlab.corp.io/group/sub/app"));
   EXPECT_EQ(ghRepoArg(r), QStringLiteral("gitlab.corp.io/group/sub/app"));
+  r = forgeRepoFromRemoteUrl("https://person@code.invalid:9443/team/project.git?ref=ignored");
+  EXPECT_EQ(r.webRoot, QStringLiteral("https://code.invalid:9443"));
+  EXPECT_EQ(r.path, QStringLiteral("team/project"));
+  EXPECT_EQ(glabRepoArg(r), QStringLiteral("https://code.invalid:9443/team/project"));
+  EXPECT_FALSE(forgeRepoFromRemoteUrl("C:/tmp/worktree").valid());
   r = forgeRepoFromRemoteUrl(QStringLiteral("ssh://git@ghe.corp:2222/team/app"));
   EXPECT_EQ(r.host, QStringLiteral("ghe.corp"));
   EXPECT_EQ(r.path, QStringLiteral("team/app"));
@@ -891,6 +910,7 @@ TEST_F(FakeForgeServer, SelfHostedGitlabByAnyNameIsAskedOnceAndPaged) {
   EXPECT_EQ(reports.last().value(QStringLiteral("flavor")).toString(), QStringLiteral("gitlab"));
   EXPECT_EQ(forge->count(QStringLiteral("api --paginate projects/42/merge_requests/5/diffs?per_page=100 --hostname code.corp")), 1);
   EXPECT_EQ(forge->count(QStringLiteral("gh pr view")), 0);
+  EXPECT_EQ(forge->count(QStringLiteral("api user --hostname code.corp")), 1);
   EXPECT_EQ(forge->count(QStringLiteral("gh auth status")), 1);
   EXPECT_EQ(forge->count(QStringLiteral("glab auth status")), 1);
 }
@@ -971,6 +991,20 @@ TEST_F(FakeSsh, PrChecksAskGhByTheUrl) {
   ASSERT_EQ(read.jobs.size(), 1);
   EXPECT_EQ(forge.count(QStringLiteral("pr checks ") + url + QStringLiteral(" --json name,state,link,startedAt,completedAt")), 1)
       << forge.calls().join(QLatin1Char('\n')).toStdString();
+  // A tracker account took over the host while the card was open. Do not
+  // mix an unrelated gh login into that account's checks or a paused slot.
+  ForgeAuth active;
+  active.providerId = QStringLiteral("github");
+  active.host = QStringLiteral("github.com");
+  active.apiBase = QStringLiteral("https://api.github.com");
+  w.setForgeCredentials({active});
+  EXPECT_FALSE(w.hasGhFor(url));
+  EXPECT_FALSE(w.fetchPrChecks(url, [](int, const QByteArray&) {}));
+  w.setForgeCredentials({}, {QStringLiteral("github.com")});
+  EXPECT_FALSE(w.hasGhFor(url));
+  EXPECT_FALSE(w.fetchPrChecks(url, [](int, const QByteArray&) {}));
+  w.setForgeCredentials({});
+  EXPECT_TRUE(w.hasGhFor(url));
   // No gh: nothing is run.
   w.setForgePrograms(QString(), QString());
   EXPECT_FALSE(w.fetchPrChecks(url, [](int, const QByteArray&) {}));
@@ -1035,7 +1069,73 @@ TEST_F(FakeSsh, ARemovedRepoAddedAgainIsPolledAgain) {
   EXPECT_EQ(error, QStringLiteral("unreachable"));
 }
 
-TEST_F(FakeSshServer, ABranchInAnUnwatchedFolderIsNotCancelledByAnotherRequest) {
+TEST_F(FakeSshServer, WorkingTreeDiffIncludesIndexAndLocalEditsWithoutStaleCommittedLines) {
+  ASSERT_TRUE(writeFile(repo + "/tracked.cpp", "// TODO: committed api\n"));
+  ASSERT_EQ(runGit({"add", "tracked.cpp"}), 0);
+  ASSERT_EQ(runGit({"commit", "-q", "-m", "APP-7 sample"}), 0);
+  ASSERT_TRUE(writeFile(repo + "/tracked.cpp", "// FIXME: current api\n"));
+  ASSERT_TRUE(writeFile(repo + "/staged.cpp", "// TODO: staged api\n"));
+  ASSERT_EQ(runGit({"add", "staged.cpp"}), 0);
+  ASSERT_TRUE(writeFile(repo + "/new.cpp", "// TODO: untracked api\n"));
+  GitWatcher watcher;
+  watcher.setPrFetchEnabled(false);
+  watcher.setWatchedRepos({repo});
+  QString error;
+  QByteArray diff, files;
+  bool done = false;
+  const auto receive = [&](const QByteArray& data, const QByteArray& names, const QString& failure) {
+    error = failure;
+    diff = data;
+    files = names;
+    done = true;
+  };
+  watcher.readBranchDiff(repo, "main", true, receive);
+  ASSERT_TRUE(waitUntil([&] {
+    return done;
+  }));
+  EXPECT_TRUE(error.isEmpty());
+  EXPECT_TRUE(diff.contains("FIXME: current api"));
+  EXPECT_TRUE(diff.contains("TODO: staged api"));
+  EXPECT_FALSE(diff.contains("TODO: committed api"));
+  EXPECT_TRUE(files.contains("new.cpp"));
+  done = false;
+  watcher.readBranchDiff(repo, "missing_base", false, receive);
+  ASSERT_TRUE(waitUntil([&] {
+    return done;
+  }));
+  EXPECT_EQ(error, QStringLiteral("branchTodos.baseError"));
+}
+
+TEST_F(FakeSshServer, HeadAndTrackingRefsAreRefreshedWithoutSwitchingBranches) {
+  ASSERT_EQ(runGit({"update-ref", "refs/remotes/origin/main", "HEAD"}), 0);
+  ASSERT_EQ(runGit({"config", "branch.feature/APP-7-remote.remote", "origin"}), 0);
+  ASSERT_EQ(runGit({"config", "branch.feature/APP-7-remote.merge", "refs/heads/main"}), 0);
+  GitWatcher watcher;
+  watcher.setPrFetchEnabled(false);
+  watcher.setWatchedRepos({repo});
+  const auto current = [&]() {
+    return watcher.snapshot().value(repo).toMap();
+  };
+  EXPECT_EQ(current().value("upstream").toString(), QStringLiteral("origin/main"));
+  const auto before = current().value("headSha").toString();
+  ASSERT_FALSE(before.isEmpty());
+  ASSERT_EQ(runGit({"commit", "--allow-empty", "-q", "-m", "APP-7 change"}), 0);
+  ASSERT_TRUE(waitUntil([&] {
+    return current().value("headSha").toString() != before && current().value("ahead").toInt() == 1;
+  }));
+  ASSERT_EQ(runGit({"update-ref", "refs/remotes/origin/main", "HEAD"}), 0);
+  ASSERT_TRUE(waitUntil([&] {
+    return current().value("ahead").toInt() == 0;
+  }));
+  const auto tip = current().value("headSha").toString();
+  ASSERT_EQ(runGit({"checkout", "--detach", "-q"}), 0);
+  ASSERT_TRUE(waitUntil([&] {
+    return current().value("branch").toString() == "(detached HEAD)";
+  }));
+  EXPECT_EQ(current().value("headSha").toString(), tip);
+}
+
+TEST_F(FakeSshServer, ABranchMayOnlyBeCreatedInTheExactWatchedWorktree) {
   GitWatcher w;
   QString created;
   QObject::connect(&w, &GitWatcher::branchCreated, [&](const QString& path, const QString& name, bool ok, const QString&) {
@@ -1044,6 +1144,33 @@ TEST_F(FakeSshServer, ABranchInAnUnwatchedFolderIsNotCancelledByAnotherRequest) 
     }
   });
   QString err;
+  EXPECT_FALSE(w.createBranch(repo, QStringLiteral("feature/APP-11-x"), &err));
+  EXPECT_TRUE(created.isEmpty());
+  w.setPrFetchEnabled(false);
+  w.setWatchedRepos({repo});
+  QVariantMap review;
+  w.inspectTree(repo, [&review](const QVariantMap& tree) {
+    review = tree;
+  });
+  ASSERT_TRUE(waitUntil([&] {
+    return !review.isEmpty();
+  }));
+  EXPECT_FALSE(review.value("branch").toString().isEmpty());
+  EXPECT_GE(review.value("sha").toString().size(), 40);
+  QFile changed(QDir(repo).filePath(QStringLiteral("local-change.txt")));
+  ASSERT_TRUE(changed.open(QIODevice::WriteOnly));
+  changed.write("keep this");
+  changed.close();
+  const auto initial = review;
+  review.clear();
+  w.inspectTree(repo, [&review](const QVariantMap& tree) {
+    review = tree;
+  });
+  ASSERT_TRUE(waitUntil([&] {
+    return !review.isEmpty();
+  }));
+  EXPECT_GE(review.value("dirty").toInt(), 1);
+  EXPECT_NE(review.value("statusHash"), initial.value("statusHash"));
   ASSERT_TRUE(w.createBranch(repo, QStringLiteral("feature/APP-11-x"), &err));
   // Another request answering at once (an empty name fails right away).
   EXPECT_FALSE(w.createBranch(dir.filePath(QStringLiteral("elsewhere")), QString(), &err));
@@ -1051,6 +1178,12 @@ TEST_F(FakeSshServer, ABranchInAnUnwatchedFolderIsNotCancelledByAnotherRequest) 
     return !created.isEmpty();
   }));
   EXPECT_EQ(created, QStringLiteral("feature/APP-11-x"));
+  w.setWatchedRepos({});
+  w.inspectTree(repo, [&review](const QVariantMap& tree) {
+    review = tree;
+  });
+  EXPECT_TRUE(review.isEmpty());
+  EXPECT_FALSE(w.createBranch(repo, QStringLiteral("feature/APP-12-y"), &err));
 }
 
 TEST_F(FakeSsh, DroppingARunnerDoesNotWaitForItsProcess) {
@@ -1176,10 +1309,15 @@ TEST_F(ForgeApiWatcher, AConnectedGitlabIsReadThroughItsApiNotTheCli) {
   // The banner has the MR too.
   const QVariantMap st = w->snapshot().value(GitWatcher::repoKey(QStringLiteral("me@devbox:") + repo)).toMap();
   EXPECT_EQ(st.value(QStringLiteral("pr")).toMap().value(QStringLiteral("number")).toInt(), 7);
+  w->setForgeCredentials({}, {QStringLiteral("gitlab.company.ru")});
+  w->refreshPrs();
+  w->requestPrFetch(GitWatcher::repoKey(QStringLiteral("me@devbox:") + repo), QStringLiteral("other"));
+  EXPECT_EQ(w->snapshot().first().toMap().value("pr").toMap().value("number").toInt(), 0);
+  EXPECT_TRUE(forge->calls().isEmpty());
   EXPECT_TRUE(onlyGets(server));
 }
 
-TEST_F(ForgeApiWatcher, AnSshAliasHostTriesEachIntegrationAndRemembersTheOneThatKnowsTheProject) {
+TEST_F(ForgeApiWatcher, AnUnknownSshAliasDoesNotDiscloseTheProjectToUnrelatedServers) {
   if(IsSkipped()) {
     return;
   }
@@ -1197,23 +1335,32 @@ TEST_F(ForgeApiWatcher, AnSshAliasHostTriesEachIntegrationAndRemembersTheOneThat
   auto w = watchWith(&reports, {github, labAuth(lab)}, QString(), QString());
   ASSERT_TRUE(waitUntil(
       [&] {
-        return lastHas(reports, "found");
+        return lastHas(reports, "reason");
       },
-      60000))
-      << lab.seen().join('\n').toStdString();
-  EXPECT_EQ(hub.seen().count("GET /api/v3/repos/group/app"), 1);
-  EXPECT_EQ(lab.seen().count("GET /api/v4/projects/group%2Fapp"), 1);
-  // The answer is kept: another branch does not ask again.
-  w->requestPrFetch(GitWatcher::repoKey(QStringLiteral("me@devbox:") + repo), QStringLiteral("other"));
+      60000));
+  EXPECT_TRUE(hub.seen().isEmpty());
+  EXPECT_TRUE(lab.seen().isEmpty());
+}
+
+TEST_F(ForgeApiWatcher, SameHostWithDifferentInstallationDoesNotTryTheApiOrCli) {
+  if(IsSkipped()) {
+    return;
+  }
+  FakeHttpServer server;
+  setOrigin(server.base() + QStringLiteral("/different/group/app.git"));
+  auto auth = labAuth(server, heap::git::forgeHostOf(server.base()));
+  auth.apiBase = server.base() + QStringLiteral("/internal/api/v4");
+  ASSERT_TRUE(forge->setRules({}));
+  QList<QVariantMap> reports;
+  auto w = watchWith(&reports, {auth}, forge->gh, forge->glab);
   ASSERT_TRUE(waitUntil(
       [&] {
-        return lab.seen().count("GET /api/v4/projects/group%2Fapp/merge_requests") >= 2;
+        return lastHas(reports, "reason");
       },
-      20000));
-  EXPECT_EQ(lab.seen().count("GET /api/v4/projects/group%2Fapp"), 1);
-  EXPECT_EQ(hub.seen().count("GET /api/v3/repos/group/app"), 1);
-  EXPECT_TRUE(onlyGets(hub));
-  EXPECT_TRUE(onlyGets(lab));
+      30000));
+  EXPECT_EQ(reports.last().value("reason").toString(), QStringLiteral("noAccess"));
+  EXPECT_TRUE(server.seen().isEmpty());
+  EXPECT_TRUE(forge->calls().isEmpty());
 }
 
 TEST_F(ForgeApiWatcher, NeitherCliNorIntegrationSaysSoInsteadOfSilence) {
@@ -1356,6 +1503,13 @@ TEST_F(ForgeApiWatcher, AnMrWhoseHeadIsInTheCheckoutIsDiffedThereNotOnTheServer)
 
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv);
+  QStandardPaths::setTestModeEnabled(true);
+  const QTemporaryDir isolation;
+  if(!isolation.isValid()) {
+    return 1;
+  }
+  qputenv("GIT_CONFIG_NOSYSTEM", "1");
+  qputenv("GIT_CONFIG_GLOBAL", isolation.filePath(QStringLiteral("test.gitconfig")).toUtf8());
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }

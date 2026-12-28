@@ -47,6 +47,15 @@ Popup {
     }
 
     signal taskActivated(string id)
+    signal reportRequested(string title, string markdown, string profileId)
+    property bool includeShared: false
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            root.includeShared = false;
+            if (root.visible) root.close();
+        }
+    }
     // "Standup draft" in the footer (APP-170), when that is switched on.
     signal standupDraftRequested()
     signal retroRequested()
@@ -134,6 +143,11 @@ Popup {
 
     // From the palette, the hotkey and the board's button: the current week,
     // whether the recap is due or not, empty or not.
+    function showReport() {
+        root.includeShared = false;
+        root._load(root.startDay(new Date(), false));
+        root.copyMarkdown();
+    }
     function showNow() {
         root.recap = AppController.weeklyRecap();
         root.open();
@@ -153,6 +167,7 @@ Popup {
     readonly property var createdRows: root.facts.created || []
     readonly property var movedRows: root.facts.moved || []
     readonly property bool _empty: root.closedRows.length === 0 && root.createdRows.length === 0 && root.movedRows.length === 0
+        && root.meetings.length === 0 && root.chainRows.length === 0 && root.inWorkRows.length === 0
     // The week on screen holds today: there is no week after it to read.
     readonly property bool _isCurrentWeek: {
         const b = root.facts.weekEnd;
@@ -183,33 +198,20 @@ Popup {
 
     function _load(day) {
         root.weekDay = day;
-        root.facts = AppController.weekFacts(day);
+        root.facts = AppController.weekFacts(day, root.includeShared);
         root._all = {};
-        const a = root.facts.weekStart, b = root.facts.weekEnd;
-        let m = 0;
-        const list = [];
-        if (a && b) {
-            const occ = AppController.eventOccurrences(a, b);
-            for (let i = 0; i < occ.length; i++) {
-                const o = occ[i];
-                if (o.allDay || o.type === "focus") continue;
-                // A meeting across midnight runs into its next day.
-                const days = o.endDate && o.date ? Math.round((new Date(o.endDate) - new Date(o.date)) / 86400000) : 0;
-                const len = Math.max(0, Math.round((days * 24 + Number(o.end) - Number(o.start)) * 60));
-                m += len;
-                list.push({ id: o.id, title: o.title, date: new Date(o.occurrenceDate || o.date), start: Number(o.start), minutes: len });
-            }
-        }
-        list.sort((x, y) => x.date - y.date || x.start - y.start);
-        root.meetings = list;
-        root.meetingMinutes = m;
+        root.meetings = root.facts.meetings || [];
+        root.meetingMinutes = Number(root.facts.meetingMinutes || 0);
     }
     function stepWeek(n) {
         if (n > 0 && root._isCurrentWeek) return;
         const d = new Date(root.weekDay.getFullYear(), root.weekDay.getMonth(), root.weekDay.getDate() + 7 * n);
         root._load(d);
     }
-    onAboutToShow: root._load(root.startDay(new Date(), root._autoOpened))
+    onAboutToShow: {
+        root.includeShared = false;
+        root._load(root.startDay(new Date(), root._autoOpened));
+    }
     // The week it opens on (A2-29): the one that ended when opened on its
     // own, and from the command too while the new week has nothing closed
     // yet (a Monday review read "0 closed" on every day).
@@ -229,6 +231,10 @@ Popup {
     function rangeText() {
         const a = root.facts.weekStart, b = root.facts.weekEnd;
         if (!a || !a.getTime || !b || !b.getTime) return "";
+        if (a.getFullYear() !== b.getFullYear()) {
+            const fmt = I18n.lang === "ru" ? "d MMM yyyy" : "MMM d, yyyy";
+            return I18n.locale.toString(a, fmt) + " – " + I18n.locale.toString(b, fmt);
+        }
         const ma = I18n.locale.monthName(a.getMonth(), Locale.LongFormat);
         const mb = I18n.locale.monthName(b.getMonth(), Locale.LongFormat);
         if (I18n.lang === "ru")
@@ -327,7 +333,7 @@ Popup {
         return row.key || row.id;
     }
     function markdown() {
-        const lines = ["## " + I18n.t("recap.title").arg(root.rangeText()), "", root.factsLine(), ""];
+        const lines = ["## " + I18n.t("recap.title").arg(root.rangeText()), root.sourceLabel(), "", root.factsLine(), ""];
         // In the order the dialog shows them: in progress, the moves, the
         // meetings, then closed / new / put off.
         if (root.inWorkRows.length > 0) {
@@ -350,14 +356,20 @@ Popup {
             if (sec.rows.length === 0) continue;
             lines.push("### " + sec.title, "");
             for (let i = 0; i < sec.rows.length; i++)
-                lines.push("- " + root.keyOf(sec.rows[i]) + " " + sec.rows[i].title);
+                lines.push("- " + root.keyOf(sec.rows[i]) + " " + sec.rows[i].title
+                           + (sec.rows[i].weekSeconds > 0 ? " · " + I18n.fmtMinutes(Math.round(sec.rows[i].weekSeconds / 60)) : ""));
             lines.push("");
         }
         return lines.join("\n");
     }
+    function sourceLabel() {
+        const f = root.facts;
+        return [f.profileName || "", Qt.formatDate(f.weekStart, "yyyy-MM-dd") + " – " + Qt.formatDate(f.weekEnd, "yyyy-MM-dd"),
+                root.includeShared ? I18n.t("recap.sharedIncluded") : ""].filter(Boolean).join(" · ");
+    }
     function copyMarkdown() {
-        AppController.copyToClipboard(root.markdown());
-        AppController.toast(I18n.t("recap.copied"));
+        if (root.facts.profileId !== AppController.activeProfileId) return;
+        root.reportRequested(I18n.t("recap.title").arg(root.rangeText()), root.markdown(), root.facts.profileId);
     }
 
     background: ModalSurface {}
@@ -509,6 +521,29 @@ Popup {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsMd
             wrapMode: Text.Wrap
+        }
+        RowLayout {
+            Layout.leftMargin: Theme.inset
+            Layout.rightMargin: Theme.inset
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: root.facts.profileName || ""
+                elide: Text.ElideRight
+                color: Theme.text
+                font.pixelSize: Theme.fsSm
+            }
+            PillButton {
+                objectName: "recap-shared"
+                text: I18n.t(root.includeShared ? "recap.sharedIncluded" : "recap.addShared")
+                selected: root.includeShared
+                small: true
+                onClicked: {
+                    root.includeShared = !root.includeShared;
+                    root._load(root.weekDay);
+                }
+            }
         }
         // The keys that step the weeks, on screen (A1-12).
         Text {
@@ -745,7 +780,7 @@ Popup {
             PillButton {
                 id: copyBtn
                 objectName: "weekly-recap-copy"
-                text: I18n.t("recap.copyMarkdown")
+                text: I18n.t("recap.review")
                 onClicked: root.copyMarkdown()
             }
             PillButton {

@@ -104,6 +104,28 @@ TestCase {
         AppController.deleteTask(id);
     }
 
+    function test_find_reaches_the_last_result_beyond_five_thousand_and_wraps() {
+        const viewer = make('import TodoCpp; FileViewerDialog {}');
+        viewer.preview = { kind: "text", text: "İ → " + "go ".repeat(5120) + "GO", language: "" };
+        viewer.open();
+        tryCompare(viewer, "opened", true);
+        const area = findChild(viewer.contentItem, "file-viewer-text");
+        const bar = findChild(viewer.contentItem, "file-find-bar");
+        area.cursorPosition = 0;
+        area.forceActiveFocus();
+        keyClick(Qt.Key_F, Qt.ControlModifier);
+        const field = findChild(bar, "note-find-field");
+        tryCompare(field, "activeFocus", true);
+        field.text = "go";
+        tryCompare(bar, "totalMatches", 5121);
+        compare(bar.ordinal, 0);
+        keyClick(Qt.Key_Return, Qt.ShiftModifier);
+        compare(bar.ordinal, 5120);
+        keyClick(Qt.Key_Escape);
+        tryCompare(area, "selectedText", "GO");
+        viewer.close();
+    }
+
     function test_log_find_and_visual_caret_boundaries() {
         const viewer = make('import TodoCpp; FileViewerDialog {}');
         viewer.preview = { kind: "text", text: "first line\nsecond line\nlast line", language: "log" };
@@ -263,6 +285,24 @@ TestCase {
         compare(nv.removeAttachmentRefs(id), 2);
         compare(editor.text, "Intro\n\nkeep  tail\n");
         nv.destroy();
+        AppController.notesState = "";
+    }
+
+    function test_detaching_repeated_links_keeps_code_and_undo_restores_both_at_once() {
+        AppController.notesState = "";
+        const nv = make('import TodoCpp; NotesView { anchors.fill: parent }');
+        tryVerify(() => nv._loadedOnce);
+        const editor = findChild(nv, "notesEditor");
+        const id = "0123456789abcdef0123456789abcdef.log";
+        const sample = "~~~log\n[example](attachments/" + id + ")\n~~~\n\n";
+        const ref = "[trace](attachments/" + id + "#L17C4)";
+        const before = sample + ref + "\nkeep " + ref + "\nnext";
+        editor.text = before;
+        compare(nv.removeAttachmentRefs(id), 2);
+        compare(editor.text, sample + "keep \nnext");
+        compare(nv._noteAttachments.length, 0);
+        editor.undo();
+        compare(editor.text, before);
         AppController.notesState = "";
     }
 

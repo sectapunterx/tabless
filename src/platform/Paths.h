@@ -3,7 +3,7 @@
 #include <QString>
 
 // Single source of truth for the directory heap keeps its data in: state.json,
-// backups/, logs/ and the keychain-less secrets.json fallback. Defaults to
+// backups/, logs/ and any pre-0.14 credential file awaiting migration. Defaults to
 // QStandardPaths::AppDataLocation, and can be redirected once — early in
 // main(), by --data-dir or the HEAP_DATA_DIR environment variable — so tests,
 // screenshots and throwaway runs never write into a real profile.

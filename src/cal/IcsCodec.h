@@ -7,6 +7,8 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QJsonArray>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <QTimeZone>
@@ -57,6 +59,9 @@ struct IcsImport {
   struct Cancelled {
     QString masterId;
     QDate date;  // in the series' own clock, like an EXDATE
+    int sequence = -1;
+    QString organizer;
+    QDateTime instant;
   };
 
   QVector<Cancelled> cancelled;
@@ -65,6 +70,11 @@ struct IcsImport {
   // False when the text had no VCALENDAR or VEVENT at all — not a calendar,
   // which is an error to report, not "0 imported".
   bool recognised = false;
+  // Only a complete snapshot may replace a subscription. An iTIP message
+  // or a broken download can still be useful in the interactive importer.
+  bool snapshotComplete = false;
+  QSet<QString> unsafeSeries;
+  QSet<QString> unsupportedMethods;
 };
 
 namespace detail {
@@ -481,20 +491,20 @@ inline QString foldLine(const QString& line) {
   if(utf8.size() <= 75) {
     return line;
   }
-  QString out;
-  int used = 0;
-  int lineBytes = 0;
-  for(const QChar c : line) {
-    const int size = QString(c).toUtf8().size();
-    if(lineBytes + size > (used == 0 ? 75 : 74)) {
-      out += QLatin1String("\r\n ");
-      lineBytes = 1;
-      used++;
+  QByteArray out;
+  qsizetype start = 0;
+  while(start < utf8.size()) {
+    qsizetype end = qMin(utf8.size(), start + (start == 0 ? 75 : 74));
+    while(end < utf8.size() && (static_cast<unsigned char>(utf8.at(end)) & 0xc0) == 0x80) {
+      --end;
     }
-    out += c;
-    lineBytes += size;
+    if(start > 0) {
+      out += "\r\n ";
+    }
+    out.append(utf8.constData() + start, end - start);
+    start = end;
   }
-  return out;
+  return QString::fromUtf8(out);
 }
 
 inline QString icsDate(const QDate& d) {
@@ -619,7 +629,10 @@ inline IcsImport parseIcs(const QString& text,
   // Pass 1: the file's VTIMEZONEs, wherever they sit, so pass 2 can resolve
   // a TZID no matter the order.
   QHash<QString, detail::VTimezone> zones;
+  QStringList methods;
   {
+    QStringList components;
+    bool complete = true;
     detail::VTimezone cur;
     detail::VTimezone::Onset onset;
     bool inTz = false;
@@ -631,6 +644,24 @@ inline IcsImport parseIcs(const QString& text,
       }
       const detail::ContentLine cl = detail::parseLine(line);
       const QString v = cl.value.trimmed().toUpper();
+      if(cl.name == QLatin1String("BEGIN")) {
+        if(components.isEmpty() && v != QLatin1String("VCALENDAR")) {
+          complete = false;
+        }
+        if(v == QLatin1String("VCALENDAR")) {
+          methods.append(QString());
+        }
+        components.append(v);
+      } else if(cl.name == QLatin1String("END")) {
+        if(components.isEmpty() || components.takeLast() != v) {
+          complete = false;
+        }
+      } else if(components.isEmpty()) {
+        complete = false;
+      } else if(cl.name == QLatin1String("METHOD") && components.constLast() == QLatin1String("VCALENDAR")) {
+        auto& method = methods.last();
+        method = method.isEmpty() && !v.isEmpty() ? v : QStringLiteral("?");
+      }
       if(cl.name == QLatin1String("BEGIN") && v == QLatin1String("VTIMEZONE")) {
         inTz = true;
         cur = {};
@@ -670,8 +701,12 @@ inline IcsImport parseIcs(const QString& text,
         }
       }
     }
+    out.snapshotComplete = complete && components.isEmpty() && methods.size() == 1 &&
+                           (methods.constFirst().isEmpty() || methods.constFirst() == QLatin1String("PUBLISH"));
   }
 
+  qsizetype calendar = -1;
+  QString method;
   bool inEvent = false;
   int nesting = 0;  // a VALARM inside a VEVENT must not end it
   bool inAlarm = false;
@@ -687,6 +722,11 @@ inline IcsImport parseIcs(const QString& text,
   QString heapContext;
   QString rrule;
   QStringList attendees;
+  QJsonArray guests;
+  QJsonObject invitation;
+  QString transparency;
+  QString conferenceUrl;
+  int sequence = -1;
   QString myResponse;
   bool iOrganize = false;
   QVector<detail::Instant> exdates;
@@ -699,6 +739,9 @@ inline IcsImport parseIcs(const QString& text,
   QString alarmTrigger;
   bool alarmRelEnd = false;
   bool cancelled = false;
+  bool haveRecurrenceId = false;
+  bool ambiguousIdentity = false;
+  QString status;
 
   // Overrides resolve their RECURRENCE-ID against the master's zone, which
   // may come later in the file.
@@ -709,7 +752,14 @@ inline IcsImport parseIcs(const QString& text,
 
   QVector<PendingOverride> pending;
   // Cancelled occurrences, by the UID of their series; settled like overrides.
-  QVector<QPair<QString, detail::Instant>> cancelledIds;
+  struct Cancellation {
+    QString uid;
+    detail::Instant recurrence;
+    int sequence;
+    QString organizer;
+  };
+
+  QVector<Cancellation> cancelledIds;
 
   const auto reset = [&]() {
     uid.clear();
@@ -721,6 +771,11 @@ inline IcsImport parseIcs(const QString& text,
     heapContext.clear();
     rrule.clear();
     attendees.clear();
+    guests = {};
+    invitation = {};
+    transparency.clear();
+    conferenceUrl.clear();
+    sequence = -1;
     myResponse.clear();
     iOrganize = false;
     exdates.clear();
@@ -731,6 +786,9 @@ inline IcsImport parseIcs(const QString& text,
     rawStart.clear();
     reminder = CalEvent::kReminderDefault;
     cancelled = false;
+    haveRecurrenceId = false;
+    ambiguousIdentity = false;
+    status.clear();
   };
 
   for(const QString& raw : lines) {
@@ -744,6 +802,7 @@ inline IcsImport parseIcs(const QString& text,
       const QString kind = cl.value.trimmed().toUpper();
       if(kind == QLatin1String("VCALENDAR")) {
         out.recognised = true;
+        method = methods.value(++calendar);
       }
       if(!inEvent && kind == QLatin1String("VEVENT")) {
         inEvent = true;
@@ -782,15 +841,44 @@ inline IcsImport parseIcs(const QString& text,
       }
       inEvent = false;
 
+      // REPLY, COUNTER and similar messages describe an action on someone
+      // else's invitation. They are never a replacement meeting.
+      if(!method.isEmpty() && method != QLatin1String("PUBLISH") && method != QLatin1String("REQUEST") &&
+         method != QLatin1String("CANCEL")) {
+        out.unsupportedMethods.insert(method);
+        ++out.skipped;
+        continue;
+      }
+      if(method == QLatin1String("CANCEL")) {
+        ambiguousIdentity |= !status.isEmpty() && !cancelled;
+        cancelled = true;
+      }
+      // Never let an unreadable occurrence selector fall through to the
+      // master path: that would edit or cancel an entire series.
+      if(ambiguousIdentity || ((haveRecurrenceId || cancelled) && uid.isEmpty())) {
+        out.snapshotComplete = false;
+        if(!uid.isEmpty()) {
+          out.unsafeSeries.insert(uid);
+        }
+        ++out.skipped;
+        continue;
+      }
+
       // A cancelled occurrence of a series is how Google, Outlook and CalDAV
       // delete one meeting of many. It is a deletion, not an event that
       // failed to read: counted as skipped, it left the meeting standing
       // (TIME-9, audit 2026-09-30).
       if(cancelled && recurrenceId.valid && !uid.isEmpty()) {
-        cancelledIds.append({uid, recurrenceId});
+        cancelledIds.append({uid, recurrenceId, sequence, invitation.value("organizer").toString()});
         continue;
       }
+      if(cancelled && !uid.isEmpty()) {
+        out.cancelled.append({uid, QDate(), sequence, invitation.value("organizer").toString(), {}});
+      }
       if(cancelled || !dtStart.valid) {
+        if(!cancelled) {
+          out.snapshotComplete = false;
+        }
         out.skipped++;
         continue;
       }
@@ -810,6 +898,16 @@ inline IcsImport parseIcs(const QString& text,
       e.location = location;
       e.notes = description;
       e.url = url;
+      e.conferenceUrl = conferenceUrl;
+      e.transparency = transparency;
+      e.invitation = invitation;
+      if(!guests.isEmpty()) {
+        e.invitation["guests"] = guests;
+        e.invitation["names"] = attendees.join(QStringLiteral(", "));
+      }
+      if(sequence >= 0) {
+        e.invitation["sequence"] = sequence;
+      }
       e.attendees = attendees.join(QStringLiteral(", "));
       e.reminderMinutes = reminder;
       e.response = myResponse;
@@ -952,9 +1050,33 @@ inline IcsImport parseIcs(const QString& text,
     }
 
     if(cl.name == QLatin1String("UID")) {
+      ambiguousIdentity |= invitation.contains("uid");
       uid = cl.value.trimmed();
+      if(!uid.isEmpty()) {
+        invitation["uid"] = uid;
+      }
       if(!uidDomain.isEmpty() && uid.endsWith(QLatin1Char('@') + uidDomain, Qt::CaseInsensitive)) {
         uid.chop(uidDomain.size() + 1);
+      }
+    } else if(cl.name == QLatin1String("SEQUENCE")) {
+      bool ok = false;
+      const int revision = cl.value.trimmed().toInt(&ok);
+      if(ok && revision >= 0) {
+        ambiguousIdentity |= sequence >= 0 && sequence != revision;
+        sequence = revision;
+      } else {
+        ambiguousIdentity = true;
+      }
+    } else if(cl.name == QLatin1String("TRANSP")) {
+      const QString v = cl.value.trimmed().toUpper();
+      if(v == QLatin1String("OPAQUE") || v == QLatin1String("TRANSPARENT")) {
+        transparency = v;
+      }
+    } else if(cl.name == QLatin1String("CONFERENCE")) {
+      const QString features = cl.params.value(QStringLiteral("FEATURE"));
+      if(conferenceUrl.isEmpty() || features.contains(QLatin1String("VIDEO"), Qt::CaseInsensitive)) {
+        conferenceUrl = cl.value.trimmed();
+        invitation["conference"] = line;
       }
     } else if(cl.name == QLatin1String("SUMMARY")) {
       summary = detail::unescapeText(cl.value);
@@ -966,13 +1088,16 @@ inline IcsImport parseIcs(const QString& text,
       url = cl.value.trimmed();
     } else if(cl.name == QLatin1String("ATTENDEE")) {
       const QString name = detail::attendeeName(cl);
-      if(!name.isEmpty() && !attendees.contains(name)) {
+      guests.append(line);
+      if(!name.isEmpty()) {
         attendees << name;
       }
       if(!self.isEmpty() && self.contains(detail::calAddress(cl.value))) {
         myResponse = detail::responseOf(cl.params.value(QStringLiteral("PARTSTAT"), QStringLiteral("NEEDS-ACTION")));
       }
     } else if(cl.name == QLatin1String("ORGANIZER")) {
+      ambiguousIdentity |= invitation.contains("organizer") && invitation.value("organizer").toString() != line;
+      invitation["organizer"] = line;
       iOrganize = !self.isEmpty() && self.contains(detail::calAddress(cl.value));
     } else if(cl.name == QLatin1String("X-HEAP-TYPE")) {
       heapType = cl.value.trimmed();
@@ -987,10 +1112,22 @@ inline IcsImport parseIcs(const QString& text,
       duration = cl.value.trimmed();
     } else if(cl.name == QLatin1String("RRULE")) {
       rrule = cl.value.trimmed();
-    } else if(cl.name == QLatin1String("RECURRENCE-ID")) {
+    } else if(cl.name == QLatin1String("RECURRENCE-ID") || cl.name.startsWith(QLatin1String("RECURRENCE-ID;"))) {
       recurrenceId = detail::parseInstant(cl);
+      const auto rawId = cl.value.trimmed();
+      const auto tz = cl.params.value("TZID");
+      const bool badZone = !tz.isEmpty() && (recurrenceId.utc ||
+                                             (!zones.contains(tz) && !detail::resolveZone(tz, zones, recurrenceId.date.year()).isValid()));
+      const bool badValue = recurrenceId.dateOnly ? rawId.size() != 8 || cl.params.value("VALUE").compare(QLatin1String("DATE-TIME"),
+                                                                                                          Qt::CaseInsensitive) == 0
+                                                  : (rawId.size() != (recurrenceId.utc ? 16 : 15) || rawId.at(8) != QLatin1Char('T'));
+      ambiguousIdentity |= haveRecurrenceId || !recurrenceId.valid || cl.params.contains("RANGE") || badZone || badValue;
+      haveRecurrenceId = true;
     } else if(cl.name == QLatin1String("STATUS")) {
-      cancelled = cl.value.trimmed().compare(QLatin1String("CANCELLED"), Qt::CaseInsensitive) == 0;
+      const auto value = cl.value.trimmed().toUpper();
+      ambiguousIdentity |= !status.isEmpty() && status != value;
+      status = value;
+      cancelled = value == QLatin1String("CANCELLED");
     } else if(cl.name == QLatin1String("EXDATE")) {
       // One line may carry several dates, and several lines may appear.
       for(const QString& piece : cl.value.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
@@ -1006,6 +1143,7 @@ inline IcsImport parseIcs(const QString& text,
 
   // An unterminated VEVENT is a truncated file, not an event.
   if(inEvent) {
+    out.snapshotComplete = false;
     out.skipped++;
   }
 
@@ -1027,9 +1165,12 @@ inline IcsImport parseIcs(const QString& text,
     const QTimeZone mz = it != masters.constEnd() ? zoneOf(out.events.at(*it)) : QTimeZone();
     const QDateTime at = detail::instantFor(rid, zones, display);
     ov.originalDate = at.toTimeZone(mz.isValid() ? mz : display).date();
+    if(it == masters.constEnd() && at.isValid()) {
+      ov.invitation["occurrenceUtc"] = at.toUTC().toString(Qt::ISODate);
+    }
   }
   QSet<QString> dropped;
-  for(const auto& [masterUid, rid] : std::as_const(cancelledIds)) {
+  for(const auto& [masterUid, rid, revision, organizer] : std::as_const(cancelledIds)) {
     const auto it = masters.constFind(masterUid);
     QDate day = rid.date;
     if(!rid.dateOnly && (!rid.tzid.isEmpty() || rid.utc)) {
@@ -1040,10 +1181,25 @@ inline IcsImport parseIcs(const QString& text,
       continue;
     }
     if(it == masters.constEnd()) {
-      out.cancelled.append({masterUid, day});
+      const QDateTime at = !rid.dateOnly && (!rid.tzid.isEmpty() || rid.utc) ? detail::instantFor(rid, zones, display) : QDateTime{};
+      out.cancelled.append({masterUid, day, revision, organizer, at});
       continue;
     }
     CalEvent& m = out.events[*it];
+    const auto host = detail::calAddress(detail::parseLine(m.invitation.value("organizer").toString()).value);
+    const auto sender = detail::calAddress(detail::parseLine(organizer).value);
+    if(!host.isEmpty() && !sender.isEmpty() && host != sender) {
+      out.snapshotComplete = false;
+      ++out.skipped;
+      out.warnings << QStringLiteral("Conflicting organizer for %1").arg(masterUid);
+      continue;
+    }
+    if(revision >= 0) {
+      if(revision < m.invitation.value("sequence").toInt(-1)) {
+        continue;
+      }
+      m.invitation["sequence"] = revision;
+    }
     if(!m.exdates.contains(day)) {
       m.exdates.append(day);
       std::sort(m.exdates.begin(), m.exdates.end());
@@ -1120,8 +1276,25 @@ inline QString toIcs(const QVector<CalEvent>& events,
     }
     body << QStringLiteral("BEGIN:VEVENT");
     const QString localUid = e.masterId.isEmpty() ? e.id : e.masterId;
-    body << QStringLiteral("UID:") +
-                (uidDomain.isEmpty() || localUid.contains(QLatin1Char('@')) ? localUid : localUid + QLatin1Char('@') + uidDomain);
+    const CalEvent* owner = byId.value(localUid, &e);
+    const QString sourceUid = owner->invitation.value("uid").toString();
+    const QString fallback =
+        uidDomain.isEmpty() || localUid.contains(QLatin1Char('@')) ? localUid : localUid + QLatin1Char('@') + uidDomain;
+    body << QStringLiteral("UID:") + (sourceUid.isEmpty() ? fallback : sourceUid);
+    if(e.invitation.contains("sequence")) {
+      body << QStringLiteral("SEQUENCE:") + QString::number(e.invitation.value("sequence").toInt());
+    }
+    if(!e.transparency.isEmpty()) {
+      body << QStringLiteral("TRANSP:") + e.transparency;
+    }
+    if(!e.conferenceUrl.isEmpty()) {
+      const QString raw = e.invitation.value("conference").toString();
+      body << (detail::parseLine(raw).value == e.conferenceUrl ? raw : QStringLiteral("CONFERENCE:") + e.conferenceUrl);
+    }
+    const QString organizer = e.invitation.value("organizer").toString();
+    if(!organizer.isEmpty()) {
+      body << organizer;
+    }
     body << QStringLiteral("DTSTAMP:") + detail::icsUtc(now);
     if(!e.title.isEmpty()) {
       body << QStringLiteral("SUMMARY:") + detail::escapeText(e.title);
@@ -1141,14 +1314,46 @@ inline QString toIcs(const QVector<CalEvent>& events,
     if(!e.context.isEmpty()) {
       body << QStringLiteral("X-HEAP-CONTEXT:") + detail::escapeText(e.context);
     }
-    for(const QString& raw : e.attendees.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+    // A display name is not an address. Preserve roles, PARTSTAT, commas in
+    // quoted names and two distinct people called Alex.
+    const QJsonArray guests = e.invitation.value("guests").toArray();
+    QString added = e.attendees;
+    const auto original = e.invitation.value("names").toString();
+    if(!guests.isEmpty() && (added == original || (!original.isEmpty() && added.startsWith(original + ',')))) {
+      for(const QJsonValue guest : guests) {
+        body << guest.toString();
+      }
+      added.remove(0, original.size());
+    } else if(!guests.isEmpty()) {
+      // Preserve remaining known recipients when one name was edited. A
+      // name shared by two addresses is never resolved by first match.
+      QStringList pending = added.split(',', Qt::SkipEmptyParts);
+      for(auto& token : pending) {
+        token = token.trimmed();
+      }
+      QHash<QString, QStringList> originals;
+      for(const auto guest : guests) {
+        const auto raw = guest.toString();
+        originals[detail::attendeeName(detail::parseLine(raw))].append(raw);
+      }
+      for(auto it = originals.cbegin(); it != originals.cend(); ++it) {
+        if(pending.count(it.key()) == it.value().size()) {
+          body.append(it.value());
+          pending.removeAll(it.key());
+        }
+      }
+      added = pending.join(',');
+    }
+    const QStringList local = added.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for(const QString& raw : local) {
       const QString name = raw.trimmed();
       if(name.isEmpty()) {
         continue;
       }
       // An address when the name is one; otherwise the placeholder Apple
       // uses for a person with no address, which every reader accepts.
-      body << (name.contains(QLatin1Char('@'))
+      static const QRegularExpression address(QStringLiteral(R"(^[^\s@<>]+@[^\s@<>]+$)"));
+      body << (address.match(name).hasMatch()
                    ? QStringLiteral("ATTENDEE:mailto:") + name
                    : QStringLiteral("ATTENDEE;CN=\"%1\":invalid:nomail").arg(QString(name).remove(QLatin1Char('"'))));
     }

@@ -76,8 +76,9 @@ QVector<ReviewList> githubReviewLists() {
       {QStringLiteral("reviewer"), QStringLiteral("reviewed-by:@me")},
   };
   for(const auto& [role, filter] : roles) {
-    out.append({role, search + filter + open + repo, search + filter + open, false});
-    out.append({role, search + filter + recent + repo, search + filter + recent, false});
+    const bool previous = filter == QLatin1String("reviewed-by:@me");
+    out.append({role, search + filter + open + repo, search + filter + open, false, previous});
+    out.append({role, search + filter + recent + repo, search + filter + recent, false, previous});
   }
   return out;
 }
@@ -464,7 +465,7 @@ ProviderDescriptor asana() {
   d.fields.dueAt = QStringLiteral("due_at|due_on");
   d.fields.assignee = QStringLiteral("assignee.name");
   d.fields.author = QStringLiteral("created_by.name");
-  d.fields.project = QStringLiteral("projects.0.name");
+  // Membership is many-to-many. parseWithFieldMap reads all projects.
   d.fields.issueType = QStringLiteral("resource_subtype");
   // Asana does support PKCE, but still wants the secret alongside it, and its
   // access token lives an hour — the refresh token is what keeps the session.
@@ -494,7 +495,7 @@ ProviderDescriptor clickup() {
   d.auth.kind = AuthKind::CustomHeader;  // raw token in Authorization, no prefix
   d.auth.headerName = "Authorization";
   d.auth.extraHeaders = {{"Accept", "application/json"}};
-  d.listPathTemplate = QStringLiteral("/api/v2/list/{listId}/task");
+  d.listPathTemplate = QStringLiteral("/api/v2/list/{listId:enc}/task?subtasks=true&include_closed=true");
   // ClickUp pages by number from 0, 100 tasks to a page, with no way to ask
   // for more — so a short page is the last one.
   d.paging.style = PageStyle::Offset;
@@ -513,7 +514,7 @@ ProviderDescriptor clickup() {
   d.fields.createdAt = QStringLiteral("date_created");
   d.fields.dueAt = QStringLiteral("due_date");
   d.fields.dueHasTimeField = QStringLiteral("due_date_time");
-  d.fields.assignee = QStringLiteral("assignees.0.username");
+  // ClickUp can assign a task to multiple people.
   d.fields.author = QStringLiteral("creator.username");
   d.fields.project = QStringLiteral("list.name");
   d.fields.labels = QStringLiteral("tags");
@@ -581,44 +582,12 @@ ProviderDescriptor bitbucket() {
   d.color = QStringLiteral("#2684ff");
   d.icon = QStringLiteral("B");
   d.descKey = QStringLiteral("settings.int.bitbucket.desc");
-  d.uiFields = {secret(QStringLiteral("token"), QStringLiteral("Access token")),
-                plain(QStringLiteral("workspace"), QStringLiteral("Workspace"), QStringLiteral("acme"), true),
-                plain(QStringLiteral("repo"), QStringLiteral("Repo slug"), QStringLiteral("backend"), true)};
-  d.uiFields += oauthAppFields();
-  d.requiredKeys = {QStringLiteral("token"), QStringLiteral("workspace"), QStringLiteral("repo")};
-  d.secretKeys = {QStringLiteral("token"), QStringLiteral("clientSecret")};
-  d.baseUrlTemplate = QStringLiteral("https://api.bitbucket.org");
-  d.auth.kind = AuthKind::HeaderToken;
-  d.auth.tokenPrefix = "Bearer ";
-  d.auth.extraHeaders = {{"Accept", "application/json"}};
-  d.listPathTemplate = QStringLiteral("/2.0/repositories/{workspace}/{repo}/issues?pagelen=50");
-  // Bitbucket puts the whole next URL in the body rather than a header.
-  d.paging.style = PageStyle::BodyNext;
-  d.paging.bodyPath = QStringLiteral("next");
-  d.fields.arrayPointer = QStringLiteral("values");
-  d.fields.id = QStringLiteral("id");
-  d.fields.title = QStringLiteral("title");
-  d.fields.body = QStringLiteral("content.raw");
-  d.fields.status = QStringLiteral("state");
-  d.fields.priority = QStringLiteral("priority");
-  d.fields.url = QStringLiteral("links.html.href");
-  d.fields.updatedAt = QStringLiteral("updated_on");
-  d.fields.createdAt = QStringLiteral("created_on");
-  d.fields.assignee = QStringLiteral("assignee.display_name");
-  d.fields.author = QStringLiteral("reporter.display_name");
-  d.fields.issueType = QStringLiteral("kind");
-  d.fields.project = QStringLiteral("repository.full_name");
-  d.fields.milestone = QStringLiteral("milestone.name");
-  // Bitbucket takes the client credentials in an HTTP Basic header and rejects
-  // them in the body. Its access token lives two hours; scopes are set on the
-  // consumer, not on the authorize URL.
-  d.oauth = confidentialOAuth(HEAP_OAUTH_BITBUCKET_CLIENT_ID,
-                              HEAP_OAUTH_BITBUCKET_CLIENT_SECRET,
-                              QStringLiteral("https://bitbucket.org/site/oauth2/authorize"),
-                              QStringLiteral("https://bitbucket.org/site/oauth2/access_token"),
-                              QString(),
-                              TokenStyle::BasicAuthForm);
-  return d;  // pull-only
+  // The retired Cloud Issues endpoint cannot be connected again. Keep
+  // the badge and keychain keys so old local cards can still be found,
+  // edited locally and disconnected without losing notes or credentials.
+  d.archiveOnly = true;
+  d.secretKeys = {QStringLiteral("token"), QStringLiteral("clientSecret"), QStringLiteral("refreshToken")};
+  return d;
 }
 
 ProviderDescriptor jira() {

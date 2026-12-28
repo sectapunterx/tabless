@@ -23,21 +23,39 @@ Popup {
     parent: Overlay.overlay
     padding: 0
     margins: Theme.spSm
-    width: Theme.popupWidth(640, Overlay.overlay)
+    width: Theme.popupWidth(Math.max(640, Theme.px(684)), Overlay.overlay)
+    height: Theme.popupHeight(Theme.px(512), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-    readonly property var tabs: ["all", "errors", "sync", "reminders"]
+    readonly property var tabs: ["all", "errors", "sync", "reminders", "inbox"]
     property string tab: "all"
-    readonly property var allEntries: AppController.eventLog
-    readonly property var entries: root.allEntries.filter(e => root.inTab(e, root.tab))
+    // QVariantList elements can be live references to their position. Capture
+    // the event itself so a new notification cannot retarget an action.
+    readonly property var allEntries: root.visible && root.tab !== "inbox"
+        ? AppController.eventLog.map(e => Object.assign({}, e, { taskIds: e.taskIds.slice() })) : []
+    readonly property string query: logSearch.text.trim().toLowerCase()
+    readonly property var entries: root.allEntries.filter(e => root.inTab(e, root.tab)
+        && (!root.query || [e.message, root.sourceOf(e), e.kind, root.actionOf(e)].some(value =>
+            String(value || "").toLowerCase().includes(root.query))))
     readonly property int count: root.entries.length
 
     // An entry was picked; Main takes the person to what it is about.
     signal entryActivated(var entry)
+    signal inboxActivated(var entry)
 
     function showNow() {
+        logSearch.clear();
         root.tab = "all";
         root.open();
+    }
+    function showInbox() {
+        root.tab = "inbox";
+        root.open();
+    }
+    readonly property InboxPanel currentInbox: inbox.item as InboxPanel
+    onTabChanged: {
+        if (root.tab === "inbox") Qt.callLater(() => { if (root.currentInbox) root.currentInbox.focusFirst(); });
+        else list.forceActiveFocus();
     }
     function inTab(e, tab) {
         if (!e) return false;
@@ -76,23 +94,23 @@ Popup {
     function hasTarget(entry) {
         return !!entry && ((entry.taskIds || []).length > 0 || String(entry.route || "").length > 0);
     }
-    // The newest undoable step is the one Ctrl Z takes back.
-    readonly property int _newestUndo: {
-        const all = root.allEntries;
-        for (let i = 0; i < all.length; i++) if (all[i].kind === "undo") return all[i].id;
-        return -1;
-    }
-    // "open" | "undo" | ""
+    // A settings reset has its own inverse. A task action is only offered
+    // while the matching operation is still the next one Ctrl+Z will undo.
     function actionOf(entry) {
-        if (!entry) return "";
-        if (entry.kind === "undo" && entry.id === root._newestUndo && AppController.hasPendingUndo) return "undo";
+        if (!entry || (entry.profileId && entry.profileId !== AppController.activeProfileId)) return "";
+        const serial = Number(entry.undoSerial || 0);
+        if (entry.kind === "undo" && serial > 0 && (serial === AppController.pendingUndoSerial
+                || serial === AppController.settingsUndoSerial)) return "undo";
         return root.hasTarget(entry) ? "open" : "";
     }
     function activate(index) {
-        const e = root.entries[index];
+        activateEntry(root.entries[index]);
+    }
+    function activateEntry(e) {
         const a = root.actionOf(e);
         if (a === "undo") {
-            AppController.undo();
+            if (e.undoSerial === AppController.settingsUndoSerial) AppController.undoSettingsReset(e.undoSerial);
+            else AppController.undoEntry(e.undoSerial);
             return;
         }
         if (a !== "open") return;
@@ -109,16 +127,34 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: 0
+        Keys.onShortcutOverride: event => { if (event.matches(StandardKey.Find)) event.accepted = true; }
+        Keys.onPressed: event => {
+            if (event.matches(StandardKey.Find)) {
+                if (root.currentInbox) root.currentInbox.findInPage();
+                else {
+                    logSearch.forceActiveFocus(Qt.ShortcutFocusReason);
+                    logSearch.selectAll();
+                }
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Escape) {
+                if (root.currentInbox) event.accepted = root.currentInbox.clearFind();
+                else if (logSearch.text.length) {
+                    logSearch.clear();
+                    logSearch.forceActiveFocus(Qt.ShortcutFocusReason);
+                    event.accepted = true;
+                }
+            }
+        }
 
         // Журнал                     всё  ошибки  синк  напоминания
-        RowLayout {
+        Flow {
             Layout.topMargin: Theme.inset
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.spMd
             Layout.fillWidth: true
+            Layout.preferredHeight: childrenRect.height
             spacing: Theme.spLg
             Text {
-                Layout.fillWidth: true
                 textFormat: Text.PlainText
                 text: I18n.t("eventLog.title")
                 color: Theme.text
@@ -148,45 +184,114 @@ Popup {
                     ClickArea {
                         label: tabText.text
                         role: Accessible.PageTab
+                        activeFocusOnTab: tabText.on
+                        Keys.onLeftPressed: root.stepTab(-1)
+                        Keys.onRightPressed: root.stepTab(1)
                         onActivated: { root.tab = tabText.modelData; list.currentIndex = 0; }
                     }
                 }
             }
         }
 
+        Loader {
+            id: inbox
+            active: root.visible && root.tab === "inbox"
+            visible: active
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.bottomMargin: Theme.inset
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            sourceComponent: InboxPanel {
+                onConfigureSource: provider => {
+                    root.close();
+                    if (!provider) root.entryActivated({ route: "settings:integrations" });
+                    else root.entryActivated({ settingsItem: { section: "integrations", objectName: "int-card-" + provider,
+                                                               focusName: "int-review-group-" + provider } });
+                }
+                onOpenEntry: entry => {
+                    root.close();
+                    root.inboxActivated(entry);
+                }
+                onLeaveInbox: root.stepTab(-1)
+            }
+        }
+        DesktopField {
+            id: logSearch
+            objectName: "event-log-search"
+            visible: !inbox.active
+            Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
+            Layout.bottomMargin: Theme.spMd
+            Layout.fillWidth: true
+            rightPadding: clearLog.visible ? clearLog.width + Theme.spSm : Theme.spSm
+            placeholderText: I18n.t("eventLog.find")
+            Accessible.name: placeholderText
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            color: Theme.text
+            placeholderTextColor: Theme.textMuted
+            background: FieldFrame { color: "transparent" }
+            onAccepted: if (root.count) root.activate(0)
+            Keys.onDownPressed: if (root.count) { list.currentIndex = 0; list.forceActiveFocus(Qt.TabFocusReason); }
+            PillButton {
+                id: clearLog
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: logSearch.text.length > 0
+                small: true
+                text: "×"
+                actionHint: I18n.t("docs.search.clear")
+                onClicked: { logSearch.clear(); logSearch.forceActiveFocus(); }
+            }
+        }
         Text {
             objectName: "event-log-empty"
-            visible: root.count === 0
+            visible: !inbox.active && root.count === 0
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.inset
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: root.allEntries.length === 0 ? I18n.t("eventLog.empty") : I18n.t("eventLog.emptyTab")
+            text: root.query ? I18n.t("inbox.noMatches")
+                             : root.allEntries.length === 0 ? I18n.t("eventLog.empty") : I18n.t("eventLog.emptyTab")
             color: Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
         }
+        Item { visible: !inbox.active && root.count === 0; Layout.fillHeight: true }
 
         ListView {
             id: list
             objectName: "event-log-list"
-            visible: root.count > 0
+            visible: !inbox.active && root.count > 0
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             Layout.bottomMargin: Theme.inset
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, 420)
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
             clip: true
             focus: true
             boundsBehavior: Flickable.StopAtBounds
             keyNavigationEnabled: true
             highlightMoveDuration: 0
-            model: root.entries
+            readonly property var results: root.entries
+            onResultsChanged: {
+                const previousId = model && list.activeFocus && root.opened && model[currentIndex]
+                    ? Number(model[currentIndex].id) : 0;
+                const index = previousId ? results.findIndex(e => e.id === previousId) : 0;
+                model = results;
+                currentIndex = results.length ? index : -1;
+                if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain);
+            }
             ScrollBar.vertical: ThinScrollBar {}
-            Keys.onReturnPressed: root.activate(list.currentIndex)
-            Keys.onEnterPressed: root.activate(list.currentIndex)
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) root.activate(list.currentIndex); }
+            Keys.onEnterPressed: event => { if (!event.isAutoRepeat) root.activate(list.currentIndex); }
             Keys.onLeftPressed: root.stepTab(-1)
             Keys.onRightPressed: root.stepTab(1)
+            Keys.onUpPressed: event => {
+                if (list.currentIndex <= 0) logSearch.forceActiveFocus(Qt.TabFocusReason);
+                else event.accepted = false;
+            }
 
             delegate: Item {
                 id: row
@@ -276,7 +381,7 @@ Popup {
                             activeFocusOnTab: false
                             label: actionText.text + ": " + row.modelData.message
                             showTip: false
-                            onActivated: root.activate(row.index)
+                            onActivated: root.activateEntry(row.modelData)
                         }
                     }
                 }
@@ -286,6 +391,7 @@ Popup {
 
     onOpened: {
         list.currentIndex = 0;
-        list.forceActiveFocus();
+        if (root.currentInbox) root.currentInbox.focusFirst();
+        else list.forceActiveFocus();
     }
 }

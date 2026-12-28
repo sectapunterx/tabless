@@ -97,6 +97,130 @@ TestCase {
         tryVerify(() => !!tc.win.activeViewItem() && tc.win.activeViewItem().step !== undefined, 3000, "the grid is up");
     }
 
+    function test_sharing_calendar_defaults_to_one_month_and_forgets_consent() {
+        AppController.selectedDate = tc.wed;
+        const dialog = popups().find(p => p.objectName === "calendar-transfer");
+        verify(!!dialog);
+        dialog.beginExport();
+        tryCompare(dialog, "opened", true);
+        const initial = dialog.options();
+        compare(initial.from, "2031-03-01");
+        compare(initial.to, "2031-03-31");
+        compare(initial.local, true);
+        compare(initial.allProfiles, false);
+        compare(initial.details, false);
+        compare(initial.subscriptionIds.length, 0);
+        const everyone = findChild(dialog.contentItem, "calendar-export-everyone");
+        const details = findChild(dialog.contentItem, "calendar-export-details");
+        const range = findChild(dialog.contentItem, "calendar-export-range");
+        const from = findChild(dialog.contentItem, "calendar-export-from");
+        const to = findChild(dialog.contentItem, "calendar-export-to");
+        verify(from.text.includes(I18n.fmtDate(new Date(2031, 2, 1), "dayMonthYear")));
+        verify(to.text.includes(I18n.fmtDate(new Date(2031, 2, 31), "dayMonthYear")));
+        // The popup is shown in the window overlay, outside its visual
+        // content tree. Follow the owning sheet so other date pickers
+        // elsewhere in Main cannot satisfy this assertion.
+        const today = findChild(dialog.contentItem, "date-picker-today");
+        verify(!!today);
+        from.clicked();
+        tryCompare(today, "visible", true);
+        keyClick(Qt.Key_Right);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => dialog.options().from === "2031-03-02");
+        compare(dialog.options().to, "2031-03-31");
+        tryCompare(today, "visible", false);
+        to.clicked();
+        tryCompare(today, "visible", true);
+        keyClick(Qt.Key_Left);
+        keyClick(Qt.Key_Escape);
+        tryCompare(today, "visible", false);
+        verify(dialog.opened);
+        compare(dialog.options().to, "2031-03-31");
+        everyone.checked = true;
+        details.checked = true;
+        range.checked = false;
+        verify(dialog.options().details && dialog.options().allProfiles && !dialog.options().from);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+        dialog.beginExport();
+        tryCompare(dialog, "opened", true);
+        verify(!dialog.options().details && !dialog.options().allProfiles);
+        compare(dialog.options().from, "2031-03-01");
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+    }
+
+    function test_series_from_calendar_and_palette_opens_the_chosen_date() {
+        openCalendar();
+        AppController.selectedDate = tc.wed;
+        AppController.currentView = "week";
+        const ev = AppController.newEventDraft(10, tc.wed);
+        ev.title = "Jasper search probe";
+        ev.location = "Conference 481";
+        ev.rrule = "FREQ=WEEKLY;COUNT=3";
+        AppController.saveEvent(ev);
+        const search = popups().find(p => p.objectName === "calendar-meetings");
+        const panel = byName("event-panel");
+        const findButton = byName("calendar-find-meeting");
+        verify(!!search && !!panel && !!findButton);
+        try {
+            findButton.clicked();
+            tryCompare(search, "opened", true);
+            const field = findChild(search.contentItem, "calendar-meeting-query");
+            field.text = "jasper 481";
+            field.forceActiveFocus();
+            tryVerify(() => search.matches.length === 3);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            tryCompare(panel, "opened", true);
+            compare(panel.masterId, ev.id);
+            verify(sameDay(panel.originalDate, new Date(2031, 2, 19)));
+            verify(sameDay(AppController.selectedDate, panel.pickedDate));
+            panel.close();
+            tryCompare(panel, "opened", false);
+            const palette = popups().find(p => p.objectName === "command-line");
+            verify(!!palette);
+            palette.openWith("jasper");
+            tryVerify(() => palette.opened && palette._matches.some(row => row.eventId === ev.id));
+            palette._activate(palette._matches.find(row => row.eventId === ev.id));
+            tryCompare(search, "opened", true);
+            compare(search.seriesId, ev.id);
+            field.forceActiveFocus();
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            tryCompare(panel, "opened", true);
+            compare(panel.masterId, ev.id);
+            verify(sameDay(panel.originalDate, new Date(2031, 2, 26)));
+        } finally {
+            search.close();
+            panel.close();
+            AppController.deleteOccurrence(ev.id, tc.wed, "all");
+        }
+    }
+
+    function test_snapshot_coverage_is_exclusive_and_detects_sleep_or_a_cached_copy() {
+        const c = createTemporaryQmlObject("import TodoCpp; CalendarCoverage {}", tc);
+        const first = new Date(2026, 11, 24);
+        const until = new Date(2026, 11, 30);
+        const at = new Date(2026, 11, 27, 21, 0);
+        const source = { name: "Team", kind: "caldav", effectiveMinutes: 15, lastSync: at.toISOString(),
+                         coverageFrom: first.toISOString(), coverageUntil: until.toISOString() };
+        c.active = true;
+        c.now = at;
+        c.sources = [source];
+        c.fromDay = first;
+        c.lastDay = new Date(2026, 11, 29);
+        verify(!c.notice);
+        c.lastDay = until;
+        verify(!!c.notice && !c.notice.canRefresh);
+        c.lastDay = first;
+        c.now = new Date(2026, 11, 27, 21, 20);
+        verify(!!c.notice && c.notice.canRefresh);
+        c.now = at;
+        c.sources = [Object.assign({}, source, {cached: true})];
+        verify(!!c.notice && c.notice.text.includes("Team"));
+    }
+
     function test_meeting_quick_create_stays_in_grid_or_opens_on_request() {
         openCalendar();
         AppController.selectedDate = tc.wed;
@@ -241,8 +365,13 @@ TestCase {
             verify(!hint.visible, c[0] + ": the key is hidden at rest");
             const ca = clickAreaOf(btn);
             verify(ca !== null, c[0] + " has a click area");
+            const initialX = btn.mapToItem(tc.win.contentItem, 0, 0).x;
+            const initialWidth = btn.width;
             ca.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => hint.visible, 1000, c[0] + ": the key shows with the keyboard on it");
+            wait(24);
+            compare(btn.width, initialWidth, "Hints must never change a hit area");
+            compare(btn.mapToItem(tc.win.contentItem, 0, 0).x, initialX, "Navigation moved under the pointer");
             tc.win.focusActiveView();
             tryVerify(() => !hint.visible, 1000, c[0] + ": and hides again when it leaves");
         }

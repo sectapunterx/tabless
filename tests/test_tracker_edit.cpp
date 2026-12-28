@@ -15,6 +15,7 @@
 #include "net/FeatureGate.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -50,6 +51,7 @@ QByteArray issueJson(const QString& summary,
                      const QString& checklist = QString()) {
   QJsonObject fields{
       {QStringLiteral("summary"), summary},
+      {QStringLiteral("project"), QJsonObject{{QStringLiteral("key"), QStringLiteral("HT")}}},
       {QStringLiteral("status"), QJsonObject{{QStringLiteral("name"), QStringLiteral("To Do")}}},
       {QStringLiteral("description"),
        QJsonObject{{QStringLiteral("type"), QStringLiteral("doc")},
@@ -87,7 +89,9 @@ class TrackerEdit : public ::testing::Test {
     heap::net::FeatureGate::instance().resetForTests();
   }
 
+  QString jiraSite;
   void connectJira(FakeHttpServer& server, bool writeContent, const QByteArray& issue = issueJson(QStringLiteral("five"))) {
+    jiraSite = server.base();
     app_->setIntegrationSecret(QStringLiteral("jira"), QStringLiteral("token"), QStringLiteral("tok"));
     server.route("GET /rest/api/2/serverInfo", {.status = 200, .body = R"({"deploymentType":"Cloud"})"});
     server.route(kGet, {.status = 200, .body = issue});
@@ -114,7 +118,7 @@ class TrackerEdit : public ::testing::Test {
     t.assignee = QStringLiteral("Ann");
     t.externalId = QStringLiteral("HT-5");
     t.externalProvider = QStringLiteral("jira");
-    t.externalUrl = QStringLiteral("https://acme.atlassian.net/browse/HT-5");
+    t.externalUrl = jiraSite + QStringLiteral("/browse/HT-5");
     t.externalMeta.project = QStringLiteral("HT");
     t.externalMeta.status = QStringLiteral("To Do");
     t.externalMeta.column = QStringLiteral("todo");
@@ -207,6 +211,23 @@ TEST_F(TrackerEdit, TheSwitchIsPerTrackerAndOnlyWhereItCanWrite) {
   EXPECT_FALSE(app_->trackerContentWriteEnabled(QStringLiteral("jira")));
 }
 
+TEST_F(TrackerEdit, ACardFromAnotherJiraSiteIsReadOnlyEvenWithTheSameKey) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  addCard();
+  Task t = card();
+  t.externalUrl = QStringLiteral("https://other.example.com/browse/HT-5");
+  app_->tasks()->reset({t});
+  EXPECT_FALSE(app_->canEditTrackerContent(kCard));
+  QSignalSpy finished(app_.get(), &::AppController::trackerEditFinished);
+  app_->editTrackerField(kCard, QStringLiteral("title"), QStringLiteral("new title"));
+  ASSERT_EQ(finished.count(), 1);
+  EXPECT_EQ(finished.at(0).at(2).toString(), QStringLiteral("readOnly"));
+  settle(200);
+  EXPECT_EQ(count(server, kPut), 0);
+  EXPECT_EQ(card().title, QStringLiteral("five"));
+}
+
 TEST_F(TrackerEdit, AnotherTrackerAnswersUnsupportedNothingSent) {
   FakeHttpServer server;
   connectJira(server, true);
@@ -229,6 +250,32 @@ TEST_F(TrackerEdit, AnotherTrackerAnswersUnsupportedNothingSent) {
 
 // ── on: read, compare, write ──
 
+TEST_F(TrackerEdit, LocalDraftPreservesItsBaseAcrossPullsAndNeverMovesBetweenSites) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  addCard();
+  const auto field = QStringLiteral("title");
+  const auto original = app_->trackerEditPreview(kCard, field);
+  ASSERT_FALSE(original.isEmpty());
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(kCard, original, QStringLiteral("mine"), false));
+  EXPECT_EQ(card().title, QStringLiteral("five"));
+  auto newer = card();
+  newer.title = newer.externalMeta.title = QStringLiteral("updated elsewhere");
+  app_->tasks()->upsert(newer);
+  const auto after = app_->trackerEditPreview(kCard, field);
+  EXPECT_NE(after.value(QStringLiteral("key")), original.value(QStringLiteral("key")));
+  const auto draft = after.value(QStringLiteral("draft")).toMap();
+  EXPECT_EQ(draft.value(QStringLiteral("version")), original.value(QStringLiteral("version")));
+  EXPECT_EQ(draft.value(QStringLiteral("value")).toString(), QStringLiteral("mine"));
+  newer.externalUrl = QStringLiteral("https://another.invalid/browse/HT-5");
+  app_->tasks()->upsert(newer);
+  EXPECT_TRUE(app_->trackerEditPreview(kCard, field).value(QStringLiteral("draft")).toMap().isEmpty());
+  EXPECT_FALSE(app_->saveTrackerFieldDraft(kCard, original, {}, true));
+  EXPECT_EQ(card().local.trackerDrafts.size(), 1);
+  EXPECT_EQ(count(server, kPut), 0);
+  EXPECT_EQ(count(server, kGet), 0);
+}
+
 TEST_F(TrackerEdit, OnTitleIsReadThenWrittenAndBecomesTheBase) {
   FakeHttpServer server;
   connectJira(server, true);
@@ -236,8 +283,16 @@ TEST_F(TrackerEdit, OnTitleIsReadThenWrittenAndBecomesTheBase) {
   EXPECT_TRUE(app_->canEditTrackerContent(kCard));
   QSignalSpy finished(app_.get(), &::AppController::trackerEditFinished);
 
+  const auto preview = app_->trackerEditPreview(kCard, QStringLiteral("title"));
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(kCard, preview, QStringLiteral(" new\n title "), false));
   app_->editTrackerField(kCard, QStringLiteral("title"), QStringLiteral("new title"));
   EXPECT_EQ(card().title, QStringLiteral("new title")) << "the card did not show the edit at once";
+  const auto exported = QJsonDocument::fromJson(app_->exportActiveProfileJson().toUtf8()).object().value("profile").toObject();
+  const auto saved = exported.value("tasks").toArray().first().toObject();
+  EXPECT_EQ(saved.value("title").toString(), "five");
+  EXPECT_FALSE(saved.value("local").toObject().value("trackerDrafts").toObject().isEmpty());
+  app_->copyActiveProfileMarkdownToClipboard();
+  EXPECT_FALSE(QGuiApplication::clipboard()->text().contains(QStringLiteral("new title")));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return finished.count() == 1;
   }));
@@ -249,6 +304,52 @@ TEST_F(TrackerEdit, OnTitleIsReadThenWrittenAndBecomesTheBase) {
             QJsonObject({{QStringLiteral("fields"), QJsonObject{{QStringLiteral("summary"), QStringLiteral("new title")}}}}));
   EXPECT_EQ(card().title, QStringLiteral("new title"));
   EXPECT_EQ(card().externalMeta.title, QStringLiteral("new title")) << "the next pull would read the edit as a change there";
+  EXPECT_TRUE(card().local.trackerDrafts.isEmpty());
+  app_->copyActiveProfileMarkdownToClipboard();
+  EXPECT_TRUE(QGuiApplication::clipboard()->text().contains(QStringLiteral("new title")));
+}
+
+TEST_F(TrackerEdit, ANewerDraftArrivingWhileJiraAnswersIsNotAcknowledged) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  addCard();
+  const auto original = app_->trackerEditPreview(kCard, "title");
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(kCard, original, "published", false));
+  const auto submitted = app_->trackerEditPreview(kCard, "title");
+  EXPECT_NE(submitted.value("key"), original.value("key"));
+  QSignalSpy finished(app_.get(), &::AppController::trackerEditFinished);
+  app_->editTrackerField(kCard, "title", "published");
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(kCard, submitted, "new draft", false));
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !finished.isEmpty();
+  }));
+  EXPECT_EQ(finished.first().at(2).toString(), "ok");
+  EXPECT_TRUE(finished.first().at(4).toMap().value("draftPreserved").toBool());
+  EXPECT_EQ(card().title, "published");
+  EXPECT_EQ(app_->trackerEditPreview(kCard, "title").value("draft").toMap().value("value").toString(), "new draft");
+  EXPECT_EQ(count(server, kPut), 1);
+}
+
+TEST_F(TrackerEdit, LeavingTheProfileDuringTheReadKeepsTheDraftAndCancelsTheWrite) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  addCard();
+  const auto home = app_->activeProfileId();
+  const auto preview = app_->trackerEditPreview(kCard, "title");
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(kCard, preview, "my draft", false));
+  QSignalSpy finished(app_.get(), &::AppController::trackerEditFinished);
+  app_->editTrackerField(kCard, "title", "my draft");
+  EXPECT_EQ(card().title, "my draft");
+  ASSERT_FALSE(app_->createProfile("Another").isEmpty());
+  ASSERT_NE(app_->activeProfileId(), home);
+  app_->setActiveProfileId(home);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !finished.isEmpty();
+  }));
+  EXPECT_EQ(finished.first().at(2).toString(), "error");
+  EXPECT_EQ(count(server, kPut), 0);
+  EXPECT_EQ(card().title, "five");
+  EXPECT_EQ(app_->trackerEditPreview(kCard, "title").value("draft").toMap().value("value").toString(), "my draft");
 }
 
 TEST_F(TrackerEdit, OnDueAssigneeAndDescriptionPayloads) {
@@ -600,6 +701,8 @@ TEST_F(TrackerEdit, DisabledTrackerMakesNoRequestAtAllKeepsTokenAndCards) {
   }));
   settle(600);
   EXPECT_TRUE(app_->canEditTrackerContent(kCard));
+  EXPECT_EQ(app_->tasks()->items().size(), 1);
+  EXPECT_EQ(card().externalUrl, jiraSite + QStringLiteral("/browse/HT-5"));
 }
 
 TEST_F(TrackerEdit, SwitchingOffMidEditRollsTheCardBack) {

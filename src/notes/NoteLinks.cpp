@@ -1,13 +1,22 @@
 #include "markdown/MdOutline.h"
 #include "markdown/MdParser.h"
 #include "markdown/MdSourceMap.h"
+#include "notes/NoteChain.h"
 #include "notes/NoteLinks.h"
 
+#include <QCryptographicHash>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QVariantMap>
 
+#include <algorithm>
+
 namespace heap::notes {
+
+QString lineFingerprint(QStringView line) {
+  return QString::fromLatin1(QCryptographicHash::hash(line.trimmed().toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+}
 
 namespace {
 
@@ -23,6 +32,210 @@ struct Parsed {
 };
 
 }  // namespace
+
+ReadCache::Entry& ReadCache::entry(const QString& id, const QString& body) {
+  auto& value = m_entries[id];
+  if(value.source != body) {
+    value = Entry{};
+    value.source = body;
+  }
+  return value;
+}
+
+QVector<WikiSpan> ReadCache::links(const QString& id, const QString& body) {
+  auto& data = entry(id, body);
+  if(!data.scannedLinks) {
+    data.spans = wikiSpans(body);
+    data.scannedLinks = true;
+  }
+  return data.spans;
+}
+
+QStringList ReadCache::tags(const QString& id, const QString& body) {
+  auto& data = entry(id, body);
+  if(!data.scannedTags) {
+    data.tags = noteTags(body);
+    data.scannedTags = true;
+  }
+  return data.tags;
+}
+
+QVector<WikiSpan> wikiSpans(const QString& markdown) {
+  if(!markdown.contains(QLatin1String("[["))) {
+    return {};
+  }
+  // md4c builds a synthetic href for escapes and entities. Mask those bytes
+  // inside candidate names only, preserving offsets and the surrounding
+  // Markdown grammar. The parser still decides whether each candidate is
+  // a real link, including in fenced, inline and indented code.
+  static const QRegularExpression link(QStringLiteral(R"(\[\[([^\]\[\r\n]+)\]\])"));
+  QString source = markdown;
+  for(auto it = link.globalMatch(markdown); it.hasNext();) {
+    const auto m = it.next();
+    for(qsizetype i = m.capturedStart(1); i < m.capturedEnd(1); ++i) {
+      if(markdown.at(i) == QLatin1Char('&')) {
+        source[i] = QLatin1Char('_');
+      } else if(markdown.at(i) == QLatin1Char('\\') && i + 1 < m.capturedEnd(1)) {
+        source[i] = QLatin1Char('_');
+        source[++i] = QLatin1Char('_');
+      }
+    }
+  }
+  const Parsed parsed(source);
+  QVector<WikiSpan> out;
+  for(const md::MdWikiRef& ref : md::wikiRefs(parsed.src, parsed.ast)) {
+    const qsizetype start = ref.utf16Offset;
+    if(start < 2 || QStringView(markdown).mid(start - 2, 2) != QLatin1String("[[")) {
+      continue;
+    }
+    const auto m = link.match(markdown, start - 2, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+    if(m.hasMatch()) {
+      out.append({start, m.capturedLength(1), ref.line});
+    }
+  }
+  return out;
+}
+
+namespace {
+
+struct TaskReference {
+  qsizetype offset;
+  QString key;
+  bool wiki = false;
+};
+
+QVector<TaskReference> taskSpans(const QString& markdown, bool includeBare) {
+  QVector<TaskReference> refs;
+  for(const WikiSpan& span : wikiSpans(markdown)) {
+    const QString raw = markdown.mid(span.start, span.length).section(QLatin1Char('|'), 0, 0);
+    const QString name = raw.trimmed();
+    if(!name.isEmpty()) {
+      refs.append({span.start + raw.indexOf(name), name, true});
+    }
+  }
+  static const QRegularExpression marked(QStringLiteral(R"((?<![\w./:\\-])#([A-Z][A-Z0-9_]*-\d+)(?![\w-]))"));
+  static const QRegularExpression any(QStringLiteral(R"((?<![\w./:\\-])#?([A-Z][A-Z0-9_]*-\d+)(?![\w-]))"));
+  const auto& key = includeBare ? any : marked;
+  if(key.match(markdown).hasMatch()) {
+    const Parsed parsed(markdown);
+    QSet<int> protectedNodes;
+    for(const md::MdBlock& block : parsed.ast.blocks) {
+      if(block.type == md::BlockType::CodeBlock || block.type == md::BlockType::HtmlBlock || block.type == md::BlockType::Frontmatter ||
+         block.type == md::BlockType::MathBlock) {
+        for(int index : block.inlines) {
+          protectedNodes.insert(index);
+        }
+      }
+    }
+    for(int index = 0; index < parsed.ast.inlines.size(); ++index) {
+      if(protectedNodes.contains(index)) {
+        continue;
+      }
+      const auto& node = parsed.ast.inlines.at(index);
+      if(node.type != md::InlineType::Text || !node.span.isValid() || !node.text.contains(QLatin1Char('-'))) {
+        continue;
+      }
+      bool protectedText = false;
+      for(int p = node.parent; p >= 0; p = parsed.ast.inlines.at(p).parent) {
+        const auto type = parsed.ast.inlines.at(p).type;
+        if(type == md::InlineType::Code || type == md::InlineType::WikiLink || type == md::InlineType::Link ||
+           type == md::InlineType::Image) {
+          protectedText = true;
+          break;
+        }
+      }
+      if(protectedText) {
+        continue;
+      }
+      const int origin = parsed.src.byteToUtf16(node.span.byteStart);
+      for(auto it = key.globalMatch(node.text); it.hasNext();) {
+        const auto m = it.next();
+        const QString name = m.captured(1);
+        const qsizetype off = origin + m.capturedStart(1);
+        if(markdown.mid(off, name.size()) != name || (off > 0 && markdown.at(off - 1) == QLatin1Char('\\')) ||
+           (off >= 2 && markdown.at(off - 1) == QLatin1Char('#') && markdown.at(off - 2) == QLatin1Char('\\')) ||
+           (off >= 2 && QStringView(markdown).mid(off - 2, 2) == QLatin1String("[["))) {
+          continue;
+        }
+        refs.append({off, name});
+      }
+    }
+  }
+  std::sort(refs.begin(), refs.end(), [](const TaskReference& a, const TaskReference& b) {
+    return a.offset < b.offset;
+  });
+  return refs;
+}
+
+}  // namespace
+
+QStringList taskReferences(const QString& markdown) {
+  if(!markdown.contains(QLatin1Char('-')) && !markdown.contains(QLatin1String("[["))) {
+    return {};
+  }
+  QSet<QString> seen;
+  QStringList keys;
+  for(const TaskReference& ref : taskSpans(markdown, true)) {
+    if(!seen.contains(ref.key)) {
+      keys.append(ref.key);
+      seen.insert(ref.key);
+    }
+  }
+  return keys;
+}
+
+QString markLinkedChecklists(const QString& markdown, const QStringList& keys, bool done) {
+  const Parsed parsed(markdown);
+  QSet<int> linked;
+  for(const auto& ref : taskSpans(markdown, true)) {
+    if(!keys.contains(ref.key, Qt::CaseInsensitive)) {
+      continue;
+    }
+    if(!ref.wiki) {
+      // Legacy notation was (ID) or (#ID). An unrelated bare issue key
+      // in the sentence must not control the checkbox.
+      const qsizetype start = ref.offset > 0 && markdown.at(ref.offset - 1) == QChar(u'#') ? ref.offset - 1 : ref.offset;
+      const qsizetype end = ref.offset + ref.key.size();
+      if(start < 1 || end >= markdown.size() || markdown.at(start - 1) != QChar(u'(') || markdown.at(end) != QChar(u')')) {
+        continue;
+      }
+    }
+    linked.insert(parsed.src.lineOfByte(parsed.src.utf16ToByte(static_cast<int>(ref.offset))));
+  }
+  QString out = markdown;
+  for(const auto& block : parsed.ast.blocks) {
+    if(block.type == md::BlockType::ListItem && block.isTask && block.taskMarkByte >= 0 &&
+       linked.contains(parsed.src.lineOfByte(block.taskMarkByte))) {
+      const auto pos = parsed.src.byteToUtf16(block.taskMarkByte);
+      if(pos >= 0 && pos < out.size() && (out.at(pos).toLower() == QChar(u'x')) != done) {
+        out[pos] = done ? QChar(u'x') : QChar(u' ');
+      }
+    }
+  }
+  return out;
+}
+
+QString remapTaskLinks(const QString& markdown, const QHash<QString, QString>& ids) {
+  if(ids.isEmpty() || (!markdown.contains(QLatin1Char('#')) && !markdown.contains(QLatin1String("[[")))) {
+    return markdown;
+  }
+  QString out;
+  qsizetype start = 0;
+  for(const TaskReference& ref : taskSpans(markdown, false)) {
+    const auto replacement = ids.constFind(ref.key);
+    if(replacement == ids.cend() || ref.offset < start) {
+      continue;
+    }
+    out += QStringView(markdown).mid(start, ref.offset - start);
+    out += replacement.value();
+    start = ref.offset + ref.key.size();
+  }
+  if(start == 0) {
+    return markdown;
+  }
+  out += QStringView(markdown).mid(start);
+  return out;
+}
 
 QStringList collectHeadings(const QString& markdown) {
   const Parsed parsed(markdown);

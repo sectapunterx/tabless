@@ -3,7 +3,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // Floating offline Dev Utilities launcher summoned from anywhere by the global
@@ -21,6 +20,7 @@ Window {
     title: Brand.name
 
     property var results: []
+    property string error: ""
     property int selectedIdx: 0
     property bool _wasActive: false
 
@@ -32,24 +32,12 @@ Window {
             root.y = Math.round(targetScreen.virtualY + targetScreen.height * 0.22);
         }
         evalTimer.stop();
-        const clip = AppController.clipboardText().trim();
-        let prefilled = false;
-        if (clip.length > 0 && clip.length <= 4096) {
-            const pre = AppController.evaluateDevUtils(clip);
-            if (pre.length > 0) {
-                input.text = clip;
-                evalTimer.stop();
-                root.results = pre;
-                root.selectedIdx = 0;
-                prefilled = true;
-            }
-        }
-        if (!prefilled) {
-            input.text = "";
-            evalTimer.stop();
-            root.results = [];
-            root.selectedIdx = 0;
-        }
+        // A global shortcut is also used during screen sharing. Never
+        // read or display the clipboard unless the user chooses Paste.
+        input.clear();
+        root.results = [];
+        root.selectedIdx = 0;
+        root.error = "";
         root.visible = true;
         root.raise();
         root.requestActivate();
@@ -61,13 +49,14 @@ Window {
         }
         Qt.callLater(function () {
             input.forceActiveFocus();
-            if (prefilled) input.selectAll();
         });
     }
 
     function _evaluateNow() {
         evalTimer.stop();
-        root.results = AppController.evaluateDevUtils(input.text);
+        const rows = AppController.evaluateDevUtils(input.text, true);
+        root.error = rows.length && rows[0].kind === "error" ? rows[0].title : "";
+        root.results = root.error ? [] : rows;
         root.selectedIdx = 0;
     }
 
@@ -86,6 +75,15 @@ Window {
         interval: 60
         repeat: false
         onTriggered: root._evaluateNow()
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            evalTimer.stop();
+            input.clear();
+            root.results = [];
+            root.error = "";
+        }
     }
 
     onActiveChanged: {
@@ -135,6 +133,15 @@ Window {
                     font.weight: Theme.fwTitle
                 }
                 Item { Layout.fillWidth: true }
+                PillButton {
+                    objectName: "devtools-paste"
+                    text: I18n.t("devtools.paste")
+                    small: true
+                    onClicked: {
+                        input.forceActiveFocus();
+                        input.paste();
+                    }
+                }
                 Text {
                     textFormat: Text.PlainText
                     text: I18n.t("devtools.hintKeys")
@@ -161,11 +168,13 @@ Window {
                     border.width: 1
                 }
                 onTextChanged: {
+                    root.error = "";
                     if (input.text.length === 0) {
                         evalTimer.stop();
                         root.results = [];
                         root.selectedIdx = 0;
                     } else {
+                        root.results = [];
                         evalTimer.restart();
                     }
                 }
@@ -173,9 +182,11 @@ Window {
                 Keys.onReturnPressed: root._copySelected()
                 Keys.onEnterPressed: root._copySelected()
                 Keys.onDownPressed: {
+                    if (evalTimer.running) root._evaluateNow();
                     if (root.results.length > 0) root.selectedIdx = (root.selectedIdx + 1) % root.results.length;
                 }
                 Keys.onUpPressed: {
+                    if (evalTimer.running) root._evaluateNow();
                     if (root.results.length > 0) root.selectedIdx = (root.selectedIdx - 1 + root.results.length) % root.results.length;
                 }
             }
@@ -184,8 +195,8 @@ Window {
                 Layout.fillWidth: true
                 visible: root.results.length === 0
                 textFormat: Text.PlainText
-                text: input.text.trim().length === 0 ? I18n.t("devtools.examples") : I18n.t("devtools.noMatch")
-                color: Theme.textDim
+                text: root.error || (!input.text.trim() || evalTimer.running ? I18n.t("devtools.examples") : I18n.t("devtools.noMatch"))
+                color: root.error ? Theme.warning : Theme.textDim
                 font.family: Theme.fontMono
                 font.pixelSize: Theme.fsXs
                 wrapMode: Text.Wrap
@@ -233,6 +244,8 @@ Window {
                             }
                             Text {
                                 textFormat: Text.PlainText
+                                Layout.maximumWidth: row.width * 0.39
+                                elide: Text.ElideRight
                                 text: row.modelData.subtitle || ""
                                 color: Theme.textDim
                                 font.family: Theme.fontUi

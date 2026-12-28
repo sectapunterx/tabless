@@ -2,13 +2,13 @@
 // One 404 for both languages: GitHub Pages serves this file for any unknown path.
 import Page from '../layouts/Page.astro';
 import { copy } from '../data/i18n';
-import { RELEASES_URL, url } from '../lib/site';
+import { url } from '../lib/site';
 
 const en = copy.en.notFound;
 const ru = copy.ru.notFound;
 ---
 
-<Page lang="en" path="" title={en.title} description={en.p} downloadHref={RELEASES_URL + '/latest'} primary="{}">
+<Page lang="en" path="" title={en.title} description={en.p}>
   <section class="dlp" data-name="404">
     <p class="kicker">404</p>
     <h1 class="h2">{en.h}</h1>

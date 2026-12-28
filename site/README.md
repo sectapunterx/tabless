@@ -1,12 +1,11 @@
 # Tabless website
 
-The site at <https://tabless.dev/>: one page in two languages — `/` English, `/ru/` Russian —
-plus a download page for each (`/download/`, `/ru/download/`) and a 404. Pages of the 0.7 site
-(`/demo/`, `/docs/…`, `/features/…`, `/compare/`, `/privacy/`, `/changelog/`, `/brand/`) redirect to the
-closest place (`astro.config.mjs`).
+The [Tabless website](https://tabless.dev/) has English and Russian home pages,
+downloads, offline kanban and task manager guides, plus a shared 404 page.
+[Redirects](astro.config.mjs) keep earlier links to features and individual manuals useful.
 
-Every claim on it is listed in [PROMISES.md](PROMISES.md) with the app feature behind it. Change a claim →
-change its row.
+Check changes to public claims against the [verification guide](PROMISES.md).
+Keep both languages, [llms.txt](public/llms.txt) and the [main README](../README.md) consistent.
 
 ## Stack
 
@@ -14,9 +13,9 @@ change its row.
   `prefers-reduced-motion`.
 - Fonts are self-hosted via `@fontsource` (Golos Text, JetBrains Mono). The site makes no third-party
   requests, runs no analytics and sets no cookies — an e2e test fails if a page requests another host.
-- The app's screens are not pictures: they are live HTML from the 0.8.0 redesign mockups, put on the page by
-  `src/components/Screen.astro` inside a declarative shadow root (so the site's styles cannot leak in) and
-  scaled from a 1440×900 canvas by `src/scripts/landing.ts`.
+- The home page uses illustrative examples in declarative shadow roots. The capture list is
+  an interactive preview in memory. The Git scene simulates an optional status change.
+  Neither connects to a real account.
 
 ## Where things are
 
@@ -24,12 +23,13 @@ change its row.
 |---|---|
 | All copy, ru + en | `src/data/i18n.ts` (runtime strings of the capture demo: `src/scripts/landing.ts`) |
 | The repository name (download links, releases API, source links) | `REPO` in `src/lib/site.ts`; the Pages path is `base` in `astro.config.mjs` |
-| Download files and sizes | GitHub Releases API at build time (`src/lib/github.ts`), else `src/data/releases.fallback.json` |
+| Download files and sizes | GitHub’s latest stable release at build time (`src/lib/github.ts`), falling back to the official release page if its file list is incomplete or unavailable |
 | Scoop on the download page | shown only while `../bucket/tabless.json` installs the latest release (`src/lib/scoop.ts`) |
 | state.json example | `src/data/state-example.json`, generated — see below |
 | Screens | `src/screens/<name>.html` (ru) and `<name>.en.html` (generated) |
 | Page frame, search, nav | `src/layouts/Page.astro`, `src/scripts/site.ts` |
 | Home page | `src/components/Landing.astro`, `src/scripts/landing.ts` |
+| Offline guides | `src/components/Topic.astro`, `src/data/topics.ts` |
 | Download page | `src/components/Download.astro` |
 
 ## Develop
@@ -37,7 +37,7 @@ change its row.
 ```sh
 cd site
 npm ci
-npm run dev          # http://localhost:4321/tabless/
+npm run dev          # http://localhost:4321/
 npm run check        # astro check (types)
 npm test             # unit tests (vitest)
 npm run build        # static site in dist/
@@ -52,7 +52,7 @@ Set `ASTRO_TELEMETRY_DISABLED=1` to stop Astro's anonymous CLI telemetry (CI doe
 After the mockups change, re-extract the fragments (Playwright's Chromium renders the `.dc.html` sheets):
 
 ```sh
-MOCKUPS="C:/Users/Fin/Desktop/Code/New heap design/screens" node tools/extract-screens.mjs H2-Board H2-Today H2-Calendar H2-Task H2-Knowledge Q-Board
+MOCKUPS="/path/to/screens" node tools/extract-screens.mjs H2-Board H2-Today H2-Calendar H2-Task H2-Knowledge Q-Board
 ```
 
 `X-Capture.html` was made from `X-Oth-Capture` by hand (sheet title and frame removed, windows moved into

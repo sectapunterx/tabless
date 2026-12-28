@@ -79,6 +79,7 @@ struct ProfileSigil {
   int start = -1;  // the '+'
   int end = -1;    // one past the name
   QString text;    // as typed, '+' included
+  bool ambiguous = false;  // two equally long matches in imported or merged profiles
 };
 
 // The first sigil in the first line of `text`, before any "//" note: a '+'

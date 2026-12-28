@@ -5,13 +5,44 @@
 
 #include <QJsonDocument>
 #include <QJsonValue>
-#include <QTime>
+#include <QSet>
 
 #include <algorithm>
+#include <utility>
 
 namespace heap::sync {
 
 namespace {
+
+bool validTrackerDrafts(const QJsonValue& local) {
+  if(local.isUndefined()) {
+    return true;
+  }
+  if(!local.isObject()) {
+    return false;
+  }
+  const auto fields = local.toObject();
+  if(fields.contains("commentDraft") && !fields.value("commentDraft").isString()) {
+    return false;
+  }
+  for(const auto* name : {"trackerDrafts", "issueDrafts", "reviewDrafts", "reviewLinks", "worklogs"}) {
+    const auto value = fields.value(QLatin1String(name));
+    if(value.isUndefined()) {
+      continue;
+    }
+    if(!value.isObject()) {
+      return false;
+    }
+    const auto records = value.toObject();
+    const bool history = QLatin1String(name) == QLatin1String("worklogs");
+    for(const auto& item : records) {
+      if(history ? !item.isArray() : !item.isObject()) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 // Kept in lockstep with src/StateSerializer.cpp: a field that only one of the
 // two serializers knows about is a field the sync transport will drop (HEAP-131).
@@ -23,7 +54,7 @@ static_assert(heap::meta::fieldCount<Attachment>() == 4,
               "Attachment gained or lost a field. Update attachmentsToJson/attachmentsFromJson here AND in "
               "src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<Task>() == 28,
+static_assert(heap::meta::fieldCount<Task>() == 30,
               "Task gained or lost a field. Update taskToJson/taskFromJson here AND in "
               "src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -31,28 +62,9 @@ static_assert(heap::meta::fieldCount<ExternalMeta>() == 22,
               "ExternalMeta gained or lost a field. Update externalMetaToJson/FromJson here AND "
               "in src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<CalEvent>() == 23,
-              "CalEvent gained or lost a field. Update eventToJson/eventFromJson here AND in "
-              "src/StateSerializer.cpp, extend makeFullEvent() in tests/test_roundtrip.cpp, "
-              "then bump this count.");
-
-// QDate/QDateTime ↔ ISO string, with invalid mapping to "" (round-trip safe).
-// Datetimes carry milliseconds out; Qt::ISODate parses them back and still
-// accepts the whole-second form written by older builds.
-QString dateToStr(const QDate& d) {
-  return d.isValid() ? d.toString(Qt::ISODate) : QString();
-}
-
-QDate dateFromStr(const QString& s) {
-  return s.isEmpty() ? QDate() : QDate::fromString(s, Qt::ISODate);
-}
 
 QString dateTimeToStr(const QDateTime& dt) {
   return dt.isValid() ? dt.toString(Qt::ISODateWithMs) : QString();
-}
-
-QDateTime dateTimeFromStr(const QString& s) {
-  return s.isEmpty() ? QDateTime() : QDateTime::fromString(s, Qt::ISODate);
 }
 
 QJsonArray labelsToJson(const QVector<Label>& labels) {
@@ -66,16 +78,6 @@ QJsonArray labelsToJson(const QVector<Label>& labels) {
   return a;
 }
 
-QVector<Label> labelsFromJson(const QJsonArray& a) {
-  QVector<Label> out;
-  out.reserve(a.size());
-  for(const QJsonValue& v : a) {
-    const QJsonObject o = v.toObject();
-    out.append(Label{o.value(QStringLiteral("id")).toString(), o.value(QStringLiteral("color")).toString()});
-  }
-  return out;
-}
-
 QJsonArray linksToJson(const QVector<TaskLink>& links) {
   QJsonArray a;
   for(const TaskLink& l : links) {
@@ -85,16 +87,6 @@ QJsonArray linksToJson(const QVector<TaskLink>& links) {
     a.append(o);
   }
   return a;
-}
-
-QVector<TaskLink> linksFromJson(const QJsonArray& a) {
-  QVector<TaskLink> out;
-  out.reserve(a.size());
-  for(const QJsonValue& v : a) {
-    const QJsonObject o = v.toObject();
-    out.append(TaskLink{o.value(QStringLiteral("type")).toString(), o.value(QStringLiteral("targetId")).toString()});
-  }
-  return out;
 }
 
 QJsonArray attachmentsToJson(const QVector<Attachment>& xs) {
@@ -108,31 +100,6 @@ QJsonArray attachmentsToJson(const QVector<Attachment>& xs) {
     a.append(o);
   }
   return a;
-}
-
-QVector<Attachment> attachmentsFromJson(const QJsonArray& a) {
-  QVector<Attachment> out;
-  out.reserve(a.size());
-  for(const QJsonValue& v : a) {
-    const QJsonObject o = v.toObject();
-    out.append(Attachment{o.value(QStringLiteral("id")).toString(),
-                          o.value(QStringLiteral("name")).toString(),
-                          static_cast<qint64>(o.value(QStringLiteral("size")).toDouble()),
-                          o.value(QStringLiteral("mime")).toString()});
-  }
-  return out;
-}
-
-// The keys of `o` this build does not read, kept on the object's `extra` so a
-// sync round trip carries them like the state file does (PLAT-15).
-QJsonObject unknownKeys(const QJsonObject& o, const QStringList& known) {
-  QJsonObject out;
-  for(auto it = o.constBegin(); it != o.constEnd(); ++it) {
-    if(!known.contains(it.key())) {
-      out.insert(it.key(), it.value());
-    }
-  }
-  return out;
 }
 
 }  // namespace
@@ -160,6 +127,7 @@ QJsonArray SyncSerializer::sortedById(const QJsonArray& arr) {
 QJsonObject SyncSerializer::taskToJson(const Task& t) {
   QJsonObject o = t.extra;  // unknown keys first, so every known one overwrites
   o[QStringLiteral("id")] = t.id;
+  o[QStringLiteral("formerIds")] = QJsonArray::fromStringList(t.formerIds);
   o[QStringLiteral("title")] = t.title;
   o[QStringLiteral("desc")] = t.desc;
   o[QStringLiteral("priority")] = t.priority;
@@ -178,6 +146,9 @@ QJsonObject SyncSerializer::taskToJson(const Task& t) {
   o[QStringLiteral("externalUrl")] = t.externalUrl;
   o[QStringLiteral("externalProvider")] = t.externalProvider;
   o[QStringLiteral("labels")] = labelsToJson(t.labels);
+  if(t.scheduledMinutes > 0) {
+    o[QStringLiteral("scheduledMinutes")] = t.scheduledMinutes;
+  }
   o[QStringLiteral("estimateMinutes")] = t.estimateMinutes;
   o[QStringLiteral("someday")] = t.someday;
   o[QStringLiteral("assignee")] = t.assignee;
@@ -219,260 +190,51 @@ QJsonObject SyncSerializer::taskToJson(const Task& t) {
 }
 
 Task SyncSerializer::taskFromJson(const QJsonObject& o) {
-  Task t;
-  t.id = o.value(QStringLiteral("id")).toString();
-  t.title = o.value(QStringLiteral("title")).toString();
-  t.desc = o.value(QStringLiteral("desc")).toString();
-  t.priority = o.value(QStringLiteral("priority")).toString();
-  t.status = o.value(QStringLiteral("status")).toString();
-  t.scheduledAt = dateTimeFromStr(o.value(QStringLiteral("scheduledAt")).toString());
-  t.dueAt = dateTimeFromStr(o.value(QStringLiteral("dueAt")).toString());
-  if(o.contains(QStringLiteral("dueHasTime")) || o.contains(QStringLiteral("scheduledHasTime"))) {
-    t.scheduledHasTime = o.value(QStringLiteral("scheduledHasTime")).toBool();
-    t.dueHasTime = o.value(QStringLiteral("dueHasTime")).toBool();
-  } else {
-    // Written by a schema ≤ 9 build: one flag for both datetimes.
-    heap::state::applyLegacyHasTime(t, o.value(QStringLiteral("hasTime")).toBool());
-  }
-  // A document written before HEAP-115 carries a bare date instead.
-  if(!t.scheduledAt.isValid() && !t.dueAt.isValid()) {
-    const QDate legacy = dateFromStr(o.value(QStringLiteral("deadline")).toString());
-    if(legacy.isValid()) {
-      t.scheduledAt = QDateTime(legacy, QTime(0, 0));
-      t.dueAt = t.scheduledAt;
-    }
-  }
-  t.branch = o.value(QStringLiteral("branch")).toString();
-  t.statusChangedAt = dateTimeFromStr(o.value(QStringLiteral("statusChangedAt")).toString());
-  t.archived = o.value(QStringLiteral("archived")).toBool();
-  t.trackedSeconds = o.value(QStringLiteral("trackedSeconds")).toInt();
-  t.timerStartedAt = dateTimeFromStr(o.value(QStringLiteral("timerStartedAt")).toString());
-  t.recurrence = o.value(QStringLiteral("recurrence")).toString();
-  t.externalId = o.value(QStringLiteral("externalId")).toString();
-  t.externalUrl = o.value(QStringLiteral("externalUrl")).toString();
-  t.externalProvider = o.value(QStringLiteral("externalProvider")).toString();
-  t.labels = labelsFromJson(o.value(QStringLiteral("labels")).toArray());
-  t.estimateMinutes = o.value(QStringLiteral("estimateMinutes")).toInt();
-  t.someday = o.value(QStringLiteral("someday")).toBool();
-  t.assignee = o.value(QStringLiteral("assignee")).toString();
-  const QJsonObject meta = o.value(QStringLiteral("externalMeta")).toObject();
-  t.externalMeta.author = meta.value(QStringLiteral("author")).toString();
-  t.externalMeta.issueType = meta.value(QStringLiteral("issueType")).toString();
-  t.externalMeta.project = meta.value(QStringLiteral("project")).toString();
-  t.externalMeta.milestone = meta.value(QStringLiteral("milestone")).toString();
-  t.externalMeta.commentCount = meta.value(QStringLiteral("commentCount")).toInt(-1);
-  t.externalMeta.createdAt = dateTimeFromStr(meta.value(QStringLiteral("remoteCreatedAt")).toString());
-  t.externalMeta.updatedAt = dateTimeFromStr(meta.value(QStringLiteral("remoteUpdatedAt")).toString());
-  t.externalMeta.dueAt = dateTimeFromStr(meta.value(QStringLiteral("remoteDueAt")).toString());
-  t.externalMeta.crossProject = meta.value(QStringLiteral("crossProject")).toBool();
-  t.externalMeta.status = meta.value(QStringLiteral("remoteStatus")).toString();
-  t.externalMeta.title = meta.value(QStringLiteral("remoteTitle")).toString();
-  t.externalMeta.body = meta.value(QStringLiteral("remoteBody")).toString();
-  t.externalMeta.column = meta.value(QStringLiteral("remoteColumn")).toString();
-  t.externalMeta.unsyncedStatus = meta.value(QStringLiteral("unsyncedStatus")).toString();
-  t.externalMeta.goneUpstream = meta.value(QStringLiteral("goneUpstream")).toBool();
-  t.externalMeta.scope = meta.value(QStringLiteral("remoteScope")).toString();
-  t.externalMeta.outOfScope = meta.value(QStringLiteral("outOfScope")).toBool();
-  t.externalMeta.priority = meta.value(QStringLiteral("remotePriority")).toString();
-  for(const QJsonValue& v : meta.value(QStringLiteral("remoteLabels")).toArray()) {
-    t.externalMeta.labels.append(v.toString());
-  }
-  for(const QJsonValue& v : meta.value(QStringLiteral("conflicts")).toArray()) {
-    t.externalMeta.conflicts.append(v.toString());
-  }
-  t.externalMeta.pushQueued = meta.value(QStringLiteral("pushQueued")).toBool();
-  t.externalMeta.details = meta.value(QStringLiteral("remoteDetails")).toObject();
-  t.rank = o.value(QStringLiteral("rank")).toDouble();
-  t.links = linksFromJson(o.value(QStringLiteral("links")).toArray());
-  t.attachments = attachmentsFromJson(o.value(QStringLiteral("attachments")).toArray());
-  t.local = heap::local::fromJson(o.value(QStringLiteral("local")).toObject());
-  static const QStringList kKnown = {QStringLiteral("id"),
-                                     QStringLiteral("title"),
-                                     QStringLiteral("desc"),
-                                     QStringLiteral("priority"),
-                                     QStringLiteral("status"),
-                                     QStringLiteral("scheduledAt"),
-                                     QStringLiteral("dueAt"),
-                                     QStringLiteral("scheduledHasTime"),
-                                     QStringLiteral("dueHasTime"),
-                                     QStringLiteral("branch"),
-                                     QStringLiteral("statusChangedAt"),
-                                     QStringLiteral("archived"),
-                                     QStringLiteral("trackedSeconds"),
-                                     QStringLiteral("timerStartedAt"),
-                                     QStringLiteral("recurrence"),
-                                     QStringLiteral("externalId"),
-                                     QStringLiteral("externalUrl"),
-                                     QStringLiteral("externalProvider"),
-                                     QStringLiteral("labels"),
-                                     QStringLiteral("estimateMinutes"),
-                                     QStringLiteral("someday"),
-                                     QStringLiteral("assignee"),
-                                     QStringLiteral("rank"),
-                                     QStringLiteral("links"),
-                                     QStringLiteral("attachments"),
-                                     QStringLiteral("externalMeta"),
-                                     QStringLiteral("local"),
-                                     // Read, never written.
-                                     QStringLiteral("hasTime"),
-                                     QStringLiteral("deadline")};
-  t.extra = unknownKeys(o, kKnown);
-  return t;
+  return state::taskFromJson(o);
 }
 
-// ── Person ──
 QJsonObject SyncSerializer::personToJson(const Person& p) {
-  QJsonObject o = p.extra;
-  o[QStringLiteral("id")] = p.id;
-  o[QStringLiteral("name")] = p.name;
-  o[QStringLiteral("role")] = p.role;
-  o[QStringLiteral("question")] = p.question;
-  o[QStringLiteral("state")] = p.state;
-  o[QStringLiteral("color")] = p.color.isValid() ? p.color.name(QColor::HexRgb) : QString();
-  if(p.stateAt.isValid()) {
-    o[QStringLiteral("stateAt")] = p.stateAt.toString(Qt::ISODateWithMs);
-  }
-  if(p.remindAt.isValid()) {
-    o[QStringLiteral("remindAt")] = p.remindAt.toString(Qt::ISODate);
-    o[QStringLiteral("remindHasTime")] = p.remindHasTime;
-  }
-  return o;
+  return state::peopleToJson({p}).first().toObject();
 }
 
 Person SyncSerializer::personFromJson(const QJsonObject& o) {
-  Person p;
-  p.id = o.value(QStringLiteral("id")).toString();
-  p.name = o.value(QStringLiteral("name")).toString();
-  p.role = o.value(QStringLiteral("role")).toString();
-  p.question = o.value(QStringLiteral("question")).toString();
-  p.state = o.value(QStringLiteral("state")).toString();
-  const QString c = o.value(QStringLiteral("color")).toString();
-  p.color = c.isEmpty() ? QColor() : QColor(c);
-  p.stateAt = QDateTime::fromString(o.value(QStringLiteral("stateAt")).toString(), Qt::ISODateWithMs);
-  p.remindAt = QDateTime::fromString(o.value(QStringLiteral("remindAt")).toString(), Qt::ISODate);
-  p.remindHasTime = p.remindAt.isValid() && o.value(QStringLiteral("remindHasTime")).toBool();
-  static const QStringList kKnown = {QStringLiteral("id"),
-                                     QStringLiteral("name"),
-                                     QStringLiteral("role"),
-                                     QStringLiteral("question"),
-                                     QStringLiteral("state"),
-                                     QStringLiteral("color"),
-                                     QStringLiteral("stateAt"),
-                                     QStringLiteral("remindAt"),
-                                     QStringLiteral("remindHasTime")};
-  p.extra = unknownKeys(o, kKnown);
-  return p;
+  return state::peopleFromJson(QJsonArray{o}).value(0);
 }
 
-// ── CalEvent ──
 QJsonObject SyncSerializer::eventToJson(const CalEvent& e) {
-  QJsonObject o = e.extra;
-  o[QStringLiteral("id")] = e.id;
-  o[QStringLiteral("title")] = e.title;
-  o[QStringLiteral("type")] = e.type;
-  o[QStringLiteral("start")] = e.start;
-  o[QStringLiteral("end")] = e.end;
-  o[QStringLiteral("attendees")] = e.attendees;
-  o[QStringLiteral("date")] = dateToStr(e.date);
-  o[QStringLiteral("taskId")] = e.taskId;
-  o[QStringLiteral("profileId")] = e.profileId;
-  o[QStringLiteral("context")] = e.context;
-  o[QStringLiteral("allDay")] = e.allDay;
-  o[QStringLiteral("endDate")] = dateToStr(e.endDate);
-  o[QStringLiteral("rrule")] = e.rrule;
-  QJsonArray ex;
-  for(const QDate& d : e.exdates) {
-    if(d.isValid()) {
-      ex.append(dateToStr(d));
-    }
-  }
-  o[QStringLiteral("exdates")] = ex;
-  o[QStringLiteral("masterId")] = e.masterId;
-  o[QStringLiteral("originalDate")] = dateToStr(e.originalDate);
-  o[QStringLiteral("tz")] = e.tz;
-  o[QStringLiteral("location")] = e.location;
-  o[QStringLiteral("notes")] = e.notes;
-  o[QStringLiteral("url")] = e.url;
-  o[QStringLiteral("reminderMinutes")] = e.reminderMinutes;
-  o[QStringLiteral("response")] = e.response;
-  return o;
+  return state::eventToJson(e);
 }
 
 CalEvent SyncSerializer::eventFromJson(const QJsonObject& o) {
-  CalEvent e;
-  e.id = o.value(QStringLiteral("id")).toString();
-  e.title = o.value(QStringLiteral("title")).toString();
-  e.type = o.value(QStringLiteral("type")).toString();
-  e.start = o.value(QStringLiteral("start")).toDouble();
-  e.end = o.value(QStringLiteral("end")).toDouble();
-  e.attendees = o.value(QStringLiteral("attendees")).toString();
-  e.date = dateFromStr(o.value(QStringLiteral("date")).toString());
-  e.taskId = o.value(QStringLiteral("taskId")).toString();
-  e.profileId = o.value(QStringLiteral("profileId")).toString();
-  e.context = o.value(QStringLiteral("context")).toString();
-  e.allDay = o.value(QStringLiteral("allDay")).toBool();
-  e.endDate = dateFromStr(o.value(QStringLiteral("endDate")).toString());
-  e.rrule = o.value(QStringLiteral("rrule")).toString();
-  for(const auto& it : o.value(QStringLiteral("exdates")).toArray()) {
-    const QDate d = dateFromStr(it.toString());
-    if(d.isValid()) {
-      e.exdates.append(d);
-    }
-  }
-  e.masterId = o.value(QStringLiteral("masterId")).toString();
-  e.originalDate = dateFromStr(o.value(QStringLiteral("originalDate")).toString());
-  e.tz = o.value(QStringLiteral("tz")).toString();
-  e.location = o.value(QStringLiteral("location")).toString();
-  e.notes = o.value(QStringLiteral("notes")).toString();
-  e.url = o.value(QStringLiteral("url")).toString();
-  e.reminderMinutes = o.value(QStringLiteral("reminderMinutes")).toInt(CalEvent::kReminderDefault);
-  e.response = o.value(QStringLiteral("response")).toString();
-  static const QStringList kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
-                                     QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
-                                     QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
-                                     QStringLiteral("context"),      QStringLiteral("allDay"),  QStringLiteral("endDate"),
-                                     QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
-                                     QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
-                                     QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
-                                     QStringLiteral("response")};
-  e.extra = unknownKeys(o, kKnown);
-  return e;
+  return state::eventFromJson(o);
 }
 
-// ── Profile ──
 QByteArray SyncSerializer::serializeProfile(const Profile& p) {
-  QJsonObject root;
-  root[QStringLiteral("id")] = p.id;
-  root[QStringLiteral("name")] = p.name;
-  root[QStringLiteral("color")] = p.color;
-  root[QStringLiteral("createdAt")] = dateTimeToStr(p.createdAt);
-
+  // Start with the live profile contract. The previous projection only stored
+  // the active editor text and could silently replace a whole notebook with it.
+  Profile content = p;
+  content.tasks.clear();
+  QJsonObject root = state::profileToJson(content);
+  root["syncFormat"] = 2;
   QJsonArray tasks;
   for(const Task& t : p.tasks) {
     tasks.append(taskToJson(t));
   }
-  root[QStringLiteral("tasks")] = sortedById(tasks);
-
-  QJsonArray people;
-  for(const Person& person : p.people) {
-    people.append(personToJson(person));
+  root["tasks"] = sortedById(tasks);
+  root["people"] = sortedById(root["people"].toArray());
+  // Order of columns and saved views is user data. Empty collections are
+  // explicit, so "removed the last item" differs from an old writer.
+  for(const auto* name : {"notes", "docPages", "waitingOn", "statusLog", "savedViews"}) {
+    if(!root.contains(QLatin1String(name))) {
+      root.insert(QLatin1String(name), QJsonArray{});
+    }
   }
-  root[QStringLiteral("people")] = sortedById(people);
-
-  QJsonArray statuses;
-  for(const QVariant& v : p.statuses) {
-    statuses.append(QJsonObject::fromVariantMap(v.toMap()));
+  if(p.notes.isEmpty() && !p.notesState.isEmpty()) {
+    root["notesState"] = p.notesState;
   }
-  root[QStringLiteral("statuses")] = sortedById(statuses);
-
-  // Free-form blobs kept verbatim: lossless and idempotent across round-trips.
-  root[QStringLiteral("docsState")] = p.docsState;
-  root[QStringLiteral("notesState")] = p.notesState;
-  // Order is the sidebar's, so not sorted by id; absent when there are none.
-  if(!p.savedViews.isEmpty()) {
-    root[QStringLiteral("savedViews")] = heap::savedviews::listToJson(p.savedViews);
+  if(!p.docsState.isEmpty() && !root.contains("docs")) {
+    root["docsState"] = p.docsState;
   }
-
   return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -481,49 +243,62 @@ std::optional<Profile> SyncSerializer::deserializeProfile(const QByteArray& json
   if(!doc.isObject()) {
     return std::nullopt;
   }
-  const QJsonObject root = doc.object();
-  Profile p;
-  p.id = root.value(QStringLiteral("id")).toString();
-  p.name = root.value(QStringLiteral("name")).toString();
-  p.color = root.value(QStringLiteral("color")).toString();
-  p.createdAt = dateTimeFromStr(root.value(QStringLiteral("createdAt")).toString());
-
-  for(const QJsonValue& v : root.value(QStringLiteral("tasks")).toArray()) {
-    p.tasks.append(taskFromJson(v.toObject()));
+  QJsonObject root = doc.object();
+  const int format = root.take("syncFormat").toInt(1);
+  if(format < 1 || format > 2 || !root.value("id").isString()) {
+    return std::nullopt;
   }
-  for(const QJsonValue& v : root.value(QStringLiteral("people")).toArray()) {
-    p.people.append(personFromJson(v.toObject()));
+  for(const auto* key : {"tasks", "people", "statuses", "notes", "docPages", "savedViews", "statusLog", "waitingOn"}) {
+    const auto arr = root.value(QLatin1String(key));
+    if(format == 1 && arr.isUndefined()) {
+      continue;
+    }
+    if(!arr.isArray()) {
+      return std::nullopt;
+    }
+    const bool keyed = QLatin1String(key) != QLatin1String("statusLog") && QLatin1String(key) != QLatin1String("waitingOn");
+    QSet<QString> seen;
+    const auto values = arr.toArray();
+    for(const QJsonValue& value : values) {
+      const QString id = value.toObject().value("id").toString();
+      if(!value.isObject() || (keyed && (id.isEmpty() || seen.contains(id)))) {
+        return std::nullopt;
+      }
+      if(QLatin1String(key) == QLatin1String("tasks") && !validTrackerDrafts(value.toObject().value("local"))) {
+        return std::nullopt;
+      }
+      seen.insert(id);
+    }
   }
-  for(const QJsonValue& v : root.value(QStringLiteral("statuses")).toArray()) {
-    p.statuses.append(v.toObject().toVariantMap());
+  if(root.contains("docs") && !root.value("docs").isObject()) {
+    return std::nullopt;
   }
-  p.docsState = root.value(QStringLiteral("docsState")).toString();
-  p.notesState = root.value(QStringLiteral("notesState")).toString();
-  p.savedViews = heap::savedviews::listFromJson(root.value(QStringLiteral("savedViews")).toArray());
+  const QString legacyNotes = root.take("notesState").toString();
+  const QString legacyDocs = root.take("docsState").toString();
+  Profile p = state::profileFromJson(root);
+  if(p.notes.isEmpty()) {
+    p.notesState = legacyNotes;
+  } else {
+    for(const Note& n : std::as_const(p.notes)) {
+      if(n.id == p.activeNoteId) {
+        p.notesState = n.body;
+        break;
+      }
+    }
+  }
+  if(p.docsState.isEmpty()) {
+    p.docsState = legacyDocs;
+  }
   return p;
 }
 
-// ── Events file ──
 QByteArray SyncSerializer::serializeEvents(const QVector<CalEvent>& events) {
-  QJsonArray arr;
-  for(const CalEvent& e : events) {
-    arr.append(eventToJson(e));
-  }
-  QJsonObject root;
-  root[QStringLiteral("events")] = sortedById(arr);
+  const QJsonObject root{{"events", sortedById(state::eventsToJson(events))}};
   return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
 QVector<CalEvent> SyncSerializer::deserializeEvents(const QByteArray& json) {
-  QVector<CalEvent> out;
-  const QJsonDocument doc = QJsonDocument::fromJson(json);
-  if(!doc.isObject()) {
-    return out;
-  }
-  for(const QJsonValue& v : doc.object().value(QStringLiteral("events")).toArray()) {
-    out.append(eventFromJson(v.toObject()));
-  }
-  return out;
+  return state::eventsFromJson(QJsonDocument::fromJson(json).object().value("events").toArray());
 }
 
 }  // namespace heap::sync

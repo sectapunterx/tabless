@@ -355,7 +355,7 @@ TestCase {
 
     // F3-EYES-12: the clock setting's sample date is in the app's own format.
     function test_the_date_sample_is_the_apps_format() {
-        AppController.currentView = "settings";
+        tc.win.openSettingsItem({ section: "language", kind: "section" });
         let row = null;
         tryVerify(function () { row = byName("settings-time-format"); return row !== null; }, 3000);
         const d = new Date();

@@ -40,16 +40,33 @@ function listed(text, skipStart) {
 // -> 0..100): it finds people by a login made of the name too ("r.losev" for
 // Роман Лосев), and a whole word or login ranks as a prefix does.
 function suggest(candidates, query, taken, max, rank) {
-    const q = (query || "").toLowerCase();
-    const seen = {};
-    for (let i = 0; i < (taken || []).length; ++i) seen[taken[i]] = true;
-    const head = [], rest = [];
-    for (let i = 0; i < (candidates || []).length; ++i) {
-        const c = candidates[i];
+    const q = (query || "").replace(/^@+/, "").toLowerCase();
+    const seen = Object.create(null);
+    const names = Object.create(null);
+    const handles = Object.create(null);
+    const rows = [];
+    // Count identities before filtering. Typing one login must not turn
+    // an ambiguous display name into an apparently unique recipient.
+    for (const c of candidates || []) {
         const name = String(c.name || "").trim();
+        if (!name || c.questionCopy) continue;
         const key = name.toLowerCase();
-        if (key.length === 0 || seen[key]) continue;
-        const handle = String(c.handle || "").replace(/^@+/, "").toLowerCase();
+        const handle = String(c.handle || "").replace(/^@+/, "").trim().toLowerCase();
+        const identity = c.key || c.personId || [key, handle, c.server || ""].join("\n");
+        if (seen[identity]) continue;
+        seen[identity] = true;
+        names[key] = (names[key] || 0) + 1;
+        if (handle) handles[handle] = (handles[handle] || 0) + 1;
+        rows.push({c, name, key, handle});
+    }
+    const head = [], rest = [];
+    for (const row of rows) {
+        const c = row.c, name = row.name, key = row.key, handle = row.handle;
+        const address = handle && handles[handle] === 1 ? "@" + handle
+                      : c.personId ? "@" + c.personId
+                      : [handle ? "@" + handle : name, c.server || c.role || ""].filter(Boolean).join(" · ");
+        const token = names[key] > 1 || name.includes(",") ? address : name;
+        if ((taken || []).includes(token.toLowerCase()) || (handle && handles[handle] === 1 && (taken || []).includes("@" + handle))) continue;
         let prefix, hit;
         if (rank) {
             const r = q.length === 0 ? 100 : rank(q, name, handle);
@@ -62,10 +79,11 @@ function suggest(candidates, query, taken, max, rank) {
                 if (words[w].indexOf(q) === 0) prefix = true;
             hit = prefix || key.indexOf(q) >= 0 || handle.indexOf(q) >= 0;
         }
-        if (prefix) head.push(c);
-        else if (hit) rest.push(c);
-        else continue;
-        seen[key] = true;
+        if (!hit) continue;
+        const display = [name, handle ? "@" + handle : "", c.server || ""].filter(Boolean).join(" · ");
+        const pick = Object.assign({}, c, {token, display});
+        if (prefix) head.push(pick);
+        else rest.push(pick);
     }
     return head.concat(rest).slice(0, max > 0 ? max : 6);
 }

@@ -404,6 +404,44 @@ TEST_F(NotesTest, TheQuickNoteDraftIsKeptUntilCleared) {
   EXPECT_TRUE(app_->quickNoteDraft().isEmpty());
 }
 
+TEST_F(NotesTest, QuickNotesStayWithTheProfileAndThePreviewedDestination) {
+  const QString owner = app_->activeProfileId();
+  const QString note = app_->appendNoteEntry("first", "intake");
+  EXPECT_EQ(app_->quickNoteDestination("intake").value("id").toString(), note);
+  const QString other = app_->createProfile("capture-" + QUuid::createUuid().toString(QUuid::Id128).left(8));
+  ASSERT_FALSE(other.isEmpty());
+  // A debounce belonging to the other window completes after profile switch.
+  app_->setQuickNoteDraft("private", "APP-1", "intake", owner, true);
+  EXPECT_TRUE(app_->quickNoteDraft().isEmpty());
+  EXPECT_TRUE(app_->quickNoteDestination("intake").isEmpty());
+  EXPECT_TRUE(app_->captureNoteEntry("stale", "intake", owner, note, false).isEmpty());
+  app_->setActiveProfileId(owner);
+  const auto draft = app_->quickNoteDraft();
+  EXPECT_EQ(draft.value("text").toString(), "private");
+  EXPECT_EQ(draft.value("label").toString(), "intake");
+  EXPECT_TRUE(draft.value("forceNew").toBool());
+  const auto receipt = app_->captureNoteEntry("second\nthird", "intake", owner, note, false);
+  ASSERT_EQ(receipt.value("id").toString(), note);
+  const int line = receipt.value("line").toInt();
+  EXPECT_EQ(app_->noteBody(note).section('\n', line, line), "second");
+  const auto newer = app_->captureNoteEntry("another", "intake", owner, note, true);
+  EXPECT_NE(newer.value("id").toString(), note);
+  EXPECT_TRUE(app_->captureNoteEntry("expired", "intake", owner, note, false).isEmpty());
+  EXPECT_FALSE(app_->noteBody(note).contains("expired"));
+  app_->setQuickNoteDraft({}, {});
+  app_->deleteProfile(other);
+}
+
+TEST_F(NotesTest, NoteNotificationRoutesToNoteAndLineRatherThanItsAttachedTask) {
+  QSignalSpy opened(app_.get(), &AppController::openQuickNoteRequested);
+  app_->reminderAction("quickNote:work/note-a/22", "open");
+  ASSERT_EQ(opened.count(), 1);
+  const auto args = opened.takeFirst();
+  EXPECT_EQ(args.at(0).toString(), "work");
+  EXPECT_EQ(args.at(1).toString(), "note-a");
+  EXPECT_EQ(args.at(2).toInt(), 22);
+}
+
 // ── Deleting ──
 
 TEST_F(NotesTest, DeletingANoteRemovesIt) {
@@ -753,6 +791,42 @@ TEST_F(NoteLinkTest, AHeadingResolvesOnlyInTheOpenNote) {
   EXPECT_EQ(app_->resolveNoteLink(QStringLiteral("Risks")).value(QStringLiteral("kind")).toString(), QStringLiteral("heading"));
 }
 
+TEST_F(NoteLinkTest, DocsAndTasksNeverInheritAHiddenNoteAsTheirSource) {
+  const QString a = app_->newNote(QStringLiteral("Runbook"), QStringLiteral("Billing"));
+  const QString b = app_->newNote(QStringLiteral("Runbook"), QStringLiteral("Auth"));
+  app_->setNoteBody(b, QStringLiteral("# Start\n\nbody\n## Last"));
+  const QString diary = app_->newNote(QStringLiteral("Diary"), QStringLiteral("Billing"));
+  app_->setNoteBody(diary, QStringLiteral("## Review"));
+  app_->setActiveNoteId(diary);
+  EXPECT_EQ(app_->resolveNoteLink(QStringLiteral("Runbook")).value("noteId").toString(), a);
+  const auto choices = app_->resolveNoteLink(QStringLiteral("Runbook#Last"), false);
+  EXPECT_EQ(choices.value("kind").toString(), QStringLiteral("ambiguous"));
+  EXPECT_EQ(choices.value("choices").toList().size(), 2);
+  EXPECT_TRUE(app_->createNoteForLink(QStringLiteral("Runbook"), false).isEmpty());
+  EXPECT_EQ(app_->activeNoteId(), diary);
+  EXPECT_EQ(app_->resolveNoteLink(QStringLiteral("Review"), false).value("kind").toString(), QStringLiteral("missing"));
+  const auto target = QStringLiteral("Auth/Runbook#");
+  EXPECT_EQ(app_->resolveNoteLink(target + QStringLiteral("Start"), false).value("sourceLine", -1).toInt(), 0);
+  EXPECT_EQ(app_->resolveNoteLink(target + QStringLiteral("Last|chapter"), false).value("sourceLine", -1).toInt(), 3);
+}
+
+TEST_F(NoteLinkTest, LinkedNotesRetainPathAndHeadingWithoutPuttingTheAliasInTheTitle) {
+  app_->newNote(QStringLiteral("Diary"), QStringLiteral("Billing"));
+  const auto root = app_->createNoteForLink(QStringLiteral("Release|alias"), false);
+  ASSERT_FALSE(root.isEmpty());
+  const auto& note = app_->notes()->items().at(app_->notes()->indexOfId(root));
+  EXPECT_TRUE(note.folder.isEmpty());
+  EXPECT_EQ(note.title, QStringLiteral("Release"));
+  const auto path = QStringLiteral("Support/Help#Rollback|instructions");
+  const auto support = app_->createNoteForLink(path, false);
+  ASSERT_FALSE(support.isEmpty());
+  const auto link = app_->resolveNoteLink(path, false);
+  EXPECT_EQ(link.value("noteId").toString(), support);
+  EXPECT_EQ(link.value("kind").toString(), QStringLiteral("heading"));
+  EXPECT_EQ(link.value("sourceLine", -1).toInt(), 2);
+  EXPECT_TRUE(app_->createNoteForLink(QStringLiteral("id:missing"), false).isEmpty());
+}
+
 TEST_F(NoteLinkTest, AnUnknownTargetIsReportedAsMissingWithItsName) {
   app_->newNote(QStringLiteral("Diary"));
 
@@ -1086,13 +1160,16 @@ TEST_F(OrphanNoteTest, BothNotesSurviveARestartAfterPlus) {
 // An empty one, named by its first line; left empty, it goes again, so
 // visiting Notes ten times does not leave ten "Untitled note"s.
 
-TEST_F(OrphanNoteTest, GoingToNotesOpensAnEmptyNoteAndLeavingDropsIt) {
+TEST_F(OrphanNoteTest, GoingToNotesResumesThePreviousNoteAndExplicitDraftStaysDisposable) {
   app_->setCurrentView(QStringLiteral("board"));
   const QString old = app_->newNote(QStringLiteral("Old"));
   QCoreApplication::processEvents();
   const int before = app_->notes()->rowCount();
 
   app_->setCurrentView(QStringLiteral("notes"));
+  EXPECT_EQ(app_->activeNoteId(), old);
+  EXPECT_EQ(app_->notes()->rowCount(), before);
+  app_->newNote();
   const QString fresh = app_->activeNoteId();
   EXPECT_NE(fresh, old);
   EXPECT_TRUE(app_->isFreshNote(fresh));
@@ -1173,6 +1250,7 @@ TEST_F(OrphanNoteTest, TheEmptyNoteIsNotWrittenToDisk) {
   const QString kept = app_->newNote(QStringLiteral("Kept %1").arg(tag));
   QCoreApplication::processEvents();
   app_->setCurrentView(QStringLiteral("notes"));
+  app_->newNote();
   const QString fresh = app_->activeNoteId();
   ASSERT_TRUE(app_->isFreshNote(fresh));
   app_->flushSave();
@@ -1218,8 +1296,11 @@ TEST_F(OrphanNoteTest, ADroppedEmptyNoteIsNotRecent) {
   const QString a = app_->newNote(QStringLiteral("A"));
   QCoreApplication::processEvents();
   app_->setCurrentView(QStringLiteral("notes"));
-  const QString fresh = app_->activeNoteId();
+  ASSERT_EQ(app_->activeNoteId(), a);
+  const QString fresh = app_->newNote();
+  ASSERT_TRUE(app_->isFreshNote(fresh));
   app_->setActiveNoteId(a);
+  EXPECT_LT(app_->notes()->indexOfId(fresh), 0);
   EXPECT_FALSE(app_->recentNoteIds().contains(fresh));
 }
 

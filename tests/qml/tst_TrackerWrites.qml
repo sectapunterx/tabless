@@ -70,8 +70,8 @@ TestCase {
         for (let i = 0; i < catalog.length; i++) {
             const id = catalog[i].id;
             let card = null;
-            tryVerify(function () { card = find(sv, "int-card-" + id); return card !== null; }, 2000, id + " card");
             sv.pickedTracker = id;
+            tryVerify(function () { card = find(sv, "int-card-" + id); return card !== null; }, 2000, id + " card");
             tryVerify(function () { return card.visible; }, 1000);
             // "Запись в <tracker>": выключено | включено (DG-093).
             const sw = find(card, "int-write-status-" + id);
@@ -98,8 +98,8 @@ TestCase {
         const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { anchors.fill: parent }', host);
         sv.activeSection = "integrations";
         let card = null;
-        tryVerify(function () { card = find(sv, "int-card-gitlab"); return card !== null; }, 2000);
         sv.pickedTracker = "gitlab";
+        tryVerify(function () { card = find(sv, "int-card-gitlab"); return card !== null; }, 2000);
         const sw = find(card, "int-write-status-gitlab");
         const comments = find(card, "int-write-comments-gitlab");
         comments.clicked();
@@ -116,8 +116,11 @@ TestCase {
     }
 
     function test_strings_exist_in_both_languages() {
-        const keys = ["settings.integrations.writeStatus", "settings.integrations.writeStatus.offHint",
-                      "settings.integrations.writeStatus.onHint", "taskcard.trackerStatus", "taskcard.outOfScope.noSync",
+        const keys = ["settings.integrations.writeStatus", "settings.trk.write.hint",
+                      "settings.trk.writeComments.hint", "settings.trk.writeContent.hint", "settings.trk.writeCreate.hint",
+                      "settings.trk.writeReviews.hint", "settings.trk.writeRequestReview.hint", "settings.trk.writeCi.hint",
+                      "settings.trk.writeReadState.hint", "settings.trk.writeWorklog.hint", "trackerAccount.consequences",
+                      "taskcard.trackerStatus", "taskcard.outOfScope.noSync",
                       "taskcard.unsent", "taskcard.unsent.tip", "taskcard.sendPush", "taskcard.discardPush",
                       "ticket.trackerStatus", "tracker.readOnly.open", "tracker.readOnly.archive",
                       "tracker.confirm.title", "tracker.confirm.body", "tracker.confirm.send", "tracker.writeNotice.open"];
@@ -133,7 +136,7 @@ TestCase {
         verify(findChild(card, "tc-mark").text.indexOf(I18n.t("taskcard.mark.unsent")) >= 0);
         verify(findChild(card, "tc-mark").tip.indexOf(I18n.t("taskcard.unsent.tip")) === 0);
         card.destroy();
-        // With the switch on it is the old "queued": it goes out on the next sync.
+        // The next sync can check this move and ask for confirmation.
         AppController.setTrackerWriteEnabled("gitea", true);
         const on = makeCard({ syncState: "queued", unsynced: true, queued: true });
         verify(findChild(on, "tc-mark").text.indexOf(I18n.t("taskcard.mark.waiting")) >= 0);

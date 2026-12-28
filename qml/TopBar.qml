@@ -20,7 +20,7 @@ Rectangle {
     property string section: "tasks"
     property string view: "board"
     // The Calendar is a place of its own (dogfood 2026-10-22): its title is
-    // the range on screen, "Октябрь, 19–23", as the sheet writes it.
+    // the localised range on screen, e.g. "19–23 октября".
     readonly property bool calendar: section === "calendar"
     // Tasks and the Calendar list tasks: the query, the page's margins.
     readonly property bool _taskish: section === "tasks" || section === "calendar"
@@ -29,9 +29,9 @@ Rectangle {
                                   : section === "settings" ? I18n.t("sidebar.settings")
                                   : section === "calendar" ? calendarNav.title
                                   : I18n.t("sidebar.tasks")
-    readonly property var lenses: section === "tasks"
-        ? [{ id: "board", label: I18n.t("lens.board"), keys: "g b" },
-           { id: "list", label: I18n.t("lens.list"), keys: "g l" }]
+    readonly property var lenses: section === "tasks" && AppController.shortcuts.length >= 0
+        ? [{ id: "board", label: I18n.t("lens.board"), keys: AppController.shortcutText("view.board") },
+           { id: "list", label: I18n.t("lens.list"), keys: AppController.shortcutText("view.timeline") }]
         : []
     readonly property string lens: view === "timeline" ? "list"
                                  : (view === "day" || view === "week" || view === "month") ? "calendar"
@@ -90,15 +90,7 @@ Rectangle {
     ]
     // Apply each quick filter to every branch of an OR expression. Keep
     // quoted strings, the user's other clauses and their text intact.
-    readonly property var branches: {
-        const parts = [[]];
-        const words = QueryWords.tokens(root.searchText);
-        for (const word of words) {
-            if (QueryWords.isOr(word)) parts.push([]);
-            else parts[parts.length - 1].push(word);
-        }
-        return parts;
-    }
+    readonly property var branches: QueryWords.branches(root.searchText)
     readonly property var selectedPresets: root.presets.filter(p =>
         root.branches.every(b => b.some(t => t.toLowerCase() === p.clause))).map(p => p.id)
 
@@ -133,7 +125,7 @@ Rectangle {
         if (!proposing || !searchField.activeFocus || searchField.inputMethodComposing) return [];
         const left = [root._committed, searchField.text.slice(0, root.caret.start)].join(" ").trim();
         const parts = root._tokens(left);
-        const join = !!parts.length && !QueryWords.isOr(parts[parts.length - 1]) && !/^is:open$/i.test(left);
+        const join = !!parts.length && !QueryWords.isOr(parts[parts.length - 1]) && !/(?:^|\s)(?:AND|И)$|\($/.test(left) && !/^is:open$/i.test(left);
         return QueryWords.offers(root.caret, root.catalog, join);
     }
     onProposalsChanged: chosen = -1
@@ -202,10 +194,10 @@ Rectangle {
         const toks = root._tokens(t).map(root._canon);
         // An OR query stays as typed: its parts belong together.
         // The same condition once (A6-26): a second "p0" made a second chip.
-        const alternative = toks.some(QueryWords.isOr);
+        const alternative = QueryWords.hasLogic(t);
         const chips = alternative ? [] : toks.filter(root._isClause)
             .filter((x, i, all) => all.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i);
-        const rest = alternative ? toks : toks.filter(x => !root._isClause(x));
+        const rest = alternative ? root._tokens(t) : toks.filter(x => !root._isClause(x));
         root._sync = true;
         root._committed = chips.join(" ");
         searchField.text = rest.join(" ");
@@ -220,15 +212,24 @@ Rectangle {
     // A finished "key:value " moves out of the field into a chip.
     function _onTyped() {
         if (root._sync) return;
+        if (root._committed && QueryWords.hasLogic(searchField.text)) {
+            const prefix = root._committed + " ";
+            const caret = searchField.cursorPosition;
+            root._sync = true;
+            root._committed = "";
+            searchField.text = prefix + searchField.text;
+            searchField.cursorPosition = caret + prefix.length;
+            root._sync = false;
+        }
         const tokens = root._tokens(QueryWords.completeStatuses(searchField.text, root.catalog));
         const clause = tokens.length ? root._canon(tokens[tokens.length - 1]) : "";
-        if (/\s$/.test(searchField.text) && root._isClause(clause) && !tokens.some(QueryWords.isOr)
-            && !root._tokens(root._committed).some(QueryWords.isOr)
+        if (/\s$/.test(searchField.text) && root._isClause(clause) && !QueryWords.hasLogic(searchField.text)
+            && !QueryWords.hasLogic(root._committed)
             && !AppController.searchProblems(clause).length) {
             root._sync = true;
             const have = root._tokens(root._committed).some(x => x.toLowerCase() === clause.toLowerCase());
             if (!have) root._committed = [root._committed, clause].filter(x => x.length > 0).join(" ");
-            searchField.text = tokens.slice(0, -1).join(" ");
+            searchField.text = tokens.length > 1 ? tokens.slice(0, -1).join(" ") + " " : "";
             root._sync = false;
         }
         root._compose();
@@ -379,7 +380,9 @@ Rectangle {
                 Layout.leftMargin: Theme.spMd
                 Layout.rightMargin: Theme.spMd
                 textFormat: Text.PlainText
-                text: root.proposals.length ? I18n.t("query.combine") : I18n.t("query.noMatch")
+                text: !root.proposals.length ? I18n.t("query.noMatch")
+                      : root.proposals[0].correction ? I18n.t("query.correct")
+                      : I18n.t("query.combine")
                 wrapMode: Text.Wrap
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -399,15 +402,18 @@ Rectangle {
         anchors.bottomMargin: root._taskish ? Theme.px(14) : Theme.spLg
         spacing: Style.fills ? Theme.px(14) : Theme.spMd
     // The git "working on" line (a-11, N/X-Oth-Knowledge): over the view,
-    // full width, a hairline under it. Appears when GitWatcher finds a
-    // checkout matching a registered task prefix; dismiss holds until the
+    // full width, a hairline under it. Any watched checkout can be selected,
+    // even without a task or on a detached HEAD; dismiss holds until the
     // next branchChanged.
     GitWorkingLine {
         id: gitBanner
         Layout.fillWidth: true
-        visible: AppController.focusedTaskId.length > 0
+        visible: AppController.focusedRepo.length > 0
               && !AppController.focusedBannerDismissed
               && Theme.gitWorkingLine
+        repo: AppController.focusedRepo
+        sha: AppController.focusedRepoState.headSha || ""
+        stale: !!AppController.focusedRepoState.error
         taskId: AppController.focusedTaskId
         branch: AppController.focusedBranch
         pr: AppController.focusedRepoState ? (AppController.focusedRepoState.pr || null) : null
@@ -424,20 +430,33 @@ Rectangle {
             }
         }
     }
-    RowLayout {
+    GridLayout {
         id: headRow
+        // Keep navigation and the lens controls usable side by side
+        // with another app. Base the breakpoint on the actual pane.
+        readonly property bool compact: headCol.width < Theme.px(root.calendar ? 820 : 720)
+        readonly property bool tight: headCol.width < Theme.px(440)
         Layout.fillWidth: true
-        // Q-Board: 28px from the title to the tabs (R3-032).
-        spacing: Style.fills ? Theme.spXl : Theme.px(28)
+        columns: 7
+        columnSpacing: compact ? Theme.spSm : (Style.fills ? Theme.spXl : Theme.px(28))
+        rowSpacing: Theme.spSm
 
         Text {
             objectName: "view-header-title"
+            Layout.row: 0
+            Layout.column: 0
+            Layout.fillWidth: headRow.compact
+            Layout.minimumWidth: headRow.compact ? 0 : (root.calendar ? Theme.px(124) : implicitWidth)
+            fontSizeMode: root.calendar && !headRow.tight ? Text.HorizontalFit : Text.FixedSize
+            wrapMode: root.calendar && headRow.tight ? Text.Wrap : Text.NoWrap
+            minimumPixelSize: Theme.fsSm
+            elide: root.calendar ? Text.ElideMiddle : Text.ElideRight
             Layout.alignment: Style.fills ? Qt.AlignVCenter : Qt.AlignBaseline
             textFormat: Text.PlainText
-            text: root.title
+            text: root.calendar && headRow.tight ? root.title.replace(" – ", "\n– ") : root.title
             color: Theme.text
             font.family: Theme.fontDisplay
-            font.pixelSize: Theme.fsScreenTitle
+            font.pixelSize: root.calendar && headRow.tight ? Theme.fsSm : Theme.fsScreenTitle
             font.weight: Theme.fwScreenTitle
             Accessible.role: Accessible.Heading
             Accessible.name: root.title
@@ -445,12 +464,17 @@ Rectangle {
         // The Calendar's ‹ Сегодня › right after its range (sheet "Календарь").
         CalendarNav {
             id: calendarNav
+            Layout.row: 0
+            Layout.column: 1
             visible: root.calendar
             Layout.alignment: Qt.AlignVCenter
             zoom: root.view
+            compact: headRow.compact
         }
         LensTabs {
             id: lensTabs
+            Layout.row: 0
+            Layout.column: 1
             objectName: "view-header-lenses"
             Layout.alignment: Style.fills ? Qt.AlignVCenter : Qt.AlignBaseline
             visible: root.lenses.length > 0
@@ -463,6 +487,9 @@ Rectangle {
         // items: [{ id, label }] } from Main; a pick comes back as optionPicked.
         Rectangle {
             id: optionBtn
+            Layout.row: headRow.compact ? 1 : 0
+            Layout.columnSpan: headRow.compact && !immersionPill.visible && !headerCount.visible ? 2 : 1
+            Layout.column: headRow.compact ? 0 : 2
             objectName: "view-header-option"
             // Quiet draws it as a chip in the conditions row (DG-021).
             visible: !!root.option && root.section === "tasks" && Style.fills
@@ -480,6 +507,7 @@ Rectangle {
                 spacing: Theme.spXs
                 Text {
                     textFormat: Text.PlainText
+                    visible: !headRow.tight
                     text: root.option ? root.option.label + ":" : ""
                     color: Theme.textMuted
                     font.family: Theme.fontUi
@@ -497,7 +525,7 @@ Rectangle {
             ClickArea {
                 id: optionArea
                 label: root.option ? root.option.label + " " + root.option.value : ""
-                showTip: false
+                showTip: headRow.tight
                 onActivated: optionMenu.popup(optionBtn, 0, optionBtn.height + Theme.spXs)
             }
             AppMenu {
@@ -518,7 +546,12 @@ Rectangle {
                 }
             }
         }
-        Item { Layout.fillWidth: true }
+        Item {
+            visible: !headRow.compact
+            Layout.row: 0
+            Layout.column: 3
+            Layout.fillWidth: true
+        }
 
         // The Calendar's zoom (sheet "Календарь"): День / Неделя / Месяц as
         // tabs at the right; the selected one filled. Each tab's key (z d /
@@ -526,6 +559,9 @@ Rectangle {
         // keyboard on the tab (owner's call, dogfood 2026-10-22).
         Row {
             objectName: "view-header-zoom"
+            Layout.row: headRow.compact ? 1 : 0
+            Layout.columnSpan: headRow.compact && !immersionPill.visible && !headerCount.visible ? 2 : 1
+            Layout.column: headRow.compact ? 0 : 4
             visible: root.calendar
             Layout.alignment: Qt.AlignVCenter
             spacing: Theme.spXs
@@ -536,9 +572,11 @@ Rectangle {
                     id: seg
                     required property var modelData
                     readonly property bool on: root.view === seg.modelData.id
-                    readonly property bool keyShown: seg.modelData.keys.length > 0 && (segCA.hovered || segCA.keyboardFocused)
+                    readonly property bool inlineKey: !headRow.compact && modelData.keys.length > 0 && zoomKey.implicitWidth <= Theme.px(36)
+                    readonly property bool keyShown: inlineKey && (segCA.hovered || segCA.keyboardFocused)
                     objectName: "zoom-" + seg.modelData.id
-                    width: segRow.implicitWidth + 2 * Theme.spMd
+                    width: zoomCaption.implicitWidth + 2 * Theme.spMd
+                           + (inlineKey ? zoomKey.implicitWidth + segRow.spacing : 0)
                     height: Theme.px(28)
                     radius: Theme.radiusMd
                     color: seg.on ? Theme.segmentSelected : (segCA.hovered ? Theme.panel2 : "transparent")
@@ -550,6 +588,7 @@ Rectangle {
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
+                            id: zoomCaption
                             text: seg.modelData.label
                             color: seg.on ? Theme.segmentSelectedText : Theme.textMuted
                             font.family: Theme.fontUi
@@ -557,6 +596,7 @@ Rectangle {
                             font.weight: seg.on ? Theme.fwHeading : Theme.fwBody
                         }
                         KeyHint {
+                            id: zoomKey
                             objectName: "zoom-" + seg.modelData.id + "-key"
                             anchors.verticalCenter: parent.verticalCenter
                             always: true
@@ -567,8 +607,7 @@ Rectangle {
                     ClickArea {
                         id: segCA
                         label: seg.modelData.label + (seg.modelData.keys.length > 0 ? ", " + seg.modelData.keys : "")
-                        // The key is on the tab itself under the pointer.
-                        showTip: false
+                        showTip: !seg.inlineKey
                         role: Accessible.PageTab
                         checkable: true
                         checked: seg.on
@@ -578,11 +617,15 @@ Rectangle {
             }
         }
 
-        // Focus mode is on (APP-160): how long, quietly; a click leaves it.
+        // Keep the held notifications reachable after the end toast expires.
         Rectangle {
             id: immersionPill
+            Layout.row: headRow.compact ? 1 : 0
+            Layout.column: headRow.compact ? 1 : 5
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
             objectName: "topbar-immersion"
-            visible: AppController.immersion
+            readonly property bool waiting: !AppController.immersion && AppController.immersionHeldCount > 0
+            visible: AppController.immersion || waiting
             Layout.preferredHeight: 24
             Layout.preferredWidth: immersionRow.implicitWidth + 2 * Theme.spLg
             radius: Theme.radiusMd
@@ -594,26 +637,26 @@ Rectangle {
             Timer {
                 interval: 1000
                 repeat: true
-                running: AppController.immersion && AppController.appActive
+                running: immersionPill.visible && AppController.immersion && AppController.appActive
+                         && (!root.Window.window || (root.Window.window.visible && root.Window.window.visibility !== Window.Minimized))
                 onTriggered: immersionPill._tick++
             }
             function _elapsed() {
                 immersionPill._tick;
                 const start = AppController.immersionStartedAt;
                 if (!start || !start.getTime) return "0:00";
-                const s = Math.max(0, Math.floor((Date.now() - start.getTime()) / 1000));
-                const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-                const p2 = (n) => (n < 10 ? "0" : "") + n;
-                return h > 0 ? h + ":" + p2(m) + ":" + p2(sec) : m + ":" + p2(sec);
+                return I18n.fmtElapsed((Date.now() - start.getTime()) / 1000);
             }
             RowLayout {
                 id: immersionRow
                 anchors.centerIn: parent
                 spacing: Theme.spSm
-                Rectangle { implicitWidth: 6; implicitHeight: 6; radius: 3; color: Theme.accentStrong }
+                Rectangle { visible: !immersionPill.waiting; implicitWidth: 6; implicitHeight: 6; radius: 3; color: Theme.accentStrong }
+                Icon { visible: immersionPill.waiting; name: "bell"; color: Theme.accentStrong }
                 Text {
                     textFormat: Text.PlainText
-                    text: I18n.t("immersion.on")
+                    visible: !headRow.tight
+                    text: immersionPill.waiting ? I18n.t("immersion.heldHeader") : I18n.t("immersion.on")
                     color: Theme.accentStrong
                     font.pixelSize: Theme.fsXs
                     font.weight: Theme.fwTitle
@@ -621,7 +664,7 @@ Rectangle {
                 Text {
                     objectName: "topbar-immersion-time"
                     textFormat: Text.PlainText
-                    text: immersionPill._elapsed()
+                    text: immersionPill.waiting ? String(AppController.immersionHeldCount) : immersionPill._elapsed()
                     color: Theme.accentStrong
                     font.family: Theme.fontUi
                     font.features: Theme.tabularNums
@@ -631,15 +674,24 @@ Rectangle {
             ClickArea {
                 id: immersionMA
                 objectName: "topbar-immersion-exit"
-                label: I18n.t("immersion.exit")
-                onActivated: AppController.stopImmersion()
+                label: immersionPill.waiting ? I18n.t("immersion.openHeld").arg(AppController.immersionHeldCount)
+                                            : I18n.t("immersion.exit")
+                onActivated: {
+                    if (immersionPill.waiting) AppController.releaseImmersionHeld();
+                    else AppController.stopImmersion();
+                }
             }
         }
 
         // "14 tasks" under the query.
         Text {
+            id: headerCount
             objectName: "view-header-count"
-            visible: root.queryShown && Style.counters && root.resultCount >= 0
+            Layout.row: headRow.compact ? 1 : 0
+            Layout.column: headRow.compact ? 1 : 6
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+            visible: root.queryShown && Style.counters && root.resultCount >= 0 && !headRow.tight
+                     && (!headRow.compact || (!immersionPill.visible && (optionBtn.visible || root.calendar)))
             textFormat: Text.PlainText
             text: I18n.count(Math.max(0, root.resultCount), "query.n.tasks")
             color: Theme.textDim
@@ -654,6 +706,7 @@ Rectangle {
         Rectangle {
             id: queryRow
             objectName: "view-header-query"
+            readonly property bool tight: width < Theme.px(370)
             visible: root.queryShown && root._boxed
             Layout.fillWidth: true
             implicitHeight: Math.max(Theme.chipH + 2 * Theme.spSm, queryFlow.implicitHeight + 2 * Theme.spSm)
@@ -669,6 +722,7 @@ Rectangle {
                 // holds a clause.
                 Icon {
                     objectName: "view-header-query-icon"
+                    visible: !queryRow.tight
                     name: "search"
                     color: Theme.textDim
                     size: Theme.px(14)
@@ -677,6 +731,7 @@ Rectangle {
                 Flow {
                     id: queryFlow
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignVCenter
                     spacing: Theme.spSm
                     // The chips as one group, so the field's width follows
@@ -746,8 +801,32 @@ Rectangle {
                         else root.commitTyped();
                     }
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    clip: true
                     placeholderText: I18n.t("query.placeholder")
-                    color: Theme.text
+                    // Keep the start of inactive expressions visible. Let
+                    // the native caret scroll freely while the user types.
+                    autoScroll: activeFocus
+                    readonly property bool summarize: !activeFocus && text.length > 0
+                            && contentWidth > width - leftPadding - rightPadding + 1
+                    color: summarize ? "transparent" : Theme.text
+                    Text {
+                        objectName: "query-preview"
+                        anchors.fill: parent
+                        leftPadding: searchField.leftPadding
+                        rightPadding: searchField.rightPadding
+                        visible: searchField.summarize
+                        font: searchField.font
+                        color: Theme.text
+                        verticalAlignment: Text.AlignVCenter
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: visible ? searchField.text : ""
+                        Accessible.ignored: true
+                    }
+                    QQC.ToolTip.visible: searchField.summarize && searchField.hovered
+                    QQC.ToolTip.delay: 500
+                    QQC.ToolTip.text: searchField.text
                     placeholderTextColor: Theme.textDim
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
@@ -764,20 +843,27 @@ Rectangle {
                             root.openOffers();
                         }
                     }
-                    Keys.onEscapePressed: (event) => {
-                        if (hints.visible) root.proposing = false;
-                        else if (searchField.text.length > 0) {
-                            searchField.clear();
-                            root.proposing = false;
-                        }
-                        else root.leaveRequested();
-                        event.accepted = true;
-                    }
-                    // Backspace on an empty field takes the last condition back,
-                    // but not the default "status not done": mashed, it took
-                    // every chip and done tasks flooded in (IDIOT-TASKS-10).
-                    // Its × still removes it.
                     Keys.onPressed: (event) => {
+                        // Enter, Escape, Tab, arrows and Backspace belong to
+                        // the input method until its text is committed.
+                        if (searchField.inputMethodComposing) {
+                            event.accepted = false;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Escape) {
+                            if (hints.visible) root.proposing = false;
+                            else if (searchField.text.length > 0) {
+                                searchField.clear();
+                                root.proposing = false;
+                            } else root.leaveRequested();
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (!event.isAutoRepeat) root.finishSearch();
+                            event.accepted = true;
+                            return;
+                        }
                         if (event.key === Qt.Key_Space && (event.modifiers & Qt.ControlModifier)) {
                             root.proposing = true;
                             root.openOffers();
@@ -805,6 +891,8 @@ Rectangle {
                             event.accepted = true;
                             return;
                         }
+                        // An empty Backspace takes the last clause back.
+                        // Preserve the default open filter until clicked.
                         if (event.key === Qt.Key_Backspace && searchField.text.length === 0 && root.conditions.length > 0) {
                             for (let i = root.conditions.length - 1; i >= 0; i--) {
                                 if (root.conditions[i].raw.toLowerCase() === "is:open") continue;
@@ -814,8 +902,6 @@ Rectangle {
                             event.accepted = true;
                         }
                     }
-                    Keys.onReturnPressed: root.finishSearch()
-                    Keys.onEnterPressed: root.finishSearch()
                 }
                 // Clause count is not worth showing; that it *is* a query is.
                 Rectangle {
@@ -835,7 +921,7 @@ Rectangle {
                         color: parent.bad ? Theme.warning : Theme.accentStrong
                         font.family: Theme.fontMono; font.pixelSize: Theme.fsXs
                     }
-                    QQC.ToolTip.visible: bad && (qBadgeHover.hovered || searchField.activeFocus)
+                    QQC.ToolTip.visible: bad && (qBadgeHover.hovered || (searchField.activeFocus && !hints.visible))
                     QQC.ToolTip.text: I18n.t("topbar.searchUnknown").arg(root.searchProblems.join("  "))
                     HoverHandler { id: qBadgeHover }
                 }
@@ -872,7 +958,17 @@ Rectangle {
                     visible: root.lens !== "calendar" && Workspace.tasksShowPresets
                     small: true
                     selected: root.selectedPresets.length > 0 || choice.visible
-                    text: I18n.t("query.filters") + (root.selectedPresets.length ? " · " + root.selectedPresets.length : "")
+                    readonly property string fullLabel: I18n.t("query.filters") + (root.selectedPresets.length ? " · " + root.selectedPresets.length : "")
+                    text: queryRow.tight ? "" : fullLabel
+                    actionHint: queryRow.tight ? fullLabel : ""
+                    Layout.preferredWidth: queryRow.tight ? Theme.chipHSmall : implicitWidth
+                    Layout.preferredHeight: queryRow.tight ? Theme.chipHSmall : implicitHeight
+                    Icon {
+                        anchors.centerIn: parent
+                        visible: queryRow.tight
+                        name: "filter"
+                        color: filters.selected ? Theme.accentStrong : Theme.textMuted
+                    }
                     onClicked: choice.visible ? choice.close() : choice.open()
                     ChoicePopup {
                         id: choice
@@ -923,6 +1019,7 @@ Rectangle {
                     required property var modelData
                     required property int index
                     objectName: "query-quiet-chip-" + qq.index
+                width: Math.min(implicitWidth, quietRow.width)
                     value: qq.modelData.value
                     valueColor: qq.modelData.bad ? Theme.warning : Theme.textMuted
                     onClicked: root.editCondition(qq.index)
@@ -931,6 +1028,7 @@ Rectangle {
             }
             PropertyChip {
                 objectName: "query-quiet-profile"
+                width: Math.min(implicitWidth, quietRow.width)
                 visible: root.profileChipShown
                 value: root.profileName
                 valueColor: Theme.textMuted
@@ -939,6 +1037,7 @@ Rectangle {
             PropertyChip {
                 id: quietOption
                 objectName: "query-quiet-option"
+                width: Math.min(implicitWidth, quietRow.width)
                 visible: !!root.option
                 value: root.option ? String(root.option.value).toLowerCase() : ""
                 valueColor: Theme.textMuted

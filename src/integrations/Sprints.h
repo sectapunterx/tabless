@@ -14,6 +14,10 @@ namespace heap::integrations {
 struct SprintMarker {
   QString name;
   QString state;  // "active" | "future"
+  QString site;
+  QString id;
+  QString key;
+  bool ambiguous = false;  // show the source next to a repeated name
   QDate start;    // local dates; invalid when Jira gave none
   QDate end;
   int tasks = 0;  // unarchived cards in it
@@ -23,7 +27,7 @@ struct SprintMarker {
 SprintMarker sprintOf(const Task& t);
 
 // The distinct sprints of `tasks` (unarchived ones) whose end falls in
-// [from, to], by end date then name. One sprint = one name and end date.
+// [from, to], by end date then name. Jira IDs are instance-scoped.
 QVector<SprintMarker> sprintMarkers(const QVector<Task>& tasks, const QDate& from, const QDate& to);
 
 // The active sprint of `tasks` that ends first on or after `today`, or an

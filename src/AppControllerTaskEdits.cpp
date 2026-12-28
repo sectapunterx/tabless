@@ -114,7 +114,7 @@ void AppController::setSelectedTasksLabel(const QString& label, bool present) {
 bool AppController::passesFilter_(
     int row, const heap::query::TaskQuery& q, const QStringList& priorities, bool showArchived, bool hideDone) const {
   const Task& t = m_tasks.items().at(row);
-  if((t.archived && !showArchived) || (hideDone && q.isDone(t))) {
+  if((t.archived && !showArchived && !q.asksArchived()) || (hideDone && q.isDone(t))) {
     return false;
   }
   if(!priorities.isEmpty() && !priorities.contains(heap::local::effectivePriority(t))) {
@@ -165,12 +165,31 @@ void AppController::setSelectionFilter(const QString& search, const QStringList&
   pruneSelectionToFilter_();
 }
 
+bool AppController::canSelectForEdit_() {
+  if(m_selectionFilter.search.isEmpty()) {
+    return true;
+  }
+  const auto issues = searchProblems(m_selectionFilter.search);
+  if(issues.isEmpty()) {
+    return true;
+  }
+  clearSelection();
+  emit toast(tr_("selection.invalidFilter").arg(issues.first()), QStringLiteral("warning"));
+  return false;
+}
+
 void AppController::pruneSelectionToFilter_() {
   if(m_selectedTaskIds.isEmpty()) {
     return;
   }
   const SelectionFilter& f = m_selectionFilter;
   const heap::query::TaskQuery q = compileTaskQuery_(f.search);
+  // A partial filter can preview the valid clauses while typing. A bulk
+  // command must never inherit the widened preview as its target.
+  if(!q.unknownClauses().isEmpty()) {
+    clearSelection();
+    return;
+  }
   QSet<QString> kept;
   for(const QString& id : std::as_const(m_selectedTaskIds)) {
     const int row = m_tasks.indexOfId(id);

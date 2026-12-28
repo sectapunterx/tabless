@@ -34,6 +34,47 @@ TestCase {
                 Qt.formatDate(AppController.selectedDate, "yyyy-MM-dd"));
     }
 
+    function test_moving_a_meeting_never_retargets_its_task_by_an_unqualified_key() {
+        const ed = make('import TodoCpp; EventEditor { width: 480; height: 480 }');
+        const ev = AppController.newEventDraft(10, new Date());
+        ev.taskId = "synthetic-task";
+        AppController.saveEvent(ev);
+        try {
+            ed.showForId(ev.id);
+            const change = findChild(ed, "event-confirm-profile");
+            ed.selectProfile("");
+            tryCompare(change, "opened", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(change, "visible", false);
+            compare(ed.taskId, ev.taskId);
+            compare(ed.profileId, ev.profileId);
+            ed.selectProfile("");
+            tryCompare(change, "opened", true);
+            findChild(change, "event-confirm-unlink").clicked();
+            tryCompare(change, "visible", false);
+            compare(AppController.eventById(ev.id).taskId, "");
+            compare(AppController.eventById(ev.id).profileId, "");
+        } finally {
+            ed.close();
+            AppController.deleteEvent(ev.id);
+        }
+    }
+
+    function test_calendar_review_is_bound_to_the_source_revision_and_current_rights() {
+        const ed = make('import TodoCpp; EventEditor { }');
+        const source = { version: "read1", actions: ["accepted", "tentative"], writeEnabled: true };
+        ed.pendingVersion = source.version;
+        ed.pendingAction = "accepted";
+        verify(ed.reviewStillCurrent(source));
+        verify(ed.reviewStillCurrent(Object.assign({}, source, { updated: "another-calendar" })));
+        verify(!ed.reviewStillCurrent(Object.assign({}, source, { busy: true })));
+        verify(!ed.reviewStillCurrent(Object.assign({}, source, { actions: ["tentative"] })));
+        verify(!ed.reviewStillCurrent(Object.assign({}, source, { version: "read2" })));
+        verify(!ed.reviewStillCurrent(Object.assign({}, source, { writeEnabled: false })));
+        ed.pendingAction = "";
+        verify(!ed.reviewStillCurrent(source));
+    }
+
     // _formatHour is the inverse of the fractional-hour model encoding.
     function test_format_hour() {
         const ed = make('import TodoCpp; EventEditor { }');
@@ -375,6 +416,7 @@ TestCase {
         verify(att !== null && sug !== null);
 
         att.forceActiveFocus();
+        verify(!sug.isOpen, "Tab through an empty field must not add people");
         att.text = "zelt";
         att.cursorPosition = 4;
         tryVerify(() => sug.isOpen, 1000, "no suggestions for a contact's name");
@@ -387,6 +429,52 @@ TestCase {
 
         ed.close();
         AppController.deletePerson(pid);
+    }
+
+    function test_the_page_and_call_have_distinct_destinations() {
+        const ed = make('import TodoCpp; EventEditor { width: 470; height: 480 }');
+        const d = AppController.newEventDraft(10, new Date());
+        d.id = "sub:probe:private-room";
+        d.title = "Sprint sync";
+        d.imported = true;
+        d.url = "https://docs.example.invalid/agendas/";
+        d.conferenceUrl = "https://video.example.invalid/session/";
+        d.joinUrl = d.conferenceUrl;
+        ed.showForDraft(d);
+        tryVerify(() => ed.opened);
+        const call = findChild(ed, "event-call");
+        const page = findChild(ed, "event-page-url");
+        const join = findChild(ed, "event-join");
+        compare(call.text, d.conferenceUrl);
+        compare(join.target, call.text);
+        compare(page.text, d.url);
+        verify(call.readOnly && page.readOnly);
+        verify(findChild(ed, "event-document").visible);
+        ed.close();
+    }
+
+    function test_local_room_edit_keeps_the_event_page_and_reopens() {
+        const ed = make('import TodoCpp; EventEditor { width: 470; height: 480 }');
+        const d = AppController.newEventDraft(10, new Date());
+        d.title = "Calendar links";
+        d.url = "https://docs.example.invalid/spec";
+        d.conferenceUrl = "https://video.example.invalid/first";
+        AppController.saveEvent(d);
+        try {
+            ed.showForId(d.id);
+            const next = "https://video.example.invalid/new";
+            findChild(ed, "event-call").text = next;
+            ed.flush();
+            compare(AppController.meetingJoinUrl(d.id), next);
+            compare(findChild(ed, "event-join").target, next);
+            ed.close();
+            ed.showForId(d.id);
+            compare(findChild(ed, "event-page-url").text, d.url);
+            compare(findChild(ed, "event-call").text, next);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(d.id);
+        }
     }
 
     // APP-118: a meeting from a calendar link opens read-only — no field takes
@@ -405,6 +493,15 @@ TestCase {
         verify(findChild(ed, "event-agenda").readOnly);
         verify(!findChild(ed, "event-delete").visible);
         verify(findChild(ed, "event-join").visible);
+        verify(findChild(ed, "event-external").visible);
+        verify(!findChild(ed, "event-source-permission").visible);
+        verify(!findChild(ed, "event-source-confirm").visible);
+        verify(!AppController.submitCalendarAction(d.id, "", "accepted", ""));
+        verify(!findChild(ed, "event-reminder").enabled);
+        verify(!findChild(ed, "event-repeat").enabled);
+        verify(!findChild(ed, "event-profile").enabled);
+        findChild(ed, "event-attendees").forceActiveFocus();
+        verify(!findChild(ed, "event-attendee-suggest").isOpen);
         ed.close();
     }
 
@@ -438,6 +535,38 @@ TestCase {
         compare(occ.length, 1);
         return { ev: ev, occ: occ[0] };
     }
+    function test_zone_change_prompts_and_escape_restores_the_original_clock() {
+        const s = tc._series("zone consent", 501);
+        const ed = make('import TodoCpp; EventEditor { }');
+        ed.showForOccurrence(s.occ);
+        const zone = ed.tz;
+        ed.setZone("America/New_York");
+        tryVerify(() => ed.scopePrompt.opened);
+        ed.scopePrompt.close();
+        tryCompare(ed, "tz", zone);
+        compare(AppController.eventSeriesMaster(s.ev.id).tz, zone);
+        ed.close();
+        AppController.deleteEvent(s.ev.id);
+    }
+
+    function test_override_keeps_identity_when_a_different_meeting_has_the_same_title_and_start() {
+        const s = tc._series("two exact names", 514);
+        const other = AppController.newEventDraft(9, s.occ.date);
+        other.title = s.ev.title;
+        other.end = 10;
+        AppController.saveEvent(other);
+        const ed = make('import TodoCpp; EventEditor { }');
+        ed.showForOccurrence(s.occ);
+        ed._save("time");
+        tryVerify(() => ed.scopePrompt.opened);
+        ed.scopePrompt.answer("this");
+        verify(ed.eventId !== other.id);
+        compare(AppController.eventById(ed.eventId).masterId, s.ev.id);
+        ed.close();
+        AppController.deleteEvent(other.id);
+        AppController.deleteEvent(s.ev.id);
+    }
+
     function test_a_generated_occurrence_asks_the_scope_for_a_rule_change() {
         const s = tc._series("scope probe series", 460);
         const ed = make('import TodoCpp; EventEditor { }');

@@ -1,6 +1,9 @@
 #include "git/RemoteRepo.h"
 
 #include <QRegularExpression>
+#include <QUrl>
+
+#include <utility>
 
 namespace heap::git {
 
@@ -110,7 +113,7 @@ namespace {
 bool looksLikeForge(const RemoteSpec& spec) {
   const QString host = spec.host.toLower();
   static const QStringList forges{QStringLiteral("github.com"), QStringLiteral("gitlab.com"), QStringLiteral("bitbucket.org")};
-  return forges.contains(host) || spec.user == QLatin1String("git");
+  return forges.contains(host) || spec.user == QLatin1String("git") || spec.path.endsWith(QStringLiteral(".git"), Qt::CaseInsensitive);
 }
 
 RemoteFormCheck finish(const QString& text) {
@@ -129,6 +132,15 @@ RemoteFormCheck finish(const QString& text) {
 }
 
 }  // namespace
+
+bool isCloneAddress(const QString& text) {
+  const QString value = text.trimmed();
+  if(value.contains(QStringLiteral("://")) && !value.startsWith(QStringLiteral("ssh://"), Qt::CaseInsensitive)) {
+    return true;
+  }
+  const auto spec = parseRemoteSpec(value);
+  return spec && looksLikeForge(*spec);
+}
 
 RemoteFormCheck checkRemoteForm(const QString& hostText, const QString& pathText) {
   const QString host = hostText.trimmed();
@@ -191,7 +203,8 @@ RemoteFormCheck checkRemoteForm(const QString& hostText, const QString& pathText
   return finish(host + QLatin1Char(':') + path);
 }
 
-QStringList parseSshConfigHosts(const QString& text, QStringList* includes) {
+QStringList parseSshConfigHosts(const QString& text, QStringList* includes, QHash<QString, QString>* aliases) {
+  QStringList current;
   QStringList out;
   static const QRegularExpression kv(QStringLiteral(R"(^(\S+?)\s*(?:=\s*|\s+)(.*)$)"));
   static const QRegularExpression ws(QStringLiteral("\\s+"));
@@ -207,19 +220,43 @@ QStringList parseSshConfigHosts(const QString& text, QStringList* includes) {
     const QString key = m.captured(1).toLower();
     const QStringList values = m.captured(2).split(ws, Qt::SkipEmptyParts);
     if(key == QLatin1String("host")) {
+      current.clear();
+      bool literal = true;
       for(QString v : values) {
+        if(v.startsWith(QLatin1Char('#'))) {
+          break;
+        }
         if(v.startsWith(QLatin1Char('"')) && v.endsWith(QLatin1Char('"')) && v.size() >= 2) {
           v = v.mid(1, v.size() - 2);
         }
         if(v.isEmpty() || v.contains(QLatin1Char('*')) || v.contains(QLatin1Char('?')) || v.startsWith(QLatin1Char('!'))) {
+          literal = false;
           continue;
         }
+        current << v.toLower();
         if(!out.contains(v)) {
           out << v;
         }
       }
-    } else if(key == QLatin1String("include") && includes) {
-      *includes << values;
+      if(!literal) {
+        current.clear();
+      }
+    } else if(key == QLatin1String("match") || key == QLatin1String("include")) {
+      current.clear();
+      if(includes && key == QLatin1String("include")) {
+        *includes << values;
+      }
+    } else if(key == QLatin1String("hostname") && aliases) {
+      static const QRegularExpression host(QStringLiteral(R"(^[A-Za-z0-9][A-Za-z0-9.-]*$)"));
+      const auto target = values.value(0).toLower();
+      if(host.match(target).hasMatch()) {
+        for(const auto& alias : std::as_const(current)) {
+          if(!aliases->contains(alias)) {
+            aliases->insert(alias, target);
+          }
+        }
+      }
+      current.clear();
     }
   }
   return out;
@@ -431,20 +468,21 @@ ForgeRepo forgeRepoFromRemoteUrl(const QString& url) {
                                            QRegularExpression::CaseInsensitiveOption);
   const auto m = schemeRx.match(u);
   if(m.hasMatch()) {
-    hostPart = m.captured(2);
-    path = m.captured(3);
-    const qsizetype at = hostPart.lastIndexOf(QLatin1Char('@'));
-    if(at >= 0) {
-      hostPart = hostPart.mid(at + 1);
+    const QUrl origin(u);
+    if(!origin.isValid() || origin.host().isEmpty()) {
+      return {};
     }
-    const qsizetype colon = hostPart.indexOf(QLatin1Char(':'));
-    if(colon >= 0) {
-      hostPart = hostPart.left(colon);
+    hostPart = origin.host();
+    path = origin.path();
+    if(origin.scheme() == QLatin1String("https") || origin.scheme() == QLatin1String("http")) {
+      r.webRoot = origin.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment).toString();
+    } else if(origin.scheme() != QLatin1String("ssh") && origin.scheme() != QLatin1String("git")) {
+      return {};
     }
   } else {
     // scp-like: git@github.com:owner/name.git
     const qsizetype colon = u.indexOf(QLatin1Char(':'));
-    if(colon <= 0) {
+    if(colon <= 0 || (colon == 1 && u.mid(2).startsWith(QLatin1Char('/')))) {
       return r;
     }
     hostPart = u.left(colon);
@@ -463,6 +501,10 @@ ForgeRepo forgeRepoFromRemoteUrl(const QString& url) {
   if(path.endsWith(QStringLiteral(".git"))) {
     path.chop(4);
   }
+  if(path.contains("\\") || path.contains("//") || path.split('/').contains("..") || path.split('/').contains(".") || path.contains('\n') ||
+     path.contains('\r') || hostPart.contains('/') || hostPart.contains('\\') || hostPart.startsWith('-')) {
+    return {};
+  }
   r.host = hostPart.toLower();
   r.path = path;
   return r;
@@ -479,7 +521,7 @@ QString glabRepoArg(const ForgeRepo& repo) {
   if(!repo.valid()) {
     return {};
   }
-  return QStringLiteral("https://") + repo.host + QLatin1Char('/') + repo.path;
+  return (repo.webRoot.isEmpty() ? QStringLiteral("https://") + repo.host : repo.webRoot) + QLatin1Char('/') + repo.path;
 }
 
 QList<QStringList> remotePollCommands() {

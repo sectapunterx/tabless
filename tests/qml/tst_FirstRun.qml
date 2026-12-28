@@ -32,6 +32,108 @@ TestCase {
         AppController.deleteTask(id);
     }
 
+    function test_date_words_can_be_corrected_before_the_first_save() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 540 }', host);
+        const input = findChild(hero, "first-run-input");
+        const when = findChild(hero, "first-run-when");
+        const before = AppController.tasks.rowCount();
+        const original = AppController.selectedDate;
+        try {
+            input.text = "tomorrow 10:00";
+            tryVerify(() => when.visible);
+            mouseClick(findChild(hero, "first-run-add"));
+            compare(input.text, "tomorrow 10:00");
+            verify(findChild(hero, "first-run-error").visible);
+            compare(AppController.tasks.rowCount(), before);
+            input.text = "Discuss tomorrow";
+            tryVerify(() => hero._shown === input.text && when.visible);
+            when.removed();
+            verify(!when.visible);
+            verify(input.activeFocus);
+            input.text = "Discuss tomorrow with the team";
+            tryVerify(() => hero._shown === input.text);
+            verify(!when.visible, "editing the title rescheduled a rejected date");
+            const id = hero.submit();
+            verify(id.length > 0);
+            compare(AppController.taskById(id).title, "Discuss tomorrow with the team");
+            AppController.undo();
+            compare(AppController.tasks.rowCount(), before);
+        } finally {
+            AppController.selectedDate = original;
+        }
+    }
+
+    function test_return_to_the_single_undated_task_in_a_quiet_day() {
+        const owner = AppController.activeProfileId;
+        const oldDate = AppController.selectedDate;
+        const fresh = AppController.createProfile("FirstUndated", "");
+        try {
+            AppController.activeProfileId = fresh;
+            const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 540 }', host);
+            const input = findChild(hero, "first-run-input");
+            input.text = "Check retry logs";
+            const id = hero.submit();
+            verify(id.length > 0);
+            const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+            const empty = findChild(v, "today-empty");
+            const action = findChild(v, "today-empty-open");
+            tryVerify(() => empty.visible && empty.text.indexOf("Check retry logs") >= 0);
+            const opened = [];
+            v.taskClicked.connect((key) => opened.push(key));
+            action.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            tryVerify(() => opened.length === 1);
+            compare(opened[0], id);
+            // Even before the next queued update a stale day must not open
+            // the same-looking key from the profile just switched to.
+            v.activeView = false;
+            AppController.activeProfileId = owner;
+            action.activated();
+            compare(opened.length, 1);
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.selectedDate = oldDate;
+            AppController.deleteProfile(fresh);
+        }
+    }
+
+    function test_unfinished_line_stays_with_its_profile_and_never_uses_another_target() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 500; property string review: ""; onReviewRequested: (raw, rejected) => review = raw }', host);
+        const input = findChild(hero, "first-run-input");
+        const own = AppController.activeProfileId;
+        const before = AppController.tasks.rowCount();
+        input.text = "Private draft";
+        const other = AppController.createProfile("FirstRunOther", "");
+        try {
+            AppController.activeProfileId = other;
+            compare(input.text, "");
+            input.text = "Other draft";
+            AppController.activeProfileId = own;
+            compare(input.text, "Private draft");
+            input.text = "Review +FirstRunOther";
+            compare(hero.submit(), "");
+            compare(hero.review, input.text);
+            compare(AppController.activeProfileId, own);
+            compare(AppController.tasks.rowCount(), before);
+        } finally {
+            AppController.activeProfileId = own;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_no_stale_hint_for_a_rebound_or_cleared_key() {
+        const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
+        const original = AppController.shortcutFor("task.done");
+        try {
+            compare(hero.keyCards[1].keys, AppController.shortcutText("task.done"));
+            verify(AppController.setShortcut("task.done", ""));
+            tryVerify(() => hero.keyCards.length === 2);
+            verify(!hero.keyCards.some(card => card.text === I18n.t("first.key.done")));
+        } finally {
+            AppController.setShortcut("task.done", original);
+        }
+    }
+
     function test_three_keys_and_the_ways_in() {
         const hero = createTemporaryQmlObject('import TodoCpp; FirstRunHero { width: 800 }', host);
         verify(findChild(hero, "first-run-connect") !== null);

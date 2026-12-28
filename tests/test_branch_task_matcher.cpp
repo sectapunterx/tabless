@@ -13,6 +13,14 @@ TEST(Matcher, PrefixedExplicit) {
   EXPECT_EQ(r.numericPart, 2398);
 }
 
+TEST(Matcher, ABranchWithTwoKeysNeedsAnExplicitChoice) {
+  const BranchTaskMatcher matcher({"ONE", "TWO"});
+  EXPECT_FALSE(matcher.extract("feature/ONE-8-TWO-8").matched);
+  EXPECT_FALSE(matcher.extract("ONE-8-ONE-9").matched);
+  EXPECT_EQ(matcher.explicitKeys("ONE-8-ONE-9").size(), 2);
+  EXPECT_EQ(matcher.extract("ONE-8-one-8").taskId, QStringLiteral("ONE-8"));
+}
+
 TEST(Matcher, PrefixCaseInsensitiveCanonicalized) {
   BranchTaskMatcher m({"LTE"});
   auto r = m.extract("fix/lte-2398");

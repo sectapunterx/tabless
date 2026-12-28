@@ -47,11 +47,14 @@ Popup {
     signal navigateToSnippets(string text)
     signal navigateToContacts(string text)
     signal openTask(string taskId)
+    signal openMemoryHit(var hit)
+    // The host settles unsaved work before opening another profile.
+    property var profileRoute: null
     signal openPerson(string personId)
+    signal openMeeting(string eventId)
     // A note hit carries the line its section starts on, so opening it lands
     // the reader where the words were rather than at the top of the note.
-    signal navigateToNoteLine(int line)
-    signal navigateToDocPage(string pageId)
+    signal openDocument(string profileId, string kind, string id, int line)
     // Words met only in notes' bodies: the notes list, filtered by them (A4-8).
     signal searchNotes(string text)
 
@@ -60,6 +63,7 @@ Popup {
     // ("view.board", "task.new", "theme.toggle"…) plus "settings:<section>"
     // and a palette-only one ("event.new").
     signal commandRequested(string id)
+    signal settingRequested(var entry)
     // This filter in Tasks: on the board, as a list, or saved as a view
     // (mode "board" | "list" | "save").
     signal queryRequested(string query, string mode)
@@ -74,17 +78,71 @@ Popup {
     property var contextProvider: null
     property var _context: []
 
+    property var _settingIndex: null
     property var _entries: []           // cached full list
     property var _rows: []              // what the list shows: headers and entries
     property var _matches: []           // the entries of _rows, in order — what ↑↓ walk
     property int _selectedIdx: 0
     property int _previewRev: 0
+    // Page through the index rather than through the ranked command list.
+    // Preview rows stay short even for large diagnostic logs.
+    property int textOffset: 0
+    property int textTotal: 0
+    readonly property int textPageSize: 5
+    function _textMatches(words) {
+        const query = String(words || "").trim();
+        if (query.length < 2) return {total: 0, rows: []};
+        const page = AppController.paletteTextPage(query, root.textOffset, root.textPageSize);
+        const first = query.split(/\s+/)[0];
+        page.rows = page.rows.map(entry => {
+            const row = Object.assign({}, entry);
+            const line = row.matchLine === undefined ? row.line : row.matchLine;
+            row._snippet = root._snippetFor(row.body, first) || root._escapeHtml(row.body.trim());
+            row.keys = "L" + (line + 1);
+            return row;
+        });
+        return page;
+    }
+    function _addTextMatches(rows: var, page: var) : void {
+        if (!page.total) return;
+        const first = root.textOffset + 1;
+        const last = root.textOffset + page.rows.length;
+        const range = page.total > page.rows.length ? first + "–" + last + " / " + page.total : String(page.total);
+        rows.push({ header: true, label: I18n.t("cmd.group.inText").arg(range) });
+        for (const hit of page.rows) rows.push(hit);
+        if (last < page.total)
+            rows.push({ kind: "action", action: "pageText", offset: last, label: I18n.t("cmd.text.next"),
+                        keys: AppController.keyText("Ctrl+PgDown"), sub: "" });
+        if (root.textOffset)
+            rows.push({ kind: "action", action: "pageText", offset: Math.max(0, root.textOffset - root.textPageSize),
+                        label: I18n.t("cmd.text.prev"), keys: AppController.keyText("Ctrl+PgUp"), sub: "" });
+    }
+    function _pageText(offset) {
+        if (offset < 0 || offset >= root.textTotal) return;
+        root.textOffset = offset;
+        root._rebuild();
+        const i = root._matches.findIndex(row => row.matchLine !== undefined);
+        if (i >= 0) root._selectedIdx = i;
+        searchField.forceActiveFocus();
+    }
+
+
     readonly property var _selectedEntry: root._selectedIdx >= 0 && root._selectedIdx < root._matches.length
                                            ? root._matches[root._selectedIdx] : null
     readonly property bool _showPreview: searchField.text.trim().length > 0 && root._selectedEntry !== null
-                                         && (root._selectedEntry.kind === "task" || root._selectedEntry.kind === "note")
+                                         && ((root._selectedEntry.kind === "task" && (!root._selectedEntry.profileId ||
+                                             root._selectedEntry.profileId === AppController.activeProfileId)) || root._selectedEntry.kind === "note")
+    function _localTask(taskId) {
+        const picked = root._selectedEntry;
+        if (!taskId || !picked || picked.kind !== "task" || picked.taskId !== taskId) return false;
+        if (picked.profileId && picked.profileId !== AppController.activeProfileId) {
+            AppController.showToast(I18n.t("cmd.switchFirst"));
+            return false;
+        }
+        return true;
+    }
     function _toggleSelectedDone(taskId) {
-        if (!taskId) return;
+        if (!root._localTask(taskId)) return;
         const idx = root._selectedIdx;
         AppController.toggleDone([taskId]);
         root._entries = AppController.commandPaletteEntries().concat(root._commands());
@@ -93,7 +151,7 @@ Popup {
         root._previewRev++;
     }
     function _toggleSelectedTimer(taskId) {
-        if (!taskId) return;
+        if (!root._localTask(taskId)) return;
         const t = AppController.taskById(taskId);
         if (t && t.isTiming) AppController.stopTaskTimer(taskId);
         else AppController.startTaskTimer(taskId);
@@ -147,6 +205,10 @@ Popup {
     // Words a command is looked for by that are not in its name (A5-5): a
     // panicked "восстановить" / "backup" found nothing but "create a task".
     readonly property var _paletteKeywords: ({
+        "profile.open": "palette.kw.profiles",
+        "app.report": "palette.kw.report",
+        "app.quit": "palette.kw.quit",
+        "workspace.customize": "palette.kw.workspace",
         "timeMachine.open": "palette.kw.timeMachine"
     })
     function _keywordsFor(id) {
@@ -154,6 +216,7 @@ Popup {
     }
 
     readonly property var _paletteLabels: ({
+        "workspace.customize": "ws.cmd.customize",
         "timeMachine.open": "palette.cmd.timeMachine",
         "standup.draft":    "palette.cmd.standupDraft",
         "recap.open":       "palette.cmd.weeklyRecap",
@@ -226,7 +289,7 @@ Popup {
             out.push({ kind: "command", commandId: "savedview:" + views[v].id,
                        label: I18n.t("palette.cmd.savedView").arg(views[v].name),
                        sub: v < 9 ? AppController.shortcutText("savedView." + (v + 1)) : "",
-                       body: views[v].query });
+                       body: views[v].query, viewName: views[v].name });
         }
         out.push({ kind: "command", commandId: "savedview.save", label: I18n.t("palette.cmd.saveView"), sub: "",
                    keywords: root._enOf("palette.cmd.saveView") });
@@ -247,12 +310,6 @@ Popup {
             for (const cc of ["color", "archive", "doing"])
                 out.push({ kind: "command", commandId: "column:" + cc, label: I18n.t("palette.cmd.column." + cc), sub: "",
                            keywords: root._enOf("palette.cmd.column." + cc) });
-        out.push({ kind: "command", commandId: "workspace.customize", label: I18n.t("ws.cmd.customize"),
-                   sub: "", keywords: root._enOf("ws.cmd.customize") });
-        out.push({ kind: "command", commandId: "debug.light", label: I18n.t("palette.cmd.debugLight"),
-                   sub: "", keywords: root._enOf("palette.cmd.debugLight") });
-        out.push({ kind: "command", commandId: "debug.heavy", label: I18n.t("palette.cmd.debugHeavy"),
-                   sub: "", keywords: root._enOf("palette.cmd.debugHeavy") });
         // Integrations health (APP-164) lives at the top of that section.
         out.push({ kind: "setting", commandId: "settings:integrations", label: I18n.t("palette.cmd.integrationsHealth"),
                    sub: I18n.t("health.hint"), keywords: root._enOf("palette.cmd.integrationsHealth") });
@@ -279,7 +336,8 @@ Popup {
     readonly property int _recentMax: 8
     function _key(e) {
         if (!e) return "";
-        const id = e.commandId || e.taskId || e.personId || e.templateName || e.eventId
+        const local = e.taskId || e.personId || e.eventId;
+        const id = e.commandId || (local && e.profileId ? e.profileId + "#" + local : local) || e.templateName
                 // Which note and which heading in it: profile + line alone
                 // made every note's title row the same key (KNOW-5).
                 || (e.kind === "note" ? (e.profileId || "") + "#" + (e.noteId || "") + "#" + (e.line || 0) : "")
@@ -296,9 +354,11 @@ Popup {
     }
     function _recentKeys() {
         const r = _settingsObj().paletteRecents;
-        return Array.isArray(r) ? r.filter(function (k) { return typeof k === "string"; }) : [];
+        // Utility results and error snippets can contain private text.
+        return Array.isArray(r) ? r.filter(k => typeof k === "string" && !/^(devutil|seen):/.test(k)) : [];
     }
     function _remember(entry) {
+        if (entry.kind === "devutil" || entry.kind === "seen" || entry.settingsItem) return;
         const k = _key(entry);
         // An undo step is gone once taken back: not a recent.
         if (!k.length || String(entry.commandId || "").indexOf("undo:") === 0) return;
@@ -381,7 +441,7 @@ Popup {
         const ql = trimmed.toLowerCase();
         const foldedTerms = trimmed.length >= 2 ? Match.fold(trimmed).split(/\s+/).filter(w => w.length > 0) : [];
         const noteHits = new Map();
-        if (!commandsOnly && foldedTerms.length > 0) {
+        if (!commandsOnly && !bodyNotesOnly && foldedTerms.length > 0) {
             for (const hit of AppController.searchFullText(trimmed, 0, true))
                 noteHits.set(_key(hit), hit.body);
         }
@@ -391,6 +451,7 @@ Popup {
             if (skipActiveTasks && e.kind === "task" && e.profileId === activeProf) continue;
             if (e._headText === undefined) e._headText = e.label + " " + (e.sub || "");
             let score = _fuzzyScore(trimmed, e._headText);
+            if (e.viewName && Match.fold(e.viewName) === Match.fold(trimmed)) score = 10000;
             // A command's other names: whole words only, no typo tolerance.
             if (e.keywords && Match.bodyHit(trimmed, e.keywords)) score = Math.max(score, 60);
             // The words themselves in the label beat a scattered subsequence:
@@ -410,7 +471,7 @@ Popup {
             // Full-text (HEAP-80): every word in the body, with a context
             // snippet. A body hit floors the entry at tier 5, below head matches.
             const isNote = e.kind === "note" || e.kind === "docPage";
-            if (!commandsOnly && foldedTerms.length > 0 && (isNote || (!bodyNotesOnly && e.body))) {
+            if (!commandsOnly && !bodyNotesOnly && foldedTerms.length > 0 && (isNote || e.body)) {
                 let body = "";
                 if (isNote) {
                     body = noteHits.get(_key(e)) || "";
@@ -419,11 +480,7 @@ Popup {
                     if (foldedTerms.every(w => e._foldedBody.indexOf(w) >= 0)) body = e.body;
                 }
                 if (body) {
-                    if (!bodyNotesOnly) {
-                        snippet = _snippetFor(body, ql.indexOf(" ") < 0 ? trimmed : firstWord);
-                    } else if (score < 0) {
-                        snippet = " ";
-                    }
+                    snippet = _snippetFor(body, ql.indexOf(" ") < 0 ? trimmed : firstWord);
                     score = Math.max(score, 5);
                 }
             }
@@ -431,6 +488,19 @@ Popup {
             // tiny boost so an entry in the active profile floats up
             const profBonus = (e.profileId === activeProf) ? 1 : 0;
             out.push({ entry: e, score: score + profBonus, snippet: snippet, bodyOnly: score <= 5 && snippet.length > 0 });
+        }
+        if (trimmed.length >= 3 && trimmed.length <= 100) {
+            if (!root._settingIndex)
+                root._settingIndex = SettingsIdx.build(I18n, I18n.lang,
+                    SettingsIdx.visibleProviders(AppController.integrationCatalog(), false), []);
+            for (const hit of SettingsIdx.destinations(root._settingIndex, trimmed)) {
+                const item = hit.item;
+                out.push({entry: {kind: "setting", commandId: "setting:" + item.id,
+                                settingsItem: item, label: item.title,
+                                sub: I18n.t("palette.cmd.settings").arg(I18n.t("settings.section." + item.section + ".title")),
+                                keywords: (item.aliases || []).concat(item.titleEn || "").join(" ")},
+                          score: hit.exact ? (item.provider ? 210 : 95) : 45, snippet: "", bodyOnly: false});
+            }
         }
         out.sort(function (a, b) { return b.score - a.score; });
         return out.slice(0, 80).map(function (x) {
@@ -442,11 +512,36 @@ Popup {
     }
 
     function _activate(entry) {
-        if (!entry) return;
-        _remember(entry);
-        const switchProfile = (entry.profileId && entry.profileId !== AppController.activeProfileId);
-        if (switchProfile) AppController.activeProfileId = entry.profileId;
+        if (!entry || entry.off) return;
+        if (entry.kind === "seen") {
+            root.close();
+            Qt.callLater(() => root.openMemoryHit(entry.hit));
+            return;
+        }
+        const kind = entry.kind;
+        if (kind === "note" || kind === "docPage") {
+            const id = entry.hitId || entry.noteId || entry.pageId || "";
+            const profile = entry.profileId || AppController.activeProfileId;
+            const line = entry.matchLine === undefined ? entry.line || 0 : entry.matchLine;
+            _remember(entry);
+            root.close();
+            Qt.callLater(() => root.openDocument(profile, kind, id, Math.max(0, line)));
+            return;
+        }
+        const other = entry.profileId && entry.profileId !== AppController.activeProfileId;
+        if (root.profileRoute && (other || kind === "task")) {
+            root.close();
+            Qt.callLater(() => root.profileRoute(entry.profileId || AppController.activeProfileId,
+                                                 () => root._runEntry(entry)));
+            return;
+        }
+        if (other) AppController.activeProfileId = entry.profileId;
+        root._runEntry(entry);
+    }
+    function _runEntry(entry) {
         Qt.callLater(function () {
+            if (entry.profileId && AppController.activeProfileId !== entry.profileId) return;
+            root._remember(entry);
             if (entry.kind === "profile") {
                 // already switched above
             } else if (entry.commandId === "goto-date") {
@@ -458,7 +553,8 @@ Popup {
             } else if (entry.kind === "command" || entry.kind === "setting") {
                 // Closed first: a command often opens a popup of its own.
                 root.close();
-                root.commandRequested(entry.commandId);
+                if (entry.settingsItem) root.settingRequested(entry.settingsItem);
+                else root.commandRequested(entry.commandId);
                 return;
             } else if (entry.kind === "task") {
                 // The editor opens over any view that shows tasks; only a view
@@ -478,43 +574,18 @@ Popup {
                 root.navigateToContacts(entry.label);
             } else if (entry.kind === "person") {
                 root.openPerson(entry.personId);
-            } else if (entry.kind === "note") {
-                // Any note of the profile, not just the open one.
-                // Asked for even when it is the open one: Notes would open
-                // on a new note otherwise (dogfood 2026-10-20).
-                AppController.activeNoteId = entry.noteId || AppController.activeNoteId;
-                AppController.currentView = "notes";
-                root.navigateToNoteLine(entry.line !== undefined ? entry.line : 0);
-            } else if (entry.kind === "docPage") {
-                AppController.activeDocPageId = entry.pageId;
-                AppController.currentView = "docs";
-                root.navigateToDocPage(entry.pageId);
             } else if (entry.kind === "dailyNote") {
                 AppController.currentView = "notes";
                 AppController.openDailyNote();
             } else if (entry.kind === "event") {
-                // The week the event is in, selected on the day it falls on —
-                // landing on the month would leave the reader to find it again.
-                if (entry.eventDate) AppController.selectedDate = entry.eventDate;
-                AppController.currentView = "week";
+                root.close();
+                root.openMeeting(entry.eventId);
+                return;
             } else if (entry.kind === "devutil") {
                 AppController.copyToClipboard(String(entry.value || ""));
                 AppController.showToast(I18n.t("settings.theme.copied"));
                 root.close();
                 return;
-            } else if (entry.kind === "seen") {
-                if (entry.hitKind === "note") {
-                    AppController.activeNoteId = entry.hitId;
-                    AppController.currentView = "notes";
-                } else if (entry.hitKind === "docPage") {
-                    AppController.activeDocPageId = entry.hitId;
-                    AppController.currentView = "docs";
-                    root.navigateToDocPage(entry.hitId);
-                } else if (entry.hitKind === "task") {
-                    if (root._taskViews.indexOf(AppController.currentView) < 0)
-                        AppController.currentView = "board";
-                    root.openTask(entry.hitId);
-                }
             } else if (entry.kind === "template") {
                 if (root._taskViews.indexOf(AppController.currentView) < 0)
                     AppController.currentView = "board";
@@ -580,6 +651,7 @@ Popup {
 
     // ── The command line ─────────────────────────────────────────────
     function openWith(text) {
+        root.textOffset = 0;
         root._initial = text || "";
         if (!root.opened) { root.open(); return; }
         // Already open: the line takes the text as if it had opened with it.
@@ -617,8 +689,10 @@ Popup {
     }
     // A finished condition ("заблок ", "p0 ") moves out of the field into a
     // chip; Tab does it for the word still being typed.
+    readonly property bool memoryMode: chips.length === 0 && AppController.devTools.errorMemory !== false
+                                       && /^\s*(?:seen(?:\s+|:)|было:)/i.test(searchField.text)
     function commitTokens(all) {
-        if (root._commandsOnly()) return false;
+        if (root._commandsOnly() || root.memoryMode) return false;
         const raw = searchField.text;
         if (!all && !/\s$/.test(raw)) return false;
         const p = AppController.commandLine(raw, 0);
@@ -710,11 +784,98 @@ Popup {
                                       sub: e.kind === "command" ? "" : (e.sub || "") });
     }
 
+    property int memoryOffset: 0
+    property int memoryTotal: 0
+    readonly property int memoryPageSize: 20
+    property string _memoryToken: ""
+    property string _memoryQuery: ""
+    property int _memorySlot: 0
+    readonly property bool memoryBusy: memoryDelay.running || root._memoryToken.length > 0
+    Timer {
+        id: memoryDelay
+        interval: 100
+        onTriggered: root._loadMemory(0)
+    }
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root._cancelMemory(); }
+        function onErrorMemoryReady(token: string, page: var) { root._receiveMemory(token, page); }
+    }
+    function _cancelMemory() {
+        memoryDelay.stop();
+        if (root._memoryToken) AppController.cancelErrorMemory(root._memoryToken);
+        root._memoryToken = "";
+        root._memoryQuery = "";
+        root.memoryOffset = 0;
+        root.memoryTotal = 0;
+    }
+    function _queueMemory(rows, query) {
+        if (!query) return;
+        root._memorySlot = rows.length;
+        root._memoryQuery = query;
+        memoryDelay.restart();
+    }
+    function _loadMemory(offset) {
+        if (!root._memoryQuery || !root.visible || root._memoryToken) return;
+        root._memoryToken = AppController.requestErrorMemory(root._memoryQuery, "", offset,
+            root.memoryMode ? root.memoryPageSize : 3, root.memoryMode, false);
+    }
+    function _pageMemory(offset) {
+        if (!root.memoryMode || offset < 0 || offset >= root.memoryTotal || root.memoryBusy) return;
+        root._setRows([], root._memoryQuery);
+        root._loadMemory(offset);
+        searchField.forceActiveFocus();
+    }
+    function _receiveMemory(token: string, page: var) : void {
+        if (!root._memoryToken || token !== root._memoryToken) return;
+        root._memoryToken = "";
+        if (!root.visible || !page.total) return;
+        root.memoryOffset = page.offset;
+        root.memoryTotal = page.total;
+        const end = page.offset + page.rows.length;
+        const range = page.rows.length < page.total ? (page.offset + 1) + "–" + end + " / " + page.total : String(page.total);
+        const rows = [{ header: true, label: I18n.t("cmd.group.errorMemory") + " · " + range }];
+        for (const s of page.rows) {
+            rows.push({ kind: "seen", hit: s, hitKind: s.kind, hitId: s.id, profileId: s.profileId,
+                        line: s.line, label: s.title,
+                        sub: [s.profileName, s.location, s.basis, s.line >= 0 ? "L" + (s.line + 1) : "",
+                              s.excerpt, s.date].filter(Boolean).join(" · "), keys: "" });
+        }
+        if (end < page.total) {
+            if (root.memoryMode)
+                rows.push({ kind: "action", action: "pageMemory", offset: end, label: I18n.t("cmd.text.next"),
+                            keys: AppController.keyText("Ctrl+PgDown"), sub: "" });
+            else
+                rows.push({ kind: "action", action: "allMemory", label: I18n.t("cmd.memory.all").arg(page.total), sub: "" });
+        }
+        if (page.offset > 0)
+            rows.push({ kind: "action", action: "pageMemory", offset: Math.max(0, page.offset - root.memoryPageSize),
+                        label: I18n.t("cmd.text.prev"), keys: AppController.keyText("Ctrl+PgUp"), sub: "" });
+        if (root.memoryMode) {
+            root._setRows(rows, root._memoryQuery);
+            return;
+        }
+        // Never move the keyboard selection to a different action when
+        // suggestions arrive after the ordinary search results.
+        const selected = root._selectedEntry;
+        const at = root._memorySlot;
+        root._setRows(root._rows.slice(0, at).concat(rows, root._rows.slice(at)), root._memoryQuery);
+        const previous = root._matches.indexOf(selected);
+        if (previous >= 0) root._selectedIdx = previous;
+    }
     function _rebuild() {
+        root._cancelMemory();
         const raw = searchField.text;
+        root.textTotal = 0;
         const rows = [];
         const header = function (label) { rows.push({ header: true, label: label }); };
         const free = raw.trim();
+        if (root.memoryMode) {
+            root._parse = { tokens: [], text: "", tasks: [], total: 0, query: "" };
+            root._queueMemory(rows, raw.replace(/^\s*(?:seen(?:\s+|:)|было:)/i, "").trim());
+            root._setRows(rows, free);
+            return;
+        }
         if (root._commandsOnly()) {
             const q = free.slice(1).trim();
             root._parse = { tokens: [], text: q, tasks: [], total: 0, query: "" };
@@ -724,7 +885,10 @@ Popup {
             // ":" and a date goes to that date (HOTKEYS.md): ":fri",
             // ":20.10", ":завтра" found a setting or nothing (SHELL-1).
             const when = q.length > 0 ? AppController.parseDateTime(q, new Date()) : null;
-            if (when && when.ok && when.start && !isNaN(when.start.getTime()))
+            const named = cmds.some(c => Match.fold(c.viewName || c.label) === Match.fold(q));
+            if (!named && when && when.ok && when.start && !isNaN(when.start.getTime())
+                && (String(when.consumed || "").trim().toLowerCase() === q.toLowerCase() ||
+                    (when.startOffset === 0 && when.endOffset === q.length)))
                 extra.unshift({ kind: "command", commandId: "goto-date", date: when.start, keys: "", sub: "",
                                 label: I18n.t("palette.cmd.goToDate").arg(I18n.fmtDate(when.start, "weekdayDay")) });
             if (cmds.length + extra.length > 0) header(I18n.t("cmd.group.commands"));
@@ -751,19 +915,18 @@ Popup {
                         rows.push({ kind: "devutil", label: u.title + " · " + u.value, value: u.value,
                                     sub: u.subtitle || "", keys: "Enter" });
                     }
+                    // A decoded token stays in this popup. It must not be sent
+                    // to the task parser, error index, or the save-view action.
+                    if (utils.some(u => u.kind === "jwt")) {
+                        root._parse = { tokens: [], text: "", tasks: [], total: 0, query: "" };
+                        root._setRows(rows, free);
+                        return;
+                    }
                 }
             }
             // Error memory ("Seen before"): match pasted errors/stacktraces.
             if (AppController.devTools.errorMemory !== false && free.length >= 12 && root.chips.length === 0) {
-                const seen = AppController.searchErrorMemory(free, "", 3);
-                if (seen && seen.length > 0) {
-                    header(I18n.t("cmd.group.errorMemory"));
-                    for (let si = 0; si < seen.length; si++) {
-                        const s = seen[si];
-                        rows.push({ kind: "seen", hitKind: s.kind, hitId: s.id, profileId: s.profileId,
-                                    label: s.title, sub: s.date || s.kind, keys: "" });
-                    }
-                }
+                root._queueMemory(rows, free);
             }
             const p = AppController.commandLine(root._fullText(), 50);
             root._parse = p;
@@ -794,12 +957,14 @@ Popup {
                 for (const e of leadCmds) rows.push(root._cmdRow(e));
             }
             // The tasks found.
+            const page = root._textMatches(words);
+            root.textTotal = page.total;
             const found = [];
-            for (const t of p.tasks) {
+            for (const t of (page.total ? p.tasks.slice(0, 4) : p.tasks)) {
                 // The row ends with when it is due or planned (H2-Command).
                 const full = AppController.taskById(t.id);
                 const when = full && full.id ? root._dayWord(full.dueAt || full.scheduledAt) : "";
-                found.push({ kind: "task", taskId: t.id, label: (t.key || t.id) + " · " + t.title,
+                found.push({ kind: "task", taskId: t.id, profileId: AppController.activeProfileId, label: (t.key || t.id) + " · " + t.title,
                              sub: root._quiet ? "" : (t.archived ? I18n.t("cmd.archived") : when),
                              archived: t.archived, category: t.category, keys: "" });
             }
@@ -810,7 +975,10 @@ Popup {
                 if (p.total > found.length)
                     rows.push({ kind: "more", label: I18n.t("cmd.more").arg(p.total - found.length),
                                 keys: AppController.keyText("Ctrl+Return"), sub: "" });
-                // What to do with them.
+            }
+            root._addTextMatches(rows, page);
+            // Never mutate an arbitrary first page or an incomplete filter.
+            if (found.length > 0 && found.length === p.total && !AppController.searchProblems(p.query).length) {
                 const open = found.filter(e => e.category !== "done" && !e.archived).map(e => e.taskId);
                 const acts = [];
                 if (open.length > 0)
@@ -858,13 +1026,12 @@ Popup {
             if (restCmds.length + extra.length > 0) header(I18n.t("cmd.group.commands"));
             for (const e of extra) rows.push(e);
             for (const e of restCmds) rows.push(root._cmdRow(e));
-            const shownTasks = {};
-            for (const e of found) shownTasks[e.taskId] = true;
+            const textKeys = new Set(page.rows.map(hit => root._key(hit)));
             // Only what matches by name (DG-081): a word met somewhere in a
             // doc's body is not a result of the line.
             const other = scored.filter(e => e.kind !== "command" && e.kind !== "setting" && !e._bodyOnly && root._nameHit(words, e)
-                                             && !(e.kind === "task" && (shownTasks[e.taskId]
-                                                                        || e.profileId === AppController.activeProfileId)))
+                                             && !textKeys.has(root._key(e))
+                                             && !(e.kind === "task" && e.profileId === AppController.activeProfileId))
                 .slice(0, 20);
             // Another profile's tasks under a header that says so, not under
             // "Notes, docs, people" (A1-16).
@@ -876,15 +1043,14 @@ Popup {
             // Words met only inside notes: the full text is one Enter away in
             // the notes list (DG-081), not a junk task (A4-8). It sits in the
             // same group as a note found by name: one header, not two.
-            const inBodies = scored.filter(e => e._bodyOnly && (e.kind === "note" || e.kind === "docPage")).length;
             const typed = raw.trim();
-            const offerNotes = inBodies > 0 && words.length > 0 && found.length === 0;
+            const offerNotes = page.rows.some(e => e.kind === "note" && e.profileId === AppController.activeProfileId);
             if (rest.length > 0 || offerNotes) header(I18n.t("cmd.group.other"));
             for (const e of rest) rows.push(Object.assign({}, e, { keys: "" }));
             if (offerNotes) {
                 rows.push({ kind: "action", action: "searchNotes", text: words, keys: "", sub: "",
-                            label: I18n.t("cmd.searchNotes").arg(words).arg(inBodies) });
-                rows.push({ kind: "action", action: "create", text: typed, keys: "", sub: "",
+                            label: I18n.t("cmd.searchHere").arg(words) });
+                if (!found.length && !rows.some(r => r.kind === "devutil")) rows.push({ kind: "action", action: "create", text: typed, keys: "", sub: "",
                             label: I18n.t("cmd.createRow").arg(typed) });
             }
             if (meetings.length > 0) header(I18n.t("cmd.group.meetings"));
@@ -918,6 +1084,9 @@ Popup {
                 rows.push({ kind: "create", label: I18n.t("cmd.create").arg(typed), text: typed,
                             keys: AppController.keyText("Return"), sub: "" });
         }
+        root._setRows(rows, free);
+    }
+    function _setRows(rows, free) {
         const matches = [];
         for (const r of rows) {
             if (r.header) continue;
@@ -981,6 +1150,9 @@ Popup {
     function activateSelected() {
         const e = root._matches[root._selectedIdx];
         if (!e || e.off) return;
+        if (e.action === "pageText") { root._pageText(e.offset); return; }
+        if (e.action === "pageMemory") { root._pageMemory(e.offset); return; }
+        if (e.action === "allMemory") { root.openWith("seen " + root._memoryQuery); return; }
         if (e.kind === "action") {
             root.close();
             root._runAction(e);
@@ -1007,6 +1179,7 @@ Popup {
     }
 
     onAboutToShow: {
+        root.textOffset = 0;
         root._context = root.contextProvider ? root.contextProvider() : [];
         root._entries = AppController.commandPaletteEntries().concat(root._commands());
         root._sync = true;
@@ -1027,6 +1200,18 @@ Popup {
     // (a Debug build, a big profile). A tick later it is taken again, should
     // something have moved it meanwhile.
     onOpened: root._takeKeyboard()
+    onClosed: {
+        root._settingIndex = null;
+        root._cancelMemory();
+        if (root.memoryMode || root._matches.some(row => row.kind === "devutil" || row.kind === "seen")) {
+            root._sync = true;
+            searchField.clear();
+            root._sync = false;
+            root._rows = [];
+            root._matches = [];
+            root._parse = { tokens: [], text: "", tasks: [], total: 0, query: "" };
+        }
+    }
     function _takeKeyboard() {
         if (!root.visible || searchField.activeFocus) return;
         searchField.forceActiveFocus();
@@ -1124,6 +1309,7 @@ Popup {
                             selectByMouse: true
                             onTextChanged: {
                                 if (root._sync) return;
+                                root.textOffset = 0;
                                 if (!root.commitTokens(false)) root._rebuild();
                             }
                             Keys.onDownPressed: root._move(1)
@@ -1134,7 +1320,15 @@ Popup {
                             }
                             Keys.onPressed: (event) => {
                                 const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-                                if (enter && (event.modifiers & Qt.ControlModifier)) {
+                                if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                                    const step = event.key === Qt.Key_PageUp ? -1 : 1;
+                                    if ((event.modifiers & Qt.ControlModifier) && root.memoryMode)
+                                        root._pageMemory(root.memoryOffset + step * root.memoryPageSize);
+                                    else if (event.modifiers & Qt.ControlModifier)
+                                        root._pageText(root.textOffset + step * root.textPageSize);
+                                    else root._move(step * 5);
+                                    event.accepted = true;
+                                } else if (enter && (event.modifiers & Qt.ControlModifier)) {
                                     root.showAllAsList();
                                     event.accepted = true;
                                 } else if (enter) {
@@ -1199,7 +1393,7 @@ Popup {
                     width: ListView.view.width
                     height: rowItem.modelData.header ? headText.implicitHeight + Theme.spLg + Theme.spXs
                           : rowItem.isCreate ? Theme.px(120) - 2 * Theme.spSm
-                          : Math.max(Theme.px(36), rowLabel.implicitHeight + 2 * Theme.spMd)
+                          : Math.max(Theme.px(36), rowTitle.implicitHeight + 2 * Theme.spMd)
                     Column {
                         objectName: "cmd-nothing"
                         visible: rowItem.isCreate
@@ -1268,9 +1462,14 @@ Popup {
                             anchors.fill: parent
                             anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                             spacing: Theme.spMd
-                            Text {
-                                id: rowLabel
+                            Column {
+                                id: rowTitle
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: Math.min(Theme.px(176), rowItem.width * 0.45)
+                                spacing: Theme.sp2xs
+                                Text {
+                                id: rowLabel
+                                width: parent.width
                                 text: rowItem.modelData.label || ""
                                 textFormat: Text.PlainText
                                 color: rowItem.modelData.off || rowItem.modelData.archived ? Theme.textDim
@@ -1279,12 +1478,24 @@ Popup {
                                 font.pixelSize: Theme.fsMd
                                 font.weight: rowItem.modelData.kind === "task" && !root._quiet ? Theme.fwTitle : Theme.fwBody
                                 elide: Text.ElideRight
+                                }
+                                Text {
+                                    visible: text.length > 0
+                                    width: parent.width
+                                    textFormat: Text.StyledText
+                                    text: rowItem.modelData._snippet || ""
+                                    color: Theme.textMuted
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsSm
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                }
                             }
                             Text {
                                 visible: text.length > 0
-                                Layout.maximumWidth: Theme.px(260)
+                                Layout.maximumWidth: Math.min(Theme.px(260), rowItem.width * 0.3)
                                 textFormat: Text.PlainText
-                                text: rowItem.modelData.note || (rowItem.modelData._snippet ? "" : (rowItem.modelData.sub || ""))
+                                text: rowItem.modelData.note || rowItem.modelData.sub || ""
                                 color: Theme.textMuted
                                 font.family: Theme.fontUi
                                 font.pixelSize: Theme.fsXs
@@ -1334,8 +1545,11 @@ Popup {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 2 * Theme.sp3xl, Theme.px(380))
                     compact: true
-                    title: searchField.text.length === 0 ? I18n.t("palette.empty.start") : I18n.t("palette.empty.miss")
-                    line: searchField.text.length === 0 ? "" : I18n.t("palette.empty.missHint")
+                    title: root.memoryMode ? I18n.t("cmd.group.errorMemory") :
+                           searchField.text.length === 0 ? I18n.t("palette.empty.start") : I18n.t("palette.empty.miss")
+                    line: root.memoryMode ? I18n.t(root.memoryBusy ? "cmd.memory.working"
+                            : root._memoryQuery ? "cmd.memory.none" : "cmd.memory.empty") :
+                          searchField.text.length === 0 ? "" : I18n.t("palette.empty.missHint")
                 }
             }
 
@@ -1400,7 +1614,7 @@ Popup {
                 anchors.margins: Theme.sp2xl
                 spacing: Theme.spMd
                 readonly property var entry: root._selectedEntry || ({})
-                readonly property bool isTask: entry.kind === "task"
+                readonly property bool isTask: entry.kind === "task" && (!entry.profileId || entry.profileId === AppController.activeProfileId)
                 readonly property bool isNote: entry.kind === "note"
                 readonly property var taskData: {
                     void(root._previewRev);
@@ -1412,7 +1626,10 @@ Popup {
                 }
                 readonly property string noteContent: {
                     void(root._previewRev);
-                    return isNote && entry.noteId ? AppController.noteBody(entry.noteId) : "";
+                    if (!isNote || !entry.noteId) return "";
+                    if (entry.matchLine !== undefined || (entry.profileId && entry.profileId !== AppController.activeProfileId))
+                        return entry.body || "";
+                    return AppController.noteBody(entry.noteId);
                 }
                 readonly property bool isDone: isTask && taskData.id
                                                ? AppController.statusCategory(taskData.status || "") === "done"

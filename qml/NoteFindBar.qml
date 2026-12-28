@@ -29,6 +29,23 @@ Rectangle {
     // Where each match starts; all are query.length long.
     property var matches: []
     property int current: -1
+    property int totalMatches: 0
+    property int ordinal: -1
+    // A paged log or a workbook owns the document. The bar still handles
+    // selection, shortcuts, tinting and focus restoration for its current page.
+    property bool externalSearch: false
+    property string placeholder: I18n.t("notes.find.placeholder")
+    property bool searching: false
+    signal searchRequested(string query, bool sensitive, int anchor, int ordinal)
+    function present(result) {
+        root.searching = false;
+        root.current = -1;
+        root.matches = result.positions || [];
+        root.totalMatches = result.total || 0;
+        root.ordinal = result.ordinal ?? -1;
+        root.current = result.current ?? -1;
+        if (root.visible) root._reveal();
+    }
     readonly property bool opened: root.visible
     // The query field has the keyboard: Ctrl+F there selects the query again.
     readonly property bool hasKeys: field.activeFocus
@@ -73,6 +90,8 @@ Rectangle {
         if (!root.visible) return;
         const at = root.current >= 0 && root.current < root.matches.length ? root.matches[root.current] : -1;
         root.visible = false;
+        searchDelay.stop();
+        root.searching = false;
         if (root.virtualRows) root.returnToMatch(at, root.query.length);
         else {
             root.editor.forceActiveFocus();
@@ -83,38 +102,60 @@ Rectangle {
     // Hides without touching the text (another note opened, the view changed).
     function dismiss() {
         root.visible = false;
-        root.matches = [];
-        root.current = -1;
+        searchDelay.stop();
+        root.present({});
     }
     function step(delta: int) {
-        if (root.matches.length === 0) return;
-        root.current = (root.current + delta + root.matches.length) % root.matches.length;
-        root._reveal();
+        if (searchDelay.running) {
+            searchDelay.stop();
+            root._search(searchDelay.anchor, true);
+            return;
+        }
+        if (root.totalMatches === 0 || root.searching) return;
+        const ordinal = (root.ordinal + delta + root.totalMatches) % root.totalMatches;
+        if (root.externalSearch) {
+            root.searching = true;
+            root.searchRequested(field.text, root.caseSensitive, -1, ordinal);
+            return;
+        }
+        const local = root.current + ordinal - root.ordinal;
+        if (local >= 0 && local < root.matches.length) {
+            root.current = local;
+            root.ordinal = ordinal;
+            root._reveal();
+        } else {
+            root.present(AppController.findTextWindow(root.editor.text, field.text, root.caseSensitive, -1, ordinal));
+        }
     }
 
-    // All matches, and the current one kept on the same place in the text:
-    // the first at or after the caret when the bar opens. `from`: where to
-    // look for the current match first; -1 keeps it where it was.
-    function _search(from: int) {
-        // The field, not `query`: its binding may not have caught up here.
+    Timer {
+        id: searchDelay
+        property int anchor: 0
+        interval: 120
+        onTriggered: root._search(searchDelay.anchor, true)
+    }
+
+    // Preserve the match as the query is edited. Only visible markers cross
+    // into JavaScript. Repeated words beyond any single window remain reachable.
+    function _search(from, immediate) {
+        searchDelay.stop();
         const q = field.text;
-        const text = root.editor.text;
-        const out = [];
-        if (q.length > 0) {
-            const hay = root.caseSensitive ? text : text.toLowerCase();
-            const needle = root.caseSensitive ? q : q.toLowerCase();
-            for (let at = hay.indexOf(needle); at >= 0 && out.length < 5000; at = hay.indexOf(needle, at + needle.length))
-                out.push(at);
+        if (!q.length) {
+            root.present({});
+            return;
         }
         const before = root.current >= 0 && root.current < root.matches.length ? root.matches[root.current] : -1;
         const anchor = from >= 0 ? from : before >= 0 ? before : Math.min(root.editor.selectionStart, root.editor.cursorPosition);
-        root.matches = out;
-        let pick = out.length > 0 ? 0 : -1;
-        for (let i = 0; i < out.length; i++) {
-            if (out[i] >= anchor) { pick = i; break; }
+        if (!immediate && (root.externalSearch || root.editor.length > 512 * 1024)) {
+            root.searching = true;
+            searchDelay.anchor = anchor;
+            searchDelay.restart();
+        } else if (root.externalSearch) {
+            root.searching = true;
+            root.searchRequested(q, root.caseSensitive, anchor, -1);
+        } else {
+            root.present(AppController.findTextWindow(root.editor.text, q, root.caseSensitive, anchor, -1));
         }
-        root.current = pick;
-        root._reveal();
     }
     // The current match into view, a third down the viewport when it has to move.
     function _reveal() {
@@ -134,7 +175,7 @@ Rectangle {
     onCaseSensitiveChanged: if (root.visible) root._search(-1)
     Connections {
         target: root.editor
-        enabled: root.visible
+        enabled: root.visible && !root.externalSearch
         function onTextChanged() { root._search(-1) }
     }
 
@@ -148,8 +189,10 @@ Rectangle {
             objectName: "note-find-field"
             QQC.ContextMenu.menu: TextEditMenu { editor: field }
             anchors.verticalCenter: parent.verticalCenter
-            width: Theme.px(200)
-            placeholderText: I18n.t("notes.find.placeholder")
+            width: root.flickable && root.flickable.width > 0
+                ? Math.max(Theme.px(64), Math.min(Theme.px(200), root.flickable.width - countText.implicitWidth - Theme.px(185)))
+                : Theme.px(200)
+            placeholderText: root.placeholder
             placeholderTextColor: Theme.textDim
             color: Theme.text
             font.family: Theme.fontUi
@@ -158,13 +201,17 @@ Rectangle {
             background: Item { implicitHeight: Theme.px(26) }
             onTextChanged: if (root.visible) root._search(root.current >= 0 ? root.matches[root.current] : -1)
             Keys.onShortcutOverride: event => {
-                if (event.matches(StandardKey.Find) || (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier))
+                if (event.matches(StandardKey.Find) || event.matches(StandardKey.FindNext) || event.matches(StandardKey.FindPrevious)
+                        || (event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier))
                     event.accepted = true;
             }
             Keys.onPressed: (event) => {
                 const mods = event.modifiers & ~Qt.KeypadModifier;
                 if (event.matches(StandardKey.Find)) {
                     field.selectAll();
+                    event.accepted = true;
+                } else if (event.matches(StandardKey.FindNext) || event.matches(StandardKey.FindPrevious)) {
+                    root.step(event.matches(StandardKey.FindPrevious) ? -1 : 1);
                     event.accepted = true;
                 } else if (event.key === Qt.Key_Escape && mods === Qt.NoModifier) {
                     root.close();
@@ -182,13 +229,15 @@ Rectangle {
             }
         }
         Text {
+            id: countText
             objectName: "note-find-count"
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
             text: root.query.length === 0 ? ""
-                : root.matches.length === 0 ? I18n.t("notes.find.none")
-                : I18n.t("notes.find.count").arg(root.current + 1).arg(root.matches.length)
-            color: root.query.length > 0 && root.matches.length === 0 ? Theme.danger : Theme.textMuted
+                : root.searching ? "…"
+                : root.totalMatches === 0 ? I18n.t("notes.find.none")
+                : I18n.t("notes.find.count").arg(root.ordinal + 1).arg(root.totalMatches)
+            color: !root.searching && root.query.length > 0 && root.totalMatches === 0 ? Theme.danger : Theme.textMuted
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsXs
         }

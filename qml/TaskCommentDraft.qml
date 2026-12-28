@@ -14,52 +14,92 @@ ColumnLayout {
     property string taskId: ""
     property int rev: 0
     property string trackerName: ""
+    property string providerId: ""
+    property bool inactive: false
     property string ticketKey: ""
     property bool sending: false
     property bool confirming: false
+    property var preview: ({})
     property string lastError: ""
     readonly property bool writable: root.rev >= 0 && !!AppController.appSettings.integrations
-        && root.taskId.length > 0 && AppController.canPostTicketComment(root.taskId)
+        && root.taskId.length > 0 && (AppController.mrRevision, AppController.pausedFeatures, AppController.canPostTicketComment(root.taskId))
+    readonly property bool configurable: ["gitlab", "github", "jira"].indexOf(root.providerId) >= 0
     onWritableChanged: confirming = false
 
-    readonly property string _stored: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskCommentDraft(root.taskId) : ""
+    readonly property var inputState: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskInput(root.taskId, "comment") : ({})
+    readonly property string _stored: String(root.inputState.value || "")
+    property var _origin: ({})
+    property bool _dirty: false
+    property bool _loading: false
     property bool _open: false
-    readonly property bool _shown: root._open || root._stored.length > 0
+    readonly property bool _shown: root._open || root._dirty || root._stored.length > 0 || !!root.inputState.conflict
 
     spacing: Theme.spXs
 
-    function flush() {
+    function load(current: var) {
+        root._loading = true;
+        root._dirty = false;
+        root._origin = current;
+        const text = String(current.value || "");
+        if (field.text !== text) field.text = text;
+        root._loading = false;
+    }
+    function flush(): bool {
         saveTimer.stop();
-        if (field.text !== root._stored) AppController.setTaskCommentDraft(root.taskId, field.text);
+        if (!root.taskId || root.sending) return false;
+        if (!root._dirty) {
+            if (field.text !== root._stored) root.load(root.inputState);
+            return !root.inputState.conflict;
+        }
+        const ok = AppController.saveTaskInput(root.taskId, root._origin, field.text);
+        root.load(AppController.taskInput(root.taskId, "comment"));
+        return ok && !root._origin.conflict;
     }
     onTaskIdChanged: {
         saveTimer.stop();
         root.sending = AppController.postingTicketComment(root.taskId);
         root.lastError = "";
+        root.preview = ({});
         root.confirming = false;
         root._open = false;
-        field.text = root._stored;
+        root.load(AppController.taskInput(root.taskId, "comment"));
     }
     function askToSend() {
-        if (!root.writable || root.sending || !field.text.trim()) return;
-        root.flush();
+        if (!root.writable || root.sending || !field.text.trim() || !root.flush()) return;
+        root.preview = AppController.ticketCommentPreview(root.taskId);
+        if (!root.preview.key || root.preview.body !== field.text) {
+            root.lastError = I18n.t("local.draft.changed");
+            root.confirming = false;
+            return;
+        }
         root.confirming = true;
         root.lastError = "";
         confirmButton.forceActiveFocus();
     }
     Connections {
         target: AppController
+        function onActiveProfileChanged() {
+            root.confirming = false;
+            root.preview = ({});
+            root.sending = AppController.postingTicketComment(root.taskId);
+        }
+        function onAboutToChangeActiveNote() { if (saveTimer.running) root.flush(); }
         function onTicketCommentPosted(id, sent, message) {
             if (id !== root.taskId) return;
             root.sending = false;
             root.lastError = sent ? "" : message;
             if (sent) {
-                field.text = AppController.taskCommentDraft(id);
+                root.load(AppController.taskInput(id, "comment"));
                 root._open = field.text.length > 0;
             }
         }
     }
-    on_StoredChanged: if (!field.activeFocus && field.text !== root._stored) field.text = root._stored
+    // Focus does not imply a local edit. A pull or an undo under the
+    // cursor must never be written back with a stale value on blur.
+    onInputStateChanged: {
+        if (!root._dirty && root.inputState.taskId === root.taskId) root.load(root.inputState);
+        if (root.inputState.conflict) root.confirming = false;
+    }
 
     Text {
         objectName: "task-doc-draft-start"
@@ -130,7 +170,10 @@ ColumnLayout {
         }
         onTextChanged: {
             root.confirming = false;
-            if (field.activeFocus && !root.sending) saveTimer.restart();
+            if (root._loading || root.sending) return;
+            root._dirty = field.text !== String(root._origin.value || "");
+            if (root._dirty) saveTimer.restart();
+            else saveTimer.stop();
         }
         onActiveFocusChanged: if (!activeFocus) root.flush()
         Keys.onEscapePressed: { root.flush(); field.focus = false; }
@@ -146,7 +189,8 @@ ColumnLayout {
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
-        text: root.lastError || I18n.t("local.draft.confirm").arg(root.trackerName).arg(root.ticketKey || root.taskId)
+        text: root.lastError || [I18n.t("local.draft.confirm").arg(root.trackerName).arg(root.ticketKey || root.taskId),
+            [root.preview.profile, root.preview.account, root.preview.url, root.preview.head].filter(Boolean).join(" · ")].join("\n")
         color: Theme.text
         font.family: Theme.fontUi
         font.pixelSize: Theme.fsSm
@@ -165,23 +209,32 @@ ColumnLayout {
             id: confirmButton
             objectName: "task-doc-draft-send"
             visible: root.writable || root.sending
-            enabled: !root.sending && field.text.trim().length > 0
+            enabled: !root.sending && !root.inputState.conflict && field.text.trim().length > 0
             text: I18n.t(root.sending ? "local.draft.sending" : root.confirming ? "local.draft.publish" : "local.draft.send")
             Keys.onEscapePressed: { root.confirming = false; field.forceActiveFocus(); }
             onClicked: {
                 if (!root.confirming) { root.askToSend(); return; }
                 root.confirming = false;
                 root.sending = true;
-                AppController.postTicketComment(root.taskId);
+                AppController.postTicketComment(root.taskId, root.preview);
+            }
+        }
+        PillButton {
+            objectName: "task-doc-draft-settings"
+            visible: root.configurable && !root.writable && !root.sending
+            text: I18n.t(root.inactive ? "trackerAccount.select" : "local.draft.settings")
+            onClicked: {
+                root.flush();
+                AppController.trackerSettingsRequested(root.providerId, (root.inactive ? "int-connection-" : "int-write-comments-") + root.providerId);
             }
         }
         PillButton {
             objectName: "task-doc-draft-copy"
-            visible: !root.writable && !root.sending
+            visible: !root.configurable && !root.writable && !root.sending
             text: I18n.t("local.draft.copyOpen")
-            enabled: field.text.trim().length > 0
+            enabled: !root.inputState.conflict && field.text.trim().length > 0
             onClicked: {
-                root.flush();
+                if (!root.flush()) return;
                 const url = AppController.copyCommentDraft(root.taskId);
                 if (url.length > 0) AppController.openExternalLink(url);
             }
@@ -190,12 +243,11 @@ ColumnLayout {
             objectName: "task-doc-draft-clear"
             visible: !root.sending && !root.confirming
             text: I18n.t("local.draft.clear")
-            enabled: field.text.length > 0
+            enabled: !root.inputState.conflict && field.text.length > 0
             onClicked: {
-                saveTimer.stop();
-                AppController.setTaskCommentDraft(root.taskId, field.text);
+                if (!root.flush()) return;
                 AppController.clearTaskCommentDraft(root.taskId);
-                field.text = "";
+                root.load(AppController.taskInput(root.taskId, "comment"));
                 root._open = false;
             }
         }

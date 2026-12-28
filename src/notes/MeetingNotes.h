@@ -22,6 +22,13 @@ QString meetingNoteKey(const QString& eventId, const QString& title, const QDate
 // feed rewrites the event id on refresh.
 QString meetingNoteFallbackKey(const QString& title, const QDate& occurrenceDate);
 
+QJsonObject meetingNotesMap(const Profile& profile);
+void writeMeetingNotesMap(Profile& profile, const QJsonObject& map);
+QString eventIdFromMeetingNoteKey(const QString& key);
+// For a duplicate pass the copy as both arguments. Only links for events
+// and notes that travelled together follow it to the new workspace.
+void transferMeetingNotes(Profile& target, const Profile& source, const QHash<QString, QString>& eventIds);
+
 // Builds the initial markdown body for a newly created meeting note in the
 // chosen UI language ("ru" or "en").
 QString buildMeetingNoteBody(const QString& title,
@@ -40,14 +47,14 @@ QString meetingNoteFolder(const QString& language);
 struct ActionItem {
   int lineIndex = -1;  // 0-based line index in note body
   QString text;        // cleaned task text
-  QString rawLine;
+  int endOffset = -1;  // UTF-16 insertion point before trailing spaces
+  QString taskId;      // set only after saving the associated task
 };
 
 // Finds all open, unlinked action items (`- [ ] ...`) in `body`.
 QVector<ActionItem> extractActionItems(const QString& body);
 
-// Marks `lineIndex` in `body` as linked to `taskId` (appends ` (#TASK-1)`).
-// Returns updated body (unchanged if lineIndex is out of range or already linked).
-QString appendTaskLinkToLine(const QString& body, int lineIndex, const QString& taskId);
+// Inserts links only for the tasks created, in document order.
+QString linkActionItems(const QString& body, const QVector<ActionItem>& items);
 
 }  // namespace heap::notes

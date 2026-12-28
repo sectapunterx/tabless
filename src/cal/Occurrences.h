@@ -147,7 +147,7 @@ inline QVector<Occurrence> expandEvents(const QVector<CalEvent>& stored,
   for(const CalEvent& e : stored) {
     // An override is emitted through its master, so that an occurrence the
     // master no longer has cannot resurrect it.
-    if(!e.masterId.isEmpty()) {
+    if(!e.masterId.isEmpty() || e.invitation.value("cancelled").toBool()) {
       continue;
     }
 
@@ -171,9 +171,9 @@ inline QVector<Occurrence> expandEvents(const QVector<CalEvent>& stored,
     const qint64 lengthDays = (e.endDate.isValid() && e.endDate > e.date) ? e.date.daysTo(e.endDate) : 0;
 
     // Widened at the front by the event's own length: an occurrence that
-    // started before the range can still reach into it. A zoned series is
-    // widened a day either way as well, because its dates are the source's.
-    const int slack = zone.isValid() ? 1 : 0;
+    // started before the range can still reach into it. Across the date
+    // line, 00:30 in UTC+14 is 23:30 two calendar days earlier in UTC-11.
+    const int slack = zone.isValid() && !e.allDay ? 2 : 0;
     const QDate searchFrom = from.addDays(-lengthDays - slack);
     const QDate searchTo = last.addDays(slack);
     for(const QDate& day : expand(rule, e.date, searchFrom, searchTo)) {
@@ -223,7 +223,7 @@ inline QVector<Occurrence> expandEvents(const QVector<CalEvent>& stored,
     }
     if(masters.isEmpty()) {
       for(const CalEvent& e : stored) {
-        if(e.masterId.isEmpty() && !e.rrule.isEmpty()) {
+        if(e.masterId.isEmpty() && !e.rrule.isEmpty() && !e.invitation.value("cancelled").toBool()) {
           masters.insert(e.id, &e);
         }
       }

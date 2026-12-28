@@ -121,6 +121,42 @@ TEST(DayPlan, AllDayIsAboveTheHoursAndNotLoad) {
   EXPECT_EQ(d.load.free, 600);
 }
 
+TEST(DayPlan, BusyAllDayAndTransparentTimedMeetingsHaveIndependentSemantics) {
+  EventIn off = meeting("offsite", 0, 24);
+  off.allDay = true;
+  off.transparency = QStringLiteral("OPAQUE");
+  auto day = buildDay(kDay, kNoon, {off}, {}, 9, 19, true);
+  EXPECT_EQ(day.load.free, 0);
+  EXPECT_TRUE(day.free.isEmpty());
+  off.transparency = QStringLiteral("TRANSPARENT");
+  auto info = meeting("optional", 9, 10);
+  info.transparency = QStringLiteral("TRANSPARENT");
+  auto declined = meeting("declined", 10, 11);
+  declined.response = QStringLiteral("declined");
+  day = buildDay(kDay, kNoon, {off, info, declined}, {}, 9, 19, true);
+  EXPECT_EQ(day.load.free, 600);
+  EXPECT_EQ(day.blocks.size(), 2);
+  EXPECT_EQ(day.allDay.size(), 1);
+}
+
+TEST(DayPlan, ALinkedBlockOnlyReplacesTheTaskFromItsOwnProfile) {
+  auto focus = meeting("focus", 10, 11);
+  focus.type = QStringLiteral("focus");
+  focus.taskId = QStringLiteral("T-1");
+  focus.profileId = QStringLiteral("billing");
+  auto first = task("T-1", 10, 60);
+  auto second = task("T-1", 10, 30);
+  second.profileId = focus.profileId;
+  const auto day = buildDay(kDay, kNoon, {focus}, {first, second}, 9, 19, true);
+  ASSERT_EQ(day.blocks.size(), 2);
+  EXPECT_TRUE(day.blocks.last().profileId.isEmpty());
+  second.scheduledAt = QDateTime(kDay, QTime(13, 0));
+  const auto later = buildDay(kDay, kNoon, {focus}, {first, second}, 9, 19, true);
+  ASSERT_EQ(later.blocks.size(), 3);
+  EXPECT_EQ(later.blocks.last().profileId, focus.profileId);
+  EXPECT_EQ(later.load.tasks, 30);
+}
+
 TEST(DayPlan, ADayOffHasNoWorkingBandAndNoFreeWindows) {
   const Day d = buildDay(kDay, kNoon, {meeting("brunch", 11, 12)}, {}, 9, 19, false);
   EXPECT_FALSE(d.workday);

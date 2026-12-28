@@ -13,6 +13,7 @@
 #include "integrations/RestIssueProvider.h"
 #include "integrations/Sprints.h"
 #include "integrations/SyncState.h"
+#include "platform/Paths.h"
 
 #include <QApplication>
 #include <QFile>
@@ -22,6 +23,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QUuid>
 
 #include <gtest/gtest.h>
 
@@ -86,6 +88,8 @@ Tracker trackerFor(const QString& id) {
 class TrackerWrites : public ::testing::Test {
  protected:
   void SetUp() override {
+    ASSERT_TRUE(dir_.isValid());
+    heap::paths::setDataDir(dir_.path());
     app_ = std::make_unique<::AppController>();
     app_->tasks()->reset({});
     app_->setLanguage(QStringLiteral("en"));
@@ -111,7 +115,11 @@ class TrackerWrites : public ::testing::Test {
   // Connect a tracker to `server`, with its write switch on or off. Every
   // route a write would need answers as if all is well, so a missing request
   // can only mean heap chose not to make it.
+  QString currentJiraSite;
   void connectTracker(const Tracker& tr, FakeHttpServer& server, bool writes, bool selfScope = false) {
+    if(tr.id == QLatin1String("jira")) {
+      currentJiraSite = server.base();
+    }
     app_->setIntegrationSecret(tr.id, QStringLiteral("token"), QStringLiteral("tok"));
     QJsonObject cfg{
         {QStringLiteral("connected"), true}, {QStringLiteral("writeStatus"), writes}, {QStringLiteral("askBeforeWrite"), false}};
@@ -119,7 +127,9 @@ class TrackerWrites : public ::testing::Test {
       cfg.insert(QStringLiteral("baseUrl"), server.base());
       cfg.insert(QStringLiteral("email"), QStringLiteral("me@example.com"));
       server.route("GET /rest/api/2/serverInfo", {200, R"({"deploymentType":"Cloud"})", {}});
-      server.route("GET /rest/api/3/issue/HT-5", {200, R"({"fields":{"status":{"name":"To Do"}}})", {}});
+      const QByteArray open = R"({"key":"HT-5","fields":{"status":{"name":"To Do"}}})";
+      server.routeSequence("GET /rest/api/3/issue/HT-5",
+                           {{200, open, {}}, {200, open, {}}, {200, R"({"key":"HT-5","fields":{"status":{"name":"Done"}}})", {}}});
       server.route("POST /rest/api/3/search/jql",
                    {200, R"({"issues":[{"key":"HT-5","fields":{"summary":"five","status":{"name":"To Do"}}}]})", {}});
       server.route("GET /rest/api/3/issue/HT-5/transitions",
@@ -157,7 +167,8 @@ class TrackerWrites : public ::testing::Test {
     t.status = QStringLiteral("todo");
     t.externalId = tr.externalId;
     t.externalProvider = tr.id;
-    t.externalUrl = QStringLiteral("https://tracker.example.com/") + tr.externalId;
+    t.externalUrl = tr.id == QLatin1String("jira") ? currentJiraSite + QStringLiteral("/browse/") + tr.externalId
+                                                   : QStringLiteral("https://tracker.example.com/") + tr.externalId;
     t.externalMeta.project = tr.project;
     t.externalMeta.status = tr.remoteOpen;
     t.externalMeta.column = QStringLiteral("todo");
@@ -182,10 +193,25 @@ class TrackerWrites : public ::testing::Test {
     app_->tasks()->upsert(t);
   }
 
+  void approveStatusQuestions() {
+    QObject::connect(app_.get(), &::AppController::trackerWriteAsk, app_.get(), [this](const QString& taskId) {
+      app_->confirmTrackerPush(taskId, app_->trackerStatusKey(taskId), false);
+    });
+    QObject::connect(app_.get(),
+                     &::AppController::jiraTransitionReady,
+                     app_.get(),
+                     [this](const QString& taskId, const QString& address, const QVariantMap& form) {
+                       const auto choices = form.value(QStringLiteral("choices")).toList();
+                       ASSERT_EQ(choices.size(), 1);
+                       app_->submitJiraTransition(taskId, address, choices.first().toMap().value(QStringLiteral("id")).toString(), {});
+                     });
+  }
+
   static int count(const FakeHttpServer& server, const QByteArray& key) {
     return static_cast<int>(server.seen().count(key));
   }
 
+  QTemporaryDir dir_;
   std::unique_ptr<::AppController> app_;
 };
 
@@ -223,6 +249,256 @@ TEST_F(TrackerWrites, EveryTrackerStartsWithWritesOff) {
   EXPECT_TRUE(app_->trackerWriteProviders().isEmpty());
 }
 
+TEST_F(TrackerWrites, RetiredIssuesKeepTheirCardsAndCannotBeReconnectedOrPolled) {
+  const auto id = QStringLiteral("bitbucket");
+  Task old;
+  old.id = QStringLiteral("bitbucket-7");
+  old.title = QStringLiteral("legacy");
+  old.externalProvider = id;
+  old.externalId = QStringLiteral("7");
+  old.local.notes = QStringLiteral("analysis");
+  app_->tasks()->reset({old});
+  writeConfig(id,
+              {{QStringLiteral("connected"), true},
+               {QStringLiteral("workspace"), QStringLiteral("old")},
+               {QStringLiteral("repo"), QStringLiteral("app")}});
+  bool archive = false;
+  for(const auto& row : app_->integrationCatalog()) {
+    const auto source = row.toMap();
+    if(source.value(QStringLiteral("id")).toString() == id) {
+      archive = source.value(QStringLiteral("archiveOnly")).toBool();
+      EXPECT_FALSE(source.value(QStringLiteral("oauth")).toBool());
+    }
+  }
+  EXPECT_TRUE(archive);
+  for(const auto& row : app_->integrationHealth()) {
+    EXPECT_NE(row.toMap().value(QStringLiteral("id")).toString(), id);
+  }
+  QSignalSpy finished(app_.get(), &AppController::integrationActionFinished);
+  app_->syncProvider(id);
+  app_->testIntegration(id);
+  ASSERT_EQ(finished.count(), 2);
+  for(const auto& args : finished) {
+    EXPECT_FALSE(args.at(2).toBool());
+    EXPECT_TRUE(args.at(3).toString().contains(QStringLiteral("Bitbucket")));
+  }
+  app_->forgetIntegration(id);
+  app_->connectIntegrationManually(id);
+  EXPECT_FALSE(QJsonDocument::fromJson(app_->appSettingsJson().toUtf8())
+                   .object()
+                   .value(QStringLiteral("integrations"))
+                   .toObject()
+                   .value(id)
+                   .toObject()
+                   .value(QStringLiteral("connected"))
+                   .toBool());
+  ASSERT_NE(task(old.id), nullptr);
+  EXPECT_EQ(task(old.id)->local.notes, old.local.notes);
+}
+
+TEST_F(TrackerWrites, AReadOnlyTaskCanLeaveItsFilterAndReturnWithoutLosingMyWork) {
+  const auto id = QStringLiteral("asana");
+  ExternalTask item;
+  item.providerId = id;
+  item.externalId = QStringLiteral("17");
+  item.url = QStringLiteral("https://app.asana.com/0/1/17");
+  item.title = QStringLiteral("Issue");
+  item.status = QStringLiteral("open");
+  item.project = QStringLiteral("Feature, Release");
+  const auto prefix = id + QChar('-');
+  app_->mergeExternalTasks(id, prefix, {item}, true);
+  const auto card = prefix + item.externalId;
+  ASSERT_NE(task(card), nullptr);
+  auto row = *task(card);
+  row.local.notes = QStringLiteral("my handoff");
+  app_->tasks()->upsert(row);
+  app_->mergeExternalTasks(id, prefix, {}, true);
+  ASSERT_NE(task(card), nullptr);
+  EXPECT_FALSE(task(card)->externalMeta.goneUpstream);
+  EXPECT_TRUE(task(card)->externalMeta.outOfScope);
+  EXPECT_EQ(task(card)->local.notes, row.local.notes);
+  item.project = QStringLiteral("Other team");
+  app_->mergeExternalTasks(id, prefix, {item}, true);
+  ASSERT_NE(task(card), nullptr);
+  EXPECT_FALSE(task(card)->externalMeta.outOfScope);
+  EXPECT_EQ(task(card)->externalMeta.project, item.project);
+  EXPECT_EQ(task(card)->local.notes, row.local.notes);
+  EXPECT_EQ(app_->tasks()->items().size(), 1);
+}
+
+TEST_F(TrackerWrites, CredentialsAndEveryGrantStayWithTheirOriginalConnection) {
+  FakeHttpServer first;
+  FakeHttpServer second;
+  const auto id = QStringLiteral("gitlab");
+  const QStringList rights{QStringLiteral("writeStatus"),
+                           QStringLiteral("writeContent"),
+                           QStringLiteral("writeComments"),
+                           QStringLiteral("writeCreate"),
+                           QStringLiteral("writeCi"),
+                           QStringLiteral("writeReadState"),
+                           QStringLiteral("writeWorklog"),
+                           QStringLiteral("writeRequestReview"),
+                           QStringLiteral("writeReviews")};
+  const auto current = [&] {
+    return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8())
+        .object()
+        .value(QStringLiteral("integrations"))
+        .toObject()
+        .value(id)
+        .toObject();
+  };
+  const auto allow = [&] {
+    auto cfg = current();
+    for(const auto& right : rights) {
+      cfg.insert(right, true);
+    }
+    writeConfig(id, cfg);
+    EXPECT_TRUE(app_->trackerWriteEnabled(id));
+  };
+  const auto readOnly = [&] {
+    const auto cfg = current();
+    for(const auto& right : rights) {
+      EXPECT_FALSE(cfg.value(right).toBool()) << right.toStdString();
+    }
+    EXPECT_FALSE(app_->trackerWriteEnabled(id));
+  };
+  const auto token = QStringLiteral("token");
+  app_->setIntegrationSecret(id, token, QStringLiteral("first"));
+  writeConfig(id,
+              {{QStringLiteral("host"), first.base()},
+               {QStringLiteral("projectId"), QStringLiteral("acme/api")},
+               {QStringLiteral("connected"), true},
+               {QStringLiteral("profileId"), app_->activeProfileId()}});
+  allow();
+  auto cfg = current();
+  cfg.insert(QStringLiteral("projectId"), QStringLiteral("acme/app"));
+  writeConfig(id, cfg);
+  readOnly();
+  allow();
+  cfg = current();
+  cfg.insert(QStringLiteral("mrRoles"), QString());
+  writeConfig(id, cfg);
+  readOnly();
+  allow();
+  cfg = current();
+  cfg.insert(QStringLiteral("mrRoles"), QStringLiteral("author,reviewer"));
+  writeConfig(id, cfg);
+  readOnly();
+  allow();
+  app_->setIntegrationSecret(id, token, QStringLiteral("changed"));
+  readOnly();
+  allow();
+  cfg = current();
+  cfg.insert(QStringLiteral("profileId"), QStringLiteral("other-profile"));
+  writeConfig(id, cfg);
+  readOnly();
+  allow();
+  cfg = current();
+  cfg.insert(QStringLiteral("host"), second.base());
+  writeConfig(id, cfg);
+  readOnly();
+  EXPECT_FALSE(app_->hasIntegrationSecret(id, token));
+  EXPECT_FALSE(current().value(QStringLiteral("connected")).toBool());
+  app_->connectIntegrationManually(id);
+  app_->syncProvider(id);
+  settle(50);
+  EXPECT_TRUE(second.seen().isEmpty());
+  app_->setIntegrationSecret(id, token, QStringLiteral("second"));
+  app_->connectIntegrationManually(id);
+  ASSERT_TRUE(current().value(QStringLiteral("connected")).toBool());
+  readOnly();
+  allow();
+  app_->disconnectIntegration(id);
+  readOnly();
+  EXPECT_EQ(app_->integrationSecret(id, token), QStringLiteral("second"));
+  app_->forgetIntegration(id);
+  EXPECT_FALSE(app_->hasIntegrationSecret(id, token));
+}
+
+TEST_F(TrackerWrites, PausedProviderDoesNotCheckOrResumeAConfirmedWrite) {
+  FakeHttpServer server;
+  const Tracker tr = trackerFor(QStringLiteral("gitea"));
+  connectTracker(tr, server, true);
+  add(card(tr));
+  QSignalSpy asked(app_.get(), &::AppController::trackerWriteAsk);
+  app_->moveTask(tr.cardId, QStringLiteral("done"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return asked.count() == 1;
+  }));
+  const auto old = app_->trackerStatusKey(tr.cardId);
+  app_->setTrackerEnabled(tr.id, false);
+  app_->confirmTrackerPush(tr.cardId, old, false);
+  app_->syncProvider(tr.id);
+  app_->testIntegration(tr.id);
+  settle(60);
+  EXPECT_EQ(server.seen().size(), 1);
+  EXPECT_EQ(count(server, tr.writeKey), 0);
+  app_->setTrackerEnabled(tr.id, true);
+  app_->confirmTrackerPush(tr.cardId, old, false);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return server.seen().contains("GET /api/v1/repos/acme/web/issues");
+  }));
+  settle(60);
+  EXPECT_EQ(count(server, tr.writeKey), 0);
+  EXPECT_EQ(asked.count(), 1);
+  ASSERT_NE(task(tr.cardId), nullptr);
+  EXPECT_EQ(task(tr.cardId)->externalMeta.unsyncedStatus, QStringLiteral("done"));
+}
+
+TEST_F(TrackerWrites, ARejectedWriteRevokesAllGrantsButPreservesTheLocalMove) {
+  FakeHttpServer server;
+  const Tracker tr = trackerFor(QStringLiteral("gitea"));
+  connectTracker(tr, server, true);
+  add(card(tr));
+  approveStatusQuestions();
+  server.route(tr.writeKey, {403, R"({"message":"forbidden"})", {}});
+  app_->moveTask(tr.cardId, QStringLiteral("done"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !app_->trackerWriteEnabled(tr.id);
+  }));
+  EXPECT_EQ(count(server, tr.writeKey), 1);
+  EXPECT_EQ(task(tr.cardId)->externalMeta.unsyncedStatus, QStringLiteral("done"));
+}
+
+TEST_F(TrackerWrites, SentryKeepsALocalDecisionAndInvalidatesTheEventOnRecurrence) {
+  const auto id = QStringLiteral("sentry");
+  writeConfig(id,
+              {{QStringLiteral("writeStatus"), true},
+               {QStringLiteral("org"), QStringLiteral("acme")},
+               {QStringLiteral("project"), QStringLiteral("web")}});
+  EXPECT_FALSE(app_->trackerWriteEnabled(id));
+  ExternalTask issue;
+  issue.providerId = id;
+  issue.externalId = QStringLiteral("55");
+  issue.url = QStringLiteral("https://sentry.invalid/issues/55/");
+  issue.project = QStringLiteral("web");
+  issue.status = QStringLiteral("unresolved");
+  issue.title = QStringLiteral("TypeError");
+  const auto pull = [&](const QString& count) {
+    issue.details.insert(QStringLiteral("sentry"),
+                         QJsonObject{{QStringLiteral("count"), count}, {QStringLiteral("projectId"), QStringLiteral("73")}});
+    app_->mergeExternalTasks(id, QStringLiteral("sentry-"), {issue}, false);
+  };
+  pull(QStringLiteral("2"));
+  ASSERT_EQ(app_->tasks()->items().size(), 1);
+  const QString taskId = app_->tasks()->items().first().id;
+  const auto first = app_->sentryTarget(taskId);
+  EXPECT_FALSE(first.value(QStringLiteral("enabled")).toBool());
+  const auto key = first.value(QStringLiteral("key")).toString();
+  ASSERT_FALSE(key.isEmpty());
+  app_->setTaskLocalNotes(taskId, QStringLiteral("event A · fixed locally"));
+  pull(QStringLiteral("3"));
+  ASSERT_EQ(app_->tasks()->items().size(), 1);
+  const auto next = app_->sentryTarget(taskId);
+  EXPECT_EQ(next.value(QStringLiteral("count")).toString(), QStringLiteral("3"));
+  EXPECT_NE(next.value(QStringLiteral("key")).toString(), key);
+  EXPECT_EQ(app_->taskLocalNotes(taskId), QStringLiteral("event A · fixed locally"));
+  QSignalSpy rejected(app_.get(), &::AppController::sentryEventReady);
+  app_->fetchSentryEvent(taskId, key);
+  ASSERT_EQ(rejected.count(), 1);
+  EXPECT_FALSE(rejected.first().at(3).toString().isEmpty());
+}
+
 TEST_F(TrackerWrites, Off_MoveMoveToAndUndoWriteNothing_ForEveryWritableTracker) {
   for(const char* id : kWriteCapable) {
     SCOPED_TRACE(id);
@@ -247,6 +523,7 @@ TEST_F(TrackerWrites, Off_MoveMoveToAndUndoWriteNothing_ForEveryWritableTracker)
 }
 
 TEST_F(TrackerWrites, On_MoveSendsTheTransitionAfterTheCheck_ForEveryWritableTracker) {
+  approveStatusQuestions();
   for(const char* id : kWriteCapable) {
     SCOPED_TRACE(id);
     app_->tasks()->reset({});
@@ -276,30 +553,56 @@ TEST_F(TrackerWrites, On_AskBeforeWrite_HoldsTheMoveUntilSend) {
   FakeHttpServer server;
   const Tracker tr = trackerFor(QString::fromLatin1(kWriteCapable[0]));
   connectTracker(tr, server, /*writes=*/true);
-  QJsonObject settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
-  QJsonObject integrations = settings.value(QStringLiteral("integrations")).toObject();
-  QJsonObject cfg = integrations.value(tr.id).toObject();
-  cfg.remove(QStringLiteral("askBeforeWrite"));
-  writeConfig(tr.id, cfg);
-  EXPECT_TRUE(app_->trackerAskBeforeWrite(tr.id));
+  // The retired "don't ask again" preference in this fixture must not
+  // authorize today's status change.
   add(card(tr));
   QSignalSpy asked(app_.get(), &::AppController::trackerWriteAsk);
 
   app_->moveTask(tr.cardId, QStringLiteral("done"));
-  ASSERT_EQ(asked.count(), 1) << "the move was not asked about";
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return asked.count() == 1;
+  })) << "the move was not asked about";
   EXPECT_EQ(count(server, tr.writeKey), 0) << "sent before the user answered";
   EXPECT_EQ(task(tr.cardId)->externalMeta.unsyncedStatus, QStringLiteral("done"));
 
-  app_->retryTrackerPush(tr.cardId);
+  const auto address = app_->trackerStatusKey(tr.cardId);
+  app_->confirmTrackerPush(tr.cardId, address + QChar('!'), false);
+  EXPECT_EQ(count(server, tr.writeKey), 0);
+  app_->confirmTrackerPush(tr.cardId, address, false);
   EXPECT_TRUE(heap::testing::waitUntil([&]() {
     return count(server, tr.writeKey) == 1;
   })) << "send did not send";
+}
 
-  app_->setTrackerAskBeforeWrite(tr.id, false);
-  EXPECT_FALSE(app_->trackerAskBeforeWrite(tr.id));
+TEST_F(TrackerWrites, UndoRedoNeverAsksOrWritesAndRetiresThePreviousConfirmation) {
+  app_->tasks()->reset({});
+  FakeHttpServer server;
+  const Tracker tr = trackerFor(QStringLiteral("gitlab"));
+  connectTracker(tr, server, true);
+  add(card(tr));
+  QSignalSpy asked(app_.get(), &::AppController::trackerWriteAsk);
+  app_->moveTask(tr.cardId, QStringLiteral("done"));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return asked.count() == 1;
+  }));
+  const auto address = app_->trackerStatusKey(tr.cardId);
+  const int checks = count(server, tr.checkKey);
+  app_->undo();
+  ASSERT_EQ(task(tr.cardId)->status, "todo");
+  app_->redo();
+  ASSERT_EQ(task(tr.cardId)->status, "done");
+  EXPECT_FALSE(task(tr.cardId)->externalMeta.pushQueued);
+  EXPECT_EQ(task(tr.cardId)->externalMeta.unsyncedStatus, "done");
+  EXPECT_NE(app_->trackerStatusKey(tr.cardId), address);
+  app_->confirmTrackerPush(tr.cardId, address, false);
+  settle();
+  EXPECT_EQ(asked.count(), 1);
+  EXPECT_EQ(count(server, tr.checkKey), checks);
+  EXPECT_EQ(count(server, tr.writeKey), 0);
 }
 
 TEST_F(TrackerWrites, SwitchingBackAndForth) {
+  approveStatusQuestions();
   FakeHttpServer server;
   const Tracker tr = trackerFor(QStringLiteral("gitea"));
   connectTracker(tr, server, true);
@@ -334,6 +637,7 @@ TEST_F(TrackerWrites, SwitchingBackAndForth) {
 }
 
 TEST_F(TrackerWrites, OneTrackersSwitchDoesNotTurnOnAnother) {
+  approveStatusQuestions();
   FakeHttpServer giteaServer;
   FakeHttpServer forgejoServer;
   const Tracker gitea = trackerFor(QStringLiteral("gitea"));
@@ -470,7 +774,12 @@ TEST_F(TrackerWrites, Off_AQueuedMoveIsNotSentByAPull_ButShowsAsUnsentUntilTheUs
   EXPECT_FALSE(task(QStringLiteral("gitea-6"))->externalMeta.pushQueued);
   EXPECT_EQ(task(QStringLiteral("gitea-6"))->status, QStringLiteral("prog"));
 
-  // "Send": the user's own explicit write, checked first, then sent.
+  // A retry never overrides the current connection's read-only policy.
+  app_->retryTrackerPush(tr.cardId);
+  settle();
+  EXPECT_EQ(count(server, tr.writeKey), 0);
+  app_->setTrackerWriteEnabled(tr.id, true);
+  approveStatusQuestions();
   app_->retryTrackerPush(tr.cardId);
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return count(server, tr.writeKey) == 1;
@@ -516,7 +825,7 @@ TEST_F(TrackerWrites, UpdateFrom07x_EveryTrackerIsOff_AndTheNoticeComesOnce) {
   settings.remove(QStringLiteral("trackerWriteNotice"));
   root.insert(QStringLiteral("settings"), settings);
   app_.reset();
-  const QString statePath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/state.json");
+  const QString statePath = dir_.filePath(QStringLiteral("state.json"));
   QFile::remove(statePath);
   {
     QFile out(statePath);
@@ -687,7 +996,7 @@ TEST_F(TrackerWrites, Check_ReassignedIssueAsksBeforeSending_AndOnlyConfirmation
   EXPECT_EQ(count(server, tr.writeKey), 0);
 
   // "Send anyway".
-  app_->confirmTrackerPush(tr.cardId);
+  app_->confirmTrackerPush(tr.cardId, app_->trackerStatusKey(tr.cardId), true);
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return count(server, tr.writeKey) == 1;
   }));
@@ -713,6 +1022,7 @@ TEST_F(TrackerWrites, Check_JiraIssueOutsideTheJqlIsNotTransitioned) {
 }
 
 TEST_F(TrackerWrites, Check_StatusChangedInTheTrackerIsAConflictNotAWrite) {
+  approveStatusQuestions();
   for(const char* id : {"gitea", "jira"}) {
     SCOPED_TRACE(id);
     app_->tasks()->reset({});
@@ -720,7 +1030,12 @@ TEST_F(TrackerWrites, Check_StatusChangedInTheTrackerIsAConflictNotAWrite) {
     const Tracker tr = trackerFor(QString::fromLatin1(id));
     connectTracker(tr, server, true);
     if(tr.id == QStringLiteral("jira")) {
-      server.route("GET /rest/api/3/issue/HT-5", {200, R"({"fields":{"status":{"name":"In Review"}}})", {}});
+      const QByteArray reviewing = R"({"key":"HT-5","fields":{"status":{"name":"In Review"}}})";
+      server.routeSequence("GET /rest/api/3/issue/HT-5",
+                           {{200, reviewing, {}},
+                            {200, reviewing, {}},
+                            {200, reviewing, {}},
+                            {200, R"({"key":"HT-5","fields":{"status":{"name":"In Progress"}}})", {}}});
     } else {
       server.route("GET /api/v1/repos/acme/web/issues/5", {200, giteaIssue(QStringLiteral("closed")), {}});
     }
@@ -774,6 +1089,174 @@ ExternalTask issue17() {
 }
 
 }  // namespace
+
+TEST_F(TrackerWrites, ACreateWithALostReplyStaysLockedUntilAnExplicitReadConfirmsTheIssue) {
+  FakeHttpServer server;
+  const auto provider = QStringLiteral("gitlab");
+  app_->setIntegrationSecret(provider, QStringLiteral("token"), QStringLiteral("tok"));
+  QJsonObject cfg{
+      {QStringLiteral("host"), server.base()}, {QStringLiteral("connected"), true}, {QStringLiteral("profileId"), app_->activeProfileId()}};
+  writeConfig(provider, cfg);
+  Task local;
+  local.id = QStringLiteral("L1");
+  local.title = QStringLiteral("Personal");
+  local.local.notes = QStringLiteral("private text");
+  app_->tasks()->reset({local});
+  const auto source = [&]() {
+    return app_->ticketSources(local.id).value(0).toMap();
+  };
+  ASSERT_FALSE(source().isEmpty());
+  EXPECT_FALSE(source().value(QStringLiteral("write")).toBool());
+  const auto old = source().value(QStringLiteral("key")).toString();
+  cfg.insert(QStringLiteral("writeCreate"), true);
+  writeConfig(provider, cfg);
+  auto key = source().value(QStringLiteral("key")).toString();
+  ASSERT_NE(key, old);
+  ASSERT_TRUE(source().value(QStringLiteral("write")).toBool());
+  server.route("GET /api/v4/projects/acme%2Fapp", {200, R"({"id":11,"path_with_namespace":"acme/app"})", {}});
+  const QByteArray post = "POST /api/v4/projects/acme%2Fapp/issues";
+  server.route(post, {503, "{}", {}});
+  server.route(
+      "GET /api/v4/projects/acme%2Fapp/issues/17",
+      {200,
+       QByteArray(R"({"iid":17,"title":"Fix","state":"opened","web_url":")") + server.base().toUtf8() + R"(/acme/app/-/issues/17"})",
+       {}});
+  QVariantMap input{{QStringLiteral("project"), QStringLiteral("acme/app")}, {QStringLiteral("title"), QStringLiteral("Fix")}};
+  app_->saveTicketDraft(local.id, key, input);
+  bool finished = false;
+  QString error;
+  QVariantMap answer;
+  QObject::connect(app_.get(),
+                   &AppController::ticketActionFinished,
+                   app_.get(),
+                   [&](const QString&, const QString&, const QVariantMap& result, const QString& failure) {
+                     answer = result;
+                     error = failure;
+                     finished = true;
+                   });
+  const auto act = [&](const QString& name) {
+    finished = false;
+    app_->ticketAction(local.id, key, name, input);
+    ASSERT_TRUE(heap::testing::waitFor(finished));
+  };
+  act(QStringLiteral("form"));
+  ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+  input.insert(QStringLiteral("stamp"), answer.value(QStringLiteral("stamp")));
+  AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
+    return false;
+  });
+  act(QStringLiteral("create"));
+  AppController::setStateWriterForTesting({});
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_FALSE(app_->ticketDraft(local.id, key).value(QStringLiteral("pending")).toBool());
+  EXPECT_EQ(server.seen().count(post), 0);
+  act(QStringLiteral("create"));
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_TRUE(app_->ticketDraft(local.id, key).value(QStringLiteral("pending")).toBool());
+  EXPECT_FALSE(server.lastRequest(post).body.contains("private text"));
+  // Narrow the filter after losing the response. The consent expires;
+  // the uncertain creation and its original project must survive.
+  const auto stale = key;
+  cfg.insert(QStringLiteral("projectId"), QStringLiteral("acme/app"));
+  writeConfig(provider, cfg);
+  EXPECT_FALSE(source().value("write").toBool());
+  writeConfig(provider, cfg);
+  key = source().value("key").toString();
+  ASSERT_NE(key, stale);
+  ASSERT_TRUE(source().value("write").toBool());
+  EXPECT_TRUE(app_->ticketDraft(local.id, stale).isEmpty());
+  EXPECT_TRUE(app_->ticketDraft(local.id, key).value("pending").toBool());
+  app_->saveTicketDraft(local.id, key, {});
+  EXPECT_EQ(app_->ticketDraft(local.id, key).value("project").toString(), "acme/app");
+  act(QStringLiteral("create"));
+  EXPECT_FALSE(error.isEmpty());
+  EXPECT_EQ(server.seen().count(post), 1);
+  input.insert(QStringLiteral("lookup"), QStringLiteral("17"));
+  act(QStringLiteral("verify"));
+  EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_EQ(server.seen().count(post), 1);
+  EXPECT_TRUE(app_->ticketDraft(local.id, key).isEmpty());
+  EXPECT_FALSE(answer.value(QStringLiteral("linked")).toString().isEmpty());
+  ASSERT_NE(task(local.id), nullptr);
+  EXPECT_EQ(task(local.id)->local.notes, local.local.notes);
+  EXPECT_EQ(task(local.id)->local.related.size(), 1);
+}
+
+TEST_F(TrackerWrites, InboxFollowsTheExactCardWorkspaceAndCommentRevision) {
+  auto issue = issue17();
+  // The local inbox is deliberately persistent. Use a fresh server so the
+  // previous run's third comment cannot satisfy the wait for comment two.
+  const auto site = QStringLiteral("https://") + QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".invalid");
+  issue.url = site + QStringLiteral("/acme/app/-/issues/17");
+  const auto provider = issue.providerId;
+  const auto prefix = QStringLiteral("gitlab-");
+  const auto home = app_->activeProfileId();
+  const auto host = QStringLiteral("host");
+  writeConfig(provider, {{host, site}});
+  issue.commentCount = 1;
+  app_->mergeExternalTasks(provider, prefix, {issue}, false);
+  issue.commentCount++;
+  app_->mergeExternalTasks(provider, prefix, {issue}, false);
+  const auto findComment = [&]() {
+    const auto items = app_->inboxItems();
+    for(const auto& row : items) {
+      const auto item = row.toMap();
+      if(item.value(QStringLiteral("url")).toString() == issue.url &&
+         item.value(QStringLiteral("kind")).toString() == QStringLiteral("comments")) {
+        return item;
+      }
+    }
+    return QVariantMap{};
+  };
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !findComment().isEmpty();
+  }));
+  const auto entry = findComment();
+  const auto id = entry.value(QStringLiteral("id")).toString();
+  const auto revision = entry.value(QStringLiteral("revision")).toString();
+  EXPECT_EQ(app_->inboxAction(id, revision, QStringLiteral("open")).value(QStringLiteral("taskId")).toString(),
+            QStringLiteral("gitlab-17"));
+  EXPECT_TRUE(findComment().value(QStringLiteral("read")).toBool());
+  app_->inboxAction(id, revision, QStringLiteral("hour"));
+  EXPECT_TRUE(findComment().value(QStringLiteral("later")).toBool());
+  app_->setActiveProfileId(app_->createProfile(QStringLiteral("away")));
+  EXPECT_TRUE(findComment().isEmpty());
+  EXPECT_TRUE(app_->inboxAction(id, revision, QStringLiteral("done")).isEmpty());
+  app_->setActiveProfileId(home);
+  EXPECT_TRUE(findComment().value(QStringLiteral("later")).toBool());
+  issue.commentCount++;
+  app_->mergeExternalTasks(provider, prefix, {issue}, false);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    const auto fresh = findComment();
+    return !fresh.isEmpty() && fresh.value(QStringLiteral("revision")).toString() != revision;
+  }));
+  EXPECT_FALSE(findComment().value(QStringLiteral("later")).toBool());
+  EXPECT_TRUE(app_->inboxAction(id, revision, QStringLiteral("done")).isEmpty());
+  writeConfig(provider, {{host, QStringLiteral("https://other.example.com")}});
+  EXPECT_TRUE(findComment().isEmpty());
+}
+
+TEST_F(TrackerWrites, SameNumberOnAnotherInstanceCannotReplaceAnExistingCard) {
+  auto a = issue17();
+  auto b = a;
+  b.url.replace(QStringLiteral("gitlab.example.com"), QStringLiteral("other.example.com"));
+  b.title = QStringLiteral("other title");
+  app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {a}, false);
+  app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {b}, false);
+  const Task* first = task(QStringLiteral("gitlab-17"));
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->externalUrl, a.url);
+  EXPECT_EQ(first->title, a.title);
+  int found = 0;
+  for(const auto& item : app_->tasks()->items()) {
+    if(item.externalUrl == b.url) {
+      EXPECT_NE(item.id, first->id);
+      EXPECT_EQ(item.title, b.title);
+      ++found;
+    }
+  }
+  EXPECT_EQ(found, 1);
+}
 
 TEST_F(TrackerWrites, MergeRequest_IsItsOwnCard_InTheColumnOfItsStage) {
   app_->mergeExternalTasks(QStringLiteral("gitlab"),
@@ -858,6 +1341,309 @@ ExternalTask jiraIssue(const QString& key) {
   return e;
 }
 
+TEST_F(TrackerWrites, ReconnectAfterAMissingKeyNeedsSeparateConsentAndNeverUsesTheOldRefreshToken) {
+  FakeHttpServer server;
+  const auto jira = QStringLiteral("jira");
+  const auto cfg = [&] {
+    return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(jira).toObject();
+  };
+  const auto select = [&](const QString& target, const QString& name = QString()) {
+    const auto preview = app_->trackerConnectionChange(jira, target, name);
+    return app_->changeTrackerConnection(jira, target, name, preview.value("key").toString());
+  };
+  app_->setIntegrationSecret(jira, "refreshToken", "old-refresh");
+  writeConfig(jira,
+              {{"connected", true},
+               {"enabled", false},
+               {"profileId", app_->activeProfileId()},
+               {"baseUrl", server.base()},
+               {"email", "one@example.invalid"},
+               {"authMode", "oauth"},
+               {"writeStatus", true}});
+  ASSERT_TRUE(select("add", "Consulting"));
+  const auto second = cfg().value("connectionId").toString();
+  ASSERT_FALSE(second.isEmpty());
+  app_->setIntegrationSecret(jira, "token", "consulting-pat");
+  EXPECT_TRUE(app_->trackerConnectionChange(jira, "recover", {}).isEmpty());
+  ASSERT_TRUE(select("primary"));
+  ASSERT_EQ(cfg().value("connectionId").toString(), second);
+  EXPECT_EQ(app_->integrationSecret(jira, "token"), "consulting-pat");
+  const auto recovery = app_->trackerConnectionChange(jira, "recover", {});
+  ASSERT_EQ(recovery.value("id").toString(), "primary");
+  ASSERT_TRUE(select("recover"));
+  EXPECT_TRUE(app_->trackerConnectionChange(jira, "recover", {}).isEmpty());
+  EXPECT_FALSE(app_->changeTrackerConnection(jira, "recover", {}, recovery.value("key").toString()));
+  EXPECT_FALSE(cfg().value("connected").toBool());
+  EXPECT_FALSE(cfg().value("writeStatus").toBool());
+  EXPECT_FALSE(app_->hasIntegrationSecret(jira, "refreshToken"));
+  EXPECT_FALSE(app_->hasIntegrationSecret(jira, "token"));
+  EXPECT_EQ(cfg().value("baseUrl").toString(), server.base());
+  app_->setIntegrationSecret(jira, "token", "replacement");
+  app_->connectIntegrationManually(jira);
+  ASSERT_TRUE(cfg().value("connected").toBool());
+  EXPECT_EQ(app_->integrationSecret(jira, "token"), "replacement");
+  EXPECT_FALSE(app_->hasIntegrationSecret(jira, "refreshToken"));
+  EXPECT_FALSE(cfg().value("writeStatus").toBool());
+  ASSERT_TRUE(select(second));
+  EXPECT_EQ(app_->integrationSecret(jira, "token"), "consulting-pat");
+  EXPECT_TRUE(server.seen().isEmpty());
+}
+
+TEST_F(TrackerWrites, TwoJiraAccountsOnTheSameServerKeepSeparateCardsDraftsAndPermissions) {
+  FakeHttpServer server;
+  const auto jira = QStringLiteral("jira");
+  const auto cfg = [&] {
+    return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(jira).toObject();
+  };
+  const auto select = [&](const QString& target, const QString& name = QString()) {
+    const auto preview = app_->trackerConnectionChange(jira, target, name);
+    return app_->changeTrackerConnection(jira, target, name, preview.value("key").toString());
+  };
+  app_->setIntegrationSecret(jira, "token", "first-pat");
+  app_->setIntegrationSecret(jira, "refreshToken", "first-refresh");
+  writeConfig(jira,
+              {{"connected", true},
+               {"profileId", app_->activeProfileId()},
+               {"baseUrl", server.base()},
+               {"email", "one@example.invalid"},
+               {"writeComments", true},
+               {"writeStatus", true},
+               {"writeUnknown", true}});
+  auto ticket = jiraIssue("HT-7");
+  ticket.url = server.base() + "/browse/HT-7";
+  app_->mergeExternalTasks(jira, "jira-", {ticket}, true);
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  const auto first = app_->tasks()->items().first().id;
+  app_->setTaskCommentDraft(first, "First only");
+  const auto preview = app_->ticketCommentPreview(first);
+  ASSERT_FALSE(preview.isEmpty());
+  const auto stale = cfg();
+  ASSERT_TRUE(select("add", "Consulting"));
+  const auto secondSlot = cfg().value("connectionId").toString();
+  ASSERT_FALSE(secondSlot.isEmpty());
+  EXPECT_FALSE(app_->hasIntegrationSecret(jira, "token"));
+  EXPECT_FALSE(app_->hasIntegrationSecret(jira, "refreshToken"));
+  EXPECT_TRUE(cfg().value("baseUrl").toString().isEmpty());
+  EXPECT_FALSE(cfg().value("writeComments").toBool());
+  EXPECT_FALSE(app_->canPostTicketComment(first));
+  writeConfig(jira, stale);
+  ASSERT_EQ(cfg().value("connectionId").toString(), secondSlot);
+  auto second = cfg();
+  second.insert("baseUrl", server.base());
+  second.insert("email", "two@example.invalid");
+  writeConfig(jira, second);
+  app_->setIntegrationSecret(jira, "token", "second-pat");
+  app_->connectIntegrationManually(jira);
+  ASSERT_TRUE(cfg().value("connected").toBool());
+  second = cfg();
+  second.insert("writeComments", true);
+  writeConfig(jira, second);
+  app_->mergeExternalTasks(jira, "jira-", {ticket}, true);
+  ASSERT_EQ(app_->tasks()->rowCount(), 2);
+  const auto other = app_->tasks()->items().first().id == first ? app_->tasks()->items().last().id : app_->tasks()->items().first().id;
+  EXPECT_FALSE(task(first)->externalMeta.outOfScope);
+  EXPECT_FALSE(task(first)->externalMeta.goneUpstream);
+  EXPECT_NE(task(first)->externalMeta.scope, task(other)->externalMeta.scope);
+  EXPECT_TRUE(app_->canPostTicketComment(other));
+  EXPECT_FALSE(app_->canPostTicketComment(first));
+  EXPECT_FALSE(app_->taskTrackerConnection(first).value("active").toBool());
+  EXPECT_TRUE(app_->taskTrackerConnection(other).value("active").toBool());
+  EXPECT_TRUE(app_->taskCommentDraft(other).isEmpty());
+  app_->setTaskCommentDraft(other, "Second only");
+  app_->postTicketComment(first, preview);
+  EXPECT_FALSE(app_->postingTicketComment(first));
+  ASSERT_TRUE(select("primary"));
+  EXPECT_EQ(app_->integrationSecret(jira, "token"), "first-pat");
+  EXPECT_EQ(app_->integrationSecret(jira, "refreshToken"), "first-refresh");
+  EXPECT_FALSE(cfg().value("writeStatus").toBool());
+  EXPECT_FALSE(cfg().value("writeUnknown").toBool());
+  EXPECT_FALSE(cfg().value("writeComments").toBool());
+  app_->mergeExternalTasks(jira, "jira-", {ticket}, true);
+  EXPECT_EQ(app_->tasks()->rowCount(), 2);
+  EXPECT_EQ(app_->taskCommentDraft(first), "First only");
+  EXPECT_EQ(app_->taskCommentDraft(other), "Second only");
+  ASSERT_TRUE(select(secondSlot));
+  EXPECT_EQ(app_->integrationSecret(jira, "token"), "second-pat");
+  EXPECT_FALSE(cfg().value("writeComments").toBool());
+  EXPECT_FALSE(app_->appSettingsJson().contains("-pat"));
+  EXPECT_FALSE(app_->appSettingsJson().contains("first-refresh"));
+  EXPECT_EQ(server.requests().size(), 0);
+  ASSERT_TRUE(select("remove"));
+  EXPECT_EQ(app_->trackerConnections(jira).size(), 1);
+  EXPECT_EQ(app_->integrationSecret(jira, "token"), "first-pat");
+  EXPECT_EQ(app_->taskCommentDraft(other), "Second only");
+  EXPECT_FALSE(select(secondSlot));
+  EXPECT_EQ(server.requests().size(), 0);
+}
+
+TEST_F(TrackerWrites, ImagesPeopleAndDeletionsStayWithTheirAccountEvenOnTheSameJiraIssue) {
+  FakeHttpServer server;
+  const auto id = QStringLiteral("jira");
+  const auto cfg = [&] {
+    return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(id).toObject();
+  };
+  const auto select = [&](const QString& target, const QString& name = QString()) {
+    const auto request = app_->trackerConnectionChange(id, target, name);
+    return app_->changeTrackerConnection(id, target, name, request.value("key").toString());
+  };
+  const auto picture = QByteArrayLiteral("GET /rest/api/3/attachment/content/10001");
+  const auto directory = QByteArrayLiteral("GET /rest/api/3/user/assignable/search");
+  const auto png =
+      QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+  server.route("GET /rest/api/2/serverInfo", {200, R"({"deploymentType":"Cloud"})", {}});
+  server.route(picture, {200, png, {}});
+  server.routeSequence(directory,
+                       {{200, R"([{"accountId":"first","displayName":"Bob","active":true}])", {}},
+                        {200, R"([{"accountId":"second","displayName":"Bob","active":true}])", {}}});
+  app_->setIntegrationSecret(id, "token", "pat-one");
+  writeConfig(id,
+              {{"connected", true},
+               {"profileId", app_->activeProfileId()},
+               {"baseUrl", server.base()},
+               {"email", "one@example.invalid"},
+               {"writeContent", true}});
+  auto ticket = jiraIssue("HT-7");
+  ticket.url = server.base() + "/browse/HT-7";
+  ticket.details.insert("attachments",
+                        QJsonArray{QJsonObject{{"id", "10001"}, {"name", "screen.png"}, {"mime", "image/png"}, {"size", png.size()}}});
+  app_->mergeExternalTasks(id, "jira-", {ticket}, true);
+  const auto first = QStringLiteral("jira-HT-7");
+  QSignalSpy found(app_.get(), &AppController::trackerAssigneesFound);
+  app_->searchTrackerAssignees(first, "bo");
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return found.size() == 1;
+  }));
+  ASSERT_EQ(found[0][2].toList().size(), 1);
+  EXPECT_EQ(found[0][2].toList().first().toMap().value("id").toString(), "first");
+  // The actual image read is queued. A switch in between must retire it.
+  ASSERT_TRUE(app_->trackerImage(first, "10001").value("loading").toBool());
+  ASSERT_TRUE(select("add", "Other"));
+  auto next = cfg();
+  const auto slot = next.value("connectionId").toString();
+  next.insert("baseUrl", server.base());
+  next.insert("email", "two@example.invalid");
+  writeConfig(id, next);
+  app_->setIntegrationSecret(id, "token", "pat-two");
+  app_->connectIntegrationManually(id);
+  next = cfg();
+  next.insert("writeContent", true);
+  writeConfig(id, next);
+  app_->mergeExternalTasks(id, "jira-", {ticket}, true);
+  ASSERT_EQ(app_->tasks()->rowCount(), 2);
+  const auto other = app_->tasks()->items().first().id == first ? app_->tasks()->items().last().id : app_->tasks()->items().first().id;
+  app_->searchTrackerAssignees(other, "bo");
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return found.size() == 2;
+  }));
+  ASSERT_EQ(found[1][2].toList().size(), 1);
+  EXPECT_EQ(found[1][2].toList().first().toMap().value("id").toString(), "second");
+  EXPECT_EQ(count(server, directory), 2);
+  EXPECT_EQ(count(server, picture), 0);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !app_->trackerImage(other, "10001").value("attId").toString().isEmpty();
+  }));
+  EXPECT_EQ(count(server, picture), 1);
+  EXPECT_TRUE(app_->trackerImage(first, "10001").value("attId").toString().isEmpty());
+  app_->deleteTask(first);
+  app_->clearPendingUndo();
+  ASSERT_TRUE(select("primary"));
+  app_->mergeExternalTasks(id, "jira-", {ticket}, true);
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  ASSERT_TRUE(select(slot));
+  ticket.title = "Still syncing";
+  app_->mergeExternalTasks(id, "jira-", {ticket}, true);
+  ASSERT_NE(task(other), nullptr);
+  EXPECT_EQ(task(other)->externalMeta.title, "Still syncing");
+}
+
+TEST_F(TrackerWrites, ASessionWorklogNeedsAnExplicitFreshGrantAndOnlyLogsTheRemainingPart) {
+  FakeHttpServer server;
+  const auto id = QStringLiteral("jira");
+  server.route("GET /rest/api/2/serverInfo", {200, R"({"deploymentType":"Cloud"})", {}});
+  server.route("GET /rest/api/3/myself", {200, R"({"accountId":"me","displayName":"Developer","timeZone":"UTC"})", {}});
+  server.route("GET /rest/api/3/issue/HT-7", {200, R"({"id":"123","key":"HT-7","fields":{"project":{"key":"HT"}}})", {}});
+  server.route("GET /rest/api/3/mypermissions", {200, R"({"permissions":{"WORK_ON_ISSUES":{"havePermission":true}}})", {}});
+  const auto list = QByteArrayLiteral("GET /rest/api/3/issue/123/worklog");
+  const auto post = QByteArrayLiteral("POST /rest/api/3/issue/123/worklog");
+  const auto before = QByteArrayLiteral(
+      R"({"startAt":0,"total":1,"worklogs":[{"id":"12","author":{"accountId":"me"},"started":"2026-03-15T10:00:00.000+0000","timeSpentSeconds":900}]})");
+  const auto after = QByteArrayLiteral(
+      R"({"startAt":0,"total":2,"worklogs":[{"id":"12","author":{"accountId":"me"},"started":"2026-03-15T10:00:00.000+0000","timeSpentSeconds":900},{"id":"13","author":{"accountId":"me"},"started":"2026-03-15T10:15:00.000+0000","timeSpentSeconds":2700}]})");
+  server.routeSequence(list, {{200, before, {}}, {200, before, {}}, {200, before, {}}, {200, after, {}}});
+  server.route(post, {201, R"({"id":"13"})", {}});
+  app_->setIntegrationSecret(id, QStringLiteral("token"), QStringLiteral("tok"));
+  QJsonObject cfg{{QStringLiteral("connected"), true},
+                  {QStringLiteral("profileId"), app_->activeProfileId()},
+                  {QStringLiteral("email"), QStringLiteral("me@example.com")},
+                  {QStringLiteral("baseUrl"), server.base()}};
+  writeConfig(id, cfg);
+  auto issue = jiraIssue(QStringLiteral("HT-7"));
+  issue.url = server.base() + QStringLiteral("/browse/HT-7");
+  app_->mergeExternalTasks(id, QStringLiteral("jira-"), {issue}, false);
+  ASSERT_EQ(app_->tasks()->items().size(), 1);
+  const auto key = app_->tasks()->items().first().id;
+  const auto start = QDateTime::fromString(QStringLiteral("2026-03-15T10:00:00Z"), Qt::ISODate);
+  edit(key, [start](Task& t) {
+    t.estimateMinutes = 105;
+    t.scheduledAt = start.addDays(7);
+  });
+  ASSERT_TRUE(app_->addTaskSession(key, start, start.addSecs(3600)));
+  const auto session = task(key)->local.sessions.first().id;
+  const auto source = [&] {
+    return app_->worklogSources(key).value(0).toMap();
+  };
+  QSignalSpy results(app_.get(), &AppController::worklogResult);
+  const auto answer = [&](const QString& consent) {
+    results.clear();
+    app_->worklogAction(key, session, source().value(QStringLiteral("address")).toString(), consent);
+    EXPECT_TRUE(heap::testing::waitUntil([&] {
+      return !results.isEmpty();
+    }));
+    return results.value(0).value(3).toMap();
+  };
+  ASSERT_TRUE(source().value(QStringLiteral("active")).toBool());
+  EXPECT_FALSE(source().value(QStringLiteral("write")).toBool());
+  const auto read = answer({});
+  EXPECT_EQ(read.value(QStringLiteral("seconds")).toInt(), 2700);
+  EXPECT_FALSE(read.contains(QStringLiteral("consent")));
+  cfg.insert(QStringLiteral("writeWorklog"), true);
+  writeConfig(id, cfg);
+  ASSERT_TRUE(source().value(QStringLiteral("write")).toBool());
+  const auto preview = answer({});
+  const auto consent = preview.value(QStringLiteral("consent")).toString();
+  ASSERT_FALSE(consent.isEmpty());
+  EXPECT_TRUE(answer(QStringLiteral("forged")).isEmpty());
+  EXPECT_EQ(count(server, post), 0);
+
+  results.clear();
+  app_->worklogAction(key, session, source().value(QStringLiteral("address")).toString(), consent);
+  // The pending receipt is on the task before any network write.
+  const auto row = [&] {
+    return app_->taskSessions(key).value(0).toMap();
+  };
+  ASSERT_TRUE(row().value(QStringLiteral("worklogPending")).toBool());
+  app_->removeTaskSession(key, session);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !results.isEmpty();
+  }));
+  ASSERT_EQ(count(server, post), 1);
+  EXPECT_EQ(server.lastRequest(post).query, QByteArrayLiteral("adjustEstimate=leave"));
+  EXPECT_EQ(QJsonDocument::fromJson(server.lastRequest(post).body).object().value(QStringLiteral("timeSpentSeconds")).toInt(), 2700);
+  EXPECT_FALSE(row().value(QStringLiteral("worklogPending")).toBool());
+  EXPECT_EQ(row().value(QStringLiteral("worklogSeconds")).toInt(), 2700);
+  EXPECT_EQ(row().value(QStringLiteral("worklogIds")).toStringList(), QStringList{QStringLiteral("13")});
+  EXPECT_EQ(task(key)->trackedSeconds, 3600);
+  EXPECT_EQ(task(key)->estimateMinutes, 105);
+  EXPECT_EQ(task(key)->scheduledAt, start.addDays(7));
+  EXPECT_TRUE(answer(consent).isEmpty());
+  EXPECT_EQ(answer({}).value(QStringLiteral("uncovered"), -1).toInt(), 0);
+  ASSERT_TRUE(app_->updateTaskSession(key, session, start, start.addSecs(4200)));
+  EXPECT_EQ(answer({}).value(QStringLiteral("seconds")).toInt(), 600);
+  ASSERT_TRUE(app_->updateTaskSession(key, session, start.addDays(1), start.addDays(1).addSecs(3600)));
+  EXPECT_TRUE(answer({}).isEmpty());
+  EXPECT_EQ(count(server, post), 1);
+}
+
 ExternalTask reviewFor(const QString& key, const QString& state) {
   ExternalTask e = mergeRequest(QStringLiteral("MR ") + state, state);
   e.title = key + QStringLiteral(" [refactor] jobs");
@@ -866,6 +1652,122 @@ ExternalTask reviewFor(const QString& key, const QString& state) {
 }
 
 }  // namespace
+
+TEST_F(TrackerWrites, JiraFieldDraftSurvivesANarrowerQueryButNotAnAccountReplacement) {
+  const auto provider = QStringLiteral("jira");
+  const auto issue = jiraIssue("HT-7");
+  const auto id = QStringLiteral("jira-HT-7");
+  QJsonObject cfg{{"baseUrl", "https://jira.example.com"}, {"jql", "project = HT"}, {"accountId", "a"}};
+  const auto pull = [&] {
+    writeConfig(provider, cfg);
+    app_->mergeExternalTasks(provider, "jira-", {issue}, true);
+    return app_->trackerEditPreview(id, "description");
+  };
+  const auto first = pull();
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(id, first, "first draft", false));
+  cfg.insert("jql", "project = HT and status != Done");
+  const auto narrowed = pull();
+  EXPECT_NE(first.value("key"), narrowed.value("key"));
+  EXPECT_EQ(narrowed.value("draft").toMap().value("value").toString(), "first draft");
+  EXPECT_FALSE(app_->saveTrackerFieldDraft(id, first, {}, true));
+  cfg.insert("accountId", "b");
+  const auto other = pull();
+  EXPECT_TRUE(other.value("draft").toMap().isEmpty());
+  ASSERT_TRUE(app_->saveTrackerFieldDraft(id, other, "second draft", false));
+  cfg.insert("accountId", "a");
+  EXPECT_EQ(pull().value("draft").toMap().value("value").toString(), "first draft");
+}
+
+TEST_F(TrackerWrites, ReviewDraftFollowsTheSameUrlAndAccountAcrossRoleFilters) {
+  for(const auto& provider : {QStringLiteral("gitlab"), QStringLiteral("github")}) {
+    const bool lab = provider == "gitlab";
+    auto review = mergeRequest("MR open", "open");
+    if(!lab) {
+      review.providerId = provider;
+      review.externalId = "17";
+      review.url = "https://github.com/acme/app/pull/17";
+      review.issueType = "PR";
+      review.details.insert("kind", "pr");
+    }
+    QJsonObject cfg{{"accountId", "a"}};
+    const auto id = provider + (lab ? "-MR17" : "-17");
+    const auto pull = [&] {
+      writeConfig(provider, cfg);
+      app_->mergeExternalTasks(provider, provider + "-", {review}, true);
+      return app_->reviewTarget(id).value("key").toString();
+    };
+    const auto first = pull();
+    ASSERT_FALSE(first.isEmpty());
+    app_->saveReviewDraft(id, first, "thread", "abc", "draft");
+    cfg.insert(lab ? "mrRoles" : "prRoles", "reviewer");
+    const auto next = pull();
+    ASSERT_NE(first, next);
+    EXPECT_TRUE(app_->reviewDraft(id, first, "thread").isEmpty());
+    ASSERT_EQ(app_->reviewDraftsForTarget(id, next).size(), 1);
+    EXPECT_EQ(app_->reviewDraft(id, next, "thread").value("body").toString(), "draft");
+    cfg.insert("accountId", "b");
+    const auto other = pull();
+    EXPECT_TRUE(app_->reviewDraft(id, other, "thread").isEmpty());
+    EXPECT_TRUE(app_->reviewDraftsForTarget(id, other).isEmpty());
+  }
+}
+
+TEST_F(TrackerWrites, ASharedGitlabMergeRequestKeepsItsOwnHeadAndDraftInEachConnection) {
+  const auto lab = QStringLiteral("gitlab");
+  FakeHttpServer server;
+  app_->setIntegrationSecret(lab, "token", "first-pat");
+  const auto cfg = [&] {
+    return QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(lab).toObject();
+  };
+  const auto select = [&](const QString& target, const QString& name = QString()) {
+    const auto preview = app_->trackerConnectionChange(lab, target, name);
+    return app_->changeTrackerConnection(lab, target, name, preview.value("key").toString());
+  };
+  writeConfig(lab, {{"connected", true}, {"profileId", app_->activeProfileId()}, {"host", server.base()}, {"writeReviews", true}});
+  const auto issue = QStringLiteral("jira-HT-7");
+  app_->mergeExternalTasks("jira", "jira-", {jiraIssue("HT-7")}, true);
+  auto review = reviewFor("HT-7", "opened");
+  review.url = server.base() + "/acme/app/-/merge_requests/17";
+  review.details.insert("headSha", "abc");
+  app_->mergeExternalTasks(lab, "gitlab-", {review}, true);
+  ASSERT_EQ(app_->reviewTarget(issue).value("head").toString(), "abc");
+  const auto currentKey = [&] {
+    return app_->reviewTarget(issue).value("key").toString();
+  };
+  app_->saveReviewDraft(issue, currentKey(), "thread", "abc", "First only");
+  const auto originalKey = currentKey();
+  ASSERT_EQ(app_->reviewDraftsForTarget(issue, originalKey).size(), 1);
+  const auto old = app_->trackerConnectionChange(lab, "add", "First attempt");
+  ASSERT_FALSE(old.isEmpty());
+  ASSERT_TRUE(select("add", "Other"));
+  EXPECT_FALSE(app_->changeTrackerConnection(lab, "add", "First attempt", old.value("key").toString()));
+  EXPECT_TRUE(app_->reviewTarget(issue).isEmpty());
+  const auto second = cfg().value("connectionId").toString();
+  auto next = cfg();
+  next.insert("host", server.base());
+  writeConfig(lab, next);
+  app_->setIntegrationSecret(lab, "token", "second-pat");
+  app_->connectIntegrationManually(lab);
+  review.details.insert("headSha", "other");
+  app_->mergeExternalTasks(lab, "gitlab-", {review}, true);
+  ASSERT_EQ(app_->reviewTarget(issue).value("head").toString(), "other");
+  EXPECT_TRUE(app_->reviewDraft(issue, currentKey(), "thread").isEmpty());
+  EXPECT_TRUE(app_->reviewDraftsForTarget(issue, originalKey).isEmpty());
+  EXPECT_TRUE(app_->reviewDraftsForTarget(issue, currentKey()).isEmpty());
+  app_->saveReviewDraft(issue, currentKey(), "thread", "other", "Second only");
+  ASSERT_NE(task(issue), nullptr);
+  ASSERT_EQ(task(issue)->local.reviewLinks.size(), 2);
+  ASSERT_TRUE(select("primary"));
+  EXPECT_EQ(app_->reviewTarget(issue).value("head").toString(), "abc");
+  EXPECT_EQ(app_->reviewDraft(issue, currentKey(), "thread").value("body").toString(), "First only");
+  const auto drafts = app_->reviewDraftsForTarget(issue, currentKey());
+  ASSERT_EQ(drafts.size(), 1);
+  EXPECT_EQ(drafts.first().toMap().value("body").toString(), "First only");
+  EXPECT_FALSE(cfg().value("writeReviews").toBool());
+  ASSERT_TRUE(select(second));
+  EXPECT_EQ(app_->reviewTarget(issue).value("head").toString(), "other");
+  EXPECT_EQ(app_->reviewDraft(issue, currentKey(), "thread").value("body").toString(), "Second only");
+}
 
 // Sync everything: GitLab answered before Jira. The review's card folds once
 // the issue arrives, without waiting for GitLab's next pull.
@@ -1011,6 +1913,109 @@ TEST_F(TrackerWrites, Review_TheOpenMrIsFolded_WhicheverComesFirst_WithBothDots)
   }
 }
 
+TEST_F(TrackerWrites, ASharedKeyNeedsTheRightJiraOriginAndContextEvenWhenTheBranchNamesIt) {
+  const auto key = QStringLiteral("HT-77");
+  auto first = jiraIssue(key);
+  first.url = QStringLiteral("https://jira.invalid/corp/browse/HT-77");
+  auto second = first;
+  second.url = QStringLiteral("https://jira.invalid/other/browse/HT-77");
+  const auto pull = [&](const ExternalTask& review) {
+    app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {review}, true);
+  };
+  app_->mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), {first}, false);
+  auto review = reviewFor(key, QStringLiteral("opened"));
+  review.details.insert(QStringLiteral("sourceBranch"), QStringLiteral("fix/ht-77-report"));
+  pull(review);
+  const auto jira = QStringLiteral("jira-HT-77");
+  EXPECT_EQ(app_->reviewTarget(jira).value(QStringLiteral("url")).toString(), review.url);
+  app_->mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), {first, second}, false);
+  EXPECT_TRUE(app_->reviewTarget(jira).isEmpty());
+  pull(review);
+  ASSERT_NE(task(QStringLiteral("gitlab-MR17")), nullptr);
+  EXPECT_FALSE(task(QStringLiteral("gitlab-MR17"))->archived);
+  review.body = QStringLiteral("Closes https://elsewhere.invalid/corp/browse/HT-77");
+  pull(review);
+  EXPECT_TRUE(app_->reviewTarget(jira).isEmpty());
+  review.body = QStringLiteral("[ticket](https://JIRA.invalid:443/other/browse/HT-77?focusedCommentId=5#comment-5)");
+  pull(review);
+  EXPECT_TRUE(app_->reviewTarget(jira).isEmpty());
+  EXPECT_EQ(app_->reviewTarget(jira + QStringLiteral("-2")).value(QStringLiteral("url")).toString(), review.url);
+}
+
+TEST_F(TrackerWrites, SeveralReviewsOnOneJiraTicketSurviveProfileChangesAndNeverOverwriteLocalEdits) {
+  const auto key = QStringLiteral("HT-78");
+  const auto jira = QStringLiteral("jira-HT-78");
+  app_->mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), {jiraIssue(key)}, false);
+  auto first = reviewFor(key, QStringLiteral("opened"));
+  auto second = first;
+  second.project = QStringLiteral("acme/jobs");
+  second.url = QStringLiteral("https://gitlab.example.com/acme/jobs/-/merge_requests/17");
+  app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {first, second}, true);
+  ASSERT_EQ(task(jira)->local.reviewLinks.size(), 2);
+  const auto profile = app_->activeProfileId();
+  ASSERT_FALSE(app_->createProfile(QStringLiteral("other")).isEmpty());
+  app_->setActiveProfileId(profile);
+  ASSERT_EQ(task(jira)->local.reviewLinks.size(), 2);
+  EXPECT_FALSE(app_->reviewTarget(jira).isEmpty());
+  app_->setTaskLocalNotes(jira, QStringLiteral("my note"));
+  first.title = key + QStringLiteral(" updated");
+  app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {first}, false);
+  EXPECT_EQ(task(jira)->local.reviewLinks.size(), 2) << "partial response";
+  EXPECT_EQ(task(jira)->local.reviewLinks.value(first.url).toObject().value(QStringLiteral("title")).toString(), first.title);
+  app_->mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), {jiraIssue(key)}, true);
+  EXPECT_EQ(task(jira)->local.reviewLinks.size(), 2);
+  app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {second}, true);
+  EXPECT_EQ(task(jira)->local.reviewLinks.size(), 1);
+  EXPECT_EQ(app_->reviewTarget(jira).value(QStringLiteral("url")).toString(), second.url);
+  EXPECT_EQ(task(jira)->local.notes, QStringLiteral("my note"));
+}
+
+TEST_F(TrackerWrites, InboxReviewOpensTheExactFoldedRequestAndRejectsAnOldRevisionOrWorkspace) {
+  const auto key = QStringLiteral("HT-79");
+  const auto jira = QStringLiteral("jira-HT-79");
+  const auto profile = app_->activeProfileId();
+  app_->mergeExternalTasks(QStringLiteral("jira"), QStringLiteral("jira-"), {jiraIssue(key)}, false);
+  auto first = reviewFor(key, QStringLiteral("opened"));
+  first.details.insert(QStringLiteral("headSha"), QStringLiteral("aaa"));
+  first.details.insert(QStringLiteral("roles"), QJsonArray{QStringLiteral("author"), QStringLiteral("assignee")});
+  auto second = first;
+  second.project = QStringLiteral("acme/jobs");
+  second.url = QStringLiteral("https://gitlab.example.com/acme/jobs/-/merge_requests/17");
+  second.details.insert(QStringLiteral("roles"), QJsonArray{QStringLiteral("reviewer")});
+  second.details.insert(QStringLiteral("mine"), false);
+  second.details.insert(QStringLiteral("pipeline"), QStringLiteral("success"));
+  second.details.insert(QStringLiteral("ciHead"), QStringLiteral("bbb"));
+  const auto pull = [&] {
+    app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {first, second, mergedReviewFor(key)}, true);
+  };
+  pull();
+  const auto inbox = app_->inboxReviews();
+  const int unread = app_->inboxUnread();
+  EXPECT_EQ(inbox.value(QStringLiteral("profile")).toString(), profile);
+  const auto rows = inbox.value(QStringLiteral("rows")).toList();
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_EQ(rows.first().toMap().value(QStringLiteral("roles")).toStringList().size(), 2);
+  const auto selected = rows.last().toMap();
+  ASSERT_EQ(selected.value(QStringLiteral("url")).toString(), second.url);
+  EXPECT_EQ(selected.value(QStringLiteral("state")).toString(), QStringLiteral("unknown"));
+  const auto id = selected.value(QStringLiteral("id")).toString();
+  const auto open = [&] {
+    return app_->openInboxReview(id, QStringLiteral("ci"));
+  };
+  EXPECT_EQ(open().value(QStringLiteral("taskId")).toString(), jira);
+  pull();
+  EXPECT_EQ(app_->reviewTarget(jira).value(QStringLiteral("url")).toString(), second.url);
+  ASSERT_FALSE(app_->createProfile(QStringLiteral("other")).isEmpty());
+  EXPECT_TRUE(open().isEmpty());
+  EXPECT_TRUE(app_->inboxReviews().value(QStringLiteral("rows")).toList().isEmpty());
+  app_->setActiveProfileId(profile);
+  EXPECT_FALSE(open().isEmpty());
+  second.details.insert(QStringLiteral("headSha"), QStringLiteral("ccc"));
+  pull();
+  EXPECT_TRUE(open().isEmpty());
+  EXPECT_EQ(app_->inboxUnread(), unread) << "browsing a review does not manufacture unread events";
+}
+
 // A pull that did not read the MR's CI this time, after a push: the run it
 // read last is about the commit before, and is not shown as green.
 TEST_F(TrackerWrites, Review_ARunAboutThePushBeforeIsNotGreen) {
@@ -1152,6 +2157,48 @@ TEST_F(TrackerWrites, CoachMark_Conflict_OfferedOnTheFirstConflictedCard) {
 
 // ── APP-255: the Jira sprint, read-only ──
 
+TEST_F(TrackerWrites, SprintNamesAndDatesDoNotMergeBoardsOrInstallations) {
+  const QDate today = QDate::currentDate();
+  const auto jira = [&](int n, QString site, const QString& sprint) {
+    Task t;
+    t.id = QStringLiteral("PLAN-%1").arg(n);
+    t.externalId = t.title = t.id;
+    t.externalProvider = QStringLiteral("jira");
+    t.externalUrl = site + QStringLiteral("/browse/") + t.id;
+    t.status = QStringLiteral("todo");
+    t.externalMeta.details["sprint"] = QJsonObject{{QStringLiteral("id"), sprint},
+                                                   {QStringLiteral("name"), QStringLiteral("Sprint 18")},
+                                                   {QStringLiteral("state"), QStringLiteral("active")},
+                                                   {QStringLiteral("end"), today.toString(Qt::ISODate)}};
+    return t;
+  };
+  const QString a = QStringLiteral("https://desk.example.test/team-a");
+  const QString b = QStringLiteral("https://desk.example.test/team-b");
+  app_->tasks()->reset({jira(1, a, "641"), jira(2, a, "641"), jira(3, a, "991"), jira(4, b, "641"), jira(5, a, {}), jira(6, b, {})});
+  const auto marks = app_->sprintMarkers(today, today);
+  ASSERT_EQ(marks.size(), 5);
+  QSet<QString> keys;
+  int total = 0;
+  for(const auto& item : marks) {
+    const auto marker = item.toMap();
+    const auto key = marker.value("key").toString();
+    ASSERT_TRUE(!key.isEmpty() && !keys.contains(key));
+    keys.insert(key);
+    EXPECT_TRUE(marker.value("disambiguate").toBool());
+    const auto scope = QVariantMap{{"type", "taskPicker"}, {"sprintKey", key}};
+    const auto page = app_->widgetTaskPage(scope, 0, 10);
+    const auto count = page.value("total").toInt();
+    EXPECT_EQ(count, marker.value("tasks").toInt());
+    for(const auto& row : page.value("rows").toList()) {
+      const auto task = app_->taskById(row.toMap().value("id").toString());
+      EXPECT_EQ(task.value("trackerSite").toString(), marker.value("site").toString());
+    }
+    total += count;
+  }
+  EXPECT_EQ(total, 6);
+  EXPECT_EQ(app_->compileSearch(QStringLiteral("sprint:current")).value("ids").toStringList().size(), 6);
+}
+
 TEST_F(TrackerWrites, Sprint_MarkersLabelAndSearch) {
   const QDate today = QDate::currentDate();
   const auto jira = [&](const QString& key, const QString& sprint, const QString& state, int endsIn) {
@@ -1252,6 +2299,228 @@ TEST_F(TrackerWrites, Ci_OfAFoldedMrWithNoCardOfItsOwn) {
   EXPECT_EQ(answers, 2) << "answered at once, nothing asked";
 }
 
+TEST_F(TrackerWrites, GeneralReviewCommentChecksTheAddressAndLatestHeadBeforePublishing) {
+  FakeHttpServer server;
+  const auto id = QStringLiteral("gitlab-MR17");
+  app_->setIntegrationSecret("gitlab", "token", "tok");
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"writeComments", true}});
+  const QByteArray mr = "/api/v4/projects/acme%2Fapp/merge_requests/17";
+  const QByteArray post = "POST " + mr + "/notes";
+  server.route("GET /api/v4/user", {200, R"({"username":"me"})", {}});
+  server.route("GET " + mr + "/discussions", {200, "[]", {}});
+  server.route("GET " + mr + "/notes", {200, "[]", {}});
+  server.route("GET " + mr, {200, R"({"iid":17,"state":"opened","sha":"later","target_branch":"main"})", {}});
+  server.route(post, {201, R"({"id":91,"body":"Ready"})", {}});
+  auto review = mergeRequest("MR opened", "opened");
+  review.url = server.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.details.insert("headSha", "abc");
+  app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  app_->setTaskCommentDraft(id, "Ready");
+  const auto preview = app_->ticketCommentPreview(id);
+  ASSERT_EQ(preview.value("url").toString(), review.url);
+  ASSERT_EQ(preview.value("head").toString(), "abc");
+  app_->postTicketComment(id, preview);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_EQ(count(server, post), 0);
+  EXPECT_EQ(app_->taskCommentDraft(id), "Ready");
+  review.details.insert("headSha", "later");
+  app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  app_->postTicketComment(id, preview);
+  EXPECT_FALSE(app_->postingTicketComment(id));
+  EXPECT_EQ(count(server, post), 0);
+  app_->postTicketComment(id, app_->ticketCommentPreview(id));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_EQ(count(server, post), 1);
+  EXPECT_TRUE(app_->taskCommentDraft(id).isEmpty());
+  ASSERT_NE(task(id), nullptr);
+  auto wrong = *task(id);
+  wrong.externalUrl = QStringLiteral("https://other.invalid/acme/app/-/merge_requests/17");
+  app_->tasks()->upsert(wrong);
+  EXPECT_FALSE(app_->canPostTicketComment(id));
+  const auto reads = count(server, "GET " + mr + "/notes");
+  app_->fetchTicketComments(id);
+  EXPECT_EQ(count(server, "GET " + mr + "/notes"), reads);
+}
+
+TEST_F(TrackerWrites, ALostRetryReceiptRequiresAnExplicitReadAndNeverResendsTheOldJob) {
+  FakeHttpServer server;
+  const auto id = QStringLiteral("gitlab-MR17");
+  app_->setIntegrationSecret("gitlab", "token", "tok");
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"writeCi", true}});
+  const QByteArray mr = "GET /api/v4/projects/acme%2Fapp/merge_requests/17";
+  const QByteArray jobs = "GET /api/v4/projects/acme%2Fapp/pipelines/901/jobs";
+  const QByteArray post = "POST /api/v4/projects/acme%2Fapp/jobs/55/retry";
+  server.route("GET /api/v4/user", {200, R"({"username":"me"})", {}});
+  server.route(mr + "/discussions", {200, "[]", {}});
+  server.route(mr, {200, R"({"state":"opened","sha":"abc","head_pipeline":{"id":901,"sha":"abc","status":"failed"}})", {}});
+  server.route(jobs, {200, R"([{"id":55,"name":"unit","stage":"test","pipeline":{"id":901},"status":"failed"}])", {}});
+  server.route(post, {502, "{}", {}});
+  auto review = mergeRequest("MR opened", "opened");
+  review.url = server.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.details.insert("headSha", "abc");
+  review.details.insert("ciHead", "abc");
+  review.details.insert("ciSha", "abc");
+  review.details.insert("ciRef", "901");
+  review.details.insert("pipeline", "failed");
+  app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  const auto target = app_->reviewTarget(id);
+  ASSERT_TRUE(target.value("canRetry").toBool());
+  auto key = target.value("key").toString();
+  auto run = app_->ciOf(id).value("key").toString();
+  ASSERT_FALSE(run.isEmpty());
+  app_->fetchCiJobs(id);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return app_->ciOf(id).value("jobs").toList().size() == 1;
+  }));
+  QSignalSpy finished(app_.get(), &AppController::ciCommandFinished);
+  app_->ciCommand(id, key, run, "retry", "55");
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !finished.isEmpty();
+  }));
+  EXPECT_FALSE(finished.last().value(3).toBool());
+  EXPECT_EQ(count(server, post), 1);
+  EXPECT_TRUE(app_->reviewTarget(id).value("retryNeedsRead").toBool());
+  EXPECT_FALSE(app_->reviewTarget(id).value("canRetry").toBool());
+  // A different role selection refreshes the target and revokes writes.
+  // Re-enabling them is not confirmation of the lost retry response.
+  const QJsonObject filtered{
+      {"host", server.base()}, {"connected", true}, {"profileId", app_->activeProfileId()}, {"mrRoles", "reviewer"}, {"writeCi", true}};
+  writeConfig("gitlab", filtered);
+  writeConfig("gitlab", filtered);
+  app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  const auto sameJob = app_->reviewTarget(id);
+  ASSERT_NE(key, sameJob.value("key").toString());
+  ASSERT_TRUE(sameJob.value("retryNeedsRead").toBool());
+  EXPECT_FALSE(sameJob.value("canRetry").toBool());
+  key = sameJob.value("key").toString();
+  run = app_->ciOf(id).value("key").toString();
+  app_->ciCommand(id, key, run, "retry", "55");
+  EXPECT_EQ(finished.size(), 2);
+  EXPECT_EQ(count(server, post), 1);
+  server.route(mr, {200, R"({"state":"opened","sha":"abc","head_pipeline":{"id":901,"sha":"abc","status":"running"}})", {}});
+  app_->ciCommand(id, key, run, "refresh", "");
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return finished.size() == 3;
+  }));
+  EXPECT_TRUE(finished.last().value(3).toBool());
+  EXPECT_FALSE(app_->reviewTarget(id).value("retryNeedsRead").toBool());
+  EXPECT_EQ(app_->ciOf(id).value("state").toString(), "running");
+  app_->ciCommand(id, key, run, "retry", "55");
+  EXPECT_EQ(finished.size(), 4);
+  EXPECT_EQ(count(server, post), 1);
+}
+
+TEST_F(TrackerWrites, ConfirmedApprovalLeavesTheReviewQueueWithoutTouchingOtherDraftsOrTheCiTimestamp) {
+  FakeHttpServer server;
+  const auto provider = QStringLiteral("gitlab");
+  app_->setIntegrationSecret(provider, QStringLiteral("token"), QStringLiteral("tok"));
+  const auto profile = app_->activeProfileId();
+  writeConfig(provider,
+              {{QStringLiteral("host"), server.base()},
+               {QStringLiteral("connected"), true},
+               {QStringLiteral("profileId"), profile},
+               {QStringLiteral("writeReviews"), true}});
+  const auto path = QByteArrayLiteral("/api/v4/projects/acme%2Fapp/merge_requests/17");
+  server.route("GET /api/v4/user", {200, R"({"username":"me"})", {}});
+  server.route("GET " + path + "/discussions", {200, "[]", {}});
+  server.route("GET " + path, {200, R"({"iid":17,"state":"opened","sha":"abc","target_branch":"main"})", {}});
+  const QByteArray post = "POST " + path + "/approve";
+  server.route(post, {201, R"({"id":101,"iid":17,"approved_by":[{"user":{"username":"me"}}]})", {}});
+  auto review = mergeRequest(QStringLiteral("MR opened"), QStringLiteral("opened"));
+  review.url = server.base() + QStringLiteral("/acme/app/-/merge_requests/17");
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("abc"));
+  review.details.insert(QStringLiteral("roles"), QJsonArray{QStringLiteral("reviewer")});
+  app_->mergeExternalTasks(provider, QStringLiteral("gitlab-"), {review}, false);
+  const auto id = QStringLiteral("gitlab-MR17");
+  const auto target = app_->reviewTarget(id);
+  ASSERT_TRUE(target.value(QStringLiteral("canReview")).toBool());
+  const auto key = target.value(QStringLiteral("key")).toString();
+  app_->saveReviewDraft(id, key, QStringLiteral("thread1"), QStringLiteral("abc"), QStringLiteral("draft one"));
+  QSignalSpy finished(app_.get(), &AppController::reviewFinished);
+  QVariantMap request{{QStringLiteral("action"), QStringLiteral("approve")},
+                      {QStringLiteral("head"), QStringLiteral("abc")},
+                      {QStringLiteral("target"), QStringLiteral("main")}};
+  app_->publishReview(id, key, request);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !finished.isEmpty();
+  }));
+  EXPECT_TRUE(finished.first().value(3).toBool()) << finished.first().value(2).toString().toStdString();
+  EXPECT_EQ(count(server, post), 1);
+  EXPECT_EQ(app_->reviewTarget(id).value(QStringLiteral("roles")).toStringList(), QStringList{QStringLiteral("reviewed")});
+  EXPECT_EQ(app_->reviewDraft(id, key, QStringLiteral("thread1")).value(QStringLiteral("body")).toString(), QStringLiteral("draft one"));
+  EXPECT_EQ(app_->reviewTarget(id).value(QStringLiteral("seenAt")), target.value(QStringLiteral("seenAt")));
+}
+
+TEST_F(TrackerWrites, ReviewDraftStaysWithTheOriginalThreadAndRevision) {
+  ExternalTask review = mergeRequest(QStringLiteral("MR opened"), QStringLiteral("opened"));
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("abc"));
+  const auto merge = [&]() {
+    app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {review}, false);
+  };
+  merge();
+  const auto task = QStringLiteral("gitlab-MR17");
+  const auto key = app_->reviewTarget(task).value(QStringLiteral("key")).toString();
+  ASSERT_FALSE(key.isEmpty());
+  const auto id = QStringLiteral("d1");
+  app_->saveReviewDraft(task, key, id, QStringLiteral("abc"), QStringLiteral("answer"));
+  const QString line = QStringLiteral("line:[\"old/path.cpp\",\"LEFT\",37]");
+  app_->saveReviewDraft(task, key, line, QStringLiteral("abc"), QStringLiteral("Please keep this check"), 3);
+  EXPECT_TRUE(app_->reviewDraftsForTarget(task, key + QStringLiteral("wrong")).isEmpty());
+  EXPECT_TRUE(app_->reviewDraft(task, key, QStringLiteral("d2")).isEmpty());
+  EXPECT_TRUE(app_->reviewDraft(task, key + QStringLiteral("wrong"), id).isEmpty());
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("def"));
+  merge();
+  const auto draft = app_->reviewDraft(task, key, id);
+  EXPECT_EQ(draft.value(QStringLiteral("head")).toString(), QStringLiteral("abc"));
+  EXPECT_EQ(draft.value(QStringLiteral("body")).toString(), QStringLiteral("answer"));
+  EXPECT_EQ(app_->reviewTarget(task).value(QStringLiteral("head")).toString(), QStringLiteral("def"));
+  EXPECT_EQ(app_->reviewTarget(task).value("draftCount").toInt(), 2);
+  app_->saveReviewDraft(task, key, id, {}, {});
+  EXPECT_TRUE(app_->reviewDraft(task, key, id).isEmpty());
+  const auto saved = app_->reviewDraftsForTarget(task, key);
+  ASSERT_EQ(saved.size(), 1);
+  const auto removedLine = saved.first().toMap();
+  EXPECT_EQ(removedLine.value("thread").toString(), line);
+  EXPECT_EQ(removedLine.value("head").toString(), QStringLiteral("abc"));
+  EXPECT_EQ(removedLine.value("path").toString(), QStringLiteral("old/path.cpp"));
+  EXPECT_EQ(removedLine.value("line").toInt(), 37);
+  EXPECT_EQ(removedLine.value("side").toString(), QStringLiteral("LEFT"));
+  EXPECT_EQ(removedLine.value("page").toInt(), 3);
+  EXPECT_EQ(removedLine.value("body").toString(), QStringLiteral("Please keep this check"));
+  app_->saveReviewDraft(task, key, line, {}, {});
+  EXPECT_EQ(app_->reviewTarget(task).value("draftCount").toInt(), 0);
+}
+
+TEST_F(TrackerWrites, Ci_KeysScopeByRequestAndChangeOnRetryEvenWhenTheCommitAndOutcomeStayTheSame) {
+  ExternalTask review = mergeRequest(QStringLiteral("MR opened"), QStringLiteral("opened"));
+  review.details.insert(QStringLiteral("pipeline"), QStringLiteral("failed"));
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("aaa"));
+  review.details.insert(QStringLiteral("ciHead"), QStringLiteral("aaa"));
+  review.details.insert(QStringLiteral("ciRef"), QStringLiteral("301"));
+  review.details.insert(QStringLiteral("pipelineAt"), QStringLiteral("2026-01-02T00:00:00Z"));
+  const auto merge = [&]() {
+    app_->mergeExternalTasks(QStringLiteral("gitlab"), QStringLiteral("gitlab-"), {review}, false);
+  };
+  merge();
+  const auto current = [&]() {
+    return app_->ciOf(QStringLiteral("gitlab-MR17"));
+  };
+  const auto first = current().value(QStringLiteral("key")).toString();
+  ASSERT_FALSE(first.isEmpty());
+  review.details.insert(QStringLiteral("pipelineAt"), QStringLiteral("2026-01-02T00:05:00Z"));
+  merge();
+  EXPECT_NE(current().value(QStringLiteral("key")).toString(), first);
+  review.details.insert(QStringLiteral("headSha"), QStringLiteral("bbb"));
+  merge();
+  EXPECT_TRUE(current().value(QStringLiteral("stale")).toBool());
+  EXPECT_FALSE(current().value(QStringLiteral("hasRef")).toBool());
+  EXPECT_TRUE(current().value(QStringLiteral("key")).toString().isEmpty());
+}
+
 // The document's PR row read the watcher's raw prChecks, which the tracker's
 // fold and the watcher overwrite in turn: it said "failed" while the card
 // said "passed". Both read ciOf now, and the later look at the newer push
@@ -1300,13 +2569,6 @@ int main(int argc, char** argv) {
   qputenv("XDG_DATA_HOME", scratch.path().toUtf8());
 
   QApplication qapp(argc, argv);
-
-  // A state.json left by an earlier run would say the notice was given.
-  const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-  if(!appData.isEmpty()) {
-    QFile::remove(appData + QStringLiteral("/state.json"));
-    QFile::remove(appData + QStringLiteral("/secrets.json"));
-  }
 
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

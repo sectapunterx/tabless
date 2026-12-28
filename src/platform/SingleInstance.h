@@ -40,19 +40,22 @@ class SingleInstance : public QObject {
   Result acquire(const QByteArray& message);
 
   // Takes the lock without listening: a command-line run that changes the
-  // data while no window is open (APP-173). True when this process now owns
-  // the data dir (or nothing can be coordinated: a read-only dir).
-  bool tryLock();
+  // data while no window is open (APP-173). A process without permission
+  // to create the lock must never proceed with a write.
+  bool tryLock(bool* unavailable = nullptr);
 
   // Answers a request line (one line of JSON, see cli/CliCore.h) that a `heap`
   // command sent; the reply goes back on the same connection. A line that is
   // not JSON keeps the plain "ok" + messageReceived protocol.
-  using RequestHandler = std::function<QByteArray(const QByteArray& line)>;
+  // A slow Git sync replies from its completion handler. The GUI event loop
+  // stays available to process input and other read-only commands.
+  using Reply = std::function<void(QByteArray)>;
+  using RequestHandler = std::function<void(const QByteArray& line, Reply reply)>;
   void setRequestHandler(RequestHandler handler);
 
   // Sends `line` to the heap that owns `dataDir` and returns its reply line.
   // Empty when no heap is listening there, or it did not answer in time.
-  static std::optional<QByteArray> request(const QString& dataDir, const QByteArray& line, int timeoutMs);
+  static std::optional<QByteArray> request(const QString& dataDir, const QByteArray& line, int timeoutMs, bool* dispatched = nullptr);
 
   // The local-socket name for a data dir (exposed for tests).
   static QString serverName(const QString& dataDir);

@@ -1,6 +1,4 @@
-// TaskQuery: the half of the query language that decides whether a given task
-// satisfies a clause. QueryParser has been in the tree, finished and tested,
-// with no production caller — it turns text into clauses and stops there.
+// TaskQuery compiles the expression and decides whether a task satisfies it.
 //
 // Pure and headless: no AppController, no models, no QApplication.
 
@@ -183,6 +181,19 @@ TEST(TaskQuery, EmptyInputIsNeitherQueryNorFilter) {
   EXPECT_TRUE(query.matches(mk(QStringLiteral("A"))));
 }
 
+TEST(TaskQuery, AReminderGroupMatchesOnlyTheExactIdsEvenWhenAnotherTaskMentionsThem) {
+  const auto q = TaskQuery::compile("id:OPS-1,lab%2Fgroup%2C2", kToday, {});
+  EXPECT_TRUE(q.isQuery());
+  EXPECT_TRUE(q.statusIds().isEmpty());
+  EXPECT_TRUE(q.matches(mk("OPS-1")));
+  EXPECT_TRUE(q.matches(mk("lab/group,2")));
+  EXPECT_FALSE(q.matches(mk("OPS-12")));
+  EXPECT_FALSE(q.matches(mk("ops-1")));
+  Task related = mk("OPS-2");
+  related.desc = "Follow up on OPS-1";
+  EXPECT_FALSE(q.matches(related));
+}
+
 TEST(TaskQuery, TheFieldListIsWhatTheParserAccepts) {
   const QStringList fields = heap::query::queryFields();
   for(const char* f : {"status", "priority", "due", "tag", "mention", "profile", "sort", "limit"}) {
@@ -295,6 +306,62 @@ TEST(TaskQuery, NegationAndOr) {
 
 // TASKS-4 (2026-09-30-1): OR splits search words too. "alpha OR beta" used to
 // search for the phrase "alpha beta" and find nothing.
+TEST(TaskQuery, GroupedFiltersNeverLeakLocalTasksIntoAJiraSelection) {
+  const TaskQuery grouped = q("source:jira AND (priority:p0 OR priority:p1) is:open");
+  ASSERT_TRUE(grouped.unknownClauses().isEmpty());
+  Task t = mk("A", "todo", "P1");
+  EXPECT_FALSE(grouped.matches(t));
+  t.externalId = "PAY-5";
+  t.externalProvider = "jira";
+  EXPECT_TRUE(grouped.matches(t));
+  t.priority = "P3";
+  EXPECT_FALSE(grouped.matches(t));
+  t.priority = "P0";
+  EXPECT_TRUE(grouped.matches(t));
+  t.status = "done";
+  EXPECT_FALSE(grouped.matches(t));
+  EXPECT_FALSE(q("p0 AND p1").matches(t));
+  EXPECT_TRUE(q("p0 p1").matches(t));
+}
+
+TEST(TaskQuery, NestedGroupsScopeNegationAndKeepQuotedStatuses) {
+  Task issue = mk("A", "todo", "P1");
+  issue.externalProvider = "jira";
+  issue.externalId = "PAY-5";
+  issue.externalMeta.status = "On Hold (QA)";
+  const auto filtered = q(R"x((status = "On Hold (QA)" OR (source:jira AND p0)) is:open)x");
+  EXPECT_TRUE(filtered.matches(issue));
+  issue.externalMeta.status = "Open";
+  EXPECT_FALSE(filtered.matches(issue));
+  issue.priority = "P0";
+  EXPECT_TRUE(filtered.matches(issue));
+  EXPECT_TRUE(q("source:local -title OR source:jira").matches(issue));
+  EXPECT_FALSE(q("source:jira -(p0 OR p1)").matches(issue));
+  EXPECT_TRUE(q("source:jira -(p2 OR p3)").matches(issue));
+  EXPECT_TRUE(q("(source:jira И (p2 ИЛИ p0))").matches(issue));
+  EXPECT_TRUE(q("source:jira (is:blocked OR status:review)").usesBlocked());
+  EXPECT_TRUE(q("source:jira (is:archived OR p1)").asksArchived());
+  EXPECT_TRUE(q("source:jira (status:review OR p1)").statusIds().contains("review"));
+  EXPECT_EQ(q("debug run(x)").freeText(), QStringLiteral("debug run(x)"));
+  EXPECT_EQ(q("https://jira.example/wiki/Foo_(API)").freeText(), QStringLiteral("https://jira.example/wiki/foo_(api)"));
+}
+
+TEST(TaskQuery, IncompleteGroupsCannotBroadenTheResultOrGrowExponentially) {
+  for(const auto& expr : QStringList{"(source:jira OR p1",
+                                     "source:jira) OR p1",
+                                     "(p0 OR )",
+                                     "p0 AND OR p1",
+                                     "source:jira AND ()",
+                                     "status:\"On Hold",
+                                     "is:open AND (p0 OR (p1 AND ))",
+                                     QString(40, '(') + "is:open" + QString(40, ')')}) {
+    const auto parsed = q(expr);
+    EXPECT_FALSE(parsed.unknownClauses().isEmpty()) << expr.toStdString();
+    EXPECT_FALSE(parsed.matches(mk("A"))) << expr.toStdString();
+  }
+  EXPECT_TRUE(q(QString(" (p0 OR p2)").repeated(80)).matches(mk("A")));
+}
+
 TEST(TaskQuery, OrBetweenWords) {
   Task alpha = mk(QStringLiteral("A"));
   alpha.title = QStringLiteral("qzalpha login");
@@ -441,6 +508,18 @@ TEST(TaskQueryPlanning, MyTagsAndMyLayer) {
   EXPECT_FALSE(q(QStringLiteral("has:draft")).matches(t));
   t.local.commentDraft = QStringLiteral("LGTM");
   EXPECT_TRUE(q(QStringLiteral("has:draft")).matches(t));
+  t.local.commentDraft.clear();
+  t.local.trackerDrafts.insert("address", QJsonObject{{"value", ""}});
+  EXPECT_TRUE(q(QStringLiteral("has:draft")).matches(t));
+  t.local.trackerDrafts = {};
+  t.local.reviewDrafts.insert("hiddenaddress", QJsonObject{{"head", "abcde"}, {"body", "reviewmarker"}});
+  EXPECT_TRUE(q(QStringLiteral("has:draft")).matches(t));
+  EXPECT_TRUE(q(QStringLiteral("reviewmarker OR nothinghere")).matches(t));
+  EXPECT_FALSE(q(QStringLiteral("hiddenaddress OR abcde")).matches(t));
+  t.local.reviewDrafts = {};
+  t.local.issueDrafts.insert("site", QJsonObject{{"values", QJsonObject{{"customfield_10", "prioritymarker"}}}});
+  EXPECT_TRUE(q(QStringLiteral("has:draft")).matches(t));
+  EXPECT_TRUE(q(QStringLiteral("prioritymarker OR nothinghere")).matches(t));
   EXPECT_TRUE(q(QStringLiteral("has:nothing")).unknownClauses().contains(QStringLiteral("has:nothing")));
   for(const char* f : {"scheduled", "estimate", "branch", "has"}) {
     EXPECT_TRUE(heap::query::queryFields().contains(QLatin1String(f))) << f;

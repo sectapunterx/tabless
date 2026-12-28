@@ -26,6 +26,7 @@ class BranchTaskMatcher {
     return m_prefixes;
   }
 
+  QStringList explicitKeys(const QString& branch) const;
   MatchResult extract(const QString& branch) const;
 
   // Group commit subjects by the task id they mention. Input is the raw
@@ -33,7 +34,8 @@ class BranchTaskMatcher {
   // subject; one commit per line). Returns { taskId → [ {sha, subject}, … ] }
   // where sha is the abbreviated (7-char) hash. Commits mentioning no known
   // task prefix are dropped. Pure/testable — no git I/O.
-  QVariantMap groupCommitsByTask(const QByteArray& gitLogOutput) const;
+  QVariantMap groupCommitsByTask(const QByteArray& gitLogOutput, const QString& email = {}, const QString& repository = {}) const;
+  static QVariantList distinctCommits(const QVariantList& rows);
 
   static QString branchFromHeadText(QStringView headFileContents);
   static QString resolveGitDir(const QString& repoPath);

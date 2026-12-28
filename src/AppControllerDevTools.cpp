@@ -15,9 +15,12 @@
 #include "board/ColumnCategory.h"
 #include "devtools/CycleTime.h"
 #include "devtools/DevUtils.h"
-#include "git/BranchTodoScanner.h"
-#include "git/GitRunner.h"
 #include "git/GitWatcher.h"
+#include "markdown/LogSyntax.h"
+#include "markdown/MdHtml.h"
+#include "markdown/MdParser.h"
+#include "markdown/MdSourceMap.h"
+#include "notes/NoteLinks.h"
 #include "platform/Paths.h"
 #include "recap/PeriodRetro.h"
 #include "safety/ErrorSignature.h"
@@ -27,13 +30,19 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QStringTokenizer>
+#include <QThread>
 #include <QTime>
+#include <QUrl>
+#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 
@@ -60,32 +69,6 @@ void writeBreadcrumbsJson(const QJsonObject& root) {
   }
   out.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
   out.commit();
-}
-
-QSet<QString> statusIdsInCategory(const QVariantList& statuses, const QString& want) {
-  QSet<QString> out;
-  for(const QVariant& v : statuses) {
-    const QVariantMap m = v.toMap();
-    const QString id = m.value(QStringLiteral("id")).toString();
-    const QString cat = m.value(QStringLiteral("category")).toString();
-    if(want == QLatin1String("doing")) {
-      if(m.value(QStringLiteral("doing")).toBool() || cat == QLatin1String("prog") || cat == QLatin1String("review") ||
-         id == QLatin1String("prog") || id == QLatin1String("half") || id == QLatin1String("review")) {
-        out.insert(id);
-      }
-    } else if(cat == want) {
-      out.insert(id);
-    } else if(cat.isEmpty() && want == QLatin1String("done") && (id == QLatin1String("done") || id == QLatin1String("archived"))) {
-      out.insert(id);
-    }
-  }
-  if(want == QLatin1String("done") && out.isEmpty()) {
-    out.insert(QStringLiteral("done"));
-  }
-  if(want == QLatin1String("doing") && out.isEmpty()) {
-    out.insert(QStringLiteral("prog"));
-  }
-  return out;
 }
 
 QString fmtHour(double h) {
@@ -129,18 +112,61 @@ void AppController::setDevToolSetting(const QString& key, const QVariant& value)
   }
 }
 
-QVariantList AppController::evaluateDevUtils(const QString& input) const {
+QVariantList AppController::evaluateDevUtils(const QString& input, bool window) const {
   if(!devToolsSettings().value(QStringLiteral("devUtils"), true).toBool()) {
     return {};
   }
+  // In the palette a day belongs to calendar navigation and a partial
+  // expression is ordinary search input. Errors belong to the utility window.
+  static const QRegularExpression date(QStringLiteral(R"(^\d{4}-\d{2}-\d{2}$)"));
+  const auto text = input.trimmed();
+  if(!window && (date.match(text).hasMatch() || text == "0")) {
+    return {};
+  }
+  static const QHash<QString, QString> labels{{"Local time", "local"},
+                                              {"Across midnight", "midnight"},
+                                              {"Date diff", "dateDiff"},
+                                              {"Time diff", "timeDiff"},
+                                              {"Bytes", "bytes"},
+                                              {"Size (IEC)", "iec"},
+                                              {"Size (SI)", "si"},
+                                              {"Result", "result"},
+                                              {"Base64 decode", "b64d"},
+                                              {"Base64 encode", "b64"},
+                                              {"URL encode", "url"},
+                                              {"URL decode", "urld"},
+                                              {"Form encode", "form"},
+                                              {"Form decode", "formd"},
+                                              {"Decimal", "decimal"},
+                                              {"Binary", "binary"},
+                                              {"JWT payload (unverified)", "claims"},
+                                              {"JWT exp", "expiry"}};
   QVariantList out;
-  for(const heap::devtools::DevUtilResult& r : heap::devtools::evaluate(input)) {
-    out.append(QVariantMap{
-        {QStringLiteral("kind"), r.kind},
-        {QStringLiteral("title"), r.title},
-        {QStringLiteral("value"), r.value},
-        {QStringLiteral("subtitle"), r.subtitle},
-    });
+  for(const auto& row : heap::devtools::evaluate(input)) {
+    const bool error = row.kind == "error";
+    if(!window && error) {
+      continue;
+    }
+    const auto title = error ? tr_(row.title) : labels.contains(row.title) ? tr_("devtools.label." + labels.value(row.title)) : row.title;
+    auto detail = row.subtitle;
+    if(row.kind == "jwt") {
+      detail = tr_("devtools.unverified");
+    } else if(row.kind == "uuid") {
+      detail = tr_("devtools.enter");
+    } else if(row.kind == "math") {
+      detail.clear();
+    } else if(row.kind == "timestamp" && detail.endsWith(" epoch")) {
+      detail = detail.section(' ', 0, 0);
+    } else if(row.kind == "radix" && detail.startsWith("from ")) {
+      detail = detail.mid(5);
+    } else if(row.kind == "base64" && detail.endsWith(" bytes")) {
+      detail = detail.section(' ', 0, 0) + " B";
+    } else if(row.kind == "base64" && detail == "auto-detected") {
+      detail = QStringLiteral("UTF-8");
+    } else if(row.kind == "base64" && detail.endsWith(" chars")) {
+      detail.clear();
+    }
+    out.append(QVariantMap{{"kind", row.kind}, {"title", title}, {"value", row.value}, {"subtitle", detail}});
   }
   return out;
 }
@@ -149,35 +175,33 @@ QVariantMap AppController::periodRetrospective(const QString& preset,
                                                const QString& fromIso,
                                                const QString& toIso,
                                                bool allProfiles) const {
-  const_cast<AppController*>(this)->snapshotActiveProfile();
-  const QDate today = QDate::currentDate();
+  const auto now = QDateTime::currentDateTime();
+  const QDate today = now.date();
   QDate from = QDate::fromString(fromIso, Qt::ISODate);
   QDate to = QDate::fromString(toIso, Qt::ISODate);
   const QString p = preset.isEmpty() ? QStringLiteral("year") : preset;
   if(!from.isValid() || !to.isValid()) {
     to = today;
     if(p == QLatin1String("quarter")) {
-      from = today.addDays(-90);
+      from = today.addMonths(-3).addDays(1);
     } else if(p == QLatin1String("half")) {
-      from = today.addDays(-182);
+      from = today.addMonths(-6).addDays(1);
     } else if(p == QLatin1String("all")) {
-      from = today.addYears(-5);
+      from = {};  // buildRetro finds the oldest scoped record
     } else {
-      from = today.addDays(-364);
+      from = today.addYears(-1).addDays(1);
     }
   }
-  const QString cacheKey = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9")
-                               .arg(p, from.toString(Qt::ISODate), to.toString(Qt::ISODate))
-                               .arg(allProfiles ? 1 : 0)
-                               .arg(m_activeProfileId, m_language)
-                               .arg(m_tasks.rowCount())
-                               .arg(m_events.rowCount())
-                               .arg(m_saveGeneration);
-  if(m_retroCacheKey == cacheKey && !m_retroCacheValue.isEmpty()) {
-    return m_retroCacheValue;
-  }
+  // This is a user-requested snapshot. A save generation cannot tell us
+  // whether the running timer or a session edited in place changed.
   heap::recap::RetroInput in;
-  in.profiles = m_profiles;
+  in.profiles = profilesSnapshot();
+  in.now = now;
+  const auto work = workHours();
+  in.workDays = work.workDays;
+  in.startHour = work.startHour;
+  in.endHour = work.endHour;
+  in.blockMinutes = taskBlockMinutes(QString());
   in.events = m_events.items();
   in.history = m_history;
   in.fromDate = from;
@@ -186,9 +210,7 @@ QVariantMap AppController::periodRetrospective(const QString& preset,
   in.activeProfileId = m_activeProfileId;
   in.preset = p;
   in.ru = (m_language == QLatin1String("ru"));
-  m_retroCacheValue = heap::recap::buildRetro(in).toVariantMap();
-  m_retroCacheKey = cacheKey;
-  return m_retroCacheValue;
+  return heap::recap::buildRetro(in).toVariantMap();
 }
 
 QString AppController::saveBragDocumentNote(const QString& title, const QString& markdown) {
@@ -203,92 +225,357 @@ QString AppController::saveBragDocumentNote(const QString& title, const QString&
   return id;
 }
 
-QVariantList AppController::searchErrorMemory(const QString& text, const QString& excludeTaskId, int limit) {
-  if(!devToolsSettings().value(QStringLiteral("errorMemory"), true).toBool()) {
-    return {};
-  }
-  constexpr qsizetype kMaxChars = 20000;
-  const QString head = text.left(kMaxChars);
-  if(!heap::safety::looksLikeError(head)) {
-    return {};
-  }
-  const heap::safety::ErrorSignature sig = heap::safety::signatureOf(head);
-  if(sig.isEmpty()) {
-    return {};
-  }
-  snapshotActiveProfile();
+namespace heap::safety {
 
-  struct Hit {
-    double score = 0.0;
-    heap::safety::SeenCandidate c;
-  };
+namespace {
 
-  QVector<Hit> hits;
-  const auto consider = [&](const QString& scopeKey, const heap::safety::SeenCandidate& c) {
-    const QString lowerHay = m_fullTextIndex.cachedLowerText(scopeKey, c.id, c.title, c.text);
-    const double s = heap::safety::matchScore(sig, lowerHay);
-    if(s >= 0.45) {
-      hits.append({.score = s, .c = c});
-    }
-  };
-  for(const Profile& p : m_profiles) {
-    for(const Note& n : p.notes) {
-      consider(QStringLiteral("en:") + p.id,
-               {.kind = QStringLiteral("note"), .id = n.id, .title = n.title, .profileId = p.id, .when = n.updated, .text = n.body});
-    }
-    for(const DocPage& d : p.docPages) {
-      consider(QStringLiteral("ed:") + p.id,
-               {.kind = QStringLiteral("docPage"), .id = d.id, .title = d.title, .profileId = p.id, .when = d.updated, .text = d.body});
-    }
-    for(const Task& t : p.tasks) {
-      if(t.id == excludeTaskId) {
-        continue;
+// Resolve only the page being returned. Folder names are user content.
+// Device-specific vault roots, URL credentials and query strings stay local.
+QString incidentLocation(const Profile& profile, const SeenCandidate& candidate, const QHash<QString, const DocPage*>& pages) {
+  if(candidate.kind == QLatin1String("docPage")) {
+    const DocPage* page = pages.value(candidate.id);
+    QSet<QString> seen{candidate.id};
+    QStringList path;
+    while(page && !page->parentId.isEmpty() && !seen.contains(page->parentId)) {
+      seen.insert(page->parentId);
+      page = pages.value(page->parentId);
+      if(page) {
+        path.prepend(page->title);
       }
-      consider(
-          QStringLiteral("et:") + p.id,
-          {.kind = QStringLiteral("task"), .id = t.id, .title = t.title, .profileId = p.id, .when = t.statusChangedAt, .text = t.desc});
+    }
+    return path.join(QStringLiteral(" / "));
+  }
+  if(candidate.kind == QLatin1String("note")) {
+    for(const auto& note : profile.notes) {
+      if(note.id == candidate.id) {
+        return note.folder;
+      }
+    }
+    return {};
+  }
+  for(const auto& task : profile.tasks) {
+    if(task.id == candidate.id) {
+      const QUrl url(task.externalUrl);
+      const auto server = url.host() + (url.port() > 0 ? QLatin1Char(':') + QString::number(url.port()) : QString{});
+      const auto key = displayTicketKey(task);
+      QStringList path{server, task.externalProvider};
+      if(!key.startsWith(task.externalMeta.project)) {
+        path << task.externalMeta.project;
+      }
+      path << (key.isEmpty() ? task.id : key);
+      path.removeAll(QString());
+      return path.join(QStringLiteral(" / "));
     }
   }
-  std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
-    if(std::abs(a.score - b.score) > 0.01) {
-      return a.score > b.score;
-    }
-    return a.c.when > b.c.when;
-  });
-  const qsizetype cap = std::max(1, limit);
-  if(hits.size() > cap) {
-    hits.resize(cap);
-  }
-  QVariantList out;
-  for(const Hit& h : hits) {
-    out.append(QVariantMap{
-        {QStringLiteral("kind"), h.c.kind},
-        {QStringLiteral("id"), h.c.id},
-        {QStringLiteral("title"), h.c.title.isEmpty() ? h.c.id : h.c.title},
-        {QStringLiteral("profileId"), h.c.profileId},
-        {QStringLiteral("date"), h.c.when.isValid() ? h.c.when.date().toString(Qt::ISODate) : QString()},
-        {QStringLiteral("score"), h.score},
-    });
-  }
-  return out;
+  return {};
 }
 
-QString AppController::savePostMortemNote(const QString& taskId, const QString& symptom, const QString& cause, const QString& fix) {
-  const bool ru = (m_language == QLatin1String("ru"));
+}  // namespace
+
+// The typed query, documents and labels are captured together. The worker
+// has no reference to a model or a controller and produces one bounded page.
+struct ErrorLookup {
+  QString token, owner, profile, excludeTaskId, text;
+  QString exact, sameType, words, typeWords, localNotes;
+  bool literal = false, hint = false;
+  int offset = 0, limit = 0;
+  QVector<Profile> profiles;
+  std::atomic_bool cancelled{false};
+  QVariantMap page;
+
+  void run() {
+    const auto query = text.trimmed();
+    const auto sig = signatureOf(query);
+    if(cancelled.load() || query.isEmpty() || (sig.isEmpty() && !literal) || (hint && sig.words.isEmpty())) {
+      return;
+    }
+    QVector<SeenCandidate> candidates;
+    QHash<QString, const Profile*> owners;
+    QHash<QString, QHash<QString, const DocPage*>> pages;
+    for(const Profile& p : std::as_const(profiles)) {
+      if((!profile.isEmpty() && profile != p.id) || cancelled.load()) {
+        continue;
+      }
+      owners.insert(p.id, &p);
+      for(const Note& n : p.notes) {
+        candidates.append(
+            {.kind = QStringLiteral("note"), .id = n.id, .title = n.title, .profileId = p.id, .when = n.updated, .text = n.body});
+      }
+      for(const DocPage& d : p.docPages) {
+        pages[p.id].insert(d.id, &d);
+        candidates.append(
+            {.kind = QStringLiteral("docPage"), .id = d.id, .title = d.title, .profileId = p.id, .when = d.updated, .text = d.body});
+      }
+      for(const Task& t : p.tasks) {
+        if(p.id == owner && t.id == excludeTaskId) {
+          continue;
+        }
+        candidates.append({.kind = QStringLiteral("task"),
+                           .id = t.id,
+                           .title = t.title,
+                           .profileId = p.id,
+                           .when = t.statusChangedAt,
+                           .text = t.desc,
+                           .section = QStringLiteral("description")});
+        if(!t.local.notes.isEmpty()) {
+          candidates.append({.kind = QStringLiteral("task"),
+                             .id = t.id,
+                             .title = t.title,
+                             .profileId = p.id,
+                             .when = t.statusChangedAt,
+                             .text = t.local.notes,
+                             .section = QStringLiteral("localNotes")});
+        }
+      }
+    }
+    const auto hits = rankIncidents(sig, query, candidates, hint, &cancelled);
+    const int total = static_cast<int>(hits.size());
+    const int first = offset < total ? std::max(0, offset) : 0;
+    const int count = std::min(total - first, std::max(1, limit));
+    QVariantList out;
+    for(int i = first; i < first + count; ++i) {
+      if(cancelled.load()) {
+        return;
+      }
+      const auto& h = hits.at(i);
+      const auto& c = candidates.at(h.candidate);
+      // Same 0-based line as MdDocument::positionForLine. A title-only match has
+      // no body location. Rank repeated exceptions by the message on that line.
+      int line = -1;
+      int column = -1;
+      QString anchor;
+      QString excerpt;
+      if(h.offset >= 0) {
+        const QStringView body(c.text);
+        const auto before = body.left(h.offset);
+        line = static_cast<int>(std::count(before.cbegin(), before.cend(), QLatin1Char('\n')));
+        const qsizetype start = before.lastIndexOf(QLatin1Char('\n')) + 1;
+        column = static_cast<int>(h.offset - start);
+        auto prefix = body.mid(h.offset, 32);
+        const auto breakAt = prefix.indexOf(QLatin1Char('\n'));
+        if(breakAt >= 0) {
+          prefix = prefix.left(breakAt);
+        }
+        if(!prefix.isEmpty() && (prefix.back() == QLatin1Char('\r') || prefix.back().isHighSurrogate())) {
+          prefix = prefix.chopped(1);
+        }
+        anchor = prefix.toString();
+        auto left = std::max(start, h.offset - 54);
+        if(left > start && body.at(left).isLowSurrogate()) {
+          --left;
+        }
+        auto slice = body.mid(left, 160);
+        if(!slice.isEmpty() && slice.back().isHighSurrogate()) {
+          slice = slice.chopped(1);
+        }
+        const auto end = slice.indexOf(QLatin1Char('\n'));
+        excerpt = (end < 0 ? slice : slice.left(end)).trimmed().toString();
+        if(left > start) {
+          excerpt.prepend(QChar(0x2026));
+        }
+        if(end < 0 && left + slice.size() < body.size()) {
+          excerpt.append(QChar(0x2026));
+        }
+      }
+      QString basis;
+      if(h.exact) {
+        basis = exact;
+      } else if(sig.words.isEmpty()) {
+        basis = sameType;
+      } else {
+        basis = (sig.type.isEmpty() ? words : typeWords).arg(h.words).arg(sig.words.size());
+      }
+      if(c.section == QLatin1String("localNotes")) {
+        basis = localNotes.arg(basis);
+      }
+      out.append(QVariantMap{
+          {QStringLiteral("kind"), c.kind},
+          {QStringLiteral("id"), c.id},
+          {QStringLiteral("title"), c.title.isEmpty() ? c.id : c.title},
+          {QStringLiteral("profileId"), c.profileId},
+          {QStringLiteral("profileName"), owners.value(c.profileId)->name},
+          {QStringLiteral("location"), incidentLocation(*owners.value(c.profileId), c, pages.value(c.profileId))},
+          {QStringLiteral("line"), line},
+          {QStringLiteral("offset"), static_cast<int>(h.offset)},
+          {QStringLiteral("column"), column},
+          {QStringLiteral("anchor"), anchor},
+          {QStringLiteral("excerpt"), excerpt},
+          {QStringLiteral("basis"), basis},
+          {QStringLiteral("section"), c.section},
+          {QStringLiteral("date"),
+           hint ? QVariant(c.when.date()) : QVariant(c.when.isValid() ? c.when.date().toString(Qt::ISODate) : QString())},
+          {QStringLiteral("score"), h.score},
+      });
+    }
+
+    page = {{"total", total}, {"offset", first}, {"rows", out}};
+  }
+};
+
+}  // namespace heap::safety
+
+std::shared_ptr<heap::safety::ErrorLookup> AppController::memoryLookup(
+    const QString& text, const QString& excludeTaskId, int offset, int limit, bool allowLiteral, bool hintMode) {
+  const bool enabled = hintMode ? safetySettings().value(QStringLiteral("seenBefore"), false).toBool()
+                                : devToolsSettings().value(QStringLiteral("errorMemory"), true).toBool();
+  if(!enabled || text.isEmpty()) {
+    return {};
+  }
+  auto lookup = std::make_shared<heap::safety::ErrorLookup>();
+  lookup->owner = m_activeProfileId;
+  lookup->text = text;
+  lookup->excludeTaskId = excludeTaskId;
+  lookup->offset = offset;
+  lookup->limit = limit;
+  lookup->hint = hintMode;
+  lookup->literal = allowLiteral && !hintMode;
+  lookup->exact = tr_("devtools.exact");
+  lookup->sameType = tr_("devtools.sameType");
+  lookup->words = tr_("devtools.words");
+  lookup->typeWords = tr_("devtools.typeWords");
+  lookup->localNotes = tr_("devtools.localNotes");
+  // Read the active editor without creating a note or switching profiles.
+  lookup->profiles = m_profiles;
+  const int index = profileIndexOf(m_activeProfileId);
+  if(index >= 0) {
+    auto& p = lookup->profiles[index];
+    p.tasks = m_tasks.items();
+    p.docPages = m_docPages.items();
+    p.notes = m_notes.items();
+    const int current = m_notes.indexOfId(m_activeNoteId);
+    if(current >= 0 && p.notes.at(current).body != m_notesState) {
+      p.notes[current].body = m_notesState;
+    }
+  }
+  return lookup;
+}
+
+QVariantList AppController::searchErrorMemory(
+    const QString& text, const QString& excludeTaskId, int limit, const QString& profile, bool allowLiteral) {
+  return errorMemoryPage(text, excludeTaskId, 0, limit, profile, allowLiteral).value("rows").toList();
+}
+
+QVariantMap AppController::errorMemoryPage(
+    const QString& text, const QString& excludeTaskId, int offset, int limit, const QString& profile, bool allowLiteral) {
+  const auto job = memoryLookup(text, excludeTaskId, offset, limit, allowLiteral, false);
+  if(!job) {
+    return {};
+  }
+  job->profile = profile;
+  job->run();
+  return job->page;
+}
+
+QVariantMap AppController::seenBefore(const QString& text, const QString& excludeTaskId) {
+  const auto job = memoryLookup(text, excludeTaskId, 0, 1, false, true);
+  if(!job) {
+    return {};
+  }
+  job->run();
+  return job->page.value("rows").toList().value(0).toMap();
+}
+
+QString AppController::requestErrorMemory(
+    const QString& text, const QString& excludeTaskId, int offset, int limit, bool allowLiteral, bool hintMode, const QString& profile) {
+  const auto job = memoryLookup(text, excludeTaskId, offset, std::clamp(limit, 1, 100), allowLiteral, hintMode);
+  if(!job) {
+    return {};
+  }
+  job->profile = profile;
+  job->token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  m_memoryQueue.append(job);
+  runNextMemoryLookup();
+  return job->token;
+}
+
+void AppController::cancelErrorMemory(const QString& request) {
+  if(m_runningLookup && m_runningLookup->token == request) {
+    m_runningLookup->cancelled.store(true);
+  }
+  m_memoryQueue.removeIf([&request](const auto& pending) {
+    return pending->token == request;
+  });
+}
+
+// Never run a stack of obsolete full-corpus scans in parallel while typing.
+void AppController::runNextMemoryLookup() {
+  if(m_runningLookup || m_memoryQueue.isEmpty()) {
+    return;
+  }
+  const auto job = m_memoryQueue.takeFirst();
+  m_runningLookup = job;
+  QThread* worker = QThread::create([job]() {
+    job->run();
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  connect(worker, &QThread::finished, this, [this, job]() {
+    m_runningLookup.reset();
+    if(!job->cancelled.load()) {
+      const bool enabled = job->hint ? safetySettings().value(QStringLiteral("seenBefore"), false).toBool()
+                                     : devToolsSettings().value(QStringLiteral("errorMemory"), true).toBool();
+      emit errorMemoryReady(job->token, enabled && job->owner == m_activeProfileId ? job->page : QVariantMap{{"cancelled", true}});
+    }
+    runNextMemoryLookup();
+  });
+  worker->start(QThread::LowPriority);
+}
+
+QString AppController::savePostMortemNote(
+    const QString& taskId, const QString& symptom, const QString& cause, const QString& fix, const QString& sourceId, int sourceOffset) {
   QString title;
   QString desc;
   const int row = m_tasks.indexOfId(taskId);
+  if((sourceId.isEmpty() && taskId.isEmpty()) || (!taskId.isEmpty() && row < 0)) {
+    return {};
+  }
   if(row >= 0) {
     title = m_tasks.items().at(row).title;
     desc = m_tasks.items().at(row).desc;
   }
+  QString sourceLink;
+  QString folder;
+  if(!sourceId.isEmpty()) {
+    const int sourceRow = m_notes.indexOfId(sourceId);
+    if(sourceRow < 0 || sourceOffset < 0 || symptom.trimmed().isEmpty()) {
+      return {};
+    }
+    const Note& source = m_notes.items().at(sourceRow);
+    const QStringView body(source.body);
+    if(sourceOffset >= body.size() || body.mid(sourceOffset, symptom.size()) != symptom) {
+      return {};
+    }
+    const qsizetype start = sourceOffset + body.mid(sourceOffset, symptom.size()).indexOf(symptom.trimmed());
+    const int line = static_cast<int>(body.left(start).count(QLatin1Char('\n'))) + 1;
+    const qsizetype begin = start == 0 ? 0 : body.lastIndexOf(QLatin1Char('\n'), start - 1) + 1;
+    const qsizetype end = body.indexOf(QLatin1Char('\n'), start);
+    const auto hash = heap::notes::lineFingerprint(body.mid(begin, end < 0 ? -1 : end - begin));
+    const QString label =
+        QString(source.title).replace(QRegularExpression(QStringLiteral(R"([\[\]|\r\n\\])")), QStringLiteral(" ")).simplified();
+    sourceLink = QStringLiteral("[[id:%1#L%2-%3|%4 · L%2]]").arg(sourceId, QString::number(line), hash, label);
+    folder = source.folder;
+    if(title.isEmpty()) {
+      title = source.title;
+    }
+  }
+  const QString sym = symptom.trimmed().isEmpty() ? desc.left(400).trimmed() : symptom.trimmed();
+  return recordIncident(title, folder, taskId, sourceLink, sym, cause, fix);
+}
+
+QString AppController::recordIncident(const QString& title,
+                                      const QString& folder,
+                                      const QString& taskId,
+                                      const QString& sourceLink,
+                                      const QString& sym,
+                                      const QString& cause,
+                                      const QString& fix) {
+  const bool ru = (m_language == QLatin1String("ru"));
   const QString noteTitle = ru ? QStringLiteral("Грабли: %1").arg(title.isEmpty() ? taskId : title)
                                : QStringLiteral("Post-Mortem: %1").arg(title.isEmpty() ? taskId : title);
-  const QString id = newNote(noteTitle);
+  const UndoScope scope(this, noteTitle);
+  const QString id = newNote(noteTitle, folder);
   if(id.isEmpty()) {
     return {};
   }
-  const QString sym = symptom.trimmed().isEmpty() ? desc.left(400).trimmed() : symptom.trimmed();
   const QString causeTxt = cause.trimmed().isEmpty()
                                ? (ru ? QStringLiteral("_описать корневую причину_") : QStringLiteral("_describe root cause_"))
                                : cause.trimmed();
@@ -296,12 +583,29 @@ QString AppController::savePostMortemNote(const QString& taskId, const QString& 
       fix.trimmed().isEmpty() ? (ru ? QStringLiteral("_описать решение / PR_") : QStringLiteral("_describe fix / PR_")) : fix.trimmed();
   QStringList lines;
   lines << QStringLiteral("# %1").arg(noteTitle);
+  QStringList refs;
   if(!taskId.isEmpty()) {
-    lines << QStringLiteral("#%1 · %2").arg(taskId, QDate::currentDate().toString(Qt::ISODate));
+    refs << QStringLiteral("[[%1]]").arg(taskId);
   }
+  if(!sourceLink.isEmpty()) {
+    refs << sourceLink;
+  }
+  refs << QDate::currentDate().toString(Qt::ISODate);
+  lines << refs.join(QStringLiteral(" · "));
   lines << QString();
   lines << (ru ? QStringLiteral("## Симптом / Ошибка") : QStringLiteral("## Symptom / Error"));
-  lines << (sym.isEmpty() ? QStringLiteral("—") : sym);
+  if(sym.isEmpty()) {
+    lines << QStringLiteral("—");
+  } else {
+    int longest = 2;
+    int run = 0;
+    for(QChar c : sym) {
+      run = c == QLatin1Char('`') ? run + 1 : 0;
+      longest = std::max(longest, run);
+    }
+    const QString fence(longest + 1, QLatin1Char('`'));
+    lines << fence + QStringLiteral("log") << sym << fence;
+  }
   lines << QString();
   lines << (ru ? QStringLiteral("## Причина") : QStringLiteral("## Root Cause"));
   lines << causeTxt;
@@ -311,44 +615,145 @@ QString AppController::savePostMortemNote(const QString& taskId, const QString& 
   lines << QString();
   lines << QStringLiteral("#postmortem #error-memory");
   setNoteBody(id, lines.join(QLatin1Char('\n')) + QLatin1Char('\n'));
+  if(!taskId.isEmpty()) {
+    QString local = taskLocalNotes(taskId);
+    if(!local.isEmpty() && !local.endsWith(QLatin1Char('\n'))) {
+      local += QLatin1Char('\n');
+    }
+    setTaskLocalNotes(taskId,
+                      local + QStringLiteral("[[id:%1|%2]]").arg(id, ru ? QStringLiteral("Разбор ошибки") : QStringLiteral("Post-mortem")));
+  }
   setActiveNoteId(id);
   noteFeatureUsed(QStringLiteral("errorMemory"));
   emit openNoteRequested(id);
   return id;
 }
 
+QString AppController::incidentPreview(const QString& body) const {
+  // An allow-list prevents a pasted trace or a quoted heading inside it
+  // leaking into the preview. Require the template's final pair of sections.
+  const int tag = static_cast<int>(body.lastIndexOf(QStringLiteral("\n#postmortem #error-memory")));
+  if(tag < 0) {
+    return {};
+  }
+  const auto content = body.left(tag);
+  const auto cause =
+      std::max(content.lastIndexOf(QStringLiteral("\n## Root Cause\n")), content.lastIndexOf(QStringLiteral("\n## Причина\n")));
+  const auto fix = std::max(content.lastIndexOf(QStringLiteral("\n## Fix\n")), content.lastIndexOf(QStringLiteral("\n## Фикс\n")));
+  if(cause < 0 || fix <= cause || content.indexOf(QStringLiteral("```"), cause) >= 0) {
+    return {};
+  }
+  static const QRegularExpression local(
+      QStringLiteral(R"((?:\[\[|attachment:|file:|tabless:|://|(?:^|[\s(\x60])(?:[a-z]:[\\/]|\\\\|~/|/)))"),
+      QRegularExpression::CaseInsensitiveOption);
+  const auto section = [](const QString& text) {
+    QStringList parts = text.split(QLatin1Char('\n'));
+    const QString heading = parts.takeFirst();
+    QStringList safe;
+    for(const QString& part : std::as_const(parts)) {
+      if(!local.match(part).hasMatch()) {
+        safe << part;
+      }
+    }
+    const QString result = safe.join(QLatin1Char('\n')).trimmed();
+    if(result.isEmpty() || result.startsWith(QStringLiteral("_describe ")) || result.startsWith(QStringLiteral("_описать "))) {
+      return QString();
+    }
+    return heading + QLatin1Char('\n') + result;
+  };
+  const QString problem = section(content.mid(cause + 1, fix - cause - 1));
+  const QString solution = section(content.mid(fix + 1));
+  return problem.isEmpty() || solution.isEmpty() ? QString() : problem + QStringLiteral("\n\n") + solution;
+}
+
 bool AppController::appendTaskDebugLog(const QString& taskId, const QString& message) {
+  return appendDebugLogAndGetLine(taskId, message) >= 0;
+}
+
+int AppController::appendDebugLogAndGetLine(const QString& taskId, const QString& message) {
   const QString msg = message.trimmed();
-  if(taskId.isEmpty() || msg.isEmpty()) {
-    return false;
+  const int row = m_tasks.indexOfId(taskId);
+  if(taskId.isEmpty() || row < 0 || msg.isEmpty() || !devToolsSettings().value(QStringLiteral("debugLog"), true).toBool()) {
+    return -1;
   }
-  const QVariantMap existing = taskById(taskId);
-  if(existing.isEmpty()) {
-    return false;
+  Task task = m_tasks.items().at(row);
+  const bool localNotes = !task.externalProvider.isEmpty();
+  QString& body = localNotes ? task.local.notes : task.desc;
+  const QString newline = body.contains(QStringLiteral("\r\n")) ? QStringLiteral("\r\n") : QStringLiteral("\n");
+  const heap::md::MdSourceMap source(body);
+  const auto ast = heap::md::parse(source);
+  if(!ast.isValid() && !body.isEmpty()) {
+    return -1;
   }
-  QVariantMap draft = existing;
-  QString desc = draft.value(QStringLiteral("desc")).toString();
-  const QString stamp = heap::text::formatTime(QTime::currentTime(), false);
-  const QString entry = QStringLiteral("- **%1** — %2").arg(stamp, msg);
-  const QString heading = QStringLiteral("## Debug Log");
-  if(!desc.contains(heading)) {
-    if(!desc.isEmpty() && !desc.endsWith(QLatin1Char('\n'))) {
-      desc += QLatin1Char('\n');
+  int heading = -1;
+  qsizetype insertion = body.size();
+  if(ast.isValid()) {
+    for(const int index : ast.blocks.at(ast.root).children) {
+      const auto& block = ast.blocks.at(index);
+      if(block.type != heap::md::BlockType::Heading || !block.span.isValid()) {
+        continue;
+      }
+      if(heading >= 0) {
+        insertion = source.byteToUtf16(source.lineStartByte(block.span.firstLine));
+        break;
+      }
+      if(block.headingLevel == 2 &&
+         heap::md::inlinePlainText(ast, block).trimmed().compare(QStringLiteral("Debug Log"), Qt::CaseInsensitive) == 0) {
+        heading = block.span.firstLine;
+      }
     }
-    if(!desc.isEmpty()) {
-      desc += QLatin1Char('\n');
+  }
+
+  // Keep even multi-line payloads inside a literal log block. Wiki links,
+  // task references, headings and user-supplied fences are content here.
+  const QString payload = heap::md::logMarkdown(msg, true).replace(QLatin1Char('\n'), newline);
+  if(payload.isEmpty()) {
+    return -1;
+  }
+  QString entry;
+  if(insertion > 0) {
+    if(body.at(insertion - 1) != QLatin1Char('\n')) {
+      entry += newline;
     }
-    desc += heading + QLatin1Char('\n');
-  } else if(!desc.endsWith(QLatin1Char('\n'))) {
-    desc += QLatin1Char('\n');
+    entry += newline;
   }
-  desc += entry + QLatin1Char('\n');
-  draft.insert(QStringLiteral("desc"), desc);
-  const bool ok = saveTask(draft);
-  if(ok) {
-    noteFeatureUsed(QStringLiteral("debugLog"));
+  if(heading < 0) {
+    entry += QStringLiteral("## Debug Log") + newline;
   }
-  return ok;
+  entry += QStringLiteral("**") + QDateTime::currentDateTime().toString(Qt::ISODateWithMs) + QStringLiteral("**") + newline + newline;
+  const auto fenceStart = insertion + entry.size();
+  entry += payload + newline;
+  if(insertion < body.size()) {
+    entry += newline;
+  }
+  body.insert(insertion, entry);
+
+  // An unclosed fence or HTML block in the old text must not silently eat
+  // the entry. Only confirm a top-level log block at the expected position.
+  const heap::md::MdSourceMap next(body);
+  const auto checked = heap::md::parse(next);
+  if(!checked.isValid()) {
+    return -1;
+  }
+  const auto& children = checked.blocks.at(checked.root).children;
+  if(!std::any_of(children.cbegin(), children.cend(), [&](int index) {
+       const auto& block = checked.blocks.at(index);
+       return block.type == heap::md::BlockType::CodeBlock && block.fenced && block.span.isValid() &&
+              next.byteToUtf16(next.lineStartByte(block.span.firstLine)) == fenceStart;
+     })) {
+    return -1;
+  }
+
+  if(localNotes) {
+    setTaskLocalNotes(taskId, body);
+  } else {
+    const UndoScope scope(this, tr_("task.editUndone").arg(taskId));
+    m_tasks.upsert(task);
+    scheduleSave();
+  }
+  noteFeatureUsed(QStringLiteral("debugLog"));
+  // The payload begins on the line immediately after the opening fence.
+  return static_cast<int>(QStringView(body).first(fenceStart).count(QLatin1Char('\n'))) + 1;
 }
 
 QString AppController::taskCycleTimeLabel(const QString& taskId) const {
@@ -360,8 +765,15 @@ QString AppController::taskCycleTimeLabel(const QString& taskId) const {
     return {};
   }
   const Task& t = m_tasks.items().at(row);
-  const QSet<QString> doingIds = statusIdsInCategory(m_statuses, QStringLiteral("doing"));
-  const QSet<QString> doneIds = statusIdsInCategory(m_statuses, QStringLiteral("done"));
+  const auto doneIds = heap::board::doneColumnIds(m_statuses);
+  QSet<QString> doingIds;
+  for(const auto& status : m_statuses) {
+    const auto id = status.toMap().value("id").toString();
+    const auto category = statusCategory(id);
+    if(isDoingStatus(id) || category == "review" || category == "half") {
+      doingIds.insert(id);
+    }
+  }
   const int secs = heap::devtools::cycleTimeSeconds(t, m_history.events(m_activeProfileId, taskId), doingIds, doneIds);
   return heap::devtools::formatCycleTime(secs, m_language == QLatin1String("ru"));
 }
@@ -389,12 +801,12 @@ int AppController::effectiveWipLimit(const QString& statusId) const {
 
 // ── Priority 2 (OFF by default in Settings) ────────────────────────────────
 
-QVariantMap AppController::contextBreadcrumb(const QString& taskId) const {
+QVariantMap AppController::contextBreadcrumb(const QString& taskId, const QString& profileId) const {
   if(taskId.isEmpty()) {
     return {};
   }
   const QJsonObject root = loadBreadcrumbsJson();
-  const QJsonObject profObj = root.value(m_activeProfileId).toObject();
+  const QJsonObject profObj = root.value(profileId.isEmpty() ? m_activeProfileId : profileId).toObject();
   const QJsonObject rec = profObj.value(taskId).toObject();
   if(rec.isEmpty()) {
     return {};
@@ -425,19 +837,15 @@ void AppController::saveContextBreadcrumb(const QString& taskId, const QString& 
 
 QVariantMap AppController::deepWorkSummary(const QDate& date) const {
   const QDate day = date.isValid() ? date : QDate::currentDate();
-  constexpr double kStart = 9.0;
-  constexpr double kEnd = 19.0;
-  constexpr double kMinSlotHours = 1.5;  // 90 min
-  QVector<QPair<double, double>> busy;
-  for(const CalEvent& ev : m_events.items()) {
-    if(ev.allDay || ev.date != day || ev.type == QLatin1String("focus")) {
-      continue;
-    }
-    busy.append({std::clamp(ev.start, kStart, kEnd), std::clamp(ev.end, kStart, kEnd)});
-  }
-  std::sort(busy.begin(), busy.end());
+  // The actual occurrences, workweek, lunch, tasks and existing reservations
+  // are the ones Today shows, including the selected profile scope.
+  const bool all = settingsMap().value("calendar").toMap().value("todayScope").toString() == QLatin1String("all");
+  const QVariantList gaps = todayData(day, all).value("free").toList();
+  const QDateTime now = QDateTime::currentDateTime();
+  const double earliest = day == now.date() ? now.time().msecsSinceStartOfDay() / 3600000.0 : 0.0;
+  const double step = snapStepHours();
+  constexpr double kMinSlotHours = 1.5;
   QVariantList slotsOut;
-  double cursor = kStart;
   double bestMinutes = 0.0;
   double bestStart = 0.0;
   double bestEnd = 0.0;
@@ -457,14 +865,11 @@ QVariantMap AppController::deepWorkSummary(const QDate& date) const {
       }
     }
   };
-  for(const auto& b : busy) {
-    if(b.first > cursor) {
-      pushIfDeep(cursor, b.first);
-    }
-    cursor = std::max(cursor, b.second);
-  }
-  if(kEnd > cursor) {
-    pushIfDeep(cursor, kEnd);
+  for(const QVariant& v : gaps) {
+    const auto gap = v.toMap();
+    const double from = std::max(earliest, gap.value("start").toDouble());
+    const double to = gap.value("end").toDouble();
+    pushIfDeep(std::ceil(from / step - 1e-8) * step, std::floor(to / step + 1e-8) * step);
   }
   return {
       {QStringLiteral("count"), static_cast<int>(slotsOut.size())},
@@ -478,10 +883,22 @@ QVariantMap AppController::deepWorkSummary(const QDate& date) const {
 
 bool AppController::protectFocusBlock(const QDate& date, double startHour, double endHour, const QString& taskId) {
   const QDate day = date.isValid() ? date : QDate::currentDate();
-  if(endHour <= startHour) {
+  if(!std::isfinite(startHour) || !std::isfinite(endHour) || startHour < 0 || endHour > 24 || endHour <= startHour ||
+     day < QDate::currentDate() || (!taskId.isEmpty() && m_tasks.indexOfId(taskId) < 0)) {
     return false;
   }
-  const double cappedEnd = std::min(endHour, startHour + 2.0);
+  const double step = snapStepHours();
+  startHour = std::round(startHour / step) * step;
+  const double cappedEnd = std::min(std::round(endHour / step) * step, startHour + 2.0);
+  // Recheck at click time. A sync or another click may have filled the gap.
+  const QVariantList gaps = deepWorkSummary(day).value("slots").toList();
+  if(cappedEnd <= startHour || std::none_of(gaps.cbegin(), gaps.cend(), [&](const QVariant& v) {
+       const auto gap = v.toMap();
+       return startHour + 1e-8 >= gap.value("start").toDouble() && cappedEnd <= gap.value("end").toDouble() + 1e-8;
+     })) {
+    emit toast(tr_("calendar.slotTaken"), QStringLiteral("warning"));
+    return false;
+  }
   QString title = m_language == QLatin1String("ru") ? QStringLiteral("Фокус-блок") : QStringLiteral("Focus block");
   if(!taskId.isEmpty()) {
     const int row = m_tasks.indexOfId(taskId);
@@ -489,8 +906,7 @@ bool AppController::protectFocusBlock(const QDate& date, double startHour, doubl
       title = m_tasks.items().at(row).title;
     }
   }
-  QVariantMap draft;
-  draft.insert(QStringLiteral("_isNew"), true);
+  QVariantMap draft = newEventDraft(startHour, day);
   draft.insert(QStringLiteral("title"), title);
   draft.insert(QStringLiteral("type"), QStringLiteral("focus"));
   draft.insert(QStringLiteral("date"), day);
@@ -500,65 +916,5 @@ bool AppController::protectFocusBlock(const QDate& date, double startHour, doubl
     draft.insert(QStringLiteral("taskId"), taskId);
   }
   saveEvent(draft);
-  return true;
-}
-
-void AppController::scanBranchTodos(const QString& taskId) {
-  if(!devToolsSettings().value(QStringLiteral("branchTodoScan"), false).toBool()) {
-    emit branchTodosReady(taskId, {});
-    return;
-  }
-  if(m_focusedRepo.isEmpty()) {
-    emit branchTodosReady(taskId, {});
-    return;
-  }
-  const QString gitPath = QStandardPaths::findExecutable(QStringLiteral("git"));
-  if(gitPath.isEmpty()) {
-    emit branchTodosReady(taskId, {});
-    return;
-  }
-  auto* runner = new heap::git::LocalGitRunner(gitPath, m_focusedRepo, this);
-  const QList<QStringList> baseCmds = {
-      {QStringLiteral("merge-base"), QStringLiteral("HEAD"), QStringLiteral("main")},
-      {QStringLiteral("merge-base"), QStringLiteral("HEAD"), QStringLiteral("master")},
-  };
-  runner->runBatch(baseCmds, 3000, [this, runner, taskId](const QList<heap::git::GitResult>& baseResults, const heap::git::GitResult&) {
-    QString baseRef = QStringLiteral("HEAD~1");
-    for(const heap::git::GitResult& br : baseResults) {
-      const QString sha = QString::fromUtf8(br.out).trimmed();
-      if(br.code == 0 && !sha.isEmpty()) {
-        baseRef = sha;
-        break;
-      }
-    }
-    const QList<QStringList> cmds = {
-        {QStringLiteral("diff"), QStringLiteral("--unified=0"), baseRef + QStringLiteral("..HEAD")},
-        {QStringLiteral("diff"), QStringLiteral("--unified=0")},
-    };
-    runner->runBatch(cmds, 8000, [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
-      QVariantList list;
-      QSet<QString> seen;
-      for(const heap::git::GitResult& res : results) {
-        if(res.code != 0) {
-          continue;
-        }
-        const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
-        for(const heap::git::BranchTodo& todo : found) {
-          const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
-          if(seen.contains(key)) {
-            continue;
-          }
-          seen.insert(key);
-          list.append(QVariantMap{
-              {QStringLiteral("file"), todo.file},
-              {QStringLiteral("line"), todo.line},
-              {QStringLiteral("tag"), todo.tag},
-              {QStringLiteral("text"), todo.text},
-          });
-        }
-      }
-      emit branchTodosReady(taskId, list);
-      runner->deleteLater();
-    });
-  });
+  return m_events.indexOfId(draft.value("id").toString()) >= 0;
 }

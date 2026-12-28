@@ -1,5 +1,4 @@
-// Settings → Integrations: the "Calendars by link" card (APP-118) and the
-// "How integrations work" block above it.
+// Settings → Calendar → Calendar sources
 import QtQuick
 import QtTest
 import TodoCpp
@@ -30,6 +29,31 @@ TestCase {
         return o;
     }
 
+    function test_enter_walks_the_caldav_fields_before_attempting_a_connection() {
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 860 }');
+        findChild(card, "calsub-kind-caldav").clicked();
+        const address = findChild(card, "calsub-link");
+        const user = findChild(card, "calsub-dav-user");
+        const password = findChild(card, "calsub-dav-password");
+        address.text = "invalid";
+        address.forceActiveFocus();
+        tryVerify(() => address.activeFocus);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => user.activeFocus);
+        compare(card.addError, "");
+        user.text = "alice";
+        keyClick(Qt.Key_Return);
+        tryVerify(() => password.activeFocus);
+        password.text = "example-only";
+        keyClick(Qt.Key_Return);
+        verify(card.addError.length > 0);
+        compare(AppController.calendarSubscriptions.length, 0);
+        compare(user.text, "alice");
+        card.clearCredentials();
+        compare(password.text, "");
+        compare(user.text, "");
+    }
+
     // A link that is not http(s)/webcal is refused on the spot, with the
     // reason under the field, and nothing is added.
     function test_a_bad_link_is_refused() {
@@ -37,7 +61,25 @@ TestCase {
         findChild(card, "calsub-link").text = "ftp://example.com/cal.ics";
         verify(!card.add());
         verify(findChild(card, "calsub-error").visible);
+        card.addKind = "caldav";
+        compare(card.addError, "");
+        compare(findChild(card, "calsub-link").text, "");
         compare(AppController.calendarSubscriptions.length, 0);
+    }
+
+    function test_password_retry_is_bound_to_the_source_visible_in_the_dialog() {
+        const card = make('import TodoCpp; CalendarSubscriptionsCard { width: 860 }');
+        const dialog = findChild(card, "calsub-retry-dialog");
+        verify(!!dialog);
+        dialog.showFor({id: "removed", user: "alice", url: "https://example.invalid/cal/", name: "Team"});
+        tryVerify(() => dialog.opened);
+        const password = findChild(dialog, "calsub-replacement");
+        password.text = "example-only";
+        dialog.retry();
+        verify(dialog.refused);
+        compare(AppController.calendarSubscriptions.length, 0);
+        card.clearCredentials();
+        tryVerify(() => !dialog.visible && password.text.length === 0);
     }
 
     // A calendar in the settings is listed with its refresh interval and how

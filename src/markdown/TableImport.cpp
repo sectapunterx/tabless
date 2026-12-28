@@ -193,9 +193,11 @@ TextTable parseTextTable(const QString& text, const TextTableOptions& options) {
     out.columns = std::max(out.columns, static_cast<int>(cells.size()));
     out.rows << cells;
   }
-  for(QStringList& row : out.rows) {
-    while(row.size() < out.columns) {
-      row << QString();
+  if(options.padRows) {
+    for(QStringList& row : out.rows) {
+      while(row.size() < out.columns) {
+        row << QString();
+      }
     }
   }
   return out;

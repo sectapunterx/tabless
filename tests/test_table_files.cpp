@@ -72,6 +72,7 @@ TEST(LogSyntaxTest, RecognizesRecordsButLeavesNotesAndFencesAlone) {
   EXPECT_EQ(logMarkdown(QStringLiteral("INFO hi\r\n  a\tb\r\n")), QStringLiteral("```log\nINFO hi\n  a\tb\n```"));
   EXPECT_TRUE(logMarkdown(QStringLiteral("```log\nINFO hi\n```")).isEmpty());
   EXPECT_TRUE(logMarkdown(QStringLiteral("WARN\n  ~~~\n# header")).isEmpty());
+  EXPECT_EQ(logMarkdown(QStringLiteral("WARN\n  ```\n# header"), true), QStringLiteral("````log\nWARN\n  ```\n# header\n````"));
 }
 
 TEST(LogSyntaxTest, JsonRecordsDistinguishTheLevelFromAQuotedMessage) {

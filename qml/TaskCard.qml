@@ -45,13 +45,8 @@ Rectangle {
     readonly property var _badge: card._isTicket
         ? (AppController.providerBadges[card._ticket.provider] || ({}))
         : ({})
-    // heap changes this tracker's status when the card moves (APP-243; off
-    // unless the user turned it on in Settings → Integrations).
-    readonly property bool _writeOn: card._isTicket
-        && AppController.trackerWriteProviders.indexOf(card._ticket.provider) >= 0
-    // Outside the filter or gone while writes are on: the tracker is
-    // read-only for this card, so its status does not move (APP-204).
-    readonly property bool _statusLocked: card._writeOn && (!!card._ticket.outOfScope || !!card._ticket.gone)
+    readonly property bool _writeOn: IntegrationActivity.canPublishStatus(card._ticket)
+    readonly property bool _statusLocked: IntegrationActivity.columnLock(card._ticket).length > 0
     // Read by the views so a bare "O" can open whichever card is under the
     // cursor when nothing is selected.
     readonly property bool hovered: hoverArea.containsMouse || cardHoverHandler.hovered
@@ -142,16 +137,10 @@ Rectangle {
     property int _timerTick: 0
     Timer {
         interval: 1000; repeat: true
-        running: card.visible && !!(card.task && card.task.isTiming === true)
+        running: card.visible && card._timing && Workspace.cardField("timer")
                  && AppController.appActive
                  && (!card.Window.window || (card.Window.window.visible && card.Window.window.visibility !== Window.Minimized))
         onTriggered: card._timerTick++
-    }
-    function _fmtElapsed(s) {
-        const secs = Math.max(0, Math.floor(Number(s) || 0));
-        const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
-        const p2 = (n) => (n < 10 ? "0" : "") + n;
-        return h > 0 ? h + ":" + p2(m) + ":" + p2(sec) : m + ":" + p2(sec);
     }
     function _recurLabel(r) {
         return TaskDates.repeatText(r);
@@ -460,8 +449,8 @@ Rectangle {
     readonly property var _cl: (card.task && card.task.checklist) ? card.task.checklist : ({})
     readonly property bool _timing: !!(card.task && card.task.isTiming)
     readonly property int _tracked: card.task ? (card.task.trackedSeconds || 0) : 0
-    readonly property var _waiting: (AppController.safety && AppController.safety.waitingOn)
-        ? AppController.waitingOn[card.taskId] : undefined
+    readonly property var _waiting: card.task && card.task.profileId && card.task.profileId !== AppController.activeProfileId
+        ? undefined : AppController.waitingOn[card.taskId]
     // From each fact's own condition, not from the children's `visible`:
     // that reads false while the row is hidden, so a card given its task
     // after creation never showed its facts.
@@ -895,7 +884,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 text: {
                     card._timerTick;  // re-evaluate each tick while running
-                    return card.task && card._timing ? "● " + card._fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
+                    return card.task && card._timing ? "● " + I18n.fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
                 }
                 color: Theme.textMuted
                 font.family: Theme.fontUi
@@ -1106,6 +1095,11 @@ Rectangle {
                     Text {
                         objectName: "tc-waiting"
                         visible: card._waiting !== undefined && card.detailsOpen
+                        ClickArea {
+                            label: card._waiting ? I18n.t("waiting.since").arg(card._waiting.name).arg(card._waiting.days) : ""
+                            tip: label
+                            onActivated: if (card._waiting) AppController.openPersonCard(card._waiting.personId)
+                        }
                         text: card._waiting ? I18n.t("waiting.chip.card").arg(card._waiting.days) : ""
                         textFormat: Text.PlainText
                         color: Theme.warning
@@ -1311,7 +1305,7 @@ Rectangle {
                         objectName: "tc-tracked"
                         visible: !card._timing && card._tracked > 0 && card.detailsOpen
                         textFormat: Text.PlainText
-                        text: "⧗ " + card._fmtElapsed(card._tracked)
+                        text: "⧗ " + I18n.fmtElapsed(card._tracked)
                         color: Theme.textDim
                         font.family: Theme.fontUi
                         font.features: Theme.tabularNums
@@ -1452,7 +1446,7 @@ Rectangle {
         if (!card.taskId || !urls || urls.length === 0) return 0;
         const list = [];
         for (let i = 0; i < urls.length; ++i) list.push(urls[i]);
-        return AppController.attachFilesToTask(card.taskId, list);
+        return AppController.attachFilesToTask(card.taskId, list, true);
     }
     DropArea {
         objectName: "tc-file-drop"

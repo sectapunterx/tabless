@@ -84,6 +84,48 @@ TestCase {
         tryCompare(pe, "opened", false);
     }
 
+    // The host may defer the switch until a layout, document or task is settled.
+    function test_changing_profiles_waits_for_the_host_and_never_uses_an_old_confirmation() {
+        const editor = make('import TodoCpp; ProfileEditor { }');
+        const picker = make('import TodoCpp; ProfileSwitcher { width: 240; height: 40 }');
+        const owner = AppController.activeProfileId;
+        const target = AppController.createProfile("pe-probe-guard");
+        let proceed = null;
+        const route = function (id, after) { compare(id, target); proceed = after; };
+        editor.profileRoute = route;
+        picker.profileRoute = route;
+        try {
+            editor.showCreate();
+            verify(!editor.visible);
+            verify(!!proceed);
+            proceed();
+            tryCompare(editor, "opened", true);
+            editor.close();
+            tryCompare(editor, "visible", false);
+            proceed = null;
+            editor.showDuplicate(target, "pe-probe-guard", "");
+            verify(!editor.visible);
+            verify(!!proceed);
+            proceed = null; // user cancelled the exit question
+            picker.requestDeletion(target);
+            const dialog = findChild(picker, "profile-delete-dialog");
+            verify(dialog !== null && !dialog.visible);
+            verify(!!proceed);
+            proceed();
+            tryCompare(dialog, "opened", true);
+            const field = findChild(dialog.contentItem, "profile-delete-confirm");
+            field.text = dialog.profileName;
+            verify(dialog.confirmed);
+            AppController.renameProfile(target, "pe-probe-revised");
+            dialog.submit();
+            tryCompare(dialog, "visible", false);
+            compare(AppController.profileById(target).name, "pe-probe-revised");
+        } finally {
+            AppController.activeProfileId = owner;
+            AppController.deleteProfile(target);
+        }
+    }
+
     // showRename(id, name, color) arms rename mode for the given profile.
     function test_show_rename_presets() {
         const pe = make('import TodoCpp; ProfileEditor { }');

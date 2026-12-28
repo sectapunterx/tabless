@@ -9,6 +9,7 @@
 // it.
 import QtQuick
 import TodoCpp
+import "QueryWords.js" as QueryWords
 
 Item {
     id: root
@@ -52,18 +53,7 @@ Item {
     // A clause said twice is said once: a view was stored as "is:open
     // priority:p1 priority:p1" (PERSONA-17). Words and OR queries stay as
     // typed.
-    function uniqueClauses(q) {
-        const toks = String(q || "").match(/"[^"]*"|\S+/g) || [];
-        if (toks.indexOf("OR") >= 0 || toks.indexOf("|") >= 0) return String(q || "");
-        const seen = {};
-        return toks.filter(t => {
-            if (t.indexOf(":") <= 0) return true;
-            const k = t.toLowerCase();
-            if (seen[k]) return false;
-            seen[k] = true;
-            return true;
-        }).join(" ");
-    }
+    function uniqueClauses(q) { return QueryWords.uniqueClauses(q); }
 
     readonly property bool modified: {
         if (!root.activeView || !root.host) return false;

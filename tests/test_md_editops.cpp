@@ -460,6 +460,16 @@ TEST(MdEditOpsTest, Know19_CodeFenceLinesAreLeftAlone) {
 
 // ── Numbered lists count again after an edit (dogfood 2026-10-30) ──
 
+TEST(MdEditOpsTest, ListTypingSkipsRenumberingOnlyPastTheMarker) {
+  EXPECT_TRUE(inListItemBody(QStringLiteral("- [ ] test"), 3));
+  EXPECT_FALSE(inListItemBody(QStringLiteral("- [ ] test"), 1));
+  EXPECT_TRUE(inListItemBody(QStringLiteral("\t10) test"), 5));
+  EXPECT_FALSE(inListItemBody(QStringLiteral("\t10) test"), 4));
+  EXPECT_FALSE(inListItemBody(QStringLiteral("2."), 2));
+  EXPECT_FALSE(inListItemBody(QStringLiteral("10.10.5"), 5));
+  EXPECT_FALSE(inListItemBody(QStringLiteral("1000000000. test"), 12));
+}
+
 TEST(MdEditOpsTest, RenumberAfterDeletingAnItemClosesTheGap) {
   Editor editor(QStringLiteral("4. Logs\n6. Compare\n7. Write"));
   EXPECT_TRUE(renumberOrderedList(editor.document(), static_cast<int>(editor.text().indexOf(QStringLiteral("6.")))));

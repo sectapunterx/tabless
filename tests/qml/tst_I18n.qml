@@ -34,11 +34,10 @@ TestCase {
         }
     }
 
-    // a-38 (N/X-Oth-Archive-People): the people dialog's subtitle is the
-    // sheet's, with the product's name.
-    function test_people_dialog_subtitle_is_the_sheet_copy() {
-        compare(I18n.dict.ru["people.dialog.sub"], "Полный список открывается со «Сегодня». Вы отмечаете, Tabless только помнит.");
-        compare(I18n.dict.en["people.dialog.sub"], "The full list opens from Today. You mark, Tabless only remembers.");
+    // A local follow-up and a confirmed send have different effects.
+    function test_people_dialog_names_the_confirmation_for_mattermost() {
+        compare(I18n.dict.ru["people.dialog.sub"], "Отмечайте здесь, от кого ждёте ответа. Сообщение в Mattermost уйдёт только после вашего подтверждения.");
+        compare(I18n.dict.en["people.dialog.sub"], "Mark questions here to track replies. Sending a message to Mattermost requires your confirmation.");
     }
 
     // The documented contract: a missing key returns itself, so a regression is

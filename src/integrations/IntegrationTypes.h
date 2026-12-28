@@ -95,6 +95,9 @@ struct ExternalContact {
   QString email;
   bool isBot = false;
   bool deactivated = false;
+  QString host;
+  QString accountId;
+  QJsonArray channels;  // Addresses only. Never copy conversation contents into the directory.
 };
 
 // One comment on a mirrored issue (HEAP-117). Read-only: fetched when the

@@ -9,7 +9,7 @@ bool outlookDesktopAvailable() {
   return false;
 }
 
-OutlookRead readOutlookCalendar(const QDateTime& /*from*/, const QDateTime& /*to*/) {
+OutlookRead readOutlookCalendar(const QDateTime& /*from*/, const QDateTime& /*to*/, const OutlookChange& /*change*/) {
   OutlookRead out;
   out.error = QStringLiteral("Outlook on this computer is read on Windows only");
   return out;

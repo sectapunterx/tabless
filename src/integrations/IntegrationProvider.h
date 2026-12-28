@@ -29,6 +29,36 @@ class IntegrationProvider : public QObject {
   virtual QString id() const = 0;  // "jira" | "github" | "gitlab"
   virtual QString displayName() const = 0;
 
+  // An explicit create is never queued for sync. A receipt can contain
+  // a new key even when the subsequent verification read failed.
+  using FormResult = std::function<void(const QJsonObject&, const QString&)>;
+  using TicketResult = std::function<void(const ExternalTask&, const QString& key, const QString& error)>;
+  using TicketCurrent = std::function<bool()>;
+
+  virtual QString ticketSite() const {
+    return {};
+  }
+
+  virtual void ticketForm(const QJsonObject&, const FormResult& done) {
+    done({}, QStringLiteral("unsupported"));
+  }
+
+  virtual void createTicket(const QJsonObject&, const TicketCurrent&, const TicketResult& done) {
+    done({}, {}, QStringLiteral("unsupported"));
+  }
+
+  virtual void lookupTicket(const QJsonObject&, const TicketResult& done) {
+    done({}, {}, QStringLiteral("unsupported"));
+  }
+
+  void setIssueCreationEnabled(bool enabled) {
+    m_createIssues = enabled;
+  }
+
+  bool issueCreationEnabled() const {
+    return m_createIssues && !retired();
+  }
+
   // Validate credentials. Emits connectionTested.
   virtual void testConnection() = 0;
   // Pull external tasks matching the configured filter. Emits tasksFetched.
@@ -54,28 +84,31 @@ class IntegrationProvider : public QObject {
 
   // Read one issue's most recent comments (HEAP-117). `project` is the issue's
   // own repo/project, which in a cross-project pull is not the configured one.
-  // Always answers commentsFetched, including with an error. The default says
-  // "unsupported" so a provider that has no comment endpoint needs no code.
-  virtual void fetchComments(const QString& externalId, const QString& /*project*/) {
-    emit commentsFetched(externalId, {}, QStringLiteral("unsupported"));
+  // Each response belongs to its caller, including totals and the cursor
+  // for older comments. Issue numbers do not identify a request.
+  using CommentsResult = std::function<void(const QVector<ExternalComment>&, int total, int older, const QString& error)>;
+
+  virtual void fetchComments(const QString&, const QString&, int, const CommentsResult& done) {
+    done({}, -1, 0, QStringLiteral("unsupported"));
   }
 
   // Only from a user-confirmed draft. Never queued, retried or sent on sync.
   using CommentResult = std::function<void(bool, const QString&)>;
 
-  virtual void postComment(const QString&, const QString&, const QString&, const CommentResult& done) {
+  virtual void postComment(const QString&, const QString&, const QString&, const TicketCurrent&, const CommentResult& done) {
     done(false, QStringLiteral("unsupported"));
   }
 
   // CI of a merge / pull request (APP-318), on demand. `ref` is what the
   // sync stored: the pipeline id (GitLab) or the head commit (GitHub).
-  // Always answer, with an error when they cannot: "unsupported" by default.
-  virtual void fetchCiJobs(const QString& externalId, const QString& /*project*/, const QString& /*ref*/) {
-    emit ciJobsFetched(externalId, {}, QStringLiteral("unsupported"), {});
+  // requestId is opaque and must be echoed verbatim, not sent to the server.
+  // Matching on the issue number would route concurrent reads to both repos.
+  virtual void fetchCiJobs(const QString& requestId, const QString& /*project*/, const QString& /*ref*/) {
+    emit ciJobsFetched(requestId, {}, QStringLiteral("unsupported"), {});
   }
 
-  virtual void fetchCiLog(const QString& externalId, const QString& /*project*/, const QString& jobId) {
-    emit ciLogFetched(externalId, jobId, QString(), QStringLiteral("unsupported"));
+  virtual void fetchCiLog(const QString& requestId, const QString& /*project*/, const QString& jobId) {
+    emit ciLogFetched(requestId, jobId, QString(), QStringLiteral("unsupported"));
   }
 
   // Editing what came from the tracker (owner item 16): the description, the
@@ -88,7 +121,7 @@ class IntegrationProvider : public QObject {
     return false;
   }
 
-  virtual void editContent(const ContentEdit& edit) {
+  virtual void editContent(const ContentEdit& edit, const TicketCurrent&) {
     ContentEditResult r;
     r.externalId = edit.externalId;
     r.project = edit.project;
@@ -182,12 +215,6 @@ class IntegrationProvider : public QObject {
     return m_lastPullComplete;
   }
 
-  // How many comments the issue of the last commentsFetched has in all (the
-  // list holds the newest few); -1 when the tracker did not say.
-  int lastCommentTotal() const {
-    return m_lastCommentTotal;
-  }
-
   // The Retry-After (seconds) of the failure the last pullFailed reported, 0
   // when the server gave none — the live updates wait it out.
   int lastRetryAfterSecs() const {
@@ -206,9 +233,6 @@ class IntegrationProvider : public QObject {
   // status for the issue after a push that went through, as a pull would report
   // it, or empty when the tracker did not say.
   void taskPushed(const QString& externalId, const QString& project, bool ok, const QString& error, const QString& remoteStatus);
-  // Newest first. An empty list with an empty error means the issue has none.
-  // How many the issue has in all is lastCommentTotal() right after, when said.
-  void commentsFetched(const QString& externalId, const QVector<ExternalComment>& comments, const QString& error);
   void statusesFetched(const QStringList& statuses);
   // The statuses of each project asked about, in full; a project whose
   // request failed is left out and asked again after the next pull.
@@ -222,9 +246,9 @@ class IntegrationProvider : public QObject {
   // The failed jobs of a pipeline: [{id, name, stage, seconds, url, summary,
   // hasLog}] (heap::ci), or an error; `counts` is how far the run got,
   // {total, done, failed}.
-  void ciJobsFetched(const QString& externalId, const QVariantList& jobs, const QString& error, const QVariantMap& counts);
+  void ciJobsFetched(const QString& requestId, const QVariantList& jobs, const QString& error, const QVariantMap& counts);
   // The tail of one job's log, cleaned (heap::ci::logTail), or an error.
-  void ciLogFetched(const QString& externalId, const QString& jobId, const QString& text, const QString& error);
+  void ciLogFetched(const QString& requestId, const QString& jobId, const QString& text, const QString& error);
   void issuesLookedUp(const QVector<ExternalTask>& found, const QStringList& missing);
   void contentEdited(const heap::integrations::ContentEditResult& result);
   void assignableUsersFound(const QString& externalId, const QString& query, const QVariantList& users, const QString& error);
@@ -266,11 +290,6 @@ class IntegrationProvider : public QObject {
     m_lastPullComplete = complete;
   }
 
-  // Providers set this right before emitting commentsFetched.
-  void setLastCommentTotal(int total) {
-    m_lastCommentTotal = total;
-  }
-
   // Providers set this right before emitting pullFailed.
   void setLastRetryAfterSecs(int secs) {
     m_lastRetryAfterSecs = qMax(0, secs);
@@ -278,7 +297,7 @@ class IntegrationProvider : public QObject {
 
  private:
   bool m_lastPullComplete = true;
-  int m_lastCommentTotal = -1;
+  bool m_createIssues = false;
   int m_lastRetryAfterSecs = 0;
   bool m_retired = false;
 };

@@ -12,10 +12,10 @@ Item {
     id: root
     property string searchText: ""
     readonly property var stages: ["backlog", "todo", "prog", "half", "blocked", "review", "done"]
-    readonly property string _searchKeepDone: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim()
+    readonly property string _searchKeepDone: QueryWords.boardQuery(root.searchText)
     // The applied saved view's query, as the folded Done column reads it:
     // strict there too (IDIOT-TASKS-11).
-    readonly property string _strictKeepDone: AppController.strictQuery.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim()
+    readonly property string _strictKeepDone: QueryWords.boardQuery(AppController.strictQuery)
     // How every column is ordered. "manual" is the board's own rank, which is
     // what a drag writes; the others are read-only views over the same cards,
     // so switching back to manual restores the order the user arranged rather
@@ -796,7 +796,10 @@ Item {
     }
     // E: archive the selection, or the cursor's card when nothing is selected.
     function archiveCursor() {
-        if (AppController.selectionCount > 0) { AppController.setSelectedTasksArchived(true); return; }
+        if (AppController.selectionCount > 0) {
+            AppController.setSelectedTasksArchived(AppController.selectedArchivedCount() === 0);
+            return;
+        }
         const id = root._actionCardId();
         if (!id) return;
         // Keep the cursor on the board: step to a neighbour first.
@@ -806,7 +809,7 @@ Item {
             const ids = cols[pos.col].ids;
             root.cursorTaskId = pos.row + 1 < ids.length ? ids[pos.row + 1] : (pos.row > 0 ? ids[pos.row - 1] : "");
         }
-        AppController.setArchived(id, true);
+        AppController.setArchived(id, !AppController.taskById(id).archived);
     }
 
     function toggleCursorSelection() {
@@ -1139,7 +1142,12 @@ Item {
                     // limit the badge turns, and that is all it does: a hard
                     // cap would make a drag silently do nothing, which reads
                     // as a bug rather than as a rule.
-                    readonly property int wipLimit: col.swip > 0 ? col.swip : AppController.effectiveWipLimit(col.statusId)
+                    readonly property int wipLimit: {
+                        void(AppController.devTools.wipCycleTime);
+                        void(AppController.devTools.softWipDefault);
+                        void(AppController.statuses);
+                        return col.swip > 0 ? col.swip : AppController.effectiveWipLimit(col.statusId);
+                    }
                     // The column's real load, not what a filter leaves on
                     // screen (IDIOT-TASKS-12).
                     readonly property int loadCount: Number(AppController.statusCounts[col.statusId] || 0)
@@ -1581,7 +1589,7 @@ Item {
                                         id: cntT; anchors.centerIn: parent
                                         textFormat: Text.PlainText
                                         text: col.wipLimit > 0
-                                            ? col.shownCount + "/" + col.wipLimit
+                                            ? col.loadCount + "/" + col.wipLimit
                                             : col.shownCount
                                         color: col.overWip ? Theme.signalUrgent : Theme.textDim
                                         font.family: Theme.fontUi
@@ -1595,9 +1603,13 @@ Item {
                                     Accessible.name: col.overWip
                                         ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit)
                                         : cntT.text
-                                    QQC.ToolTip.visible: col.overWip && wipHover.hovered
-                                    QQC.ToolTip.text: I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit)
-                                    HoverHandler { id: wipHover }
+                                    ClickArea {
+                                        objectName: "column-wip-limit-" + col.statusId
+                                        label: I18n.t("kanban.wip.title").arg(col.statusName)
+                                        tip: (col.overWip ? I18n.t("kanban.wip.over").arg(col.statusName).arg(col.wipLimit) + " · " : "")
+                                           + I18n.t("colmenu.wip")
+                                        onActivated: wipPopup.openFor(col.statusId, col.statusName, col.wipLimit, col)
+                                    }
                                     // The closed card has landed: a small
                                     // pop as the count ticks up.
                                     SequentialAnimation {

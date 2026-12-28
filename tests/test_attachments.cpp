@@ -8,6 +8,9 @@
 #include "StateSerializer.h"
 
 #include "markdown/MdHtml.h"
+#include "platform/Paths.h"
+#include "profile/ProfileArchive.h"
+#include "storage/AttachmentPages.h"
 #include "storage/Attachments.h"
 #include "sync/SyncSerializer.h"
 
@@ -17,6 +20,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -27,10 +31,13 @@
 #include <QMimeData>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 
 #include <gtest/gtest.h>
+
+#include <utility>
 
 namespace att = heap::attachments;
 
@@ -133,6 +140,68 @@ TEST_F(AttachmentStoreTest, TheSameBytesAreStoredOnce) {
   EXPECT_EQ(QDir(store_->dir()).entryList(QDir::Files | QDir::Hidden).size(), 1);
 }
 
+TEST_F(AttachmentStoreTest, SameLengthDamageCannotBeExportedOrMistakenForTheOriginal) {
+  const QByteArray bytes = uniqueBytes("original");
+  const auto item = store_->addBytes(bytes, QStringLiteral("trace.log"));
+  ASSERT_TRUE(item.ok());
+  const QString id = item.attachment.id;
+  const QString path = store_->pathFor(id);
+  ASSERT_TRUE(QFile::setPermissions(path, QFile::WriteOwner | QFile::ReadOwner));
+  QFile damaged(path);
+  ASSERT_TRUE(damaged.open(QIODevice::WriteOnly));
+  ASSERT_EQ(damaged.write(QByteArray(bytes.size(), 'x')), bytes.size());
+  damaged.close();
+  const QDir output(dir_.filePath(QStringLiteral("export")));
+  EXPECT_FALSE(att::exportVaultAttachment(*store_, output, id));
+  EXPECT_FALSE(QFileInfo::exists(output.filePath(QStringLiteral("attachments/") + id)));
+  const auto copy = store_->addBytes(bytes, QStringLiteral("trace.log"));
+  ASSERT_TRUE(copy.ok());
+  EXPECT_FALSE(copy.deduplicated);
+  ASSERT_TRUE(att::exportVaultAttachment(*store_, output, id));
+  QFile result(output.filePath(QStringLiteral("attachments/") + id));
+  ASSERT_TRUE(result.open(QIODevice::ReadOnly));
+  EXPECT_EQ(result.readAll(), bytes);
+}
+
+TEST_F(AttachmentStoreTest, MarkdownExamplesAreNeverPermissionToCopyAnAttachment) {
+  const QDir root(dir_.filePath(QStringLiteral("input")));
+  write("input/private.txt", "local example only");
+  write("input/file.txt", "real file");
+  const QString literal = QStringLiteral(
+      "---\nfield: '[link](private.txt)'\n---\n"
+      "```log\n[file](private.txt)\n```\n\n"
+      "    ![link](private.txt)\n\n"
+      "`[link](private.txt)`\n");
+  const QString md = literal + QStringLiteral("См. [public](file.txt)\n");
+  const auto imports = att::importVaultRefs(md, root, "sample.md", store_.get(), false);
+  ASSERT_EQ(imports.attachments.size(), 1);
+  EXPECT_EQ(imports.attachments.first().name, QStringLiteral("file.txt"));
+  EXPECT_TRUE(imports.text.startsWith(literal));
+  const auto id = imports.attachments.first().id;
+  const QString ref = QStringLiteral("[file](attachments/") + id + QStringLiteral(")");
+  const auto sample = QStringLiteral("~~~md\n") + ref + QStringLiteral("\n~~~\n\n");
+  EXPECT_TRUE(att::linkedFilesIn(sample).isEmpty());
+  EXPECT_EQ(att::linkedFilesIn(sample + ref), QStringList{id});
+  EXPECT_EQ(att::prefixRefLinks(sample + ref, "../"), sample + QStringLiteral("[file](../attachments/") + id + QStringLiteral(")"));
+  EXPECT_EQ(att::restoreVaultRefs(sample + imports.text, imports.originals), sample + md);
+}
+
+TEST_F(AttachmentStoreTest, OriginalLogPositionSurvivesImportExportAndChangingTheReferencedLine) {
+  const QDir root(dir_.filePath(QStringLiteral("input")));
+  write("input/run.log", "INFO start\nERROR late event\n");
+  const QString md = QStringLiteral("[run.log](run.log#L2C7)");
+  const auto imports = att::importVaultRefs(md, root, "postmortem.md", store_.get(), false);
+  ASSERT_EQ(imports.attachments.size(), 1);
+  const auto id = imports.attachments.first().id;
+  const QString target = QStringLiteral("[run.log](attachments/") + id + QStringLiteral("#L2C7)");
+  EXPECT_EQ(imports.text, target);
+  EXPECT_EQ(att::linkedFilesIn(target), QStringList{id});
+  EXPECT_EQ(att::refLabelsIn(target).value(id), QStringLiteral("run.log"));
+  EXPECT_EQ(att::prefixRefLinks(target, "../"), QStringLiteral("[run.log](../attachments/") + id + QStringLiteral("#L2C7)"));
+  EXPECT_EQ(att::restoreVaultRefs(imports.text, imports.originals), md);
+  EXPECT_EQ(att::restoreVaultRefs(QString(target).replace("#L2C7", "#L1C1"), imports.originals), QStringLiteral("[run.log](run.log#L1C1)"));
+}
+
 TEST_F(AttachmentStoreTest, BytesFromNoFileAreStoredToo) {
   const QByteArray bytes = uniqueBytes("paste");
   const att::AddResult r = store_->addBytes(bytes, QStringLiteral("pasted.png"), QStringLiteral("image/png"));
@@ -191,6 +260,30 @@ TEST(AttachmentRefs, ImagesEmbedAndOtherFilesLink) {
   const Attachment pdf{
       QStringLiteral("0123456789abcdef0123456789abcdef.pdf"), QStringLiteral("spec.pdf"), 10, QStringLiteral("application/pdf")};
   EXPECT_EQ(att::markdownRef(pdf), QStringLiteral("[spec.pdf](attachments/0123456789abcdef0123456789abcdef.pdf)"));
+}
+
+TEST(AttachmentRefs, DraftAttachmentsSurviveCleanupAndSyncWithoutTreatingAddressMetadataAsContent) {
+  const QString image = QStringLiteral("0123456789abcdef0123456789abcdef.png");
+  const QString file = QStringLiteral("fedcba9876543210fedcba9876543210.pdf");
+  const QString text = QStringLiteral("0123456789abcdef0123456789abcdef.txt");
+  const QString hidden = QStringLiteral("attachments/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt");
+  Task t;
+  t.local.trackerDrafts.insert(hidden, QJsonObject{{"value", "![image](attachments/" + image + ")"}});
+  t.local.reviewDrafts.insert("review", QJsonObject{{"head", hidden}, {"body", "[file](attachments/" + file + ")"}});
+  t.local.issueDrafts.insert("jira", QJsonObject{{"values", QJsonObject{{"customfield_1", "[text](attachments/" + text + ")"}}}});
+  QSet<QString> ids;
+  att::collectTaskRefs(t, &ids);
+  EXPECT_EQ(ids, (QSet<QString>{image, file, text}));
+  Profile restored;
+  restored.tasks = {t};
+  const auto replacement = QStringLiteral("cccccccccccccccccccccccccccccccc.txt");
+  att::remapProfile(restored, {{image, replacement}, {file, replacement}, {text, replacement}, {hidden.section('/', 1), replacement}});
+  const auto& task = restored.tasks.first();
+  EXPECT_TRUE(task.local.trackerDrafts.contains(hidden));
+  EXPECT_EQ(task.local.reviewDrafts.value("review").toObject().value("head").toString(), hidden);
+  ids.clear();
+  att::collectTaskRefs(task, &ids);
+  EXPECT_EQ(ids, QSet<QString>{replacement});
 }
 
 TEST(AttachmentRefs, FindsLabelsAndRemapsIds) {
@@ -262,13 +355,14 @@ TEST(AttachmentSerialization, TaskAttachmentsSurviveBothSerializers) {
 class AttachmentAppTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    ASSERT_TRUE(dir_.isValid());
+    heap::paths::setDataDir(dir_.filePath(QStringLiteral("state")));
     app_ = std::make_unique<AppController>();
     wipe(app_->attachmentsDir());
     app_->notes()->reset({});
     app_->setNotesState(QString());
     app_->docPages()->reset({});
     app_->clearPendingUndo();
-    ASSERT_TRUE(dir_.isValid());
     att::setShellForTesting([this](const QString& path, bool reveal) {
       (reveal ? revealed_ : opened_) << path;
       return true;
@@ -318,6 +412,235 @@ class AttachmentAppTest : public ::testing::Test {
   QStringList opened_;
   QStringList revealed_;
 };
+
+TEST(AttachmentPages, ASearchCrossesPageBoundariesAndNeverSplitsSurrogatePairs) {
+  att::AttachmentPages pages;
+  const auto body = QString(att::AttachmentPages::kChars - 1, QLatin1Char('a')) + QStringLiteral("🎯target\nlast line");
+  pages.setText(body, true);
+  const auto first = pages.page({});
+  const auto last = pages.page({{"page", 1}});
+  EXPECT_EQ(first["pages"].toInt(), 2);
+  EXPECT_EQ(first["text"].toString() + last["text"].toString(), body);
+  EXPECT_TRUE(last["text"].toString().startsWith(QStringLiteral("🎯")));
+  const auto across = pages.page({{"query", QStringLiteral("a🎯target")}, {"page", 0}});
+  EXPECT_EQ(across["page"].toInt(), 0);
+  EXPECT_TRUE(across["text"].toString().endsWith(QStringLiteral("a🎯target")));
+  EXPECT_EQ(across["search"].toMap()["total"].toInt(), 1);
+  const auto folded = pages.page({{"query", QStringLiteral("A🎯TARGET")}});
+  EXPECT_EQ(folded["search"].toMap()["total"].toInt(), 1);
+  EXPECT_EQ(folded["search"].toMap()["positions"].toList().value(0).toInt(), att::AttachmentPages::kChars - 2);
+  const auto sensitive = pages.page({{"query", QStringLiteral("A🎯TARGET")}, {"sensitive", true}});
+  EXPECT_EQ(sensitive["search"].toMap()["total"].toInt(), 0);
+  const auto cell = att::AttachmentPages::cellPage(body, 0, att::AttachmentPages::kChars - 1, 8);
+  EXPECT_EQ(cell.value("part").toInt(), 1);
+  EXPECT_EQ(cell.value("matchStart").toInt(), 0);
+  EXPECT_TRUE(cell.value("text").toString().startsWith(QStringLiteral("🎯target")));
+  const auto overlap = att::AttachmentPages::cellPage(body, 0, att::AttachmentPages::kChars - 2, 9);
+  EXPECT_EQ(overlap.value("part").toInt(), 0);
+  EXPECT_TRUE(overlap.value("text").toString().endsWith(QStringLiteral("a🎯target")));
+}
+
+TEST(AttachmentPages, SheetSearchLocatesCellsBeyondBothRowsAndColumnsAndPreservesTheFullValue) {
+  att::AttachmentPages pages;
+  heap::md::XlsxSheet first, other;
+  first.name = QStringLiteral("First");
+  first.rows = {{QStringLiteral("heading")}, {QStringLiteral("target")}};
+  other.name = QStringLiteral("Other");
+  other.rows.append(QStringList{QStringLiteral("Heading")});
+  for(int row = 1; row < 5311; ++row) {
+    other.rows.append(QStringList{QString::number(row)});
+  }
+  QStringList wide;
+  for(int col = 0; col < 29; ++col) {
+    wide << QString::number(col);
+  }
+  const auto original = QString(50000, QLatin1Char('z')) + QStringLiteral("TARGET");
+  wide.last() = original;
+  other.rows.append(wide);
+  pages.setTable({first, other});
+  const auto hit = pages.page({{"query", "target"}, {"ordinal", 1}});
+  EXPECT_EQ(hit["search"].toMap()["total"].toInt(), 2);
+  EXPECT_EQ(hit["sheetIndex"].toInt(), 1);
+  EXPECT_EQ(hit["focusRow"].toInt() + hit["rowBase"].toInt(), 5311);
+  EXPECT_EQ(hit["focusColumn"].toInt() + hit["firstColumn"].toInt(), 28);
+  EXPECT_EQ(hit["focusPart"].toInt(), 1);
+  const auto details = hit["focusCell"].toMap();
+  EXPECT_EQ(details["text"].toString().mid(details["matchStart"].toInt(), details["matchLength"].toInt()), QStringLiteral("TARGET"));
+  EXPECT_EQ(pages.cell(1, 5311, 28), original);
+  const auto exact = pages.page({{"query", "target"}, {"sensitive", true}});
+  EXPECT_EQ(exact["search"].toMap()["total"].toInt(), 1);
+}
+
+TEST(AttachmentPages, IncidentPositionHandlesFirstLastAndVeryLongLinesWithoutGuessing) {
+  att::AttachmentPages pages;
+  const auto longLine = QString(3 * att::AttachmentPages::kChars, QLatin1Char('a'));
+  pages.setText(QStringLiteral("α\n") + longLine + QStringLiteral("🪲fail\nend"), true);
+  const auto source = pages.selection(2 + static_cast<int>(longLine.size()), QStringLiteral("🪲fail"));
+  ASSERT_EQ(source.line, 2);
+  ASSERT_EQ(source.column, longLine.size() + 1);
+  const auto from = [&](int line, int column) {
+    auto result = pages.page({{"line", line}, {"column", column}});
+    const int at = result["sourceOffset"].toInt();
+    return at < 0 ? QString() : result["text"].toString().mid(at);
+  };
+  EXPECT_TRUE(from(1, 1).startsWith(QStringLiteral("α")));
+  EXPECT_TRUE(from(source.line, source.column).startsWith(QStringLiteral("🪲fail")));
+  EXPECT_EQ(from(3, 1), QStringLiteral("end"));
+  EXPECT_TRUE(from(source.line, source.column + 1).isEmpty());  // Inside the surrogate pair.
+  EXPECT_TRUE(from(1, 3).isEmpty());                            // A column past the line must not wrap.
+  EXPECT_TRUE(from(4, 1).isEmpty());
+  EXPECT_TRUE(from(0, 0).isEmpty());
+}
+
+TEST_F(AttachmentAppTest, DetachingAFileOnlyRemovesParsedLinksAndPreservesExamplesAndParagraphs) {
+  const QString id = QStringLiteral("0133456789abcdef0123456789abcdef.log");
+  const auto example = QStringLiteral("[wrong label](attachments/%1)").arg(id);
+  const auto sample = QStringLiteral("~~~log\n%1\n~~~\n\n`%1`\n[site](https://example.test/) example (attachments/%2)\n").arg(example, id);
+  const auto link = QStringLiteral("[b\\[1\\].log](<attachments/%1#L8C2> \"Run\")").arg(id);
+  const auto intro = QStringLiteral("🧩 Незакрытая скобка [ остаётся. ");
+  const auto suffix = QStringLiteral("tail\n");
+  const auto markdown = sample + intro + link + QLatin1Char('\n') + link + QLatin1Char('\n') + suffix;
+  EXPECT_TRUE(app_->markdownAttachments(sample).isEmpty());
+  EXPECT_TRUE(app_->attachmentRemoval(sample, id).isEmpty());
+  const auto chips = app_->markdownAttachments(markdown);
+  ASSERT_EQ(chips.size(), 1);
+  EXPECT_EQ(chips.at(0).toMap().value("name").toString(), QStringLiteral("b[1].log"));
+  const auto edit = app_->attachmentRemoval(markdown, id);
+  EXPECT_EQ(edit.value("count").toInt(), 2);
+  const auto left = edit.value("from").toInt();
+  const auto right = edit.value("to").toInt();
+  EXPECT_EQ(markdown.left(left) + edit.value("text").toString() + markdown.mid(right), sample + intro + QLatin1Char('\n') + suffix);
+  EXPECT_TRUE(app_->attachmentRemoval(markdown, id.left(32)).isEmpty());
+}
+
+TEST_F(AttachmentAppTest, WorkerSearchHitsTheFullTailOfAHundredThousandLineLog) {
+  const QByteArray bytes = QByteArray("INFO command finished successfully on project Billing\r\n").repeated(100000) +
+                           "ERROR tail marker beyond four megabytes\r\n";
+  ASSERT_GT(bytes.size(), 4 * 1024 * 1024);
+  const auto stored = app_->importAttachments(urls({write(QStringLiteral("terminal.log"), bytes)}));
+  ASSERT_EQ(stored.size(), 1);
+  const auto id = stored.first().toMap()["id"].toString();
+  QEventLoop loop;
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+  QVariantMap page;
+  const auto token = app_->openAttachmentSession(id);
+  QObject::connect(app_.get(), &AppController::attachmentPageReady, &loop, [&](const QString& name, const QVariantMap& result) {
+    if(name == token) {
+      page = result;
+      loop.quit();
+    }
+  });
+  const auto wait = [&] {
+    timeout.start(15000);
+    loop.exec();
+    EXPECT_TRUE(timeout.isActive());
+  };
+  wait();
+  EXPECT_GT(page["pages"].toInt(), 100);
+  EXPECT_LT(page["text"].toString().size(), 50000);
+  EXPECT_EQ(page["firstLine"].toInt(), 1);
+  app_->requestAttachmentPage(token, {{"query", "INFO"}, {"ordinal", 10}});
+  app_->requestAttachmentPage(token, {{"query", "INFO"}, {"ordinal", 99999}});
+  wait();
+  EXPECT_EQ(page["search"].toMap()["total"].toInt(), 100000);
+  EXPECT_EQ(page["search"].toMap()["ordinal"].toInt(), 99999);
+  app_->requestAttachmentPage(token, {{"query", "tail marker"}});
+  wait();
+  EXPECT_EQ(page["page"].toInt(), page["pages"].toInt() - 1);
+  EXPECT_EQ(page["search"].toMap()["total"].toInt(), 1);
+  EXPECT_EQ(page["lastLine"].toInt(), 100001);
+  EXPECT_TRUE(page["text"].toString().contains("tail marker"));
+  const QString marker = QStringLiteral("tail marker");
+  const int at = page["offset"].toInt() + static_cast<int>(page["text"].toString().indexOf(marker));
+  EXPECT_TRUE(app_->saveAttachmentIncident(token, "terminal.log", at - 1, marker).isEmpty());
+  const int depth = app_->undoDepth();
+  const auto report = app_->saveAttachmentIncident(token, "terminal.log", at, marker);
+  ASSERT_FALSE(report.isEmpty());
+  EXPECT_EQ(app_->undoDepth(), depth + 1);
+  const auto incident = app_->noteBody(report);
+  EXPECT_TRUE(incident.contains(QStringLiteral("[terminal.log](attachments/") + id + QStringLiteral("#L100001C7)")));
+  EXPECT_TRUE(incident.contains(marker));
+  EXPECT_FALSE(incident.contains("Billing"));
+  app_->requestAttachmentPage(token, {{"line", 100001}, {"column", 7}});
+  wait();
+  EXPECT_EQ(page["offset"].toInt() + page["sourceOffset"].toInt(), at);
+  app_->closeAttachmentSession(token);
+  EXPECT_TRUE(app_->saveAttachmentIncident(token, "terminal.log", at, marker).isEmpty());
+  app_->undo();
+  EXPECT_TRUE(app_->noteBody(report).isEmpty());
+}
+
+TEST_F(AttachmentAppTest, ExplicitLogImportRecognisesTextTraceAndRotatedFilesAndRetainsBytes) {
+  const QByteArray bytes("DEBUG start\nINFO finished\n");
+  for(const auto& name :
+      {QStringLiteral("trace.txt"), QStringLiteral("run.trace"), QStringLiteral("run.out"), QStringLiteral("server.log.1")}) {
+    const auto files = urls({write(name, bytes)});
+    const auto result = app_->importAttachments(files, true, name.endsWith(".txt"));
+    ASSERT_EQ(result.size(), 1);
+    const auto file = result.first().toMap();
+    EXPECT_TRUE(file["ref"].toString().startsWith(QStringLiteral("\x60\x60\x60log\nDEBUG")));
+    QFile stored(app_->attachmentPath(file["id"].toString()));
+    ASSERT_TRUE(stored.open(QIODevice::ReadOnly));
+    EXPECT_EQ(stored.readAll(), bytes);
+  }
+  const auto ordinary = app_->importAttachments(urls({write(QStringLiteral("other.txt"), "plain")}), true);
+  ASSERT_EQ(ordinary.size(), 1);
+  EXPECT_FALSE(ordinary.first().toMap()["ref"].toString().contains("\x60\x60\x60log"));
+}
+
+TEST_F(AttachmentAppTest, LargeAsyncImportsDoNotOverwriteTheNextTaskOrTheNextProfile) {
+  const QByteArray bytes = "INFO start\n" + QByteArray(300 * 1024, 'x') + "\nERROR last\n";
+  const auto input = urls({write(QStringLiteral("build.txt"), bytes)});
+  ASSERT_TRUE(app_->deferAttachmentImport(input));
+  QEventLoop loop;
+  QString returned;
+  QVariantList files;
+  QObject::connect(app_.get(), &AppController::attachmentImportReady, &loop, [&](const QString& id, const QVariantList& list) {
+    returned = id;
+    files = list;
+    loop.quit();
+  });
+  const auto wait = [&] {
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timeout.start(10000);
+    loop.exec();
+    EXPECT_TRUE(timeout.isActive());
+  };
+  auto token = app_->requestAttachmentImport(input, true, true);
+  ASSERT_FALSE(token.isEmpty());
+  EXPECT_TRUE(returned.isEmpty()) << "the GUI must not wait for hashing";
+  EXPECT_TRUE(app_->requestAttachmentImport(input, true, true).isEmpty()) << "no double submit";
+  wait();
+  ASSERT_EQ(returned, token);
+  ASSERT_EQ(files.size(), 1);
+  const auto preview = files.first().toMap();
+  EXPECT_TRUE(preview["previewClipped"].toBool());
+  EXPECT_TRUE(preview["ref"].toString().contains("ERROR last"));
+
+  const auto id = newTask(QStringLiteral("First"));
+  token = app_->requestAttachmentImport(input, false, false, id);
+  ASSERT_FALSE(token.isEmpty());
+  const auto owner = app_->activeProfileId();
+  const auto profile = app_->createProfile(QStringLiteral("Other"));
+  app_->setActiveProfileId(profile);
+  wait();
+  EXPECT_EQ(returned, token);
+  EXPECT_TRUE(files.isEmpty());
+  app_->setActiveProfileId(owner);
+  EXPECT_TRUE(app_->taskAttachments(id).isEmpty());
+}
+
+TEST_F(AttachmentAppTest, MarkdownPreviewPreservesLongCellsWithinItsBudget) {
+  const QByteArray column = QByteArray(600, 'x') + "__end";
+  const auto input = urls({write(QStringLiteral("build.csv"), "name,result\ncompile," + column + "\n")});
+  auto files = app_->importAttachments(input, true);
+  ASSERT_EQ(files.size(), 1);
+  EXPECT_TRUE(files.first().toMap()["ref"].toString().contains(QString::fromLatin1(column)));
+}
 
 TEST_F(AttachmentAppTest, AttachIsOneUndoStepAndDetachKeepsTheFile) {
   const QString id = newTask(QStringLiteral("attach probe"));
@@ -398,6 +721,12 @@ TEST_F(AttachmentAppTest, AMissingFileShowsAsBroken) {
   EXPECT_EQ(app_->openAttachment(attId), QStringLiteral("missing"));
   EXPECT_FALSE(app_->revealAttachment(attId));
   EXPECT_TRUE(opened_.isEmpty());
+  const auto transfer = QJsonDocument::fromJson(app_->exportActiveProfileJson().toUtf8()).object();
+  EXPECT_GE(transfer.value("attachmentsOmitted").toInt(), 1);
+  const auto files = transfer.value("attachments").toArray();
+  for(const auto& file : files) {
+    EXPECT_NE(file.toObject().value("id").toString(), attId);
+  }
 }
 
 TEST_F(AttachmentAppTest, OpeningFollowsTheSafeOpenRules) {
@@ -517,6 +846,57 @@ TEST_F(AttachmentAppTest, ProfileExportCarriesTheFilesAndImportBringsThemBack) {
   EXPECT_EQ(imported->attachments.at(0).name, QStringLiteral("spec.pdf"));
 }
 
+TEST_F(AttachmentAppTest, AMeetingIsEnoughToKeepAndTransferAFileWithItsExactLogLine) {
+  const auto linked = app_->importAttachments(urls({write(QStringLiteral("ci.log"), uniqueBytes("ci"))}));
+  const auto other = app_->importAttachments(urls({write(QStringLiteral("other.log"), uniqueBytes("other"))}));
+  ASSERT_EQ(linked.size(), 1);
+  ASSERT_EQ(other.size(), 1);
+  const auto id = linked.first().toMap().value("id").toString();
+  const auto foreign = other.first().toMap().value("id").toString();
+
+  CalEvent event;
+  event.id = "incident";
+  event.date = QDate(2026, 12, 14);
+  event.title = "Incident";
+  event.profileId = app_->activeProfileId();
+  event.notes = "[CI trace](attachments/" + id + "#L9C2)";
+  auto peer = event;
+  peer.id = "unrelated";
+  peer.profileId = "other-team";
+  peer.notes.replace(id, foreign);
+  app_->events()->reset({event, peer});
+
+  app_->cleanUpUnusedAttachments();
+  ASSERT_TRUE(store().contains(id));
+  ASSERT_TRUE(store().contains(foreign));
+  auto incoming = heap::profiles::parse(app_->exportActiveProfileJson().toUtf8());
+  ASSERT_TRUE(incoming.errorKey.isEmpty());
+  ASSERT_EQ(incoming.events.size(), 1);
+  EXPECT_EQ(incoming.events.first().notes, event.notes);
+  QJsonArray modified;
+  bool found = false;
+  for(const auto& file : std::as_const(incoming.files)) {
+    auto row = file.toObject();
+    EXPECT_NE(row.value("id").toString(), foreign);
+    if(row.value("id").toString() == id) {
+      EXPECT_EQ(row.value("name").toString(), "CI trace");
+      const auto bytes = uniqueBytes("imported trace");
+      row["data"] = QString::fromLatin1(bytes.toBase64());
+      row["size"] = double(bytes.size());
+      modified.append(row);
+      found = true;
+    }
+  }
+  ASSERT_TRUE(found);
+  incoming.files = modified;
+  const QDir output(dir_.filePath("recovered"));
+  EXPECT_TRUE(heap::profiles::unpack(incoming, output.path(), false).isEmpty());
+  const auto remapped = att::Store(output.path()).ids();
+  ASSERT_EQ(remapped.size(), 1);
+  EXPECT_NE(remapped.first(), id);
+  EXPECT_EQ(incoming.events.first().notes, "[CI trace](attachments/" + remapped.first() + "#L9C2)");
+}
+
 TEST_F(AttachmentAppTest, ImportedBytesThatDoNotMatchTheirIdAreRekeyed) {
   const QString claimed = QStringLiteral("0123456789abcdef0123456789abcdef.txt");
   QJsonObject task;
@@ -592,6 +972,30 @@ TEST_F(AttachmentAppTest, AnExportOverTheCapKeepsTheDataAndSaysWhatItLeftOut) {
     }
   }
   EXPECT_TRUE(found);
+}
+
+TEST_F(AttachmentAppTest, AStandaloneMarkdownExportCarriesAttachmentsWithoutOverwritingOtherFiles) {
+  const QByteArray bytes = uniqueBytes("standalone table");
+  const QVariantList stored = app_->importAttachments(urls({write(QStringLiteral("src/table.csv"), bytes)}));
+  ASSERT_EQ(stored.size(), 1);
+  const QString attId = stored.at(0).toMap().value("id").toString();
+  const QString noteId = app_->newNote(QStringLiteral("Table"));
+  app_->setNoteBody(noteId, stored.at(0).toMap().value("ref").toString());
+  QDir().mkpath(dir_.path() + QStringLiteral("/out"));
+  const QUrl url = QUrl::fromLocalFile(dir_.path() + QStringLiteral("/out/Readme.md"));
+  ASSERT_TRUE(app_->exportNoteToFile(noteId, url));
+  EXPECT_TRUE(app_->exportNoteToFile(noteId, url));
+  const QString dest = dir_.path() + QStringLiteral("/out/attachments/") + attId;
+  QFile copy(dest);
+  ASSERT_TRUE(copy.open(QIODevice::ReadOnly));
+  EXPECT_EQ(copy.readAll(), bytes);
+  copy.close();
+  ASSERT_TRUE(copy.open(QIODevice::WriteOnly));
+  copy.write("user file");
+  copy.close();
+  EXPECT_FALSE(app_->exportNoteToFile(noteId, url));
+  ASSERT_TRUE(copy.open(QIODevice::ReadOnly));
+  EXPECT_EQ(copy.readAll(), QByteArray("user file"));
 }
 
 TEST_F(AttachmentAppTest, TheNotesFolderCarriesItsFilesBothWays) {

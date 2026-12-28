@@ -158,6 +158,53 @@ TestCase {
         verify(findChild(nv, "incoming-" + other) !== null);
     }
 
+    function test_link_search_reaches_the_last_address_without_listing_code_or_duplicates() {
+        const links = [];
+        for (let i = 0; i < 75; ++i) links.push("https://docs.example/run/" + i);
+        const id = note("Links", links.join("\n\n") + "\n\n```\nhttps://ignore.example/trace\n```\n\n"
+            + "[**Named** link][guide]\n\n[guide]: https://docs.example/run/74 \"How to recover\"");
+        AppController.activeNoteId = id;
+        const nv = makeNotes(1200);
+        const index = findChild(nv, "note-web-links");
+        tryCompare(index, "total", 75);
+        compare(nv._external.length, index.pageSize);
+        const next = findChild(nv, "note-web-next");
+        verify(next && next.enabled);
+        next.activated();
+        compare(index.offset, index.pageSize);
+        const search = findChild(nv, "note-web-search");
+        search.forceActiveFocus(Qt.TabFocusReason);
+        for (const c of "recover") keyClick(c);
+        tryCompare(index, "matches", 1);
+        compare(nv._external[0].label, "Named link");
+        compare(nv._external[0].url, "https://docs.example/run/74");
+        keyClick(Qt.Key_Escape);
+        compare(index.matches, 75);
+        compare(index.offset, 0);
+        for (const c of "run/70") keyClick(c);
+        tryCompare(index, "matches", 1);
+        compare(nv._external[0].url, "https://docs.example/run/70");
+    }
+
+    function test_link_index_reads_the_whole_note_and_discards_late_results_after_switching_profiles() {
+        const index = createTemporaryQmlObject("import TodoCpp; NoteWebLinks {}", host);
+        const source = "Deployment log\n".repeat(22000) + "\n[Rollback](https://ops.example/last)";
+        index.update("work", "same", source, null);
+        tryCompare(index, "busy", false, 5000);
+        compare(index.total, 1);
+        compare(index.rows[0].url, "https://ops.example/last");
+        index.update("work", "same", source + "\n\nhttps://old.example/", null);
+        index.update("home", "same", "[Manual](https://home.example/)", null);
+        compare(index.total, 0);
+        tryCompare(index, "busy", false, 5000);
+        compare(index.total, 1);
+        compare(index.rows[0].label, "Manual");
+        index.update("home", "same", source, null);
+        index.clear();
+        tryCompare(index, "busy", false, 5000);
+        compare(index.total, 0);
+    }
+
     function test_doc_page_editor_has_the_markdown_keyboard() {
         const id = AppController.newDocPage("Keys probe");
         tc.pages.push(id);
@@ -374,6 +421,29 @@ TestCase {
         verify(!findChild(nv, "notesEditor").activeFocus);
     }
 
+    function test_live_memory_jump_preserves_the_utf16_column_through_crlf() {
+        const prefix = "⚙ worker ".repeat(120);
+        const id = note("Position probe", "# Header\r\n\r\n" + prefix + "stagingProxy refused");
+        const nv = liveNotes(id);
+        nv.requestedHit = { profileId: AppController.activeProfileId, kind: "note", id,
+                            line: 2, column: prefix.length, anchor: "stagingProxy" };
+        tryVerify(() => focusedField() && focusedField().text.includes("stagingProxy"));
+        compare(focusedField().cursorPosition, focusedField().text.indexOf("stagingProxy"));
+    }
+
+    function test_page_jump_relocates_a_unique_fragment_if_the_line_moved() {
+        const id = AppController.newDocPage("Shifted position");
+        tc.pages.push(id);
+        const body = "first\ninserted\n" + "wrapped ".repeat(95) + "rareFailureSignal";
+        AppController.setDocPageBody(id, body);
+        const pane = createTemporaryQmlObject('import TodoCpp; MdEditorPane { width: 800; height: 400 }', host);
+        pane.pageId = id;
+        const area = findChild(pane, "docpage-text");
+        tryCompare(area, "text", body);
+        pane.revealLine(1, { column: 760, anchor: "rareFailureSignal" });
+        compare(area.cursorPosition, body.indexOf("rareFailureSignal"));
+    }
+
     // KNOW-5: a one-letter edit keeps CRLF and no-break spaces elsewhere.
     function test_a_page_edit_keeps_line_endings() {
         const p = AppController.newDocPage("Raw page"); tc.pages.push(p);
@@ -459,6 +529,70 @@ TestCase {
         findChild(nv, "notes-list-pane").focusList();
         keyClick(Qt.Key_Return);
         tryVerify(function () { return focusedField() !== null; });
+    }
+
+    function test_filter_return_opens_body_match_even_when_a_draft_is_active() {
+        const body = "# Runbook ETA\n\n" + "prefix\n".repeat(900) + "falconLine\n\ntrailer";
+        const n = note("Runbook ETA", body);
+        const draft = note("");
+        const nv = makeNotes();
+        nv.viewMode = "edit";
+        const pane = findChild(nv, "notes-list-pane");
+        pane.focusFilter();
+        pane.setFilter("runbook falconLine");
+        keyClick(Qt.Key_Return);
+        tryCompare(AppController, "activeNoteId", n);
+        const ed = findChild(nv, "notesEditor");
+        tryVerify(function () { return ed.activeFocus; });
+        compare(ed.cursorPosition, body.indexOf("falconLine"));
+        compare(AppController.notes.indexOfId(draft), -1);
+    }
+
+    function test_page_link_asks_for_folder_and_keeps_heading_on_enter() {
+        const a = note("Ops wiki probe", "# First\n## End");
+        AppController.moveNoteToFolder(a, "Billing");
+        const b = note("Ops wiki probe", "# Second\n\n## End");
+        AppController.moveNoteToFolder(b, "Auth");
+        const from = note("Unrelated background note");
+        AppController.moveNoteToFolder(from, "Billing");
+        const router = createTemporaryQmlObject('import TodoCpp; KnowledgeLinks { fromNote: false }', host);
+        const hits = [];
+        router.noteFound.connect(hit => hits.push(hit));
+        router.follow("Ops wiki probe#End");
+        const picker = findChild(router, "note-target-picker");
+        tryVerify(() => picker.opened);
+        compare(hits.length, 0);
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        tryCompare(hits, "length", 1);
+        verify(hits[0].noteId === a || hits[0].noteId === b);
+        compare(hits[0].sourceLine, hits[0].noteId === a ? 1 : 2);
+        compare(AppController.activeNoteId, from);
+    }
+
+    function test_page_ctrl_click_and_keyboard_follow_the_same_link() {
+        const p = AppController.newDocPage("Runbook"); tc.pages.push(p);
+        AppController.setDocPageBody(p, "# Runbook\n\nSee [[Glossary]]");
+        const nv = makeNotes();
+        nv.mode = "docs";
+        nv.openPage(p);
+        const live = findChild(nv, "docpage-live");
+        let hits = [];
+        live.internalLinkActivated.connect((kind, target) => hits.push(target));
+        tryVerify(function () { return !!findChild(live, "mdLinkStop"); });
+        const stop = findChild(live, "mdLinkStop");
+        mouseClick(stop, stop.width / 2, stop.height / 2, Qt.LeftButton, Qt.ControlModifier);
+        tryCompare(hits, "length", 1);
+        compare(hits[0], "Glossary");
+        const missing = findChild(nv, "missing-link");
+        if (missing.visible) {
+            missing.close();
+            tryVerify(function () { return !missing.visible; });
+        }
+        stop.forceActiveFocus();
+        keyClick(Qt.Key_Return);
+        tryCompare(hits, "length", 2);
+        compare(hits[1], hits[0]);
     }
 
     // PERSONA-25: the "+" names its key in the tooltip.

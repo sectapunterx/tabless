@@ -46,6 +46,21 @@ TEST_F(KnowledgeTest, TasksInTheNoteCarryTheirColumn) {
   EXPECT_EQ(refs[1].toMap().value("id").toString(), QStringLiteral("APP-108"));
 }
 
+TEST_F(KnowledgeTest, CodeSamplesAreNotTasksAndAmbiguousKeysHaveAddressedChoices) {
+  AppController app;
+  Task first = makeTask("jira-a", "todo"), second = makeTask("jira-b", "prog");
+  first.externalProvider = second.externalProvider = "jira";
+  first.externalId = second.externalId = "APP-7";
+  first.externalUrl = "https://a.example.invalid/browse/APP-7";
+  second.externalUrl = "https://b.example.invalid/browse/APP-7";
+  app.tasks()->reset({first, second});
+  EXPECT_TRUE(app.noteTaskRefs("~~~\nAPP-7 [[APP-7]]\n~~~\n\n\x60#APP-7\x60").isEmpty());
+  const auto choices = app.noteTaskRefs("See [[APP-7]]");
+  ASSERT_EQ(choices.size(), 2);
+  EXPECT_NE(choices[0].toMap().value("folder"), choices[1].toMap().value("folder"));
+  EXPECT_NE(choices[0].toMap().value("id"), choices[1].toMap().value("id"));
+}
+
 TEST_F(KnowledgeTest, WikiTargetsAreTaskChipsOrMissing) {
   AppController app;
   app.tasks()->reset({makeTask(QStringLiteral("APP-101"), QStringLiteral("done"))});

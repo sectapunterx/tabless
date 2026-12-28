@@ -19,6 +19,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
@@ -234,6 +235,21 @@ TEST(TimeMachineFormat, EncodeDecodeRoundTrip) {
   EXPECT_FALSE(hh::decode(QByteArray("HEAPSNAP 1\n{}\nnot zlib"), &back));
 }
 
+TEST(TimeMachineFormat, UnreadableBackupNamesTheProductAndLeavesTheOriginalAlone) {
+  const QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const auto path = dir.filePath("damaged.json.z");
+  QFile file(path);
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_EQ(file.write("partial"), 7);
+  file.close();
+  QString error;
+  EXPECT_TRUE(hh::read(path, &error).isEmpty());
+  EXPECT_TRUE(error.contains("Tabless"));
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  EXPECT_EQ(file.readAll(), "partial");
+}
+
 TEST(TimeMachineFormat, WriteReadAndANameTakenTwice) {
   const QTemporaryDir dir;
   ASSERT_TRUE(dir.isValid());
@@ -279,6 +295,143 @@ class TimeMachine : public ::testing::Test {
   }
 };
 
+TEST_F(TimeMachine, RestoringATaskOrWholeStateNeverRestartsAHistoricalTimer) {
+  const auto at = QDateTime(QDate(2025, 6, 12), QTime(13, 30));
+  auto historical = taskJson("WORK-10");
+  historical["timerStartedAt"] = at.addSecs(-600).toString(Qt::ISODate);
+  const auto bytes = stateDoc({profileJson("work", {historical})}, "work");
+  auto live = taskJson("HOME-1");
+  live["timerStartedAt"] = QDateTime::currentDateTime().addSecs(-150).toString(Qt::ISODate);
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {}), profileJson("home", {live})}, "home"));
+  AppController app;
+  const auto name = hh::write(historyDir(), bytes, hh::summarize(QJsonDocument::fromJson(bytes).object()), at);
+  ASSERT_FALSE(name.isEmpty());
+  ASSERT_TRUE(app.restoreSnapshotItem(name, "task", "work", "WORK-10"));
+  const auto checkTask = [&]() {
+    const auto row = app.tasks()->indexOfId("WORK-10");
+    ASSERT_GE(row, 0);
+    const auto& task = app.tasks()->items().at(row);
+    EXPECT_FALSE(task.timerStartedAt.isValid());
+    EXPECT_EQ(task.trackedSeconds, 600);
+    EXPECT_EQ(task.local.sessions.size(), 1);
+  };
+  checkTask();
+  app.setActiveProfileId("home");
+  ASSERT_GE(app.tasks()->indexOfId("HOME-1"), 0);
+  EXPECT_TRUE(app.tasks()->items().at(app.tasks()->indexOfId("HOME-1")).timerStartedAt.isValid());
+  app.previewSnapshot(name);
+  ASSERT_TRUE(app.restoreSnapshot(name));
+  EXPECT_EQ(app.activeProfileId(), "work");
+  checkTask();
+  writeRaw(appDataDir() + "/backups/state-20250612-133000.json", bytes);
+  ASSERT_TRUE(app.restoreFromBackup("state-20250612-133000.json"));
+  checkTask();
+}
+
+TEST_F(TimeMachine, RestoringAWholeSnapshotOrBackupRequiresReviewingGitScopeAgain) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("JOB-1")})}, "work"));
+  AppController app;
+  app.setGitSyncRemote("git@host:me/work.git");
+  app.approveGitSync(app.gitSyncStatus().value("scope").toString(), true);
+  ASSERT_TRUE(app.gitSyncStatus().value("autoSync").toBool());
+  const auto name = app.takeSnapshotNow("pre");
+  ASSERT_FALSE(name.isEmpty());
+  const auto backup = hh::read(historyDir() + "/" + name);
+  ASSERT_FALSE(backup.isEmpty());
+  app.previewSnapshot(name);
+  ASSERT_TRUE(app.restoreSnapshot(name));
+  EXPECT_FALSE(app.gitSyncStatus().value("autoSync").toBool());
+  EXPECT_TRUE(app.gitSyncStatus().value("needsReview").toBool());
+  writeRaw(appDataDir() + "/backups/state-20260301-130000.json", backup);
+  ASSERT_TRUE(app.restoreFromBackup("state-20260301-130000.json"));
+  EXPECT_EQ(app.gitSyncStatus().value("remote").toString(), "git@host:me/work.git");
+  EXPECT_FALSE(app.gitSyncStatus().value("autoSync").toBool());
+  EXPECT_TRUE(app.gitSyncStatus().value("needsReview").toBool());
+}
+
+TEST_F(TimeMachine, CannotDeleteAProfileWithoutThePromisedRecoveryPoint) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("JOB-1")}), profileJson("home", {})}, "work"));
+  // A file instead of the history directory makes snapshot creation fail
+  // even where permissions cannot be simulated by setting read-only bits.
+  writeRaw(historyDir(), "not a directory");
+  AppController app;
+  ASSERT_EQ(app.profiles().size(), 2);
+  app.deleteProfile("work");
+  EXPECT_EQ(app.profiles().size(), 2);
+  EXPECT_EQ(app.activeProfileId(), "work");
+  EXPECT_GE(app.tasks()->indexOfId("JOB-1"), 0);
+  EXPECT_TRUE(QFileInfo(historyDir()).isFile());
+}
+
+TEST_F(TimeMachine, PreviewReturnsImmediatelyAndOnlyDeliversTheNewestFilter) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {})}, "work"));
+  AppController app;
+  QJsonArray rows;
+  for(int i = 0; i < 10000; ++i) {
+    auto task = taskJson(QStringLiteral("OPS-%1").arg(i));
+    task["description"] = QString(250, QLatin1Char('a'));
+    rows.append(task);
+  }
+  const auto bytes = stateDoc({profileJson("work", rows)}, "work");
+  const auto name = hh::write(historyDir(), bytes, hh::summarize(QJsonDocument::fromJson(bytes).object()), fixedNow());
+  ASSERT_FALSE(name.isEmpty());
+  QElapsedTimer timer;
+  timer.start();
+  const auto sync = app.previewSnapshot(name, "OPS-9999");
+  const auto blocking = timer.elapsed();
+  ASSERT_TRUE(sync.value("ok").toBool());
+  QSignalSpy ready(&app, &AppController::snapshotPreviewReady);
+  // Start cold. While the worker is reading, skip stale selections and
+  // requests for every intermediate keystroke.
+  const int release = app.requestSnapshotPreview(name, "first");
+  app.releaseSnapshotPreview(release);
+  const int cancelled = app.requestSnapshotPreview("still typing", {});
+  app.releaseSnapshotPreview(cancelled);
+  timer.restart();
+  app.requestSnapshotPreview(name, {});
+  app.requestSnapshotPreview("obsolete", {});
+  const auto ticket = app.requestSnapshotPreview(name, "OPS-9999");
+  const auto returned = timer.elapsed();
+  EXPECT_TRUE(ready.isEmpty());
+  ASSERT_TRUE(ready.wait(30000));
+  ASSERT_EQ(ready.size(), 1);
+  const auto reply = ready.takeFirst();
+  EXPECT_EQ(reply.at(0).toInt(), ticket);
+  EXPECT_EQ(reply.at(1).toString(), name);
+  const auto data = reply.at(2).toMap();
+  ASSERT_TRUE(data.value("ok").toBool());
+  EXPECT_EQ(data.value("matches").toInt(), 1);
+  EXPECT_EQ(data.value("totals").toMap().value("tasksRemoved").toInt(), 10000);
+  EXPECT_EQ(data.value("missing").toList(), sync.value("missing").toList());
+  std::cout << "[time machine] 10k cards: synchronous preview " << blocking << " ms, dispatch " << returned << " ms, ready "
+            << timer.elapsed() << " ms\n";
+  app.releaseSnapshotPreview(ticket);
+
+  const auto t = app.requestSnapshotPreview("../state.json", {});
+  ASSERT_TRUE(ready.wait(5000));
+  const auto invalid = ready.takeFirst();
+  EXPECT_EQ(invalid.at(0).toInt(), t);
+  EXPECT_FALSE(invalid.at(2).toMap().value("ok").toBool());
+  EXPECT_FALSE(invalid.at(2).toMap().value("error").toString().isEmpty());
+}
+
+TEST_F(TimeMachine, ANewerEditAfterPreviewBlocksOnlyTheAffectedRestores) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("A"), taskJson("B")})}, "work"));
+  AppController app;
+  const auto name = app.takeSnapshotNow("pre");
+  ASSERT_FALSE(name.isEmpty());
+  app.setTaskPriority("A", "P1");
+  app.setTaskPriority("B", "P1");
+  ASSERT_TRUE(app.previewSnapshot(name).value("ok").toBool());
+  app.setTaskPriority("A", "P0");
+  EXPECT_FALSE(app.restoreSnapshot(name));
+  EXPECT_FALSE(app.restoreSnapshotItem(name, "task", "work", "A"));
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+  EXPECT_TRUE(app.restoreSnapshotItem(name, "task", "work", "B"));
+  EXPECT_EQ(app.taskById("B").value("priority").toString(), "P2");
+  EXPECT_EQ(app.taskById("A").value("priority").toString(), "P0");
+}
+
 TEST_F(TimeMachine, ASaveTakesACopyOnceAnHour) {
   writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("WORK-1")})}, "work"));
   AppController app;
@@ -305,6 +458,69 @@ TEST_F(TimeMachine, ASaveTakesACopyOnceAnHour) {
   app.saveTask(draft);
   app.flushSave();
   EXPECT_EQ(historyFiles().size(), 2);
+}
+
+TEST_F(TimeMachine, PreviewIncludesContactsAndGlobalMeetingsAndEitherCanBeRestoredAlone) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {taskJson("WORK-1")})}, "work"));
+  AppController app;
+  Person peer;
+  peer.id = "paul";
+  peer.name = "Paul";
+  peer.question = "Was the migration applied?";
+  peer.state = "todo";
+  peer.color = QColor("#6699aa");
+  app.people()->upsert(peer);
+  CalEvent review;
+  review.id = "meeting";
+  review.date = QDate(2026, 12, 14);
+  review.start = 11;
+  review.end = 12;
+  review.type = "sync";
+  review.title = "Migration";
+  app.events()->upsert(review);
+  const QString name = app.takeSnapshotNow("pre");
+  ASSERT_FALSE(name.isEmpty());
+  peer.question = "New question";
+  app.people()->upsert(peer);
+  review.title = "Moved review";
+  app.events()->upsert(review);
+  const auto added = app.newTaskDraft("todo");
+  QVariantMap draft = added;
+  draft["title"] = "New after snapshot";
+  ASSERT_TRUE(app.saveTask(draft));
+  const auto preview = app.previewSnapshot(name);
+  ASSERT_TRUE(preview.value("ok").toBool());
+  const auto totals = preview.value("totals").toMap();
+  EXPECT_EQ(totals.value("peopleChanged").toInt(), 1);
+  EXPECT_EQ(totals.value("eventsChanged").toInt(), 1);
+  EXPECT_EQ(totals.value("tasksAdded").toInt(), 1);
+  EXPECT_EQ(preview.value("nowOnly").toList().size(), 1);
+  const auto filtered = app.previewSnapshot(name, "paul");
+  ASSERT_EQ(filtered.value("changed").toList().size(), 1);
+  EXPECT_EQ(filtered.value("changed").toList().first().toMap().value("kind").toString(), "person");
+  EXPECT_EQ(filtered.value("totals"), preview.value("totals"));
+  ASSERT_TRUE(app.restoreSnapshotItem(name, "person", "work", "paul"));
+  EXPECT_EQ(app.people()->items().first().question, "Was the migration applied?");
+  EXPECT_EQ(app.events()->items().first().title, "Moved review");
+  ASSERT_TRUE(app.restoreSnapshotItem(name, "event", "", "meeting"));
+  EXPECT_EQ(app.events()->items().first().title, "Migration");
+  app.undo();
+  EXPECT_EQ(app.events()->items().first().title, "Moved review");
+  app.events()->removeById(review.id);
+  EXPECT_EQ(app.previewSnapshot(name).value("totals").toMap().value("eventsRemoved").toInt(), 1);
+}
+
+TEST_F(TimeMachine, ReplacedSnapshotIsNotTheVersionIReviewed) {
+  const QByteArray first = stateDoc({profileJson("work", {taskJson("WORK-1")})}, "work");
+  const QByteArray other = stateDoc({profileJson("work", {taskJson("WORK-9")})}, "work");
+  writeRaw(appDataDir() + "/state.json", first);
+  AppController app;
+  const QString name = app.takeSnapshotNow("pre");
+  ASSERT_TRUE(app.previewSnapshot(name).value("ok").toBool());
+  writeRaw(historyDir() + "/" + name, hh::encode(other, hh::summarize(QJsonDocument::fromJson(other).object())));
+  EXPECT_FALSE(app.restoreSnapshot(name));
+  EXPECT_GE(app.tasks()->indexOfId("WORK-1"), 0);
+  EXPECT_LT(app.tasks()->indexOfId("WORK-9"), 0);
 }
 
 TEST_F(TimeMachine, ADeletedTaskComesBackAndUndoTakesItAgain) {

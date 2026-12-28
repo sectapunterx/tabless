@@ -40,7 +40,12 @@ void TaskFilterProxy::refilter() {
     }
   }
   m_refiltering = true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+  beginFilterChange();
+  endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
   invalidateFilter();
+#endif
   m_refiltering = false;
 }
 

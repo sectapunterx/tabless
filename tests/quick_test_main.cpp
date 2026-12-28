@@ -12,8 +12,10 @@
 #include "diag/FrameLog.h"
 #include "platform/AltGrGuard.h"
 #include "platform/BundledFonts.h"
+#include "platform/Paths.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QKeyEvent>
 #include <QMutex>
 #include <QObject>
@@ -21,6 +23,7 @@
 #include <QQmlEngine>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QtPlugin>
 #include <QtQuickTest/quicktest.h>
 
@@ -92,6 +95,14 @@ class Setup : public QObject {
       QCoreApplication::setApplicationName(QCoreApplication::applicationName() + QLatin1Char('_') + file);
     }
     QStandardPaths::setTestModeEnabled(true);
+    // Test mode isolates files from production but leaves them around between
+    // runs. Repeated note titles then become ambiguous and queued operations
+    // from a previous run can change the next test's starting state.
+    static const QTemporaryDir sandbox(QDir::tempPath() + QStringLiteral("/Tabless-quick-XXXXXX"));
+    if(!sandbox.isValid()) {
+      qFatal("Unable to create an isolated Qt Quick test profile");
+    }
+    heap::paths::setDataDir(sandbox.path());
     // The suite was written against the Vim keymap (a fresh profile would be
     // Classic, dogfood 2026-10-19); the Classic tests switch on their own.
     if(!qEnvironmentVariableIsSet("HEAP_TEST_KEYMAP")) {

@@ -4,8 +4,6 @@
 import Page from '../layouts/Page.astro';
 import { copy, type Lang } from '../data/i18n';
 import { topic } from '../data/topics';
-import { getLatestRelease } from '../lib/github';
-import { primaryAssets } from '../lib/releases';
 import { url } from '../lib/site';
 import { faqPage } from '../lib/seo';
 
@@ -17,7 +15,6 @@ const { lang, slug } = Astro.props;
 const t = copy[lang];
 const p = topic(lang, slug);
 const downloadPage = url((lang === 'ru' ? 'ru/' : '') + 'download/');
-const latest = await getLatestRelease();
 // `code` in the copy becomes <code>, the rest is escaped.
 const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const rich = (v: string) => esc(v).replace(/`([^`]+)`/g, '<code>$1</code>');
@@ -28,8 +25,6 @@ const rich = (v: string) => esc(v).replace(/`([^`]+)`/g, '<code>$1</code>');
   path={`${slug}/`}
   title={p.title}
   description={p.description}
-  downloadHref={downloadPage}
-  primary={JSON.stringify(primaryAssets(latest))}
   jsonLd={[faqPage(p.faq)]}
 >
   <article class="dlp topic">

@@ -2,7 +2,7 @@
 // the style divider and the dock. Shared behaviour (smooth scroll, search, downloads) is in site.ts.
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { $, $$, EN, esc, reduce, scrollToEl, typing } from './site';
+import { $, $$, EN, esc, reduce, scrollToEl } from './site';
 
 // [one, few, many] in Russian; English only uses one / many
 const plural = (n: number, f: [string, string, string]) =>
@@ -100,8 +100,6 @@ const emptyEl = $('.empty', demo);
 const factsEl = $('.demo-facts', demo);
 const tasks: Task[] = T.seed.map(([title, ...meta]) => ({ title, meta, done: false }));
 let cursor = 0;
-let closed = 0;
-let lastDone = { i: -1, at: 0 };
 
 const DAYS: Record<string, string> = {
   пн: 'пн', понедельник: 'пн', вт: 'вт', вторник: 'вт', ср: 'ср', среда: 'ср', среду: 'ср', чт: 'чт', четверг: 'чт',
@@ -117,12 +115,12 @@ function parse(raw: string) {
       lw = w.toLowerCase().replace(/[.,]$/, ''),
       next = (words[i + 1] ?? '').toLowerCase();
     if (['сегодня', 'завтра', 'послезавтра', 'today', 'tomorrow'].includes(lw)) r.date = lw;
-    else if (DAYS[lw]) r.date = DAYS[lw];
-    else if ((lw === 'в' || lw === 'at') && /^\d{1,2}([:.]\d{2})?(am|pm)?$/.test(next)) continue;
-    else if (/^\d{1,2}(am|pm)$/.test(lw)) {
+    else if (Object.hasOwn(DAYS, lw)) r.date = DAYS[lw];
+    else if ((lw === 'в' || lw === 'at') && /^(?:([01]?\d|2[0-3])([:.][0-5]\d)?|(0?[1-9]|1[0-2])(am|pm))$/.test(next)) continue;
+    else if (/^(0?[1-9]|1[0-2])(am|pm)$/.test(lw)) {
       const h = (Number(lw.slice(0, -2)) % 12) + (lw.endsWith('pm') ? 12 : 0);
       r.time = String(h).padStart(2, '0') + ':00';
-    } else if (/^\d{1,2}[:.]\d{2}$/.test(lw)) r.time = lw.replace('.', ':').padStart(5, '0');
+    } else if (/^([01]?\d|2[0-3])[:.][0-5]\d$/.test(lw)) r.time = lw.replace('.', ':').padStart(5, '0');
     else if (/^\d{1,2}$/.test(lw) && ['в', 'at'].includes(words[i - 1]?.toLowerCase()) && Number(lw) < 24) r.time = lw.padStart(2, '0') + ':00';
     else if (lw === 'in' && /^\d+$/.test(next) && /^days?$/.test((words[i + 2] ?? '').toLowerCase())) {
       r.date = `in ${next} d`;
@@ -157,7 +155,7 @@ function renderChips() {
 }
 function renderFacts() {
   const open = tasks.filter((t) => !t.done).length;
-  factsEl.textContent = open ? `${open} ${plural(open, T.task)} · ${closed} ${T.done}` : T.allDone;
+  factsEl.textContent = open ? `${open} ${plural(open, T.task)} · ${tasks.length - open} ${T.done}` : T.allDone;
 }
 function render() {
   listEl.innerHTML = tasks
@@ -172,68 +170,108 @@ function render() {
     .join('');
   renderFacts();
   const allDone = tasks.length > 0 && tasks.every((t) => t.done);
-  if (allDone && emptyEl.hidden) {
-    emptyEl.hidden = false;
-    gsap.to(listEl, { height: 0, opacity: 0, duration: reduce ? 0 : 0.6, ease: 'expo.inOut', delay: reduce ? 0 : 0.5 });
-    if (!reduce) gsap.from(emptyEl.children, { y: 16, opacity: 0, stagger: 0.1, duration: 0.9, ease: 'expo.out', delay: 0.8 });
-  } else if (!allDone && !emptyEl.hidden) {
-    emptyEl.hidden = true;
-    gsap.to(listEl, { height: 'auto', opacity: 1, duration: reduce ? 0 : 0.5, ease: 'expo.out' });
-  }
+  // Keep the finished rows accessible: each can be reopened directly.
+  emptyEl.hidden = !allDone;
+  undo.disabled = !historyStack.length;
 }
-function toggle(i: number, fromKey = false) {
-  const t = tasks[i];
-  if (!t) return;
-  // as in the app: a second d on the same task within half a second is a Vim "dd", not an undo
-  if (fromKey && lastDone.i === i && Date.now() - lastDone.at < 500) return;
-  t.done = !t.done;
-  if (t.done) lastDone = { i, at: Date.now() };
-  closed += t.done ? 1 : -1;
-  cursor = i;
+
+const undo = $<HTMLButtonElement>('.demo-undo', demo);
+const historyStack: Array<{ task: Task; added: boolean }> = [];
+const focusRow = (i: number) => {
+  cursor = Math.max(0, Math.min(i, tasks.length - 1));
+  $<HTMLButtonElement>('.tick', listEl.children[cursor]).focus();
+};
+const toggle = (i: number) => {
+  const task = tasks[i];
+  historyStack.push({ task, added: false });
+  task.done = !task.done;
   render();
-  const li = listEl.children[i];
-  if (li && !reduce) gsap.fromTo($('.tick', li), { scale: 0.6 }, { scale: 1, duration: 0.5, ease: 'back.out(3)' });
+  focusRow(i);
+};
+function revert() {
+  const change = historyStack.pop();
+  if (!change) return;
+  const i = tasks.indexOf(change.task);
+  if (change.added) {
+    tasks.splice(i, 1);
+    cursor = 0;
+  } else change.task.done = !change.task.done;
+  render();
+  focusRow(i);
 }
-function add() {
+undo.addEventListener('click', revert);
+$('.cap', demo).addEventListener('submit', (e) => {
+  e.preventDefault();
   const p = parse(input.value);
-  if (!p.title) return;
-  tasks.unshift({ title: p.title, meta: metaOf(p), done: false });
+  if (!p.title) {
+    input.setCustomValidity(input.dataset.required!);
+    input.reportValidity();
+    return;
+  }
+  const task = { title: p.title, meta: metaOf(p), done: false };
+  tasks.unshift(task);
+  historyStack.push({ task, added: true });
   cursor = 0;
   input.value = '';
   renderChips();
   render();
-  if (!reduce) gsap.from(listEl.firstElementChild, { height: 0, opacity: 0, y: -8, duration: 0.6, ease: 'expo.out' });
-}
-input.addEventListener('input', renderChips);
+  focusRow(0);
+});
+input.addEventListener('input', () => {
+  input.setCustomValidity('');
+  renderChips();
+});
 input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
+  if (!e.isComposing && (e.key === 'ArrowDown' || e.key === 'Escape')) {
     e.preventDefault();
-    add();
+    focusRow(cursor);
   }
-  if (e.key === 'Escape') {
-    input.blur();
-    demo.focus({ preventScroll: true });
-  }
+});
+listEl.addEventListener('focusin', (e) => {
+  const li = (e.target as HTMLElement).closest<HTMLElement>('.task');
+  if (!li) return;
+  cursor = Number(li.dataset.i);
+  $$('.task', listEl).forEach((item) => item.classList.toggle('cur', item === li));
 });
 listEl.addEventListener('click', (e) => {
   const li = (e.target as HTMLElement).closest<HTMLElement>('.task');
   if (!li) return;
   const i = Number(li.dataset.i);
   if ((e.target as HTMLElement).closest('.tick')) toggle(i);
-  else {
-    cursor = i;
-    render();
-  }
+  else focusRow(i);
 });
-let demoActive = false;
-ScrollTrigger.create({
-  trigger: demo,
-  start: 'top 75%',
-  end: 'bottom 25%',
-  onToggle: (s) => {
-    demoActive = s.isActive;
-    demo.classList.toggle('active', s.isActive);
-  },
+let vim = false;
+function setPreset(mode: string) {
+  vim = mode === 'Vim';
+  $$<HTMLSelectElement>('[data-preset]').forEach((select) => { select.value = mode; });
+  $$('[data-caps]').forEach((caps) => { caps.hidden = caps.dataset.caps !== mode; });
+  const hint = $('.demo-hint');
+  hint.textContent = hint.dataset.hint!.replace('{move}', vim ? 'J K' : '↓ ↑').replace('{done}', vim ? 'D' : 'Ctrl+D');
+}
+$$<HTMLSelectElement>('[data-preset]').forEach((select) => select.addEventListener('change', () => setPreset(select.value)));
+setPreset('Classic');
+
+// This is a list preview. Leave text editing, browser shortcuts and the rest
+// of the page alone until a task itself has keyboard focus.
+listEl.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.altKey || e.shiftKey) return;
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && e.code === 'KeyZ') {
+    e.preventDefault();
+    if (!e.repeat) revert();
+  } else if (e.code === 'KeyD' && ctrl === !vim) {
+    e.preventDefault();
+    if (!e.repeat) toggle(cursor);
+  } else if (!ctrl && (e.key === 'ArrowDown' || (vim && e.code === 'KeyJ'))) {
+    e.preventDefault();
+    focusRow(cursor + 1);
+  } else if (!ctrl && (e.key === 'ArrowUp' || (vim && e.code === 'KeyK'))) {
+    e.preventDefault();
+    focusRow(cursor - 1);
+  } else if (!ctrl && e.key === 'Escape') {
+    e.preventDefault();
+    input.focus();
+  }
 });
 render();
 
@@ -260,39 +298,23 @@ const setMoment = (i: number) => {
     })
     .fromTo(clock, { y: 12 }, { y: 0, opacity: 1, duration: 0.5, ease: 'expo.out' });
 };
-gsap.matchMedia().add('(min-width: 901px)', () => {
-  ScrollTrigger.create({
+gsap.matchMedia().add('(min-width: 901px) and (min-height: 740px) and (prefers-reduced-motion: no-preference)', () => {
+  const trigger = ScrollTrigger.create({
     trigger: '.day-pin',
     start: 'top top',
     end: () => '+=' + innerHeight * moments.length * 0.7,
     pin: true,
     onUpdate: (s) => setMoment(Math.min(moments.length - 1, Math.floor(s.progress * moments.length))),
   });
-});
-
-/* ---------- key cards light up as you press their keys ---------- */
-const keyCards = $$('.keycard');
-const hit = (c: HTMLElement) => {
-  c.classList.remove('hit');
-  void c.offsetWidth;
-  c.classList.add('hit');
-  setTimeout(() => c.classList.remove('hit'), 260);
-};
-keyCards.forEach((c) => c.addEventListener('click', () => hit(c)));
-addEventListener('keydown', (e) => {
-  const code = (e.ctrlKey || e.metaKey ? 'ctrl+' : '') + (e.shiftKey ? 'shift+' : '') + e.code;
-  if (!typing(e) || code === 'ctrl+KeyK') {
-    const card = keyCards.find((c) => (c.dataset.codes ?? '').split(' ').includes(code));
-    if (card) hit(card);
-  }
-  if (typing(e) || !demoActive || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.code === 'KeyJ') {
-    cursor = Math.min(tasks.length - 1, cursor + 1);
-    render();
-  } else if (e.code === 'KeyK') {
-    cursor = Math.max(0, cursor - 1);
-    render();
-  } else if (e.code === 'KeyD') toggle(cursor, true);
+  const reveal = (e: Event) => {
+    const target = e.target as HTMLElement;
+    const i = moments.findIndex((entry) => entry.contains(target));
+    if (i < 0) return;
+    e.preventDefault();
+    scrollToEl(trigger.start + (trigger.end - trigger.start) * (i + 0.5) / moments.length);
+  };
+  document.addEventListener('site-reveal', reveal);
+  return () => document.removeEventListener('site-reveal', reveal);
 });
 
 /* ---------- git: switch a branch, the matching card is marked ---------- */
@@ -301,7 +323,13 @@ const gitStage = $('[data-git]');
 const gitCmd = $('[data-git-cmd]', gitStage);
 const gitMeta = $('[data-git-meta]', gitStage);
 const gitMetaBefore = gitMeta.textContent ?? '';
-let gitRunning = false;
+const accept = $<HTMLButtonElement>('[data-git-accept]', gitStage);
+const replay = $<HTMLButtonElement>('[data-git-run]');
+accept.addEventListener('click', () => {
+  gitMeta.textContent = gitMeta.dataset.after!;
+  accept.hidden = true;
+  replay.focus({ preventScroll: true });
+});
 let gitPlayed = false;
 const resetGit = () => {
   gitCmd.textContent = '';
@@ -317,9 +345,10 @@ const resetGit = () => {
   if (caret) caret.hidden = false;
 };
 const runGit = () => {
-  if (gitRunning) return;
+  if (replay.disabled) return;
   if (gitPlayed) resetGit();
-  gitRunning = true;
+  replay.disabled = true;
+  accept.hidden = true;
   gitPlayed = true;
   const text = gitCmd.dataset.text!;
   const finish = () => {
@@ -330,12 +359,11 @@ const runGit = () => {
     head.classList.add('on');
     $$('[data-git-on]', gitStage).forEach((el) => (el.hidden = false));
     $$('[data-git-off]', gitStage).forEach((el) => (el.hidden = true));
-    const meta = $('[data-git-meta]', gitStage);
-    meta.textContent = meta.dataset.after!;
+    accept.hidden = false;
     $('[data-git-card]', gitStage).classList.add('on');
     const caret = $('.term-caret', gitStage);
     if (caret) caret.hidden = true;
-    gitRunning = false;
+    replay.disabled = false;
   };
   if (reduce) return finish();
   let i = 0;
@@ -346,7 +374,7 @@ const runGit = () => {
   };
   step();
 };
-$('[data-git-run]').addEventListener('click', runGit);
+replay.addEventListener('click', runGit);
 ScrollTrigger.create({ trigger: gitStage, start: 'top 70%', once: true, onEnter: () => setTimeout(() => gitPlayed || runGit(), 400) });
 
 /* ---------- quiet vs bold ---------- */
@@ -370,24 +398,29 @@ const xOf = (e: PointerEvent) => {
   const r = cmp.getBoundingClientRect();
   return ((e.clientX - r.left) / r.width) * 100;
 };
-let drag = false;
+let pointer: number | null = null;
+let adjusted = false;
 cmp.addEventListener('pointerdown', (e) => {
-  drag = true;
-  cmp.setPointerCapture(e.pointerId);
-  setPos(xOf(e), true);
+  if (!e.isPrimary || e.button !== 0) return;
+  adjusted = true;
+  pointer = e.pointerId;
+  cmp.setPointerCapture(pointer);
+  setPos(xOf(e));
 });
-cmp.addEventListener('pointermove', (e) => drag && setPos(xOf(e)));
-cmp.addEventListener('pointerup', () => (drag = false));
+cmp.addEventListener('pointermove', (e) => {
+  if (pointer === e.pointerId) setPos(xOf(e));
+});
+cmp.addEventListener('lostpointercapture', () => { pointer = null; });
 handle.addEventListener('keydown', (e) => {
   const step = e.shiftKey ? 10 : 2;
-  if (e.key === 'ArrowLeft') {
-    setPos(pos.v - step);
-    e.preventDefault();
-  }
-  if (e.key === 'ArrowRight') {
-    setPos(pos.v + step);
-    e.preventDefault();
-  }
+  const values: Record<string, number> = {
+    ArrowLeft: pos.v - step, ArrowDown: pos.v - step,
+    ArrowRight: pos.v + step, ArrowUp: pos.v + step, Home: 0, End: 100,
+  };
+  if (!Object.hasOwn(values, e.key)) return;
+  e.preventDefault();
+  adjusted = true;
+  setPos(values[e.key]);
 });
 if (!reduce)
   ScrollTrigger.create({
@@ -395,8 +428,9 @@ if (!reduce)
     start: 'top 65%',
     once: true,
     onEnter: () => {
+      if (adjusted) return;
       setPos(75, true);
-      setTimeout(() => setPos(50, true), 1000);
+      setTimeout(() => { if (!adjusted) setPos(50, true); }, 1000);
     },
   });
 
@@ -427,6 +461,9 @@ $('.dock-where', dock).addEventListener('click', () => scrollToEl(sections[Math.
 gsap.to('.dock-progress i', { scaleX: 1, ease: 'none', scrollTrigger: { start: 0, end: 'max', scrub: 0.3 } });
 let pastHero = false,
   atEnd = false;
-const syncDock = () => dock.classList.toggle('show', pastHero && !atEnd);
+const syncDock = () => {
+  dock.inert = !pastHero || atEnd;
+  dock.classList.toggle('show', !dock.inert);
+};
 ScrollTrigger.create({ trigger: '.hero .cta', start: 'bottom top', end: 'max', onToggle: (s) => { pastHero = s.isActive; syncDock(); } });
 ScrollTrigger.create({ trigger: '#get .cta', start: 'top bottom', end: 'max', onToggle: (s) => { atEnd = s.isActive; syncDock(); } });

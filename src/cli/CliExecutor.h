@@ -4,9 +4,21 @@
 
 #include <QDateTime>
 
+#include <functional>
+
 class AppController;
 
 namespace heap::cli {
+
+// A terminal lookup dispatched to the GUI shares its background worker.
+void executeSeen(AppController& controller, const Request& request, std::function<void(Response)> reply);
+
+// Spool verification and copying happen on a worker. Completion is delivered
+// only after saveTerminalLog has durably saved the note in its original profile.
+void executeTerminalCapture(AppController& controller, const Request& request, const QDateTime& now, std::function<void(Response)> reply);
+
+// Complete on the GUI thread after the asynchronous sync and any local save.
+void executeSync(AppController& controller, const Request& request, std::function<void(Response)> reply);
 
 // Answers a verb against a live AppController: the window's own (a request
 // over the single-instance socket) or a headless one a `heap` run built on the

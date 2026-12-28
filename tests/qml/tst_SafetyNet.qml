@@ -28,6 +28,7 @@ TestCase {
     }
     function cleanup() {
         if (AppController.immersion) AppController.stopImmersion();
+        if (AppController.immersionHeldCount) AppController.releaseImmersionHeld();
         for (const id of tc.madeTasks) {
             AppController.clearWaitingOn(id);
             AppController.deleteTask(id);
@@ -116,12 +117,18 @@ TestCase {
         te.close();
     }
 
-    function test_nothing_shows_while_the_switch_is_off() {
+    // The preference controls delayed reminders. Keep a manually
+    // recorded question visible until the person clears it.
+    function test_manual_wait_stays_visible_without_turning_on_reminders() {
         const id = makeTask("safety probe waiting off", "");
         AppController.setWaitingOn(id, makePerson("Safety Probe Off"));
         const card = createTemporaryQmlObject('import TodoCpp; TaskCard { width: 300; cursored: true }', host);
         card.task = AppController.taskById(id);
-        verify(!findChild(card, "tc-waiting").visible);
+        const chip = findChild(card, "tc-waiting");
+        tryVerify(() => chip.visible);
+        verify(!AppController.safety.waitingOn);
+        AppController.clearWaitingOn(id);
+        tryVerify(() => !chip.visible);
     }
 
     // ── APP-159: seen before ──
@@ -163,6 +170,21 @@ TestCase {
         tryVerify(() => pill.visible);
         AppController.stopImmersion();
         tryVerify(() => !pill.visible);
+    }
+
+    function test_top_bar_can_release_notifications_without_the_temporary_toast() {
+        safetyOn({ immersion: true });
+        const bar = createTemporaryQmlObject('import TodoCpp; TopBar { width: 1200 }', host);
+        const pill = findChild(bar, "topbar-immersion");
+        const counter = findChild(bar, "topbar-immersion-time");
+        AppController.startImmersion("");
+        AppController.notification("Deadline", "T-1", "deadline", "");
+        AppController.stopImmersion();
+        tryVerify(() => pill.visible);
+        tryCompare(counter, "text", "1");
+        findChild(bar, "topbar-immersion-exit").activated();
+        tryVerify(() => !pill.visible);
+        compare(AppController.immersionHeldCount, 0);
     }
 
     // ── APP-170: standup draft ──

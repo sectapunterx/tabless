@@ -255,19 +255,28 @@ MdHighlighter::MdHighlighter(QObject* parent) : QSyntaxHighlighter(parent) {
 MdHighlighter::~MdHighlighter() {
   disconnect(m_contentsWatch);
   disconnect(m_layoutSizeWatch);
-  m_fontMetricsCache.clear();
 }
 
-const QFontMetricsF& MdHighlighter::fontMetricsFor(const QFont& font) const {
-  const QString key = font.key();
-  auto it = m_fontMetricsCache.find(key);
-  if(it == m_fontMetricsCache.end()) {
-    if(m_fontMetricsCache.size() >= 16) {
-      m_fontMetricsCache.clear();
-    }
-    it = m_fontMetricsCache.insert(key, QFontMetricsF(font));
+qreal MdHighlighter::markerWidth(const QFont& font, const QString& text) const {
+  // A pasted checklist can repeat a handful of markers thousands of times.
+  // Cache only their widths, never link targets or arbitrary note text.
+  if(text.size() > 24) {
+    return QFontMetricsF(font).horizontalAdvance(text);
   }
-  return *it;
+  if(m_markerFont != font) {
+    m_markerFont = font;
+    m_markerWidths.clear();
+  }
+  const auto found = m_markerWidths.constFind(text);
+  if(found != m_markerWidths.cend()) {
+    return *found;
+  }
+  if(m_markerWidths.size() >= 128) {
+    m_markerWidths.clear();
+  }
+  const qreal value = QFontMetricsF(font).horizontalAdvance(text);
+  m_markerWidths.insert(text, value);
+  return value;
 }
 
 void MdHighlighter::bumpDocumentRevision() {
@@ -472,30 +481,32 @@ void MdHighlighter::spaceAfter(int pos, qreal spacing) {
   setFormat(pos, 1, f);
 }
 
-MdHighlighter::ListIndent MdHighlighter::listIndentWithMetrics(const QString& line, const QFontMetricsF& fm) const {
+MdHighlighter::ListIndent MdHighlighter::listIndentFor(const QString& line,
+                                                       const QRegularExpressionMatch& m,
+                                                       const QFont& font,
+                                                       qreal px) const {
   ListIndent out;
-  const auto m = listMarkerRx().match(line);
   if(!m.hasMatch()) {
     return out;
   }
-  const qreal gutter = std::round(bodyPx() * kListGutter);
+  const qreal gutter = std::round(px * kListGutter);
   const QString lead = m.captured(1);
   const QString prefix = line.mid(m.capturedStart(2), m.capturedEnd() - m.capturedStart(2));
   // Two spaces a level, as the overlay counts a bullet's depth.
   const qreal leadWidth = static_cast<qreal>(lead.size() / 2) * gutter;
-  const qreal natural = fm.horizontalAdvance(prefix);
-  const qreal room = std::max(m.captured(4).isEmpty() ? gutter : std::round(bodyPx() * kTaskGutter), natural);
+  const qreal natural = markerWidth(font, prefix);
+  const qreal room = std::max(m.capturedLength(4) <= 0 ? gutter : std::round(px * kTaskGutter), natural);
   out.ok = true;
   out.leadEnd = static_cast<int>(m.capturedEnd(1));
   out.prefixEnd = static_cast<int>(m.capturedEnd());
-  out.leadSpacing = lead.isEmpty() ? 0.0 : leadWidth - fm.horizontalAdvance(lead);
+  out.leadSpacing = lead.isEmpty() ? 0.0 : leadWidth - markerWidth(font, lead);
   out.prefixSpacing = room - natural;
   out.indent = leadWidth + room;
   return out;
 }
 
 MdHighlighter::ListIndent MdHighlighter::listIndent(const QString& line) const {
-  return listIndentWithMetrics(line, fontMetricsFor(bodyFont()));
+  return listIndentFor(line, listMarkerRx().match(line), bodyFont(), bodyPx());
 }
 
 QPair<QTextBlock, QTextBlock> MdHighlighter::revealUnit(const QTextBlock& block) const {
@@ -1038,7 +1049,7 @@ QVariantList MdHighlighter::decorations(const QString& text, const QVariantMap& 
     {
       static const QRegularExpression codeSpanRx(QStringLiteral("`[^`\\n]+`"));
       static const QRegularExpression linkTextRx(QStringLiteral("(?<!!)\\[([^\\]\\n]+)\\]\\([^)\\n]*\\)"));
-      static const QRegularExpression bareUrlRx(QStringLiteral("\\bhttps?://[^\\s)\\]>]+"));
+      static const QRegularExpression bareUrlRx(QStringLiteral("\\b(?:https?|tabless)://[^\\s)\\]>]+"));
       QList<QPair<qsizetype, qsizetype>> taken;
       const auto inTaken = [&taken](qsizetype pos) {
         return std::any_of(taken.cbegin(), taken.cend(), [pos](const auto& r) {
@@ -1166,7 +1177,7 @@ void appendBlockRangeDecorations(QVariantList* out,
   static const QRegularExpression indentedRx(QStringLiteral("^(?: {4}|\\t)"));
   static const QRegularExpression codeSpanRx(QStringLiteral("`[^`\\n]+`"));
   static const QRegularExpression linkTextRx(QStringLiteral("(?<!!)\\[([^\\]\\n]+)\\]\\([^)\\n]*\\)"));
-  static const QRegularExpression bareUrlRx(QStringLiteral("\\bhttps?://[^\\s)\\]>]+"));
+  static const QRegularExpression bareUrlRx(QStringLiteral("\\b(?:https?|tabless)://[^\\s)\\]>]+"));
   const QRegularExpression& separatorRx = tableSeparatorRx();
 
   QTextBlock b = first;
@@ -1570,20 +1581,22 @@ QVariantList MdHighlighter::viewportDecorations(qreal viewportY, qreal viewportH
     });
   }
 
-  constexpr int kSmallDocBlocks = 250;
   QVariantList out;
   QSet<int> emittedTables;
 
-  if(totalBlocks <= kSmallDocBlocks) {
+  // The number of visible blocks depends on font size, wrapping and window
+  // height. A dense 200-line checklist still has hundreds of decorations.
+  const qreal height = layout != nullptr ? layout->documentSize().height() : 0;
+  if(viewportHeight <= 0.0 || (height > 0.0 && height <= viewportHeight)) {
     appendBlockRangeDecorations(&out, doc->begin(), nullptr, m_ticketTitles, &emittedTables);
     return out;
   }
 
-  const bool hasLayout = layout != nullptr && viewportHeight > 0.0 && layout->documentSize().height() > 0.0;
+  const bool hasLayout = layout != nullptr && height > 0.0;
   if(!hasLayout) {
     const QTextBlock anchor = m_revealStart >= 0 ? doc->findBlock(m_revealStart) : doc->begin();
     const int startNum = std::max(0, (anchor.isValid() ? anchor.blockNumber() : 0) - 60);
-    const int stopNum = startNum + kSmallDocBlocks;
+    const int stopNum = startNum + 120;
     const QTextBlock first = stepBackToMultiLineOpen(doc->findBlockByNumber(startNum));
     appendBlockRangeDecorations(
         &out,
@@ -1859,7 +1872,7 @@ QString MdHighlighter::linkAt(const QString& text, int pos, const QVariantMap& t
       return m.captured(1);
     }
   }
-  static const QRegularExpression urlRx(QStringLiteral("<?(\\bhttps?://[^\\s)\\]>]+)>?"));
+  static const QRegularExpression urlRx(QStringLiteral("<?(\\b(?:https?|tabless)://[^\\s)\\]>]+)>?"));
   for(auto it = urlRx.globalMatch(line); it.hasNext();) {
     const auto m = it.next();
     if(hit(m)) {
@@ -1964,12 +1977,13 @@ int MdHighlighter::footnoteOffset(const QString& id) const {
   return -1;
 }
 
-void MdHighlighter::ghostTo(int start, int length, qreal width) {
+void MdHighlighter::ghostTo(const QString& line, int start, int length, qreal width) {
   if(length <= 0 || document() == nullptr) {
     return;
   }
-  const QString source = currentBlock().text().mid(start, length);
-  const qreal own = fontMetricsFor(document()->defaultFont()).horizontalAdvance(source);
+  const QString source = line.mid(start, length);
+  const auto font = bodyFont();
+  const qreal own = source == QLatin1String("`") ? markerWidth(font, source) : QFontMetricsF(font).horizontalAdvance(source);
   QTextCharFormat f;
   f.setForeground(QColor(0, 0, 0, 0));
   f.setFontLetterSpacingType(QFont::AbsoluteSpacing);
@@ -1995,7 +2009,7 @@ void MdHighlighter::hideDrawn(const QString& text) {
       measure.setDocumentMargin(0);
       measure.setDefaultFont(document()->defaultFont());
       measure.setHtml(math.html);
-      ghostTo(span.start, span.length, measure.idealWidth());
+      ghostTo(text, span.start, span.length, measure.idealWidth());
     }
   }
   // A footnote's number is drawn small and raised over its "[^1]".
@@ -2008,9 +2022,9 @@ void MdHighlighter::hideDrawn(const QString& text) {
       } else {
         small.setPointSizeF(small.pointSizeF() * kFootnoteScale);
       }
-      const QFontMetricsF& smallMetrics = fontMetricsFor(small);
+      const QFontMetricsF smallMetrics(small);
       for(const TicketSpan& span : spans) {
-        ghostTo(span.start, span.length, smallMetrics.horizontalAdvance(span.title) + 2);
+        ghostTo(text, span.start, span.length, smallMetrics.horizontalAdvance(span.title) + 2);
       }
     }
   }
@@ -2022,10 +2036,10 @@ void MdHighlighter::hideDrawn(const QString& text) {
       QFont label = bodyFont();
       const qreal labelScale = metric("ticketScale") > 0 ? metric("ticketScale") : 1.0;
       label.setPixelSize(std::max(1, static_cast<int>(std::round(bodyPx() * labelScale))));
-      const QFontMetricsF& metrics = fontMetricsFor(label);
+      const QFontMetricsF metrics(label);
       const qreal chrome = metric("ticketChrome");
       for(const TicketSpan& span : spans) {
-        ghostTo(span.start, span.length, metrics.horizontalAdvance(span.title) + chrome);
+        ghostTo(text, span.start, span.length, metrics.horizontalAdvance(span.title) + chrome);
       }
     }
   }
@@ -2041,7 +2055,7 @@ void MdHighlighter::hideDrawn(const QString& text) {
       if(within(code, m.capturedStart())) {
         continue;
       }
-      ghostTo(static_cast<int>(m.capturedStart(1)), static_cast<int>(m.capturedLength(1)), 0);
+      ghostTo(text, static_cast<int>(m.capturedStart(1)), static_cast<int>(m.capturedLength(1)), 0);
     }
   }
   // A tracker's text (quiet): a bare address reads without its "https://"
@@ -2052,7 +2066,7 @@ void MdHighlighter::hideDrawn(const QString& text) {
     for(auto it = schemeRx.globalMatch(text); it.hasNext();) {
       const auto m = it.next();
       if(!within(code, m.capturedStart())) {
-        ghostTo(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), 0);
+        ghostTo(text, static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), 0);
       }
     }
   }
@@ -2062,8 +2076,8 @@ void MdHighlighter::hideDrawn(const QString& text) {
       static const QRegularExpression codeRx(QStringLiteral("`[^`\\n]+`"));
       for(auto it = codeRx.globalMatch(text); it.hasNext();) {
         const auto m = it.next();
-        ghostTo(static_cast<int>(m.capturedStart()), 1, pad);
-        ghostTo(static_cast<int>(m.capturedEnd()) - 1, 1, pad);
+        ghostTo(text, static_cast<int>(m.capturedStart()), 1, pad);
+        ghostTo(text, static_cast<int>(m.capturedEnd()) - 1, 1, pad);
       }
     }
   }
@@ -2088,7 +2102,7 @@ void MdHighlighter::hideMarkup(const QString& text) {
 }
 
 void MdHighlighter::rebuildFormats() {
-  m_fontMetricsCache.clear();
+  m_markerWidths.clear();
   const QColor text = colorAt(m_palette, "text", QColor(0xE6, 0xE6, 0xE6));
   const QColor dim = colorAt(m_palette, "dim", QColor(0x8A, 0x8E, 0x98));
   const QColor accent = colorAt(m_palette, "accent", QColor(0x5A, 0xC8, 0xD8));
@@ -2162,7 +2176,7 @@ void MdHighlighter::rebuildFormats() {
   m_ticket.setForeground(colorAt(m_palette, "ticket", accent));
   m_ticket.setFontWeight(QFont::DemiBold);
   m_tag.setForeground(colorAt(m_palette, "tag", accent));
-  m_wiki.setForeground(accent);
+  m_wiki.setForeground(colorAt(m_palette, "wiki", accent));
   m_math.setForeground(colorAt(m_palette, "math", accent));
   m_math.setFontFixedPitch(true);
   m_highlight.setBackground(colorAt(m_palette, "highlightBg", QColor(0, 0, 0, 0)));
@@ -2431,7 +2445,7 @@ void MdHighlighter::highlightInline(const QString& text) {
   static const QRegularExpression highlightRx(QStringLiteral("==[^=\\n]+=="));
   static const QRegularExpression linkRx(QStringLiteral("!?\\[[^\\]\\n]*\\]\\([^)\\n]*\\)"));
   static const QRegularExpression wikiRx(QStringLiteral("\\[\\[[^\\]\\n]+\\]\\]"));
-  static const QRegularExpression urlRx(QStringLiteral("\\bhttps?://[^\\s)\\]]+"));
+  static const QRegularExpression urlRx(QStringLiteral("\\b(?:https?|tabless)://[^\\s)\\]]+"));
   // Names and tags in any script: "@Олег_Т" is as much a mention as "@oleg".
   static const QRegularExpression mentionRx(QStringLiteral("(?<![\\p{L}\\p{N}_])@[\\p{L}\\p{N}_.-]+"));
   static const QRegularExpression ticketRx(QStringLiteral("(?<![A-Za-z0-9_])#[A-Z][A-Z0-9]*-\\d+"));
@@ -2523,7 +2537,7 @@ void MdHighlighter::applyBlockLook() {
   const qreal proseRight = std::max<qreal>(0, metric("proseRight"));
   const qreal wideRight = std::max<qreal>(0, metric("wideRight"));
   const QFont curBodyFont = bodyFont();
-  const QFontMetricsF& bodyFm = fontMetricsFor(curBodyFont);
+  const qreal bodySize = bodyPx();
   const auto rightOf = [&](const QTextBlock& b) {
     const int state = b.userState();
     const int prev = b.previous().isValid() ? b.previous().userState() : static_cast<int>(Normal);
@@ -2575,7 +2589,7 @@ void MdHighlighter::applyBlockLook() {
       look.fixed = false;
     } else if((c == QLatin1Char('-') || c == QLatin1Char('*') || c == QLatin1Char('+') || c.isDigit()) &&
               !thematicBreakRx().match(t).hasMatch()) {
-      if(const ListIndent li = listIndentWithMetrics(t, bodyFm); li.ok) {
+      if(const ListIndent li = listIndentFor(t, listMarkerRx().match(t), curBodyFont, bodySize); li.ok) {
         look.indent = li.indent;
       }
     }
@@ -3270,7 +3284,7 @@ void MdHighlighter::highlightBlock(const QString& text) {
     }
   }
   if(m_livePreview && list.hasMatch()) {
-    const ListIndent li = listIndent(text);
+    const ListIndent li = listIndentFor(text, list, bodyFont(), bodyPx());
     if(li.leadEnd > 0) {
       spaceAfter(li.leadEnd - 1, li.leadSpacing);
     }

@@ -44,6 +44,10 @@ TaskLocal makeLocal() {
   l.related = {LocalLink{
       QStringLiteral("r1"), QStringLiteral("related"), QStringLiteral("https://gitlab.example/a/-/merge_requests/17"), QString()}};
   l.commentDraft = QStringLiteral("Reproduced, see notes.");
+  l.trackerDrafts.insert("jira", QJsonObject{{"value", "my pending edit"}});
+  l.reviewDrafts.insert("thread", QJsonObject{{"body", "unpublished review"}});
+  l.issueDrafts.insert("github", QJsonObject{{"title", "new issue"}, {"pending", true}});
+  l.worklogs.insert("session", QJsonArray{QJsonObject{{"id", "log-7"}, {"seconds", 123}}});
   l.doneFrom = QStringLiteral("review");
   l.sessions = {
       TimerSession{QStringLiteral("before-0.8.0"), QDateTime(), QDateTime(), 1200},

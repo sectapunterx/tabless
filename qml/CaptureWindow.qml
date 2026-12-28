@@ -27,9 +27,11 @@ Window {
     property var hostScreen: null
 
     // Forwarded from either popup: what was just created.
-    signal captured(string title, string body, string taskId)
+    signal captured(string title, string body, string taskId, var receipt)
     // A "seen this before" hint was clicked (APP-159): heap opens the place.
     signal seenBeforeActivated(var hit)
+    signal openTaskRequested(string id)
+    signal switchToFullRequested(string text, string statusId, string pickedProfileId, var options)
 
     readonly property bool busy: task.opened || note.opened
     property bool _wasActive: false
@@ -82,7 +84,10 @@ Window {
         objectName: "capture-task"
         standalone: true
         onClosed: Qt.callLater(cap._maybeHide)
-        onCaptured: (title, body, taskId) => cap.captured(title, body, taskId)
+        onCaptured: (title, body, taskId) => cap.captured(title, body, taskId, ({}))
+        onOpenTaskRequested: (id) => cap.openTaskRequested(id)
+        onSwitchToFullRequested: (text, statusId, pickedProfileId, options) =>
+            cap.switchToFullRequested(text, statusId, pickedProfileId, options)
         onSeenBeforeActivated: (hit) => {
             task.close();
             cap.seenBeforeActivated(hit);
@@ -93,6 +98,6 @@ Window {
         objectName: "capture-note"
         standalone: true
         onClosed: Qt.callLater(cap._maybeHide)
-        onCaptured: (title, body, taskId) => cap.captured(title, body, taskId)
+        onCaptured: (title, body, taskId, receipt) => cap.captured(title, body, taskId, receipt)
     }
 }

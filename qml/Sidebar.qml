@@ -76,11 +76,13 @@ Rectangle {
     signal personRequested(string id)
     signal personEditRequested(string id)
     signal personAddRequested()
+    signal inboxRequested()
     // The update line (R2-053): what's new in the release on offer.
     signal updateNotesRequested()
     // Set by Main when a check finds a newer release (R2-053).
     property string updateVersion: ""
     property alias profileSwitcher: profile
+    property alias profileRoute: profile.profileRoute
 
     // ── Workspace Studio ──
     property string activeCustomPageId: ""
@@ -394,39 +396,38 @@ Rectangle {
             id: timerLine
             objectName: "sidebar-timer"
             property var timer: ({})
-            function refresh() { timerLine.timer = AppController.runningTimer(); }
+            property double nowMs: Date.now()
+            function refresh() { timerLine.nowMs = Date.now(); timerLine.timer = AppController.runningTimer(); }
             Component.onCompleted: timerLine.refresh()
             Timer {
                 interval: 1000
                 repeat: true
-                running: root.visible && timerLine.on && AppController.appActive
+                running: timerLine.visible && root.wide && AppController.appActive
                          && (!root.Window.window || (root.Window.window.visible && root.Window.window.visibility !== Window.Minimized))
-                onTriggered: timerLine.refresh()
+                onRunningChanged: if (running) timerLine.nowMs = Date.now()
+                onTriggered: timerLine.nowMs = Date.now()
             }
             Connections {
                 target: AppController
+                function onTimerStateChanged() { timerLine.refresh(); }
+                function onActiveProfileChanged() { timerLine.refresh(); }
                 function onAppActiveChanged() {
                     if (AppController.appActive) timerLine.refresh();
                 }
             }
             Connections {
                 target: AppController.tasks
-                function onDataChanged() { timerLine.refresh(); }
-                function onModelReset() { timerLine.refresh(); }
+                function onDataChanged() { Qt.callLater(timerLine.refresh); }
+                function onModelReset() { Qt.callLater(timerLine.refresh); }
+                function onRowsRemoved() { Qt.callLater(timerLine.refresh); }
+                function onRowsInserted() { Qt.callLater(timerLine.refresh); }
             }
             readonly property bool on: !!timerLine.timer.id
             visible: on && Workspace.sidebarBlock("timer")
             Layout.fillWidth: true
             Layout.preferredHeight: visible ? Theme.chipH + Theme.spXs : 0
             Layout.bottomMargin: visible ? Theme.spLg : 0
-            readonly property string clock: {
-                // m:ss, h:mm:ss past an hour: the focus mode's clock, so one
-                // running timer reads the same everywhere (A1-13).
-                const s = Number(timerLine.timer.seconds) || 0;
-                const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-                const p2 = (n) => (n < 10 ? "0" : "") + n;
-                return h > 0 ? h + ":" + p2(m) + ":" + p2(sec) : m + ":" + p2(sec);
-            }
+            readonly property string clock: I18n.fmtElapsed(I18n.elapsedAt(timerLine.timer, timerLine.nowMs))
             Rectangle {
                 anchors.fill: parent
                 radius: Theme.radiusMd
@@ -491,7 +492,7 @@ Rectangle {
                         z: 2
                         label: I18n.t("sidebar.timer.pause")
                         shortcutId: "task.timer"
-                        onActivated: AppController.stopTaskTimer(timerLine.timer.id)
+                        onActivated: AppController.stopTaskTimer(timerLine.timer.id, timerLine.timer.profileId)
                     }
                 }
                 KeyHint {
@@ -516,7 +517,10 @@ Rectangle {
                 label: I18n.t("sidebar.timer.open")
                 tip: (timerLine.timer.title || "") + " · " + timerLine.clock
                 showTip: !root.wide
-                onActivated: root.timerTaskRequested(timerLine.timer.id)
+                onActivated: {
+                    if (timerLine.timer.profileId === AppController.activeProfileId) root.timerTaskRequested(timerLine.timer.id);
+                    else AppController.focusTaskAction("open", timerLine.timer.id, timerLine.timer.profileId);
+                }
             }
         }
 
@@ -851,7 +855,7 @@ Rectangle {
             visible: root._showViews && root.wide && root.viewsOpen
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(contentHeight, Math.max(Theme.px(96), navigation.height - y
-                - (Number(waitsButton.visible) + Number(pingsButton.visible)) * (root.rowH + Theme.sp2xs) - Theme.spSm))
+                - (Number(inboxButton.visible) + Number(waitsButton.visible) + Number(pingsButton.visible)) * (root.rowH + Theme.sp2xs) - Theme.spSm))
             clip: true
             spacing: Theme.sp2xs
             boundsBehavior: Flickable.StopAtBounds
@@ -859,6 +863,16 @@ Rectangle {
             model: visible ? root._savedViews : []
             ScrollBar.vertical: ThinScrollBar { objectName: "sidebar-views-scrollbar" }
             delegate: ViewRow {}
+        }
+        NavRow {
+            id: inboxButton
+            objectName: "sidebar-inbox-button"
+            visible: root.wide && (AppController.inboxItems.length > 0 || !!AppController.inboxError || AppController.syncSources.length > 0)
+            label: I18n.t("eventLog.tab.inbox")
+            iconName: "bell"
+            count: AppController.inboxUnread
+            auxiliary: true
+            onTriggered: root.inboxRequested()
         }
         NavRow {
             id: waitsButton
@@ -932,6 +946,8 @@ Rectangle {
                     readonly property var _st: gitSyncDot._syncRev >= 0 ? AppController.gitSyncStatus() : ({})
                     readonly property string _err: String(gitSyncDot._st.lastError || "")
                     readonly property bool _busy: !!gitSyncDot._st.syncing
+                    readonly property string _pending: gitSyncDot._st.autoPaused ? I18n.t("settings.sync.autoPaused")
+                                                     : gitSyncDot._st.needsReview ? I18n.t("settings.sync.pending") : ""
                     visible: String(gitSyncDot._st.remote || "").length > 0
                     // Keep the trailing edge free for the Settings shortcut.
                     anchors.left: parent.left
@@ -942,13 +958,13 @@ Rectangle {
                     border.width: 1
                     border.color: Theme.surfaceNav
                     color: gitSyncDot._busy ? Theme.accent
-                         : (gitSyncDot._err.length > 0 ? Theme.danger : Theme.success)
+                         : gitSyncDot._err.length > 0 ? Theme.danger : gitSyncDot._pending.length ? Theme.warning : Theme.success
                     HoverHandler { id: syncDotHover }
                     ToolTip.visible: syncDotHover.hovered
                     ToolTip.delay: 400
                     ToolTip.text: gitSyncDot._busy ? I18n.t("sidebar.sync.syncing")
-                                : (gitSyncDot._err.length > 0 ? I18n.t("sidebar.sync.err").arg(gitSyncDot._err)
-                                                              : I18n.t("sidebar.sync.ok"))
+                                : gitSyncDot._err.length > 0 ? I18n.t("sidebar.sync.err").arg(gitSyncDot._err)
+                                : gitSyncDot._pending || I18n.t("sidebar.sync.ok")
                 }
             }
 

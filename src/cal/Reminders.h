@@ -3,6 +3,8 @@
 #include "EventClamp.h"
 #include "Models.h"
 
+#include "cal/MeetingLinks.h"
+
 #include <QDateTime>
 #include <QRegularExpression>
 #include <QSet>
@@ -46,6 +48,8 @@ struct DueReminder {
   double end = 0;
   QString location;
   QString url;
+  QDate sourceDay;
+  QDateTime startsAt;
 };
 
 // The key of a meeting reminder: the event and the instant it starts.
@@ -89,7 +93,16 @@ inline QVector<DueReminder> dueMeetingReminders(const QVector<CalEvent>& occurre
     }
     const qint64 secs = now.secsTo(startsAt);
     const int minutes = secs <= 0 ? 0 : static_cast<int>((secs + 59) / 60);
-    out.append({key, e.id, e.title, minutes, e.start, e.end, e.location, e.url});
+    out.append({key,
+                e.id,
+                e.title,
+                minutes,
+                e.start,
+                e.end,
+                e.location,
+                meetingLink(e),
+                e.originalDate.isValid() ? e.originalDate : e.date,
+                startsAt});
   }
   return out;
 }

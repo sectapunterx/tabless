@@ -7,7 +7,7 @@ import TodoCpp
 //
 //   NEW · 1 OF 2
 //   Moved only in Tabless
-//   In Jira the ticket is still in “To Do”. Tabless writes nothing…
+//   The status in Jira is still “To Do”. Status changes are off…
 //   Esc close                       [How to send it] [Got it]
 CoachMark {
     id: root

@@ -7,9 +7,12 @@
 #include "AppController.h"
 #include "CodeHighlighter.h"
 #include "Models.h"
+#include "StateSerializer.h"
 
-#include "notes/ChecklistItems.h"
+#include "notes/MeetingNotes.h"
 #include "notes/NoteGraph.h"
+#include "notes/VaultReview.h"
+#include "storage/Attachments.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -24,6 +27,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
@@ -81,6 +85,33 @@ class KnowAuditTest : public ::testing::Test {
   }
 
   QTemporaryDir dir_;
+
+  QVariantMap table(const QVariant& source, const QVariantMap& options = {}, bool commit = false) {
+    QSignalSpy ready(app_.get(), &AppController::tableImportReady);
+    const auto request = app_->processTableImport(source, options, commit).value("request").toString();
+    if(request.isEmpty() || (!ready.count() && !ready.wait(10000))) {
+      ADD_FAILURE() << "file conversion must complete asynchronously";
+      return {};
+    }
+    const auto result = ready.takeFirst();
+    EXPECT_EQ(result.at(0).toString(), request);
+    return result.at(1).toMap();
+  }
+
+  QVariantMap review(const QString& id, const QString& op = QStringLiteral("inspect"), const QString& token = {}, const QUrl& path = {}) {
+    QSignalSpy ready(app_.get(), &AppController::vaultFileReady);
+    const QString req = app_->requestVaultFile(id, op, token, path);
+    if(req.isEmpty() || !ready.wait(10000)) {
+      ADD_FAILURE() << "no Markdown file review for " << op.toStdString();
+      return {};
+    }
+    const auto event = ready.takeFirst();
+    EXPECT_EQ(event.at(0).toString(), req);
+    EXPECT_EQ(event.at(1).toString(), id);
+    auto summary = event.at(2).toMap();
+    summary.insert("token", req);
+    return summary;
+  }
   std::unique_ptr<AppController> app_;
 };
 
@@ -162,6 +193,70 @@ TEST_F(KnowAuditTest, Know1_PreviewChangesNothing) {
 }
 
 // ── KNOW-2: heap's own export comes back whole ──
+
+TEST_F(KnowAuditTest, IndependentRootsKeepBothCopiesEvenWithTheSameFrontmatterId) {
+  const QUrl a = url(QStringLiteral("alpha"));
+  const QUrl b = url(QStringLiteral("beta"));
+  writeFile(QStringLiteral("alpha/docs/runbook.md"), "---\nid: standard\n---\nalpha");
+  writeFile(QStringLiteral("beta/docs/runbook.md"), "---\nid: standard\n---\nbeta");
+  app_->importNotesFolder(a);
+  const QVariantMap preview = app_->previewNotesFolder(b);
+  ASSERT_EQ(preview.value("previousSources").toStringList().size(), 1);
+  EXPECT_EQ(preview.value("imported").toInt(), 1);
+  EXPECT_EQ(app_->importNotesFolder(b).value("imported").toInt(), 1);
+  ASSERT_EQ(app_->notes()->rowCount(), 2);
+  EXPECT_EQ(app_->noteBody(QStringLiteral("standard")), QStringLiteral("alpha"));
+  EXPECT_EQ(app_->importNotesFolder(a).value("unchanged").toInt(), 1);
+  writeFile(QStringLiteral("beta/docs/runbook.md"), "---\nid: standard\n---\nv2");
+  EXPECT_EQ(app_->importNotesFolder(b).value("updated").toInt(), 1);
+  EXPECT_EQ(app_->noteBody(QStringLiteral("standard")), QStringLiteral("alpha"));
+  EXPECT_EQ(app_->notes()->rowCount(), 2);
+  for(const Note& n : app_->notes()->items()) {
+    EXPECT_FALSE(n.vaultSource.isEmpty());
+    EXPECT_FALSE(n.vaultSource.contains(QLatin1Char('/')));
+    if(n.id != QLatin1String("standard")) {
+      EXPECT_EQ(n.body, QStringLiteral("v2"));
+    }
+  }
+}
+
+TEST_F(KnowAuditTest, RelocationIsExplicitAndCanBeUndone) {
+  writeFile(QStringLiteral("old/docs/runbook.md"), "before");
+  writeFile(QStringLiteral("new/docs/runbook.md"), "after");
+  const QUrl dst = url(QStringLiteral("new"));
+  app_->importNotesFolder(url(QStringLiteral("old")));
+  const Note original = app_->notes()->items().constFirst();
+  EXPECT_EQ(app_->previewNotesFolder(dst).value("imported").toInt(), 1);
+  EXPECT_EQ(app_->previewNotesFolder(dst, original.vaultSource).value("updated").toInt(), 1);
+  EXPECT_EQ(app_->importNotesFolder(dst, false, original.vaultSource).value("updated").toInt(), 1);
+  EXPECT_EQ(app_->noteBody(original.id), QStringLiteral("after"));
+  ASSERT_EQ(app_->notes()->rowCount(), 1);
+  app_->undo();
+  EXPECT_EQ(app_->noteBody(original.id), QStringLiteral("before"));
+  EXPECT_EQ(app_->notes()->items().constFirst().vaultSource, original.vaultSource);
+}
+
+TEST_F(KnowAuditTest, ExportIsAnIndependentCopyAndMetadataOnlyChangesRoundTrip) {
+  const QUrl src = url(QStringLiteral("work"));
+  writeFile(QStringLiteral("work/R.md"), "---\nowner: red\ntags: [cat]\n---\nbody");
+  app_->importNotesFolder(src);
+  const QString id = app_->notes()->items().constFirst().id;
+  app_->setNoteBody(id, QStringLiteral("edit"));
+  EXPECT_EQ(app_->previewNotesFolder(src).value("kept").toInt(), 1);
+  app_->exportNotesFolder(url(), QStringLiteral("archive"));
+  EXPECT_EQ(app_->importNotesFolder(src).value("kept").toInt(), 1);
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("edit"));
+  app_->setNoteBody(id, QStringLiteral("body"));
+  writeFile(QStringLiteral("work/R.md"), "---\nowner: blue\ntags: [cat, main]\n---\nbody");
+  EXPECT_EQ(app_->importNotesFolder(src).value("updated").toInt(), 1);
+  const QString dir = app_->exportNotesFolder(url(), QStringLiteral("copy")).value("folder").toString();
+  const QString text = readFile(QDir(dir).filePath(QStringLiteral("R.md")));
+  EXPECT_TRUE(text.contains(QStringLiteral("owner: blue\ntags: [cat, main]")));
+  EXPECT_FALSE(text.contains(dir_.path()));
+  writeFile(QStringLiteral("work/R.md"), "body");
+  EXPECT_EQ(app_->importNotesFolder(src).value("updated").toInt(), 1);
+  EXPECT_TRUE(app_->notes()->items().constFirst().frontmatter.isEmpty());
+}
 
 TEST_F(KnowAuditTest, Know2_DuplicateTitlesSurviveExportAndReimport) {
   const QString a = app_->newNote(QStringLiteral("Meeting"));
@@ -271,6 +366,17 @@ TEST_F(KnowAuditTest, Know31_AnImageBehindAJunctionIsNotTaken) {
 #else
   GTEST_SKIP() << "junctions are Windows-only";
 #endif
+}
+
+TEST_F(KnowAuditTest, VaultShowsTheSkippedSubtreeAndKeepsTheReadableFiles) {
+  const QString below = QStringLiteral("x/").repeated(13);
+  writeFile(QStringLiteral("vault/Readable.md"), "yes");
+  writeFile(QStringLiteral("vault/") + below + QStringLiteral("Deep.md"), "deep");
+  const auto summary = app_->previewNotesFolder(url(QStringLiteral("vault")));
+  EXPECT_EQ(summary.value("imported").toInt(), 1);
+  EXPECT_TRUE(summary.value("excluded").toStringList().contains(below));
+  EXPECT_TRUE(summary.value("warnings").toStringList().contains(below));
+  EXPECT_EQ(app_->notes()->rowCount(), 0);
 }
 
 TEST_F(KnowAuditTest, Know10_BinaryAndHugeFilesAreSkippedWithAWarning) {
@@ -556,6 +662,53 @@ TEST_F(KnowAuditTest, KnowC_PinAndMoveAreUndoable) {
   EXPECT_TRUE(app_->notes()->items().at(app_->notes()->indexOfId(id)).folder.isEmpty());
   app_->undo();
   EXPECT_FALSE(app_->notes()->items().at(app_->notes()->indexOfId(id)).pinned);
+}
+
+TEST_F(KnowAuditTest, RenameAndMoveUsesFinalPathAndPreservesContextInBothDirections) {
+  const QString source = app_->newNote(QStringLiteral("Draft"), QStringLiteral("API"));
+  app_->newNote(QStringLiteral("Plan"), QStringLiteral("API"));
+  app_->newNote(QStringLiteral("Spec"), QStringLiteral("API"));
+  app_->newNote(QStringLiteral("Spec"), QStringLiteral("Web"));
+  const QString diary = app_->newNote(QStringLiteral("Diary"), QStringLiteral("API"));
+  app_->setNoteBody(diary, QStringLiteral("[[Draft#Why|notes]] [[API/Draft]] [[Plan]]\n\n\x60[[Draft]]\x60"));
+  app_->setNoteBody(source, QStringLiteral("# Draft\n\n[[Spec]] [[Draft|self]]"));
+  ASSERT_FALSE(app_->renameAndMoveNote(source, QStringLiteral("Plan"), QStringLiteral("/API/")));
+  ASSERT_TRUE(app_->renameAndMoveNote(source, QStringLiteral("Plan"), QStringLiteral("/Web/")));
+  EXPECT_EQ(app_->noteBody(diary), QStringLiteral("[[Web/Plan#Why|notes]] [[Web/Plan]] [[Plan]]\n\n\x60[[Draft]]\x60"));
+  EXPECT_EQ(app_->noteBody(source), QStringLiteral("# Plan\n\n[[API/Spec]] [[Plan|self]]"));
+  EXPECT_EQ(app_->notesState(), app_->noteBody(diary));
+  app_->undo();
+  EXPECT_EQ(app_->noteBody(diary), QStringLiteral("[[Draft#Why|notes]] [[API/Draft]] [[Plan]]\n\n\x60[[Draft]]\x60"));
+  EXPECT_EQ(app_->noteBody(source), QStringLiteral("# Draft\n\n[[Spec]] [[Draft|self]]"));
+  EXPECT_EQ(app_->notes()->items().at(app_->notes()->indexOfId(source)).folder, QStringLiteral("API"));
+}
+
+TEST_F(KnowAuditTest, MovingFolderPreservesDocPageLinksAndUsesStableIdIfRootIsAmbiguous) {
+  const QString manual = app_->newNote(QStringLiteral("Guide"), QStringLiteral("Infra"));
+  app_->newNote(QStringLiteral("Guide"), QStringLiteral("Product"));
+  const QString page = app_->newDocPage(QStringLiteral("Index"));
+  app_->setDocPageBody(page, QStringLiteral("[[Infra/Guide#Deploy|start]]"));
+  ASSERT_EQ(app_->renameNoteFolder(QStringLiteral("Infra"), QStringLiteral("DevOps")), 1);
+  EXPECT_EQ(app_->docPageBody(page), QStringLiteral("[[DevOps/Guide#Deploy|start]]"));
+  ASSERT_EQ(app_->removeNoteFolder(QStringLiteral("DevOps")), 1);
+  EXPECT_EQ(app_->docPageBody(page), QStringLiteral("[[id:%1#Deploy|start]]").arg(manual));
+  app_->undo();
+  EXPECT_EQ(app_->docPageBody(page), QStringLiteral("[[DevOps/Guide#Deploy|start]]"));
+}
+
+TEST_F(KnowAuditTest, MergedNotePreservesSourceFolderMeaningAndRedirectsIdLinks) {
+  const QString source = app_->newNote(QStringLiteral("Draft"), QStringLiteral("API"));
+  const QString target = app_->newNote(QStringLiteral("Plan"), QStringLiteral("Web"));
+  app_->newNote(QStringLiteral("Guide"), QStringLiteral("API"));
+  app_->newNote(QStringLiteral("Guide"), QStringLiteral("Web"));
+  const QString diary = app_->newNote(QStringLiteral("Diary"));
+  app_->setNoteBody(diary, QStringLiteral("[[id:%1|ideas]]").arg(source));
+  app_->setNoteBody(source, QStringLiteral("# Draft\n\n[[Guide]]"));
+  ASSERT_TRUE(app_->mergeNotes(source, target));
+  EXPECT_TRUE(app_->noteBody(target).endsWith(QStringLiteral("\n\n## Draft\n\n[[API/Guide]]\n")));
+  EXPECT_EQ(app_->noteBody(diary), QStringLiteral("[[id:%1|ideas]]").arg(target));
+  app_->undo();
+  EXPECT_EQ(app_->noteBody(diary), QStringLiteral("[[id:%1|ideas]]").arg(source));
 }
 
 TEST_F(KnowAuditTest, KnowC_FoldersCanBeRenamedAndRemovedKeepingNotes) {
@@ -924,12 +1077,252 @@ TEST(KnowCodeHighlight, LanguageNamesAreCaseInsensitiveWithAliases) {
 // ── R2-070: open checklist items of new notes become tasks, on request ──
 
 TEST(ChecklistItems, OpenItemsOnlyOutsideFences) {
-  const QStringList items =
-      heap::notes::openChecklistItems(QStringLiteral("# T\n- [ ] one\n- [x] done\n  * [ ]  two \n- [ ] \n```\n- [ ] code\n```\n"));
-  EXPECT_EQ(items, (QStringList{QStringLiteral("one"), QStringLiteral("two")}));
+  const auto items =
+      heap::notes::extractActionItems(QStringLiteral("# T\n- [ ] one\n- [x] done\n  * [ ]  two \n- [ ] \n```\n- [ ] code\n```\n"));
+  ASSERT_EQ(items.size(), 2);
+  EXPECT_EQ(items[0].text, QStringLiteral("one"));
+  EXPECT_EQ(items[1].text, QStringLiteral("two"));
+}
+
+TEST_F(KnowAuditTest, ClosingMarkdownReviewReportsCompletedWritesAndNeverLosesANewerEdit) {
+  const QString md = QStringLiteral("tree/incident.md");
+  writeFile(md, "initial\n");
+  app_->importNotesFolder(url(QStringLiteral("tree")));
+  const QString id = app_->activeNoteId();
+  ASSERT_FALSE(id.isEmpty());
+  QSignalSpy ready(app_.get(), &AppController::vaultFileReady);
+  QSignalSpy feedback(app_.get(), &AppController::toast);
+  for(const bool edited : {false, true}) {
+    const QString approved = edited ? QStringLiteral("second version\n") : QStringLiteral("first version\n");
+    app_->setNotesState(approved);
+    const auto info = review(id);
+    ASSERT_EQ(info.value("state").toString(), QStringLiteral("local"));
+    ready.clear();
+    feedback.clear();
+    const auto req = app_->requestVaultFile(id, QStringLiteral("push"), info.value("token").toString());
+    ASSERT_FALSE(req.isEmpty());
+    app_->releaseVaultReview(req);
+    if(edited) {
+      app_->setNotesState(QStringLiteral("typed after approval\n"));
+    }
+    ASSERT_TRUE(ready.wait(10000));
+    const auto message = ready.takeFirst();
+    EXPECT_EQ(message.at(0).toString(), req);
+    EXPECT_EQ(message.at(2).toMap().value("state").toString(), edited ? QStringLiteral("savedEarlier") : QStringLiteral("saved"));
+    EXPECT_EQ(readFile(path(md)), approved);
+    EXPECT_EQ(app_->notesState(), edited ? QStringLiteral("typed after approval\n") : approved);
+    ASSERT_FALSE(feedback.isEmpty());
+    EXPECT_TRUE(
+        feedback.last().first().toString().contains(app_->tr_(edited ? "notes.file.savedEarlier" : "notes.file.savedInBackground")));
+  }
+}
+
+TEST_F(KnowAuditTest, LiveMarkdownWritesOnlyReviewedEditsAndKeepsOriginalYamlLinksAndNewlines) {
+  const QString md = QStringLiteral("tree/docs/run.md");
+  const QByteArray initial = "\xef\xbb\xbf---\r\naliases:\r\n  - incident\r\n---\r\n\r\n[log](<trace log.txt>)\r\n";
+  writeFile(md, initial);
+  writeFile(QStringLiteral("tree/docs/trace log.txt"), "test sample");
+  app_->importNotesFolder(url(QStringLiteral("tree")));
+  const QString id = app_->activeNoteId();
+  ASSERT_FALSE(id.isEmpty());
+  ASSERT_TRUE(app_->notesState().contains(QStringLiteral("attachments/")));
+  EXPECT_FALSE(app_->vaultFileInfo(id).value("watching").toBool());
+  app_->setNotesState(app_->notesState() + QStringLiteral("updated\n"));
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("push"), {}).isEmpty());
+  const auto info = review(id);
+  ASSERT_EQ(info.value("state").toString(), QStringLiteral("local"));
+  const auto result = review(id, QStringLiteral("push"), info.value("token").toString());
+  ASSERT_EQ(result.value("state").toString(), QStringLiteral("saved"));
+  QFile old(result.value("backup").toString());
+  ASSERT_TRUE(old.open(QIODevice::ReadOnly));
+  EXPECT_EQ(old.readAll(), initial);
+  QFile changed(path(md));
+  ASSERT_TRUE(changed.open(QIODevice::ReadOnly));
+  EXPECT_EQ(changed.readAll(), initial + "updated\r\n");
+  EXPECT_EQ(review(id).value("state").toString(), QStringLiteral("same"));
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("push"), info.value("token").toString()).isEmpty());
+}
+
+TEST(VaultReviewTest, EveryPageIsBoundedAndBothSidesReassembleIncludingLongUnicodeLines) {
+  const QString longLine = QStringLiteral("команда 🧪").repeated(35000);
+  const QString start = QStringLiteral("start\n");
+  const QString context = QStringLiteral("middle\n").repeated(350);
+  const QString disk = start + QStringLiteral("disk\n") + context + longLine + QStringLiteral("\nend\n");
+  const QString local = start + QStringLiteral("local\n") + context + longLine + QStringLiteral("\nadded\nend\n");
+  heap::notes::VaultReview compare;
+  compare.build(disk, local);
+  const auto first = compare.page();
+  ASSERT_EQ(first.value("changes").toInt(), 2);
+  EXPECT_EQ(first.value("before").toString(), QStringLiteral("disk\n"));
+  EXPECT_EQ(first.value("after").toString(), QStringLiteral("local\n"));
+  EXPECT_EQ(first.value("beforeLine").toInt(), 2);
+  EXPECT_EQ(first.value("prevChange").toInt(), 0);
+  EXPECT_EQ(first.value("trailing").toString(), QStringLiteral("middle\n"));
+  const auto second = compare.page(first.value("nextChange").toInt());
+  EXPECT_EQ(second.value("change").toInt(), 2);
+  EXPECT_EQ(second.value("prevChange").toInt(), first.value("page").toInt());
+  EXPECT_EQ(second.value("nextChange").toInt(), 0);
+  EXPECT_TRUE(second.value("before").toString().isEmpty());
+  EXPECT_EQ(second.value("after").toString(), QStringLiteral("added\n"));
+  const int count = first.value("pages").toInt();
+  ASSERT_GT(count, 20);
+  QString a, b;
+  for(int n = 1; n <= count; ++n) {
+    const auto page = compare.page(n);
+    for(const auto& key : {QStringLiteral("before"), QStringLiteral("after")}) {
+      const auto text = page.value(key).toString();
+      EXPECT_LE(text.size(), 4096);
+      EXPECT_EQ(QString::fromUtf8(text.toUtf8()), text);
+      (key == QLatin1String("before") ? a : b) += text;
+    }
+  }
+  EXPECT_EQ(a, disk);
+  EXPECT_EQ(b, local);
+  EXPECT_TRUE(compare.page(count + 1).isEmpty());
+  EXPECT_TRUE(compare.page(-1).isEmpty());
+}
+
+TEST_F(KnowAuditTest, LiveMarkdownRejectsStaleConsentAndKeepsBothChangesAsOneUndoStep) {
+  const QString md = QStringLiteral("tree/guide.md");
+  writeFile(md, "base");
+  app_->importNotesFolder(url(QStringLiteral("tree")));
+  const auto id = app_->activeNoteId();
+  app_->setNotesState(QStringLiteral("local"));
+  const auto dismissed = review(id).value("token").toString();
+  app_->releaseVaultReview(dismissed);
+  EXPECT_TRUE(app_->vaultReviewPage(dismissed, 1).isEmpty());
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("push"), dismissed).isEmpty());
+  auto info = review(id);
+  ASSERT_EQ(info.value("state").toString(), QStringLiteral("local"));
+  writeFile(md, "upstream");
+  EXPECT_EQ(review(id, QStringLiteral("push"), info.value("token").toString()).value("state").toString(), QStringLiteral("changed"));
+  EXPECT_EQ(readFile(path(md)), QStringLiteral("upstream"));
+  info = review(id);
+  ASSERT_EQ(info.value("state").toString(), QStringLiteral("conflict"));
+  const auto token = info.value("token").toString();
+  const auto page = app_->vaultReviewPage(token, 1);
+  EXPECT_EQ(page, info.value("comparison").toMap());
+  EXPECT_EQ(page.value("before").toString(), QStringLiteral("upstream"));
+  EXPECT_EQ(page.value("after").toString(), QStringLiteral("local"));
+  EXPECT_TRUE(app_->vaultReviewPage(QStringLiteral("other token"), 1).isEmpty());
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("push"), info.value("token").toString()).isEmpty());
+  EXPECT_EQ(review(id, QStringLiteral("both"), info.value("token").toString()).value("state").toString(), QStringLiteral("copied"));
+  EXPECT_TRUE(app_->vaultReviewPage(token, 1).isEmpty());
+  ASSERT_EQ(app_->notes()->rowCount(), 2);
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("upstream"));
+  EXPECT_EQ(app_->notes()->items().last().body, QStringLiteral("local"));
+  app_->undo();
+  ASSERT_EQ(app_->notes()->rowCount(), 1);
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("local"));
+  EXPECT_EQ(readFile(path(md)), QStringLiteral("upstream"));
+}
+
+TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocation) {
+  const QString md = QStringLiteral("tree/guide.md");
+  writeFile(md, "one");
+  app_->importNotesFolder(url(QStringLiteral("tree")));
+  const auto id = app_->activeNoteId();
+  const auto token = review(id).value("token").toString();
+  ASSERT_EQ(review(id, QStringLiteral("watch"), token).value("state").toString(), QStringLiteral("watching"));
+  ASSERT_TRUE(app_->vaultFileInfo(id).value("watching").toBool());
+  writeFile(md, "two");
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app_->noteBody(id) == QStringLiteral("two");
+      },
+      10000));
+  app_->stopVaultWatch(id);
+  const QString moved = QStringLiteral("tree/guide-new.md");
+  ASSERT_TRUE(QFile::rename(path(md), path(moved)));
+  ASSERT_EQ(review(id).value("state").toString(), QStringLiteral("missing"));
+  writeFile(QStringLiteral("outside.md"), "not this file");
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("inspect"), {}, url(QStringLiteral("outside.md"))).isEmpty());
+  const auto movedInfo = review(id, QStringLiteral("inspect"), {}, url(moved));
+  ASSERT_EQ(movedInfo.value("state").toString(), QStringLiteral("disk"));
+  ASSERT_EQ(review(id, QStringLiteral("pull"), movedInfo.value("token").toString()).value("state").toString(), QStringLiteral("pulled"));
+  EXPECT_EQ(app_->notes()->items().first().vaultPath, QStringLiteral("guide-new.md"));
+  EXPECT_FALSE(app_->vaultFileInfo(id).value("watching").toBool());
+}
+
+TEST_F(KnowAuditTest, ReviewedImportRejectsAChangedChecklistOrAttachmentAndCommitsOnlyOnce) {
+  const QUrl folder = url(QStringLiteral("review"));
+  const QString md = QStringLiteral("review/Runbook.md");
+  const QString log = QStringLiteral("review/log.txt");
+  writeFile(md, "- [ ] check [log](log.txt)\n");
+  writeFile(log, "one");
+  QSignalSpy ready(app_.get(), &AppController::vaultRequestReady);
+  const int before = app_->tasks()->rowCount();
+  for(int attempt = 0; attempt < 3; ++attempt) {
+    const QString preview = app_->requestVaultPreview(folder, {});
+    ASSERT_TRUE(ready.wait(10000));
+    const auto event = ready.takeFirst();
+    ASSERT_EQ(event.at(0).toString(), preview);
+    const auto result = event.at(1).toMap();
+    ASSERT_EQ(result.value("attachments").toInt(), 1);
+    ASSERT_EQ(result.value("checklistItems").toInt(), 1);
+    if(attempt == 0) {
+      writeFile(log, "two");
+    }
+    if(attempt == 1) {
+      writeFile(md, "- [ ] fix [log](log.txt)\n");
+    }
+    const QString confirm = app_->confirmVaultImport(preview, true);
+    ASSERT_FALSE(confirm.isEmpty());
+    EXPECT_TRUE(app_->confirmVaultImport(preview, true).isEmpty());
+    ASSERT_TRUE(ready.wait(10000));
+    const auto completed = ready.takeFirst();
+    ASSERT_EQ(completed.at(0).toString(), confirm);
+    const auto summary = completed.at(1).toMap();
+    if(attempt < 2) {
+      EXPECT_TRUE(summary.contains("error"));
+      EXPECT_EQ(app_->notes()->rowCount(), 0);
+      EXPECT_EQ(app_->tasks()->rowCount(), before);
+    } else {
+      EXPECT_FALSE(summary.contains("error"));
+      EXPECT_EQ(summary.value("tasksMade").toInt(), 1);
+      EXPECT_EQ(app_->tasks()->rowCount(), before + 1);
+      EXPECT_EQ(app_->notes()->rowCount(), 1);
+      EXPECT_TRUE(app_->notesState().contains(QStringLiteral("attachments/")));
+    }
+  }
+  app_->undo();
+  EXPECT_EQ(app_->notes()->rowCount(), 0);
+  EXPECT_EQ(app_->tasks()->rowCount(), before);
+}
+
+TEST_F(KnowAuditTest, AbandonedOrLocallyStaleVaultPreviewCannotBeCommitted) {
+  const QUrl folder = url(QStringLiteral("review"));
+  writeFile(QStringLiteral("review/A.md"), "some content");
+  QSignalSpy ready(app_.get(), &AppController::vaultRequestReady);
+  QString preview = app_->requestVaultPreview(folder, {});
+  ASSERT_TRUE(ready.wait(10000));
+  app_->cancelVaultRequest(preview);
+  EXPECT_TRUE(app_->confirmVaultImport(preview, false).isEmpty());
+  preview = app_->requestVaultPreview(folder, {});
+  ASSERT_TRUE(ready.wait(10000));
+  app_->newNote(QStringLiteral("Local edit"), QString());
+  EXPECT_TRUE(app_->confirmVaultImport(preview, false).isEmpty());
+  EXPECT_EQ(app_->notes()->rowCount(), 1);
+
+  QSignalSpy exported(app_.get(), &AppController::notesExportReady);
+  app_->requestNotesExport(url(), QStringLiteral("snapshot"), {});
+  app_->setNotesState(QStringLiteral("Later edit"));
+  ASSERT_TRUE(exported.wait(10000));
+  const auto summary = exported.takeFirst().at(0).toMap();
+  ASSERT_EQ(summary.value("written").toInt(), 1);
+  const QDir output(summary.value("folder").toString());
+  const auto files = output.entryList({QStringLiteral("*.md")}, QDir::Files);
+  ASSERT_EQ(files.size(), 1);
+  const auto text = readFile(output.filePath(files.first()));
+  EXPECT_TRUE(text.contains(QStringLiteral("Local edit")));
+  EXPECT_FALSE(text.contains(QStringLiteral("Later edit")));
 }
 
 TEST_F(KnowAuditTest, R2_070_ChecklistItemsBecomeTasksOnlyWhenAsked) {
+  // A replaced catalogue can leave a nonempty id that no longer resolves.
+  const QString stale = app_->newNote(QStringLiteral("Before reset"), QString());
+  app_->notes()->reset({});
+  app_->setNotesState(QString());
   writeFile(QStringLiteral("vault/Plan.md"), "- [ ] write the parser\n- [ ] test it\n- [x] old\n");
   const QVariantMap preview = app_->previewNotesFolder(url(QStringLiteral("vault")));
   EXPECT_EQ(preview.value("checklists").toInt(), 1);
@@ -939,11 +1332,129 @@ TEST_F(KnowAuditTest, R2_070_ChecklistItemsBecomeTasksOnlyWhenAsked) {
   const QVariantMap r = app_->importNotesFolder(url(QStringLiteral("vault")), true);
   EXPECT_EQ(r.value("tasksMade").toInt(), 2);
   EXPECT_EQ(app_->tasks()->rowCount(), before + 2);
+  const QString id = app_->activeNoteId();
+  ASSERT_NE(id, stale);
+  ASSERT_NE(app_->notes()->indexOfId(id), -1);
+  EXPECT_EQ(app_->tasksLinkingToNote(id).size(), 2);
+  EXPECT_EQ(app_->extractNoteActionItems(id), 0);
+  EXPECT_EQ(app_->noteTaskRefs(app_->noteBody(id)).size(), 2);
 
   // A re-import touches no new notes, so it makes no tasks again.
   const QVariantMap again = app_->importNotesFolder(url(QStringLiteral("vault")), true);
   EXPECT_EQ(again.value("tasksMade").toInt(), 0);
   EXPECT_EQ(app_->tasks()->rowCount(), before + 2);
+}
+
+TEST_F(KnowAuditTest, UndoAndRedoOwnBothCardsAndLinks) {
+  const QString first = app_->newNote(QStringLiteral("Sync #1"), QStringLiteral("A"));
+  const QString second = app_->newNote(QStringLiteral("Sync #1"), QStringLiteral("B"));
+  const QString body = QStringLiteral("# Sync #1\r\n- [ ] API 📊  \r\n+ [ ] DB\r\n- [x] Docs\r\n");
+  app_->setNoteBody(second, body);
+  const int before = app_->tasks()->rowCount();
+  ASSERT_EQ(app_->extractNoteActionItems(second), 2);
+  const QString linked = app_->noteBody(second);
+  EXPECT_TRUE(linked.contains(QStringLiteral("]]  \r\n")));
+  EXPECT_EQ(app_->tasksLinkingToNote(second).size(), 2);
+  EXPECT_TRUE(app_->tasksLinkingToNote(first).isEmpty());
+  EXPECT_EQ(app_->extractNoteActionItems(second), 0);
+  app_->undo();
+  EXPECT_EQ(app_->noteBody(second), body);
+  EXPECT_EQ(app_->tasks()->rowCount(), before);
+  app_->redo();
+  EXPECT_EQ(app_->noteBody(second), linked);
+  EXPECT_EQ(app_->tasks()->rowCount(), before + 2);
+  app_->undo();
+  EXPECT_EQ(app_->extractNoteActionItems(second), 2);
+}
+
+TEST(ChecklistItems, IgnoreLinkedItemsAndExamplesInNestedFences) {
+  const QString body = QStringLiteral(
+      "    - [ ] indented code\n\n~~~~\n~~~\n- [ ] sample\n~~~~\n"
+      "- [ ] linked [[APP-2|Deploy]]\n- [ ] old (#APP-42)\n+ [ ] New");
+  const auto items = heap::notes::extractActionItems(body);
+  ASSERT_EQ(items.size(), 1);
+  EXPECT_EQ(items.first().text, QStringLiteral("New"));
+}
+
+TEST_F(KnowAuditTest, TablePreviewMatchesMarkdownAndOriginalAttachment) {
+  const QString name = QStringLiteral("stats.csv");
+  const QByteArray first = "id,text,empty,tag\r\n001,\"wrap\r\nhere\",,\"a|b\"\r\n";
+  writeFile(name, first);
+  const QVariantMap preview = table(url(name));
+  ASSERT_TRUE(preview.value("isTable").toBool());
+  EXPECT_EQ(preview.value("multiline").toInt(), 1);
+  EXPECT_EQ(preview.value("example").toString(), QStringLiteral("wrap here"));
+  const auto rows = preview.value("rows").toList();
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_EQ(rows[1].toStringList(), (QStringList{"001", "wrap here", "", "a|b"}));
+  // The dialog stays open while a tool overwrites its output file.
+  writeFile(name, "id,text\n999,other\n");
+  const auto src = preview.value("snapshot");
+  const auto plain = table(src, {}, true).value("markdown").toString();
+  ASSERT_FALSE(plain.isEmpty());
+  EXPECT_TRUE(heap::attachments::refsIn(plain).isEmpty());
+  const QString md = table(src, {{"keepOriginal", true}}, true).value("markdown").toString();
+  EXPECT_TRUE(md.contains(QStringLiteral("001 | wrap here |  | a\\|b")));
+  const auto refs = heap::attachments::refsIn(md);
+  ASSERT_EQ(refs.size(), 1);
+  EXPECT_EQ(readFile(QDir(app_->attachmentsDir()).filePath(refs.first())).toUtf8(), first);
+}
+
+TEST_F(KnowAuditTest, LargeTableReviewRetainsAllSkippedLinesAndCanAttachTheUnchangedSourceAlone) {
+  const QString name = QStringLiteral("timings.txt");
+  QByteArray input = "column;duration\n";
+  input += QByteArray("01;57\n").repeated(5000);
+  for(int n = 0; n < 257; ++n) {
+    input += "unmatched " + QByteArray::number(n) + "\n";
+  }
+  writeFile(name, input);
+  const auto preview = table(url(name), {{"separator", "semicolon"}});
+  EXPECT_EQ(preview.value("total").toInt(), 5000);
+  EXPECT_EQ(preview.value("skipped").toInt(), 257);
+  EXPECT_EQ(preview.value("skippedPages").toInt(), 3);
+  const auto snapshot = preview.value("snapshot");
+  EXPECT_EQ(app_->skippedTableLines(snapshot, 2).value(56), QStringLiteral("unmatched 256"));
+  EXPECT_TRUE(app_->skippedTableLines(snapshot, 3).isEmpty());
+  writeFile(name, "later text");
+  const auto attached = table(snapshot, {{"fileOnly", true}}, true);
+  EXPECT_FALSE(attached.value("markdown").toString().contains("duration"));
+  const auto ids = heap::attachments::refsIn(attached.value("markdown").toString());
+  ASSERT_EQ(ids.size(), 1);
+  EXPECT_EQ(readFile(QDir(app_->attachmentsDir()).filePath(ids.first())).toUtf8(), input);
+  EXPECT_TRUE(table(snapshot, {}, true).value("markdown").toString().contains("01 | 57"));
+}
+
+TEST_F(KnowAuditTest, AnAccidentallyWideRecordCannotMultiplyANarrowInputIntoAMassiveEditorAllocation) {
+  const QString name = QStringLiteral("sparse.txt");
+  const QByteArray input = QByteArray("a;b\n").repeated(4000) + QByteArray("x;").repeated(7000);
+  writeFile(name, input);
+  const auto preview = table(url(name), {{"separator", "semicolon"}});
+  EXPECT_FALSE(preview.value("error").toString().isEmpty());
+  EXPECT_FALSE(preview.value("isTable").toBool());
+  EXPECT_TRUE(preview.value("canAttach").toBool());
+  const auto src = preview.value("snapshot");
+  EXPECT_TRUE(table(src, {{"separator", "semicolon"}}, true).value("markdown").toString().isEmpty());
+  EXPECT_EQ(table(src, {{"asText", true}}, true).value("markdown").toString(), QString::fromUtf8(input));
+}
+
+TEST_F(KnowAuditTest, UntouchedDraftIsNotAnExportFile) {
+  app_->newNote(QStringLiteral("Kept"));
+  const QString draft = app_->newNote(QString());
+  ASSERT_TRUE(app_->isFreshNote(draft));
+  EXPECT_EQ(app_->exportNotesFolder(url(), QStringLiteral("out")).value("written").toInt(), 1);
+  app_->setNoteBody(draft, QStringLiteral("Actual text"));
+  EXPECT_EQ(app_->exportNotesFolder(url(), QStringLiteral("out")).value("written").toInt(), 2);
+}
+
+TEST(VaultSource, ProfilesOnlyCarryAnOpaqueId) {
+  Note n;
+  n.vaultSource = QStringLiteral("49474834-288b-4ce0-be73-93e16e89c98c");
+  auto json = heap::state::noteToJson(n);
+  EXPECT_EQ(heap::state::noteFromJson(json).vaultSource, n.vaultSource);
+  json["vaultSource"] = QStringLiteral("/home/dev/vault");
+  EXPECT_TRUE(heap::state::noteFromJson(json).vaultSource.isEmpty());
+  n.vaultSource = QStringLiteral("C:/dev/vault");
+  EXPECT_FALSE(heap::state::noteToJson(n).contains("vaultSource"));
 }
 
 TEST_F(KnowAuditTest, R2_062_ExportOneNoteToAFile) {

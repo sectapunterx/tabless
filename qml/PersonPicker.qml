@@ -6,6 +6,7 @@
 // human. Anyone not there yet is created from the same box: the query doubles
 // as the new contact's name, so a miss costs one keystroke instead of a
 // detour through Docs.
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
@@ -72,6 +73,10 @@ Popup {
     readonly property int rowCount: root.matches.length + (root.canCreate ? 1 : 0)
     property int current: 0
 
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() { root.close(); }
+    }
     function open_() {
         candidates = AppController.pingCandidates();
         query = "";
@@ -81,8 +86,8 @@ Popup {
         searchField.forceActiveFocus();
     }
 
-    function _accept() {
-        if (root.pickOnly) {
+    function _accept(openCard = false) {
+        if (root.pickOnly || openCard) {
             let draft = null;
             if (root.current < root.matches.length) {
                 const c = root.matches[root.current];
@@ -95,8 +100,8 @@ Popup {
             } else if (root.canCreate) {
                 draft = AppController.newContactDraft(root.query.trim());
             }
-            // Someone you are waiting on is someone you have asked.
-            if (draft && draft._isNew) draft.state = "pinged";
+            // Looking up a conversation must not create a pending question.
+            if (draft && draft._isNew) draft.state = openCard ? "idle" : "pinged";
             if (draft && AppController.savePerson(draft)) {
                 root.close();
                 root.personPicked(draft.id);
@@ -110,6 +115,15 @@ Popup {
             root.draftRequested(AppController.newContactDraft(root.query.trim()));
             root.close();
         }
+    }
+
+    function acceptKey(event) {
+        event.accepted = true;
+        if (event.isAutoRepeat) return;
+        const candidate = root.matches[root.current];
+        const card = !root.pickOnly && candidate && candidate.source === "mattermost"
+            && !!(event.modifiers & Qt.ControlModifier);
+        root._accept(!!card);
     }
 
     function _move(delta) {
@@ -149,8 +163,9 @@ Popup {
             // way CommandPalette does.
             Keys.onDownPressed: root._move(1)
             Keys.onUpPressed: root._move(-1)
-            Keys.onReturnPressed: root._accept()
-            Keys.onEnterPressed: root._accept()
+            objectName: "person-picker-search"
+            Keys.onReturnPressed: event => root.acceptKey(event)
+            Keys.onEnterPressed: event => root.acceptKey(event)
         }
 
         Text {
@@ -240,11 +255,25 @@ Popup {
                                 if (crow.modelData.role) bits.push(crow.modelData.role);
                                 if (crow.modelData.handle) bits.push(crow.modelData.handle);
                                 if (crow.modelData.channel) bits.push(crow.modelData.channel);
+                                if (crow.modelData.server) bits.push(crow.modelData.server);
                                 return bits.join(" · ");
                             }
                             color: Theme.textMuted
                             font.pixelSize: Theme.fsXs
                             elide: Text.ElideRight
+                        }
+                    }
+
+                    PillButton {
+                        objectName: "person-picker-conversation"
+                        visible: !root.pickOnly && crow.modelData.source === "mattermost"
+                        small: true
+                        text: "Mattermost"
+                        keyHint: "Ctrl+Enter"
+                        actionHint: I18n.t("people.pick.chat").arg(crow.modelData.name)
+                        onClicked: {
+                            root.current = crow.index;
+                            root._accept(true);
                         }
                     }
 

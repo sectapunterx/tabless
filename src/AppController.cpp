@@ -14,6 +14,7 @@
 #include "cal/EventSpan.h"
 #include "cal/IcsCodec.h"
 #include "cal/IcsSubscription.h"
+#include "cal/IcsTransfer.h"
 #include "cal/MeetingChimes.h"
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
@@ -49,12 +50,14 @@
 #include "integrations/StatusMap.h"
 #include "integrations/StatusTime.h"
 #include "integrations/SyncState.h"
+#include "integrations/TrackerConnections.h"
 #include "integrations/TrackerEstimate.h"
 #include "integrations/TrackerFields.h"
 #include "integrations/TrackerImages.h"
 #include "integrations/TrackerMerge.h"
 #include "keys/KeyNames.h"
 #include "local/Effective.h"
+#include "local/IssueIndex.h"
 #include "local/Sessions.h"
 #include "markdown/JiraWiki.h"
 #include "markdown/MdHtml.h"
@@ -62,8 +65,7 @@
 #include "net/ExternalLink.h"
 #include "net/FeatureGate.h"
 #include "net/Network.h"
-#include "notes/ChecklistItems.h"
-#include "notes/MdVault.h"
+#include "notes/MeetingNotes.h"
 #include "notes/NoteChain.h"
 #include "notes/NoteGraph.h"
 #include "notes/NoteLinks.h"
@@ -82,9 +84,12 @@
 #include "platform/Paths.h"
 #include "platform/Sound.h"
 #include "platform/WindowFrame.h"
+#include "profile/ProfileArchive.h"
 #include "query/CommandQuery.h"
 #include "query/TaskQuery.h"
+#include "recap/ReportCalendar.h"
 #include "recap/WeeklyRecap.h"
+#include "recur/FreshTask.h"
 #include "recur/RecurrenceEngine.h"
 #include "safety/Immersion.h"
 #include "safety/SafetyText.h"
@@ -92,10 +97,12 @@
 #include "storage/Attachments.h"
 #include "storage/Snapshots.h"
 #include "storage/StateIO.h"
+#include "sync/GitSyncPolicy.h"
 #include "text/LocaleFormat.h"
 #include "text/PersonMatch.h"
 #include "text/TaskTextUtils.h"
 #include "text/UiLanguage.h"
+#include "undo/TaskChanges.h"
 #include "update/UpdateInstall.h"
 #include "update/Updater.h"
 #include "views/UiScale.h"
@@ -131,6 +138,7 @@
 #include <QScopedValueRollback>
 #include <QScopeGuard>
 #include <QScreen>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QSysInfo>
@@ -138,7 +146,6 @@
 #include <QThread>
 #include <QTime>
 #include <QUrl>
-#include <QUrlQuery>
 #include <QUuid>
 #include <QWindow>
 
@@ -163,7 +170,9 @@ namespace {
 // Calendar its own sidebar place on Ctrl+4 and Docs Ctrl+5 (dogfood
 // 2026-10-22), so My views start at Ctrl+6. A key the user gave an action of
 // their own keeps it: the new default steps aside (yieldDefaultsTo).
-constexpr int kShortcutsSchema = 6;
+// Schema 7 distinguishes deliberate unbindings from a shortcut temporarily
+// freed by a conflict. An existing use of Ctrl+Q keeps precedence over Quit.
+constexpr int kShortcutsSchema = 7;
 
 // Defined with the other load helpers below.
 bool slugLegacyPersonIds(Profile& pr);
@@ -259,6 +268,10 @@ struct I18nEntry {
 
 const QHash<QString, I18nEntry>& i18nTable() {
   static const QHash<QString, I18nEntry> table = {
+      {"selection.invalidFilter", {"Fix “%1” in the filter before selecting tasks.", "Исправьте «%1» в фильтре, чтобы выделить задачи."}},
+      {"selection.deleteChanged",
+       {"The selection or its contents changed. Nothing was deleted. Review the selection and try again.",
+        "Выборка или её содержимое изменились. Ничего не удалено. Проверьте выборку и повторите."}},
       {"task.created", {"Created: %1", "Создано: %1"}},
       {"task.idTaken", {"%1 already exists — pick another id", "%1 уже занят — выберите другой id"}},
       {"task.otherProfile", {"%1 was not saved: it belongs to another profile", "%1 не сохранена: она из другого профиля"}},
@@ -318,7 +331,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"update.installing", {"Installing — Tabless will restart…", "Установка — Tabless перезапустится…"}},
       {"update.installFailed", {"Could not install the update: %1", "Не удалось установить обновление: %1"}},
       {"update.installed", {"Updated to %1", "Обновлено до %1"}},
-      {"sync.noTracker", {"Connect a tracker in Settings → Integrations first", "Сначала подключите трекер: Настройки → Интеграции"}},
+      {"sync.noTracker", {"Connect a tracker in Settings → Trackers first", "Сначала подключите трекер в разделе Настройки → Трекеры"}},
       {"sync.failed", {"%1 sync failed: %2", "%1: синхронизация не удалась — %2"}},
       // A feature paused after failing works again / was switched off (2026-10-21).
       {"pause.resumed", {"%1 works again", "%1 снова работает"}},
@@ -401,8 +414,13 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"local.cardBackTimed", {"%1 has tracked time: it stays a card", "У %1 есть учтённое время: она остаётся карточкой"}},
       {"local.cardBackRefused",
        {"%1 holds its own text, labels or links: it stays a card", "В %1 есть свой текст, метки или связи: она остаётся карточкой"}},
+      {"local.relatedAmbiguous",
+       {"Several tasks match “%1”. Paste the full ticket URL.", "По «%1» найдено несколько задач. Вставьте полный адрес тикета."}},
       {"local.relatedNotFound", {"No task or link like “%1”", "Нет задачи или ссылки «%1»"}},
       // audit-tasks: toasts for operations that became undoable.
+      {"scratch.conflict",
+       {"Scratchpad changed elsewhere. Your edits are in the note “%1”.", "Черновик уже изменился. Ваши правки сохранены в заметке «%1»."}},
+      {"capture.private", {"Saved in Tabless", "Сохранено в Tabless"}},
       {"undo.changedSince", {"Can't undo that — it has been changed since", "Нельзя отменить — это уже изменили после"}},
       {"undo.column", {"Column change undone: %1", "Изменение колонки отменено: %1"}},
       {"undo.schedule", {"Scheduling undone: %1", "Планирование отменено: %1"}},
@@ -421,6 +439,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"carry.clear", {"%1: no longer planned for a day", "%1: больше не запланировано на день"}},
       {"carry.many", {"%1 tasks", "Задач: %1"}},
       {"carry.windows", {"the nearest free windows", "ближайшие свободные окна"}},
+      {"calendar.slotTaken", {"This slot is no longer free. Choose another time.", "Это время уже занято. Выберите другой интервал."}},
       {"carry.noWindow", {"no free window in the next two weeks", "нет свободного окна в ближайшие две недели"}},
       {"carry.clearDue", {"%1: deadline removed", "%1: срок снят"}},
       {"carry.dueStays",
@@ -443,16 +462,36 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"onboarding.freshUndone", {"Demo content restored", "Демо-данные возвращены"}},
       {"notes.deleted", {"Note deleted: %1", "Заметка удалена: %1"}},
       {"notes.restored", {"Note restored: %1", "Заметка восстановлена: %1"}},
-      {"calsub.readOnly", {"“%1” comes from the calendar “%2” — change it there", "«%1» из календаря «%2» — меняйте его там"}},
+      {"calsub.readOnly",
+       {"Open “%1” from “%2” to see available actions", "Откройте «%1» из календаря «%2», чтобы увидеть доступные действия"}},
       {"calsub.badLink",
        {"Not a calendar link: it should start with https:// or webcal://",
         "Это не ссылка на календарь: она должна начинаться с https:// или webcal://"}},
+      {"calsub.partial",
+       {"The response is incomplete or contains a single invitation. Kept the last calendar.",
+        "Ответ неполный или содержит отдельное приглашение. Оставлено прежнее расписание."}},
       {"calsub.notCalendar", {"The link answered, but not with a calendar", "Ссылка ответила, но это не календарь"}},
       {"calsub.tooBig", {"The calendar is larger than 20 MB", "Календарь больше 20 МБ"}},
       {"calsub.noLink",
        {"The link is not in the keychain any more — add the calendar again",
         "Ссылки больше нет в хранилище ключей — добавьте календарь заново"}},
-      {"calsub.defaultName", {"Outlook calendar", "Календарь Outlook"}},
+      {"calsub.outlookAlarmSaved",
+       {"Reminder saved in desktop Outlook. Server sync is unconfirmed.",
+        "Напоминание сохранено в Outlook на компьютере. Синхронизация с сервером не подтверждена."}},
+      {"calsub.outlookSubmitted",
+       {"Submitted to Outlook. Checking the calendar. Delivery is not confirmed.",
+        "Передано в Outlook. Обновляем календарь. Доставка не подтверждена."}},
+      {"calsub.davConfirmed",
+       {"The CalDAV server confirmed the change. Message delivery is not tracked.",
+        "Сервер CalDAV подтвердил изменение. Доставка писем не отслеживается."}},
+      {"calsub.davDenied", {"The server denied the calendar change.", "Сервер запретил изменение календаря."}},
+      {"calsub.changeConflict",
+       {"The meeting changed. Refresh and review it again.", "Встреча изменилась. Обновите календарь и проверьте её ещё раз."}},
+      {"calsub.changeUnknown",
+       {"Could not confirm the change. Check the calendar before trying again.",
+        "Не удалось подтвердить изменение. Перед повтором проверьте календарь."}},
+      {"calsub.badStart", {"Enter a new local start as YYYY-MM-DD HH:mm.", "Укажите новое местное время в формате ГГГГ-ММ-ДД ЧЧ:ММ."}},
+      {"calsub.defaultName", {"ICS calendar", "Календарь ICS"}},
       {"calsub.desktopName", {"Outlook on this computer", "Outlook на этом компьютере"}},
       {"calsub.noDesktop", {"No Outlook on this computer answers", "На этом компьютере Outlook не отвечает"}},
       {"calsub.desktopTwice", {"Outlook on this computer is already added", "Outlook этого компьютера уже добавлен"}},
@@ -473,6 +512,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notes.undo.merge", {"Merge undone: %1", "Объединение отменено: %1"}},
       {"docs.untitledPage", {"Untitled page", "Без названия"}},
       {"docs.undo.deletePage", {"Page deleted", "Страница удалена"}},
+      {"docs.undo.editPage", {"Page edited: %1", "Изменение страницы «%1»"}},
       {"notes.daily", {"Today's note", "Заметка на сегодня"}},
       {"notes.vault.badFolder", {"That folder could not be opened.", "Не удалось открыть папку."}},
       {"notes.vault.unreadable", {"Could not read %1", "Не удалось прочитать %1"}},
@@ -480,7 +520,23 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notes.vault.binary", {"Skipped %1: not a text file", "Пропущен %1: это не текстовый файл"}},
       {"notes.vault.conflict", {"%1 changed both here and on disk — kept both", "%1 изменён и здесь, и на диске — сохранены обе версии"}},
       {"notes.vault.conflictSuffix", {" (from disk)", " (с диска)"}},
+      {"notes.actions.undo", {"Task extraction undone", "Создание задач из заметки отменено"}},
       {"notes.vault.undo", {"Notes import undone", "Импорт заметок отменён"}},
+      {"notes.vault.sourceLost",
+       {"Folder pairing changed. Preview this folder again.", "Связь с папкой изменилась. Откройте предпросмотр заново."}},
+      {"notes.vault.changed",
+       {"Files or notes changed since preview. Review the folder again.",
+        "После просмотра изменились файлы или заметки. Проверьте папку ещё раз."}},
+      {"notes.vault.attachmentError", {"Cannot copy %1. No notes imported.", "Не удалось скопировать %1. Заметки не импортированы."}},
+      {"notes.vault.tooMany",
+       {"Outside this import’s limits (20,000 files, 256 MB or 12 nested folders):",
+        "За пределами импорта (20 000 файлов, 256 МБ или 12 уровней вложенности):"}},
+      {"notes.vault.busy", {"Another export is in progress.", "Экспорт уже выполняется."}},
+      {"notes.vault.attention", {"Check the Markdown file for %1", "Проверьте Markdown-файл заметки «%1»"}},
+      {"notes.vault.localError",
+       {"Cannot save the folder association. No notes imported.", "Не удалось записать связь с папкой. Заметки не импортированы."}},
+      {"notes.vault.unknown", {"Previous import on another device", "Прошлый импорт на другом устройстве"}},
+      {"notes.vault.legacy", {"Older import without a source", "Старый импорт без источника"}},
       {"docs.pageDeleted", {"Page deleted: %1", "Страница удалена: %1"}},
       {"docs.pagesDeleted", {"Page deleted: %1 and %2 subpage(s)", "Удалена страница %1 и подстраниц: %2"}},
       {"search.notes", {"Notes", "Заметки"}},
@@ -490,6 +546,22 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notes.undo.unpin", {"Unpin undone: %1", "Открепление отменено: %1"}},
       {"notes.undo.move", {"Move undone: %1", "Перемещение отменено: %1"}},
       {"notes.undo.folder", {"Folder change undone: %1", "Изменение папки отменено: %1"}},
+      {"ics.change.agenda", {"agenda", "повестка"}},
+      {"ics.change.room", {"location or call link", "место или ссылка на звонок"}},
+      {"ics.change.guests", {"guests or attendance", "участники или ответы"}},
+      {"ics.change.repeat", {"recurrence or exceptions", "повторы или исключения"}},
+      {"ics.change.alert", {"availability or reminders", "занятость или напоминания"}},
+      {"ics.change.cancel", {"cancellation", "отмена"}},
+      {"ics.unsupportedMethod",
+       {"Skipped %1. An invitation response cannot replace the original event.",
+        "Пропущено %1. Ответ на приглашение не заменяет исходное событие."}},
+      {"ics.unsafeSeries",
+       {"Kept %1. Check the occurrence ID, range and revision in the source file.",
+        "Изменения %1 не применены. Проверьте идентификатор повтора, диапазон и версию в файле."}},
+      {"ics.stale", {"Kept the newer revision of %1", "Оставлена более новая версия %1"}},
+      {"ics.ambiguous", {"Could not identify the original meeting for %1", "Не удалось однозначно определить исходную встречу для %1"}},
+      {"ics.detached", {"Created a separate local copy of %1", "Создана отдельная локальная копия %1"}},
+      {"ics.changed", {"Calendar or file changed. Preview again.", "Файл или календарь изменился. Откройте предпросмотр заново."}},
       {"ics.error.open", {"Could not read that file.", "Не удалось прочитать файл."}},
       {"undo.importIcs", {"Import undone", "Импорт отменён"}},
       {"event.scheduleUndone", {"Scheduling undone: %1", "Планирование отменено: %1"}},
@@ -508,6 +580,8 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.cal.next.label", {"Calendar: next", "Календарь: вперёд"}},
       {"shortcut.cal.next.desc",
        {"Step forward one day, week or month, as the calendar shows.", "Шаг вперёд на день, неделю или месяц — как показывает календарь."}},
+      {"shortcut.cal.findMeeting.label", {"Calendar: find a meeting", "Календарь: найти встречу"}},
+      {"shortcut.cal.findMeeting.desc", {"Find a meeting and open its occurrence.", "Найти встречу и открыть нужный повтор."}},
       {"shortcut.cal.goToDate.label", {"Calendar: go to date", "Календарь: перейти к дате"}},
       {"shortcut.cal.goToDate.desc", {"Open a date picker and jump straight there.", "Открыть выбор даты и перейти сразу к ней."}},
       {"shortcut.notes.new.label", {"Notes: new note", "Заметки: новая заметка"}},
@@ -676,6 +750,12 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"ping.nudgeBody", {"%1 · you wrote %2 ago", "%1 · написал %2 назад"}},
       {"notify.action.wrote", {"Wrote", "Написал"}},
       {"person.replied", {"%1 replied", "Ответил: %1"}},
+      {"person.written", {"Marked as written to %1", "Отмечено как написанное · %1"}},
+      {"person.owe", {"I owe %1 a reply", "От меня ждут ответа · %1"}},
+      {"person.deferred", {"Moved to %1", "Перенесено на %1"}},
+      {"person.chooseQuestion", {"Which question did they answer?", "На какой вопрос ответили?"}},
+      {"person.linkUndone", {"Question restored", "Вопрос восстановлен"}},
+      {"person.staleQuestion", {"This question changed. Reopen it.", "Вопрос изменился. Откройте его снова."}},
       {"person.stateUndone", {"Back on the list: %1", "Снова в списке: %1"}},
       {"person.backToTodo", {"Message again: %1", "Снова написать: %1"}},
       {"threads.ignored", {"Thread ignored · it comes back if someone writes in it", "Тред в игноре · вернётся, если в нём напишут снова"}},
@@ -724,7 +804,6 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"ci.passedTitleN", {"CI passed in %1 merge requests", "CI прошёл в %1 MR"}},
       {"ci.summaryTitle", {"CI while you were away: %1 failed, %2 passed", "CI, пока вас не было: упал — %1, прошёл — %2"}},
       {"profile.mdCopied", {"Profile Markdown copied to clipboard", "Markdown профиля скопирован в буфер"}},
-      {"profile.weeklyCopied", {"Weekly report copied to clipboard", "Недельный отчёт скопирован в буфер"}},
       {"profile.imported", {"Profile imported: %1", "Импортирован профиль: %1"}},
       {"tasks.renamed", {"Tasks renamed: %1", "Переименовано задач: %1"}},
       {"tasks.renameTaken", {"Ids not renamed: %1 is already taken (%2 in all)", "Номера не переименованы: %1 уже занят (всего %2)"}},
@@ -750,6 +829,9 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notify.waitingOn", {"waiting on %1", "ждёт ответа: %1"}},
       {"backup.restored", {"Restored from %1", "Восстановлено из %1"}},
       {"history.notFound", {"That snapshot is gone", "Этого снимка больше нет"}},
+      {"history.changed",
+       {"The data changed after the preview. Check the latest comparison and try again.",
+        "Данные изменились после предпросмотра. Сверьте изменения ещё раз."}},
       {"history.damaged", {"That snapshot cannot be read", "Этот снимок не читается"}},
       {"history.newer", {"That snapshot was made by a newer Tabless", "Этот снимок сделан более новой версией Tabless"}},
       {"history.restored",
@@ -869,7 +951,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"profile.mergedKept", {"Merged into %1: %2 added, kept as they were: %3", "Слито с «%1»: добавлено %2, оставлены как были: %3"}},
       {"event.newDefault", {"New event", "Новое событие"}},
       {"palette.fromTemplate", {"New from template: %1", "Новая по шаблону: %1"}},
-      {"palette.templateSub", {"template", "шаблон"}},
+      {"palette.templateSub", {"Enter creates a local task · Undo available", "Enter создаст личную задачу · Можно отменить"}},
       {"palette.profileTasks", {"%1 tasks", "задач: %1"}},
       {"palette.repeats", {"repeats", "повторяется"}},
       // ---- Shortcuts catalog (labels + descriptions) ----
@@ -1062,10 +1144,15 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"shortcut.sync.all.label", {"Sync everything", "Синхронизировать всё"}},
       {"shortcut.sync.all.desc", {"Pulls every connected tracker now.", "Забирает данные всех подключённых трекеров сейчас."}},
       {"shortcut.profile.weeklyReport.desc",
-       {"Copies a Markdown report of tasks marked done in the last 7 days, with tracked time.",
-        "Копирует Markdown-отчёт задач, завершённых за последние 7 дней, с учётом времени."}},
+       {"Review the weekly Markdown report before copying.", "Открывает недельный отчёт для проверки перед копированием."}},
       {"shortcut.tweaks.open.label", {"Appearance settings", "Настройки внешнего вида"}},
       {"shortcut.tweaks.open.desc", {"Settings, scrolled to Appearance.", "Настройки на разделе «Внешний вид»."}},
+      {"shortcut.profile.open.label", {"Switch profile", "Сменить профиль"}},
+      {"shortcut.profile.open.desc", {"Open the profile menu.", "Открыть меню профилей."}},
+      {"shortcut.app.report.label", {"Report an issue", "Сообщить о проблеме"}},
+      {"shortcut.app.report.desc", {"Preview a report before sharing it.", "Проверить содержимое отчёта перед отправкой."}},
+      {"shortcut.app.quit.label", {"Quit Tabless", "Выйти из Tabless"}},
+      {"shortcut.app.quit.desc", {"Save changes and stop background capture.", "Сохранить работу и завершить фоновый захват."}},
       {"shortcut.workspace.customize.label", {"Workspace Studio", "Конструктор интерфейса"}},
       {"shortcut.workspace.customize.desc", {"Toggle layout customization mode.", "Открыть или закрыть конструктор интерфейса."}},
       {"shortcut.hotkeys.open.label", {"Keyboard cheat sheet", "Шпаргалка клавиш"}},
@@ -1159,18 +1246,22 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"notify.blockBody", {"planned for %1–%2", "запланировано на %1–%2"}},
       {"notify.remindTitle", {"Reminder: %1", "Напоминание: %1"}},
       {"notify.selfRemindBody", {"Reminder · %1", "Напоминание · %1"}},
-      {"notify.selfRemindLate", {"Reminder · %1, while Tabless was closed", "Напоминание · %1, пока Tabless был закрыт"}},
+      {"notify.selfRemindLate", {"Late reminder · %1", "Пропущенное напоминание · %1"}},
       {"notify.selfRemindMoved", {"I'll remind you %1 at %2", "Напомню %1 в %2"}},
       {"notify.action.plus15", {"+15 min", "+15 мин"}},
       {"notify.action.tomorrow", {"Tomorrow", "Завтра"}},
       {"notify.remindBody", {"at %1", "на %1"}},
-      {"notify.remindLate", {"at %1, while Tabless was closed", "на %1, пока Tabless был закрыт"}},
+      {"notify.remindLate", {"late · %1", "с опозданием · %1"}},
       {"notify.action.snooze", {"Snooze", "Отложить"}},
       {"remind.set", {"Reminder at %1", "Напомню в %1"}},
       {"remind.setLead", {"Reminder %1 min before", "Напомню за %1 мин"}},
       {"remind.cleared", {"Reminder removed", "Напоминание снято"}},
       {"remind.noTime",
        {"“%1” has no time yet: give it one, or say when to remind", "У «%1» нет времени: задайте его или скажите, когда напомнить"}},
+      {"safety.blocked", {"Blocked tasks · %1", "Заблокированные задачи · %1"}},
+      {"remind.expired",
+       {"This reminder is over 12 hours late. Choose another time.", "Опоздание больше 12 часов. Выберите новое время напоминания."}},
+      {"remind.stale", {"The task or its reminder has changed", "Задача или время напоминания изменились"}},
       {"remind.unknown", {"Can’t read “%1” as a time", "Не понял «%1» как время"}},
       {"undo.remind", {"Reminder for %1", "Напоминание для %1"}},
       {"notify.action.snooze15", {"In 15 min", "Через 15 мин"}},
@@ -1239,6 +1330,18 @@ AppController::AppController(QObject* parent) :
     }));
   }
   m_saveTimer->setSingleShot(true);
+  m_noteReadCache = std::make_unique<heap::notes::ReadCache>();
+  m_taskReadCache = std::make_unique<heap::notes::ReadCache>();
+  const auto watchCatalogue = [this](QAbstractItemModel& model, heap::notes::ReadCache* cache) {
+    connect(&model, &QAbstractItemModel::modelReset, this, [cache]() {
+      cache->clear();
+    });
+    connect(&model, &QAbstractItemModel::rowsRemoved, this, [cache]() {
+      cache->clear();
+    });
+  };
+  watchCatalogue(m_notes, m_noteReadCache.get());
+  watchCatalogue(m_tasks, m_taskReadCache.get());
   m_saveTimer->setInterval(300);
   connect(m_saveTimer, &QTimer::timeout, this, &AppController::saveStateNow);
   m_saver = std::make_unique<heap::storage::AsyncSaver>();
@@ -1280,22 +1383,26 @@ AppController::AppController(QObject* parent) :
     logEvent(kind, message);
   });
   connect(this, &AppController::undoableToast, this, [this](const QString& message, int) {
-    logEvent(QStringLiteral("undo"), message);
+    logForProfile(m_activeProfileId, QStringLiteral("undo"), message, {}, {}, undoSerialForToast());
   });
   // A toast with an action leaves the screen too (APP-225): what it said is
   // kept, and an entry about tasks opens them.
   connect(this, &AppController::settingsReset, this, [this](const QString& message) {
-    logEvent(QStringLiteral("undo"), message);
+    logForProfile(m_activeProfileId, QStringLiteral("undo"), message, {}, {}, settingsUndoSerial());
   });
   connect(this,
           &AppController::safetyNotice,
           this,
-          [this](const QString&, const QString& title, const QString& body, const QStringList& taskIds) {
-            logEvent(QStringLiteral("info"), title.isEmpty() ? body : title + QStringLiteral(" · ") + body, taskIds);
+          [this](const QString& kind, const QString& title, const QString& body, const QStringList& taskIds, const QString& owner) {
+            const auto route = owner.isEmpty() ? QString() : QStringLiteral("safety/") + kind + "/" + owner;
+            logForProfile(owner, QStringLiteral("info"), title.isEmpty() ? body : title + QStringLiteral(" · ") + body, taskIds, route);
           });
   // A reminder that was shown, for the log's "reminders" tab (DG-122).
-  connect(this, &AppController::reminderToast, this, [this](const QString&, const QString& message) {
-    logEvent(QStringLiteral("reminder"), message);
+  connect(this, &AppController::reminderToast, this, [this](const QString& id, const QString& message) {
+    const auto [kind, ref] = heap::notify::parseRoutingId(id);
+    const QString owner =
+        kind == QLatin1String("meeting") ? QString() : heap::notify::parseTaskRef(heap::notify::splitOccurrence(ref).first).first;
+    logForProfile(owner, QStringLiteral("reminder"), message, {}, id.isEmpty() ? QString() : QStringLiteral("reminder/") + id);
   });
   connect(this, &AppController::updateAvailable, this, [this](const QString& version, const QString&) {
     // The tag is "v0.9.0"; the sentence reads "Version 0.9.0 is ready".
@@ -1407,14 +1514,14 @@ AppController::AppController(QObject* parent) :
               return;  // nobody to show it to; a held one would be saved as pending
             }
             // Focus mode holds it until the user asks (APP-160).
-            if(holdForImmersion({.title = title, .body = body, .kind = kind, .taskId = QString()})) {
+            if(holdForImmersion({.title = title, .body = body, .kind = kind, .taskId = QString(), .routeId = routeId})) {
               return;
             }
             // Quiet hours hold a notification until they end rather than dropping
             // it. A meeting or the standup is an appointment and goes through.
             const bool appointment = kind == QStringLiteral("meeting") || kind == QStringLiteral("standup");
-            if(!appointment && inQuietHours(QDateTime::currentDateTime())) {
-              holdNotification({title, body, kind, QString()});
+            if(!appointment && inQuietHours(m_automationNow.isValid() ? m_automationNow : QDateTime::currentDateTime())) {
+              holdNotification({title, body, kind, QString(), routeId});
               return;
             }
             const QVariantMap notif = settingsMap().value("notifications").toMap();
@@ -1439,7 +1546,8 @@ AppController::AppController(QObject* parent) :
               n.category = kind;
               if(!routeId.isEmpty() && m_notifier->supportsActions()) {
                 const bool canJoin =
-                    kind == QStringLiteral("meeting") && !meetingJoinUrl(heap::notify::parseRoutingId(routeId).second).isEmpty();
+                    kind == QStringLiteral("meeting") &&
+                    !meetingJoinUrl(heap::notify::parseMeetingRef(heap::notify::parseRoutingId(routeId).second).id).isEmpty();
                 n.actions = reminderActions(kind, canJoin);
               }
               m_notifier->post(n);
@@ -1450,7 +1558,12 @@ AppController::AppController(QObject* parent) :
             }
             // The title is what says why ("Starting now", "Deadline in 1 hour"); the
             // in-app toast used to show only the body, a bare task title.
-            emit toast(title.isEmpty() ? body : title + QStringLiteral(" · ") + body);
+            const auto message = title.isEmpty() ? body : title + QStringLiteral(" · ") + body;
+            if(appointment && !routeId.isEmpty()) {
+              emit reminderToast(routeId, message, kind);
+            } else {
+              emit toast(message);
+            }
           });
 
   // Invalidate the status-count cache from the model's own signals, so every
@@ -1560,6 +1673,16 @@ AppController::AppController(QObject* parent) :
 
   // Periodic background personal Git sync (every 10 minutes) when enabled;
   // skipped in headless CLI and automated tests.
+  connect(this, &AppController::profilesChanged, this, [this, before = heap::sync::profileInstances(m_profiles)]() mutable {
+    const auto now = heap::sync::profileInstances(m_profiles);
+    if(before != now) {
+      before = now;
+      if(!settingsMap().value("gitSync").toMap().value("remote").toString().isEmpty()) {
+        heap::sync::renewScope(m_settingsExtra);
+      }
+    }
+    emit gitSyncChanged();
+  });
   m_gitAutoSyncTimer = new QTimer(this);
   m_gitAutoSyncTimer->setTimerType(Qt::VeryCoarseTimer);
   m_gitAutoSyncTimer->setInterval(10 * 60 * 1000);
@@ -1567,14 +1690,14 @@ AppController::AppController(QObject* parent) :
     if(m_gitSyncRunning) {
       return;
     }
-    const QVariantMap cfg = settingsMap().value(QStringLiteral("gitSync")).toMap();
+    const QVariantMap cfg = gitSyncStatus();
     if(cfg.value(QStringLiteral("autoSync")).toBool() && !cfg.value(QStringLiteral("remote")).toString().trimmed().isEmpty()) {
-      runPersonalGitSync();
+      runPersonalGitSync(false);
     }
   });
   if(!s_headless && !QStandardPaths::isTestModeEnabled() && qEnvironmentVariableIsEmpty("HEAP_QML_TEST_FILE") &&
      qEnvironmentVariableIsEmpty("HEAP_TEST_MODE")) {
-    const QVariantMap cfg = settingsMap().value(QStringLiteral("gitSync")).toMap();
+    const QVariantMap cfg = gitSyncStatus();
     if(cfg.value(QStringLiteral("autoSync")).toBool() && !cfg.value(QStringLiteral("remote")).toString().trimmed().isEmpty()) {
       m_gitAutoSyncTimer->start();
     }
@@ -1590,6 +1713,14 @@ AppController::AppController(QObject* parent) :
     }
   }
 
+  connect(this, &AppController::todayChanged, this, &AppController::waitingOnChanged);
+  connect(this, &AppController::activeProfileChanged, this, &AppController::closeMattermost);
+  connect(&m_people, &PersonModel::dataChanged, this, [this] {
+    if(!m_waitingOn.isEmpty()) {
+      emit waitingOnChanged();
+    }
+  });
+
   // ---- Global hotkeys (OS-level Quick-capture) ----
   // Registered after loadStateOnStart() so any user rebind of the capture
   // sequences is already applied. On non-Windows platforms this is a no-op and
@@ -1604,6 +1735,7 @@ AppController::AppController(QObject* parent) :
     // ---- Git watcher ----
     m_gitWatcher = std::make_unique<heap::git::GitWatcher>(this);
     connect(m_gitWatcher.get(), &heap::git::GitWatcher::branchChanged, this, &AppController::onGitBranchChanged);
+    connect(m_gitWatcher.get(), &heap::git::GitWatcher::branchCreated, this, &AppController::finishBranchCreation);
     connect(m_gitWatcher.get(), &heap::git::GitWatcher::repoStateUpdated, this, &AppController::onGitRepoState);
     connect(m_gitWatcher.get(), &heap::git::GitWatcher::commitsUpdated, this, &AppController::onGitCommits);
     connect(m_gitWatcher.get(), &heap::git::GitWatcher::workingTreeChecked, this, &AppController::onWorkingTreeChecked);
@@ -1621,28 +1753,28 @@ AppController::AppController(QObject* parent) :
         }
       });
     }
-    // "Waiting 2d" counts calendar days, so it moves on at midnight (APP-158).
-    connect(this, &AppController::todayChanged, this, &AppController::waitingOnChanged);
-    connect(
-        m_gitWatcher.get(), &heap::git::GitWatcher::prInfoUpdated, this, [this](const QString&, const QString& br, const QVariantMap& pr) {
-          const heap::git::BranchTaskMatcher m(collectPrefixes());
-          const auto mr = m.extract(br);
-          if(!mr.matched) {
-            return;
-          }
-          QVariantMap entry;
-          entry["prState"] = pr.value("state");
-          entry["prNumber"] = pr.value("number");
-          entry["prUrl"] = pr.value("url");
-          entry["prMove"] = pr.value("move");
-          entry["prMoveReason"] = pr.value("moveReason");
-          entry["prChecks"] = pr.value("checks");
-          entry["prChecksHead"] = pr.value("checksHead");
-          entry["prHeadSha"] = pr.value("headSha");
-          entry["prSeenAt"] = pr.value("fetchedAt");
-          putPrReviewFacts(entry, pr);
-          m_tasks.setGitInfoForId(taskIdForBranchMatch(mr.taskId), entry);
-        });
+    connect(m_gitWatcher.get(),
+            &heap::git::GitWatcher::prInfoUpdated,
+            this,
+            [this](const QString& repo, const QString& br, const QVariantMap& pr) {
+              const auto id = gitTaskForTree(repo, br);
+              if(id.isEmpty() || m_tasks.indexOfId(id) < 0) {
+                return;
+              }
+              QVariantMap entry;
+              entry["prState"] = pr.value("state");
+              entry["prNumber"] = pr.value("number");
+              entry["prUrl"] = pr.value("url");
+              entry["prMove"] = pr.value("move");
+              entry["prMoveReason"] = pr.value("moveReason");
+              entry["prChecks"] = pr.value("checks");
+              entry["prChecksHead"] = pr.value("checksHead");
+              entry["prHeadSha"] = pr.value("headSha");
+              entry["prSeenAt"] = pr.value("fetchedAt");
+              putPrReviewFacts(entry, pr);
+              m_tasks.setGitInfoForId(id, entry);
+            });
+    pushForgeCredentials();
     applyGitSettingsFromMap(settingsMap().value("git").toMap());
     connect(this, &AppController::appSettingsJsonChanged, this, [this]() {
       applyGitSettingsFromMap(settingsMap().value("git").toMap());
@@ -1754,14 +1886,16 @@ AppController::AppController(QObject* parent) :
     // delay lets settings load and the QML toast bar come up first.
     // A channel build checks its own channel (dogfood 2026-10-20 #10). A
     // Flatpak's updates come from its store, so it never checks (Flathub).
-    QTimer::singleShot(3000, this, &AppController::autoCheckForUpdates);
-    // A window left open for days still hears of a release: hourly ticks,
-    // of which the updater's gate lets one a day through.
-    m_updateTimer = new QTimer(this);
-    m_updateTimer->setTimerType(Qt::VeryCoarseTimer);
-    m_updateTimer->setInterval(60 * 60 * 1000);
-    connect(m_updateTimer, &QTimer::timeout, this, &AppController::autoCheckForUpdates);
-    m_updateTimer->start();
+    if(!m_updatesFromStore && !manualUpdatesOnly() && !QStandardPaths::isTestModeEnabled()) {
+      QTimer::singleShot(3000, this, &AppController::autoCheckForUpdates);
+      // A window left open for days still hears of a release. The updater
+      // applies the daily gate and backs off after a failed request.
+      m_updateTimer = new QTimer(this);
+      m_updateTimer->setTimerType(Qt::VeryCoarseTimer);
+      m_updateTimer->setInterval(60 * 60 * 1000);
+      connect(m_updateTimer, &QTimer::timeout, this, &AppController::autoCheckForUpdates);
+      m_updateTimer->start();
+    }
     // Writes to trackers became opt-in (APP-243): say so once to whoever had
     // a tracker connected, after the toast bar is up.
     QTimer::singleShot(3500, this, [this]() {
@@ -1774,18 +1908,68 @@ AppController::AppController(QObject* parent) :
 
   // ---- Tracker sync (HEAP-74/75) ----
   m_secretStore = new heap::integrations::SecretStore(this);
-  // The keychain refused a sign-in (R2-040): the token lives only in memory
-  // until the user picks the file or a retry, so the card asks.
-  connect(
-      m_secretStore, &heap::integrations::SecretStore::keychainWriteFailed, this, [this](const QString& providerId, const QString& error) {
-        const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(providerId);
-        m_keychainProblem = QVariantMap{
-            {QStringLiteral("provider"), providerId},
-            {QStringLiteral("name"), d ? d->displayName : providerId},
-            {QStringLiteral("error"), error},
-        };
-        emit keychainProblemChanged();
-      });
+  // A locked desktop keyring is recoverable. Ask only for a configured
+  // account, never for every empty slot enumerated during startup.
+  const auto updateAccess = [this](const QString& id, bool reading, bool resolved) {
+    auto services = m_keychainProblem.value("services").toMap();
+    bool dismissed = m_keychainProblem.value("dismissed").toBool();
+    if(resolved) {
+      if(!services.remove(id)) {
+        return;
+      }
+    } else {
+      if(reading && id != QStringLiteral("calsub")) {
+        const auto settings = settingsMap();
+        const auto account = settings.value("integrations").toMap().value(id).toMap();
+        const auto net = settings.value("network").toMap();
+        if(id == QStringLiteral("network")
+               ? net.value("proxyMode").toString() != QStringLiteral("manual") && net.value("clientCertFile").toString().isEmpty()
+               : !account.value("connected").toBool() && account.value("heldSecrets").toStringList().isEmpty()) {
+          return;
+        }
+      }
+      // A write failure matters even after a user dismissed a failed read.
+      // No raw platform errors or secret field names are sent to the UI.
+      if(services.contains(id) && (reading || !services.value(id).toBool())) {
+        return;
+      }
+      if(!reading) {
+        dismissed = false;
+      }
+      services.insert(id, reading);
+    }
+    m_keychainProblem.clear();
+    if(!services.isEmpty()) {
+      QStringList names;
+      bool readingOnly = true;
+      for(auto it = services.cbegin(); it != services.cend(); ++it) {
+        const auto* d = heap::integrations::findDescriptor(it.key());
+        names.append(d                                       ? d->displayName
+                     : it.key() == QStringLiteral("calsub")  ? tr_("settings.section.calendar.title")
+                     : it.key() == QStringLiteral("network") ? tr_("settings.section.network.title")
+                                                             : it.key());
+        readingOnly = readingOnly && it.value().toBool();
+      }
+      m_keychainProblem = {
+          {"services", services}, {"name", names.join(QStringLiteral(", "))}, {"reading", readingOnly}, {"dismissed", dismissed}};
+    }
+    emit keychainProblemChanged();
+  };
+  connect(m_secretStore, &heap::integrations::SecretStore::keychainWriteFailed, this, [updateAccess](const QString& id, const QString&) {
+    updateAccess(id, false, false);
+  });
+  connect(m_secretStore, &heap::integrations::SecretStore::keychainReadFailed, this, [updateAccess](const QString& id, const QString&) {
+    updateAccess(id, true, false);
+  });
+  connect(m_secretStore, &heap::integrations::SecretStore::keychainRecovered, this, [updateAccess](const QString& id) {
+    updateAccess(id, false, true);
+  });
+  connect(m_secretStore, &heap::integrations::SecretStore::credentialsReloaded, this, [this]() {
+    applyNetworkSettings();
+    applyIntegrationSettings();
+    applyCalendarSubscriptions();
+    emit integrationSecretsChanged();
+  });
   // Connecting or disconnecting a tracker changes the sources the sync
   // indicator lists.
   connect(this, &AppController::appSettingsJsonChanged, this, &AppController::integrationHealthChanged);
@@ -1811,13 +1995,13 @@ AppController::AppController(QObject* parent) :
     secretKeys.append({QStringLiteral("network"), QStringLiteral("clientCertPassword")});
     for(const heap::integrations::ProviderDescriptor& d : heap::integrations::providerCatalog()) {
       for(const QString& f : d.secretKeys) {
-        secretKeys.append({d.id, f});
+        secretKeys.append({d.id, trackerCredentialField(d.id, f)});
       }
       // The refresh token is written by the OAuth flow rather than by a card
       // field, so it is not in secretKeys — but it still has to come back from
       // the keychain, or the session ends at the first token expiry.
       if(d.oauth.supported) {
-        secretKeys.append({d.id, QStringLiteral("refreshToken")});
+        secretKeys.append({d.id, trackerCredentialField(d.id, QStringLiteral("refreshToken"))});
       }
     }
     // Providers that need a secret build after the async keychain read completes.
@@ -1905,7 +2089,28 @@ AppController::AppController(QObject* parent) :
     }
   }  // !s_headless
   connect(this, &AppController::activeProfileChanged, this, [this]() {
+    // Board ids, log targets and unseen markers are local to a profile.
+    ++m_unseenRevision;
+    emit unseenTasksChanged();
+    emit syncNewTaskIdsChanged();
+    emit eventLogChanged();
+    // A previous profile's confirmation cannot survive a round trip
+    // while OAuth is renewing. Keep the pending record for its answer.
+    m_trackerEditsBeforeProfileChange = m_trackerEditSerial;
+    if(m_taskDeletion.profile != m_activeProfileId) {
+      m_taskDeletion = {};
+    }
+    emit integrationHealthChanged();
     if(m_gitWatcher) {
+      m_gitChoice.clear();
+      m_todoScans.clear();
+      rebuildGitCommits();
+      m_gitPrompt.clear();
+      m_codeOwners.clear();
+      m_dismissedOwnerPings.clear();
+      m_trackerOwnersAt.clear();
+      emit codeOwnersChanged();
+      pushForgeCredentials();
       m_gitWatcher->setPrefixes(collectPrefixes());
       refreshFocusedTaskId();
     }
@@ -1923,6 +2128,10 @@ AppController::AppController(QObject* parent) :
     applyProfileToModels(p);
   } else if(m_profiles.isEmpty()) {
     seedStartingWorkspace();
+  }
+  if(!s_headless) {
+    initInbox();
+    loadCiSeen(QDateTime::currentDateTime());
   }
 
   // ── Person-id migration ──
@@ -1945,12 +2154,20 @@ AppController::AppController(QObject* parent) :
     }
   }
 
+  if(!s_headless) {
+    initVaultLinks();
+  }
   // Start-up's own bookkeeping saves are not user edits: a read-only session
   // opened on a locked file may still reopen it by itself.
   m_editsWhileBlocked = false;
 }
 
 AppController::~AppController() {
+  cancelPersonalGitSync();
+  cancelVaultRequest({});
+  if(m_inboxChanged) {
+    saveInbox();
+  }
   for(const auto& provider : m_syncProviders) {
     disconnect(provider.get(), &QObject::destroyed, this, nullptr);
   }
@@ -1967,10 +2184,14 @@ AppController::~AppController() {
   // seconds at most: a hung Outlook does not hold the app open.
   heap::cal::OutlookWatch::retire(m_outlookWatch);
   m_outlookWatch = nullptr;
-  // An Outlook read still running would call back into a dead controller.
+  // The worker owns only a copy of the range/command. Detach its GUI
+  // callback so a COM prompt cannot hold the UI thread during shutdown.
   if(m_outlookThread != nullptr) {
-    m_outlookThread->wait();
-    delete m_outlookThread;
+    disconnect(m_outlookThread, nullptr, this, nullptr);
+    connect(m_outlookThread, &QThread::finished, m_outlookThread, &QObject::deleteLater);
+    if(m_outlookThread->isFinished()) {
+      m_outlookThread->deleteLater();
+    }
     m_outlookThread = nullptr;
   }
   flushSave();
@@ -2091,7 +2312,7 @@ QString AppController::trIn_(const QString& key, bool ru) const {
     if(own.isNull()) {
       own = heap::safety::text(key, ru);
     }
-    return own.isNull() ? key : own;
+    return own.isNull() ? m_i18n.lookup(ru ? QStringLiteral("ru") : QStringLiteral("en"), key) : own;
   }
   return QString::fromUtf8(ru ? it->ru : it->en);
 }
@@ -2111,12 +2332,18 @@ void AppController::setCurrentView(const QString& requested) {
   m_currentView = v;
   m_sectionViews.insert(heap::views::sectionOf(v), v);
   clearSelection();
-  // Going to Notes opens a new, empty note (dogfood 2026-10-20) — unless a
-  // note was asked for on the way (a link, a search hit).
-  if(entering && !std::exchange(m_noteOpenRequested, false)) {
-    startFreshNote();
+  // Switching views resumes the document. Only the first visit to an empty
+  // notebook needs a draft. Ctrl+N and the plus button still create one.
+  if(entering && m_notes.indexOfId(m_activeNoteId) < 0) {
+    if(m_notes.items().isEmpty()) {
+      adoptOrphanNotesState();
+      if(m_notes.items().isEmpty()) {
+        makeBlankNote(false);
+      }
+    } else {
+      setActiveNoteId(recentNoteIds().first());
+    }
   }
-  m_noteOpenRequested = false;
   emit currentViewChanged();
   scheduleSave();
 }
@@ -2410,7 +2637,7 @@ void AppController::syncActiveNoteBody() {
   const bool wasFollowing = was == n.title || (was.isEmpty() && !firstH1(m_notesState).isEmpty());
   const bool followed = wasFollowing && (firstH1(n.body).isEmpty() || !firstH1(m_notesState).isEmpty());
   if(!now.isEmpty() && now != n.title && (followed || isPlaceholderNoteTitle(n.title)) &&
-     heap::notes::backlinksTo(n.id, m_notes.items()).isEmpty()) {
+     heap::notes::backlinksTo(n.id, m_notes.items(), m_noteReadCache.get()).isEmpty()) {
     n.title = now;
   }
   n.body = m_notesState;
@@ -2419,17 +2646,6 @@ void AppController::syncActiveNoteBody() {
 }
 
 void AppController::setActiveNoteId(const QString& id) {
-  // A note asked for from another screen, on its way to Notes: that note is
-  // what Notes opens on, not a fresh one (setCurrentView). Before the early
-  // return: a link to the note already open asks for it too.
-  // Only for the rest of this event: a note set on another screen and no
-  // trip to Notes after it must not cost the next visit its new note.
-  if(m_currentView != QLatin1String("notes") && !id.isEmpty() && !m_noteOpenRequested) {
-    m_noteOpenRequested = true;
-    QTimer::singleShot(0, this, [this] {
-      m_noteOpenRequested = false;
-    });
-  }
   if(id == m_activeNoteId) {
     return;
   }
@@ -2531,15 +2747,6 @@ QVariantList AppController::recentNotes(int max) const {
   return out;
 }
 
-QString AppController::startFreshNote() {
-  if(isFreshNote(m_activeNoteId)) {
-    return m_activeNoteId;
-  }
-  // Not chained for quick notes (APP-320): only a note somebody asked for
-  // with "+" or Ctrl+N is "the last note" a quick note goes on in.
-  return makeBlankNote(false);
-}
-
 void AppController::leaveFreshNote() {
   // The editor's unsaved keystrokes first: typed and switched away at once
   // is a note with text in it, which stays.
@@ -2606,93 +2813,132 @@ QString AppController::newNote(const QString& title, const QString& folder) {
   return n.id;
 }
 
+namespace {
+
+// Normalised the way a path is: no leading or trailing separator, so
+// "/meetings/" and "meetings" are the same folder rather than two.
+QString cleanFolder(const QString& folder) {
+  QString clean = folder.trimmed();
+  while(clean.startsWith(QLatin1Char('/'))) {
+    clean = clean.mid(1);
+  }
+  while(clean.endsWith(QLatin1Char('/'))) {
+    clean.chop(1);
+  }
+  return clean;
+}
+
+}  // namespace
+
 bool AppController::noteTitleTaken(const QString& title, const QString& folder, const QString& exceptId) const {
   const QString wanted = title.trimmed();
+  const QString location = cleanFolder(folder);
   for(const Note& n : m_notes.items()) {
-    if(n.id != exceptId && n.folder == folder && n.title.trimmed().compare(wanted, Qt::CaseInsensitive) == 0) {
+    if(n.id != exceptId && n.folder == location && n.title.trimmed().compare(wanted, Qt::CaseInsensitive) == 0) {
       return true;
     }
   }
   return false;
 }
 
+void AppController::refreshNoteLinks(const QVector<Note>& before, const QString& mergeSource, const QString& mergeTarget) {
+  const QVector<Note> after = m_notes.items();
+  const heap::notes::NoteAddressChange links(before, after, mergeSource, mergeTarget);
+  const auto now = QDateTime::currentDateTime();
+  for(const Note& n : after) {
+    QString body = links.rewrite(n.body, n.id);
+    if(!mergeSource.isEmpty() && n.id == mergeTarget) {
+      // The merged text lived in another folder. Resolve its short links
+      // there, before turning its one H1 into a section of the target.
+      for(const Note& source : before) {
+        if(source.id != mergeSource) {
+          continue;
+        }
+        QString added = links.rewrite(source.body, source.id);
+        if(firstH1(added).isEmpty()) {
+          added = QStringLiteral("## %1\n\n%2").arg(source.title, added.trimmed());
+        } else {
+          added = QStringLiteral("#") + added.trimmed();
+        }
+        while(body.endsWith(QLatin1Char('\n'))) {
+          body.chop(1);
+        }
+        body = body.isEmpty() ? added + QLatin1Char('\n') : body + QStringLiteral("\n\n") + added + QLatin1Char('\n');
+        break;
+      }
+    }
+    if(body != n.body) {
+      Note changed = n;
+      changed.body = body;
+      changed.updated = now;
+      m_notes.upsert(changed);
+    }
+  }
+  const QVector<Task> tasks = m_tasks.items();
+  for(const Task& t : tasks) {
+    // The tracker owns its description. Personal links live in local notes.
+    const QString desc = t.externalId.isEmpty() ? links.rewrite(t.desc) : t.desc;
+    const QString local = links.rewrite(t.local.notes);
+    if(desc != t.desc || local != t.local.notes) {
+      Task changed = t;
+      changed.desc = desc;
+      changed.local.notes = local;
+      m_tasks.upsert(changed);
+    }
+  }
+  const QVector<DocPage> pages = m_docPages.items();
+  for(const DocPage& p : pages) {
+    const QString body = links.rewrite(p.body);
+    if(body != p.body) {
+      DocPage changed = p;
+      changed.body = body;
+      m_docPages.upsert(changed);
+    }
+  }
+}
+
 bool AppController::renameNote(const QString& id, const QString& title) {
   const int row = m_notes.indexOfId(id);
+  return row >= 0 && renameAndMoveNote(id, title, m_notes.items().at(row).folder);
+}
+
+bool AppController::renameAndMoveNote(const QString& id, const QString& title, const QString& folder) {
   const QString next = title.trimmed();
-  if(row < 0 || next.isEmpty()) {
+  const QString location = cleanFolder(folder);
+  if(next.isEmpty() || m_notes.indexOfId(id) < 0) {
     return false;
   }
-  if(m_notes.items().at(row).title == next) {
-    return true;
-  }
-  // Two notes of one name in a folder: every [[Name]] there would be
-  // retargeted onto this one, silently (IDIOT-KNOW-3).
-  if(noteTitleTaken(next, m_notes.items().at(row).folder, id)) {
-    return false;
-  }
-  // The open note's pending keystrokes belong to it before its heading moves.
+  emit flushEditorsRequested();
   emit aboutToChangeActiveNote();
   syncActiveNoteBody();
-  // Named by hand: kept, however empty, and its title stops following the
-  // first line.
-  if(id == m_freshNoteId) {
+  const int row = m_notes.indexOfId(id);
+  if(row < 0) {
+    return false;
+  }
+  Note n = m_notes.items().at(row);
+  const bool renamed = n.title != next;
+  if(!renamed && n.folder == location) {
+    return true;
+  }
+  // Validate the final path only. A title already in the OLD folder does not
+  // prevent naming the note that way in the new one.
+  if(noteTitleTaken(next, location, id)) {
+    return false;
+  }
+  if(renamed && id == m_freshNoteId) {
     m_freshNoteId.clear();
   }
-  const QString old = m_notes.items().at(row).title;
-  // Links are resolved against the titles as they stand before the rename.
   const QVector<Note> before = m_notes.items();
   {
-    const UndoScope scope(this, tr_("notes.undo.rename").arg(next));
-    Note n = m_notes.items().at(row);
-    n.title = next;
-    // The heading says what the note is called; one that said the old name
-    // would drift from the list the moment the note was renamed.
-    if(firstH1(n.body) == old) {
+    const UndoScope scope(this, (renamed ? tr_("notes.undo.rename") : tr_("notes.undo.move")).arg(next));
+    if(renamed && firstH1(n.body) == n.title) {
       n.body = withH1(n.body, next);
     }
+    n.title = next;
+    n.folder = location;
     n.updated = QDateTime::currentDateTime();
     m_notes.upsert(n);
-    // And every [[Old]] elsewhere that meant this note now says [[New]]: a
-    // rename used to leave each link to the note pointing at nothing. Only
-    // links that resolve here — a same-titled note in another folder keeps its
-    // own (KNOW-7, audit 2026-09-30).
-    for(const Note& other : before) {
-      if(other.id == id) {
-        continue;
-      }
-      const QString body = heap::notes::retargetLinksTo(other.body, other.id, before, id, old, next);
-      if(body != other.body) {
-        Note changed = other;
-        changed.body = body;
-        m_notes.upsert(changed);
-      }
-    }
-    // Tasks and doc pages name notes too: their [[Old]] went dead and the
-    // task fell out of the note's "tasks linking here" (KNOW-4). They are
-    // written in no folder, so a link reads the way a task's does.
-    const auto retarget = [&](const QString& text) {
-      return text.contains(QStringLiteral("[[")) ? heap::notes::retargetLinksTo(text, QString(), before, id, old, next) : text;
-    };
-    const QVector<Task> tasks = m_tasks.items();
-    for(const Task& t : tasks) {
-      const QString desc = retarget(t.desc);
-      const QString local = retarget(t.local.notes);
-      if(desc != t.desc || local != t.local.notes) {
-        Task changed = t;
-        changed.desc = desc;
-        changed.local.notes = local;
-        m_tasks.upsert(changed);
-      }
-    }
-    const QVector<DocPage> pages = m_docPages.items();
-    for(const DocPage& p : pages) {
-      const QString body = retarget(p.body);
-      if(body != p.body) {
-        DocPage changed = p;
-        changed.body = body;
-        m_docPages.upsert(changed);
-      }
-    }
+    refreshNoteLinks(before);
   }
   reconcileActiveNote();
   scheduleSave();
@@ -2736,39 +2982,21 @@ bool AppController::mergeNotes(const QString& sourceId, const QString& targetId)
     return false;
   }
   // Typing still in the editor belongs to its note before either text moves.
+  emit flushEditorsRequested();
   emit aboutToChangeActiveNote();
   syncActiveNoteBody();
+  const int sourceRow = m_notes.indexOfId(sourceId);
+  const int targetRow = m_notes.indexOfId(targetId);
+  if(sourceRow < 0 || targetRow < 0) {
+    return false;
+  }
   const QVector<Note> before = m_notes.items();
-  const Note source = before.at(m_notes.indexOfId(sourceId));
-  Note target = before.at(m_notes.indexOfId(targetId));
+  const Note source = before.at(sourceRow);
+  const Note target = before.at(targetRow);
   {
     const UndoScope scope(this, tr_("notes.undo.merge").arg(source.title));
-    // The target keeps the one H1; the source's heading becomes a section
-    // under it, so what was merged in can still be found and linked to.
-    QString added = source.body;
-    if(firstH1(added).isEmpty()) {
-      added = QStringLiteral("## %1\n\n%2").arg(source.title, added.trimmed());
-    } else {
-      added = QStringLiteral("#") + added.trimmed();
-    }
-    QString body = target.body;
-    while(body.endsWith(QLatin1Char('\n'))) {
-      body.chop(1);
-    }
-    target.body = body.isEmpty() ? added + QLatin1Char('\n') : body + QStringLiteral("\n\n") + added + QLatin1Char('\n');
-    target.updated = QDateTime::currentDateTime();
-    m_notes.upsert(target);
     m_notes.removeById(sourceId);
-    // [[Source]] anywhere (the target included) now means the target.
-    const QVector<Note> merged = m_notes.items();
-    for(const Note& other : merged) {
-      const QString linked = heap::notes::retargetLinksTo(other.body, other.id, before, sourceId, source.title, target.title);
-      if(linked != other.body) {
-        Note changed = other;
-        changed.body = linked;
-        m_notes.upsert(changed);
-      }
-    }
+    refreshNoteLinks(before, sourceId, targetId);
     if(m_activeNoteId == sourceId) {
       m_activeNoteId = targetId;
       emit activeNoteChanged();
@@ -2830,38 +3058,11 @@ void AppController::setNotePinned(const QString& id, bool pinned) {
   scheduleSave();
 }
 
-namespace {
-
-// Normalised the way a path is: no leading or trailing separator, so
-// "/meetings/" and "meetings" are the same folder rather than two.
-QString cleanFolder(const QString& folder) {
-  QString clean = folder.trimmed();
-  while(clean.startsWith(QLatin1Char('/'))) {
-    clean = clean.mid(1);
-  }
-  while(clean.endsWith(QLatin1Char('/'))) {
-    clean.chop(1);
-  }
-  return clean;
-}
-
-}  // namespace
-
 void AppController::moveNoteToFolder(const QString& id, const QString& folder) {
   const int row = m_notes.indexOfId(id);
-  if(row < 0) {
-    return;
+  if(row >= 0) {
+    renameAndMoveNote(id, m_notes.items().at(row).title, folder);
   }
-  Note n = m_notes.items().at(row);
-  const QString clean = cleanFolder(folder);
-  if(n.folder == clean) {
-    return;
-  }
-  const UndoScope scope(this, tr_("notes.undo.move").arg(n.title));
-  n.folder = clean;
-  n.updated = QDateTime::currentDateTime();
-  m_notes.upsert(n);
-  scheduleSave();
 }
 
 int AppController::renameNoteFolder(const QString& folder, const QString& newName) {
@@ -2870,12 +3071,16 @@ int AppController::renameNoteFolder(const QString& folder, const QString& newNam
   if(from.isEmpty() || from == to) {
     return 0;
   }
+  emit flushEditorsRequested();
+  emit aboutToChangeActiveNote();
+  syncActiveNoteBody();
+  const QVector<Note> before = m_notes.items();
   int moved = 0;
   {
     // The folder and everything under it, as one step: "meetings" → "team"
     // takes "meetings/2026" with it.
     const UndoScope scope(this, tr_("notes.undo.folder").arg(from));
-    for(const Note& n : QVector<Note>(m_notes.items())) {
+    for(const Note& n : before) {
       QString next;
       if(n.folder == from) {
         next = to;
@@ -2886,11 +3091,16 @@ int AppController::renameNoteFolder(const QString& folder, const QString& newNam
       }
       Note changed = n;
       changed.folder = next;
+      changed.updated = QDateTime::currentDateTime();
       m_notes.upsert(changed);
       moved++;
     }
+    if(moved > 0) {
+      refreshNoteLinks(before);
+    }
   }
   if(moved > 0) {
+    reconcileActiveNote();
     scheduleSave();
   }
   return moved;
@@ -2930,13 +3140,35 @@ QString AppController::inboxNoteId() const {
   return {};
 }
 
+namespace {
+
+QJsonObject quickNotesFor(const QJsonObject& settings, const QString& profileId) {
+  return settings.value("quickNotes").toObject().value(profileId).toObject();
+}
+
+void putQuickNotes(QJsonObject& settings, const QString& profileId, const QJsonObject& value) {
+  QJsonObject all = settings.value("quickNotes").toObject();
+  if(value.isEmpty()) {
+    all.remove(profileId);
+  } else {
+    all.insert(profileId, value);
+  }
+  if(all.isEmpty()) {
+    settings.remove("quickNotes");
+  } else {
+    settings.insert("quickNotes", all);
+  }
+}
+
+}  // namespace
+
 QString AppController::quickNoteTarget(const QString& label) const {
   return quickNoteTargetAt(label, QDateTime::currentDateTime());
 }
 
 QString AppController::quickNoteTargetAt(const QString& label, const QDateTime& now) const {
   // The note the chain is on (APP-320), while it still takes this note.
-  const QJsonObject chain = m_settingsExtra.value(QStringLiteral("noteChain")).toObject();
+  const QJsonObject chain = quickNotesFor(m_settingsExtra, m_activeProfileId).value("chain").toObject();
   const int row = m_notes.indexOfId(chain.value(QStringLiteral("id")).toString());
   if(row < 0 || !heap::notes::chainAppends(QDateTime::fromString(chain.value(QStringLiteral("at")).toString(), Qt::ISODate),
                                            chain.value(QStringLiteral("label")).toString(),
@@ -2948,10 +3180,40 @@ QString AppController::quickNoteTargetAt(const QString& label, const QDateTime& 
 }
 
 void AppController::noteChainTo(const QString& noteId, const QString& label, const QDateTime& at) {
-  m_settingsExtra.insert(QStringLiteral("noteChain"),
-                         QJsonObject{{QStringLiteral("id"), noteId},
-                                     {QStringLiteral("at"), at.toString(Qt::ISODate)},
-                                     {QStringLiteral("label"), heap::notes::normLabel(label)}});
+  QJsonObject local = quickNotesFor(m_settingsExtra, m_activeProfileId);
+  local.insert("chain", QJsonObject{{"id", noteId}, {"at", at.toString(Qt::ISODate)}, {"label", heap::notes::normLabel(label)}});
+  putQuickNotes(m_settingsExtra, m_activeProfileId, local);
+}
+
+QVariantMap AppController::quickNoteDestination(const QString& label) const {
+  const QString title = quickNoteTarget(label);
+  if(title.isEmpty()) {
+    return {};
+  }
+  const auto chain = quickNotesFor(m_settingsExtra, m_activeProfileId).value("chain").toObject();
+  return {{"id", chain.value("id").toString()}, {"title", title}};
+}
+
+QVariantMap AppController::captureNoteEntry(
+    const QString& text, const QString& label, const QString& owner, const QString& expectedNote, bool forceNew) {
+  if(owner != m_activeProfileId || text.trimmed().isEmpty()) {
+    return {};
+  }
+  const QDateTime now = QDateTime::currentDateTime();
+  const auto chain = quickNotesFor(m_settingsExtra, owner).value("chain").toObject();
+  const QString current = quickNoteTargetAt(label, now).isEmpty() ? QString() : chain.value("id").toString();
+  if(!forceNew && current != expectedNote) {
+    return {};  // the destination changed while the field was open
+  }
+  const QString id = appendNoteEntryAt(text, label, now, forceNew);
+  const int row = m_notes.indexOfId(id);
+  if(row < 0) {
+    return {};
+  }
+  const auto& note = m_notes.items().at(row);
+  const qsizetype start = std::max<qsizetype>(0, note.body.size() - text.trimmed().size());
+  const int line = static_cast<int>(QStringView(note.body).left(start).count(QLatin1Char('\n')));
+  return {{"profileId", owner}, {"id", id}, {"title", note.title}, {"line", line}};
 }
 
 QStringList AppController::noteLabels() const {
@@ -2979,7 +3241,7 @@ QVariantList AppController::noteTagCounts() const {
   QStringList order;
   for(const Note& n : m_notes.items()) {
     const bool open = n.id == m_activeNoteId;
-    for(const QString& t : heap::notes::noteTags(open ? m_notesState : n.body)) {
+    for(const QString& t : m_noteReadCache->tags(n.id, open ? m_notesState : n.body)) {
       if(!count.contains(t)) {
         order << t;
       }
@@ -2996,37 +3258,74 @@ QVariantList AppController::noteTagCounts() const {
   return out;
 }
 
-QVariantMap AppController::quickNoteDraft() const {
-  const QJsonObject d = m_settingsExtra.value(QStringLiteral("quickNoteDraft")).toObject();
-  if(d.value(QStringLiteral("text")).toString().isEmpty()) {
+QVariantMap AppController::captureDraftFor(const QString& profileId) const {
+  if(profileId != m_activeProfileId || profileIndexOf(profileId) < 0) {
     return {};
   }
-  return {{QStringLiteral("text"), d.value(QStringLiteral("text")).toString()},
-          {QStringLiteral("attachId"), d.value(QStringLiteral("attachId")).toString()}};
+  return m_settingsExtra.value("quickTaskDrafts").toObject().value(profileId).toObject().toVariantMap();
 }
 
-void AppController::setQuickNoteDraft(const QString& text, const QString& attachId) {
-  const QJsonValue was = m_settingsExtra.value(QStringLiteral("quickNoteDraft"));
-  if(text.trimmed().isEmpty()) {
-    if(was.isUndefined()) {
-      return;
+QStringList AppController::captureDraftProfiles() const {
+  const auto saved = m_settingsExtra.value("quickTaskDrafts").toObject();
+  QStringList ids;
+  for(const auto& profile : m_profiles) {
+    if(saved.contains(profile.id)) {
+      ids.append(profile.id);
     }
-    m_settingsExtra.remove(QStringLiteral("quickNoteDraft"));
+  }
+  return ids;
+}
+
+void AppController::saveCaptureDraft(const QString& profileId, const QVariantMap& draft) {
+  if(profileIndexOf(profileId) < 0) {
+    return;
+  }
+  auto saved = m_settingsExtra.value("quickTaskDrafts").toObject();
+  const auto before = saved;
+  if(draft.value("text").toString().trimmed().isEmpty()) {
+    saved.remove(profileId);
   } else {
-    const QJsonObject next{{QStringLiteral("text"), text}, {QStringLiteral("attachId"), attachId}};
-    if(was.toObject() == next) {
-      return;
-    }
-    m_settingsExtra.insert(QStringLiteral("quickNoteDraft"), next);
+    saved[profileId] = QJsonObject::fromVariantMap(draft);
+  }
+  if(before == saved) {
+    return;
+  }
+  if(saved.isEmpty()) {
+    m_settingsExtra.remove("quickTaskDrafts");
+  } else {
+    m_settingsExtra.insert("quickTaskDrafts", saved);
   }
   scheduleSave();
+}
+
+QVariantMap AppController::quickNoteDraft() const {
+  return quickNotesFor(m_settingsExtra, m_activeProfileId).value("draft").toObject().toVariantMap();
+}
+
+void AppController::setQuickNoteDraft(
+    const QString& text, const QString& attachId, const QString& label, const QString& owner, bool forceNew) {
+  const QString profile = owner.isEmpty() ? m_activeProfileId : owner;
+  if(profileIndexOf(profile) < 0) {
+    return;
+  }
+  QJsonObject data = quickNotesFor(m_settingsExtra, profile);
+  const QJsonObject previous = data;
+  if(text.trimmed().isEmpty()) {
+    data.remove("draft");
+  } else {
+    data["draft"] = QJsonObject{{"text", text}, {"attachId", attachId}, {"label", label}, {"forceNew", forceNew}};
+  }
+  if(data != previous) {
+    putQuickNotes(m_settingsExtra, profile, data);
+    scheduleSave();
+  }
 }
 
 QString AppController::appendNoteEntry(const QString& text, const QString& label) {
   return appendNoteEntryAt(text, label, QDateTime::currentDateTime());
 }
 
-QString AppController::appendNoteEntryAt(const QString& text, const QString& label, const QDateTime& now) {
+QString AppController::appendNoteEntryAt(const QString& text, const QString& label, const QDateTime& now, bool forceNew) {
   const QString body = text.trimmed();
   if(body.isEmpty()) {
     return {};
@@ -3044,8 +3343,8 @@ QString AppController::appendNoteEntryAt(const QString& text, const QString& lab
   // Within an hour of the last note and under the same label: on in that
   // note; else a note of its own, named by its first words (APP-320, the
   // owner's rule: one note per sitting, not one Inbox for ever).
-  const QJsonObject chain = m_settingsExtra.value(QStringLiteral("noteChain")).toObject();
-  QString targetId = quickNoteTargetAt(tag, now).isEmpty() ? QString() : chain.value(QStringLiteral("id")).toString();
+  const QJsonObject chain = quickNotesFor(m_settingsExtra, m_activeProfileId).value("chain").toObject();
+  QString targetId = forceNew || quickNoteTargetAt(tag, now).isEmpty() ? QString() : chain.value(QStringLiteral("id")).toString();
   if(targetId.isEmpty()) {
     Note n;
     n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
@@ -3068,6 +3367,7 @@ QString AppController::appendNoteEntryAt(const QString& text, const QString& lab
       m_activeNoteId = targetId;
       m_notesState = n.body;
       emit activeNoteChanged();
+      emit notesStateChanged();
     }
     noteChainTo(targetId, tag, now);
     scheduleSave();
@@ -3147,13 +3447,14 @@ QVariantList AppController::notesMentioningTask(const QString& id) const {
 namespace {
 // [[target]] or [[target|label]], the target trimmed; first occurrence order.
 QStringList wikiTargetsOf(const QString& markdown) {
-  static const QRegularExpression rx(QStringLiteral("\\[\\[([^\\]\\|\\n]+)(?:\\|[^\\]\\n]*)?\\]\\]"));
   QStringList out;
-  auto it = rx.globalMatch(markdown);
-  while(it.hasNext()) {
-    const QString t = it.next().captured(1).trimmed();
-    if(!t.isEmpty() && !out.contains(t)) {
-      out << t;
+  QSet<QString> seen;
+  for(const QString& target : heap::notes::linkTargetsIn(markdown)) {
+    const auto bars = heap::notes::detail::unescapedAt(target, QLatin1Char('|'));
+    const QString name = (bars.isEmpty() ? target : target.left(bars.first())).trimmed();
+    if(!name.isEmpty() && !seen.contains(name)) {
+      seen.insert(name);
+      out << name;
     }
   }
   return out;
@@ -3178,77 +3479,130 @@ QString stageGlyph(const QString& category) {
 }  // namespace
 
 QVariantList AppController::noteTaskRefs(const QString& markdown) const {
-  QVariantList out;
-  static const QRegularExpression key(QStringLiteral("(?<![\\w-])([A-Z][A-Z0-9]*-\\d+)(?![\\w-])"));
-  QSet<QString> seen;
-  auto it = key.globalMatch(markdown);
-  while(it.hasNext()) {
-    const QString id = it.next().captured(1);
-    if(seen.contains(id)) {
-      continue;
-    }
-    seen << id;
-    const auto statusNameOf = [this](const QString& st) {
-      const int si = statusIndexOf(st);
-      return si < 0 ? st : m_statuses[si].toMap().value(QStringLiteral("name")).toString();
-    };
-    const int row = m_tasks.indexOfId(id);
-    if(row >= 0) {
-      const Task& t = m_tasks.items().at(row);
-      out.append(QVariantMap{{"id", t.id},
-                             {"title", t.title},
-                             {"status", t.status},
-                             {"statusName", statusNameOf(t.status)},
-                             {"category", statusCategory(t.status)},
-                             {"profileName", QString()}});
-      continue;
-    }
-    for(const Profile& p : m_profiles) {
-      if(p.id == m_activeProfileId) {
-        continue;
-      }
-      const auto hit = std::ranges::find_if(p.tasks, [&](const Task& t) {
-        return t.id == id;
-      });
-      if(hit != p.tasks.end()) {
-        QString name = hit->status, cat = heap::board::defaultCategoryFor(hit->status);
-        for(const QVariant& v : p.statuses) {
-          const QVariantMap m = v.toMap();
-          if(m.value(QStringLiteral("id")).toString() == hit->status) {
-            name = m.value(QStringLiteral("name")).toString();
-            const QString c = m.value(QStringLiteral("category")).toString();
-            if(heap::board::isColumnCategory(c)) {
-              cat = c;
-            }
+  return noteTaskTargets(heap::notes::taskReferences(markdown));
+}
+
+QVariantList AppController::noteTaskTargets(const QStringList& keys) const {
+  if(keys.isEmpty()) {
+    return {};
+  }
+  // Keep the entire choice with its address instead of taking the first.
+  QHash<QString, QVariantList> found;
+  const QSet<QString> wanted(keys.cbegin(), keys.cend());
+  const auto gather = [&](const QString& profile,
+                          const QString& name,
+                          const QVariantList& statuses,
+                          const QVector<Task>& tasks,
+                          const QSet<QString>& ignore) {
+    for(const Task& t : tasks) {
+      const QString external = externalKeyOf(t);
+      const auto add = [&](const QString& key) {
+        if(key.isEmpty() || !wanted.contains(key) || ignore.contains(key)) {
+          return;
+        }
+        QString status = t.status, category = heap::board::defaultCategoryFor(t.status);
+        for(const auto& v : statuses) {
+          const auto column = v.toMap();
+          if(column.value("id").toString() != t.status) {
+            continue;
+          }
+          status = column.value("name").toString();
+          const auto kind = column.value("category").toString();
+          if(heap::board::isColumnCategory(kind)) {
+            category = kind;
+          }
+          break;
+        }
+        QStringList context;
+        for(const auto& part : {name, t.externalProvider, QUrl(t.externalUrl).host(), t.externalMeta.project, status}) {
+          if(!part.isEmpty()) {
+            context << part;
           }
         }
-        out.append(QVariantMap{{"id", hit->id},
-                               {"title", hit->title},
-                               {"status", hit->status},
-                               {"statusName", name},
-                               {"category", cat},
-                               {"profileName", p.name}});
-        break;
+        found[key].append(QVariantMap{{"key", key},
+                                      {"id", t.id},
+                                      {"title", t.title},
+                                      {"status", t.status},
+                                      {"statusName", status},
+                                      {"category", category},
+                                      {"profileName", name},
+                                      {"profileId", profile},
+                                      {"folder", context.join(QStringLiteral(" · "))}});
+      };
+      add(t.id);
+      if(external != t.id) {
+        add(external);
       }
+    }
+  };
+  gather(m_activeProfileId, {}, m_statuses, m_tasks.items(), {});
+  const auto localKeys = found.keys();
+  if(localKeys.size() < wanted.size()) {
+    const QSet<QString> local(localKeys.cbegin(), localKeys.cend());
+    for(const Profile& p : m_profiles) {
+      if(p.id != m_activeProfileId) {
+        gather(p.id, p.name, p.statuses, p.tasks, local);
+      }
+    }
+  }
+  QVariantList out;
+  for(const QString& key : keys) {
+    const auto choices = found.take(key);
+    const auto exact = std::ranges::find_if(choices, [&](const QVariant& choice) {
+      const auto row = choice.toMap();
+      return row.value("profileId").toString() == m_activeProfileId && row.value("id").toString() == key;
+    });
+    if(exact != choices.cend()) {
+      out << *exact;
+    } else {
+      out += choices;
     }
   }
   return out;
 }
 
-QVariantMap AppController::wikiTargets(const QString& markdown) const {
+QVariantMap AppController::wikiTargets(const QString& markdown, bool fromNote) const {
   QVariantMap out;
   const QStringList targets = wikiTargetsOf(markdown);
   if(targets.isEmpty()) {
     return out;
   }
   QHash<QString, QVariantMap> tasks;
-  for(const QVariant& v : noteTaskRefs(targets.join(QChar(' ')))) {
+  for(const QVariant& v : noteTaskTargets(targets)) {
     const QVariantMap m = v.toMap();
-    tasks.insert(m.value(QStringLiteral("id")).toString(), m);
+    const QString key = m.value("key").toString();
+    tasks.insert(key, tasks.contains(key) ? QVariantMap{} : m);
+  }
+  const QString origin = fromNote ? m_activeNoteId : QString();
+  const auto& notes = m_notes.items();
+  const heap::notes::BacklinkIndex index(notes);
+  QSet<QString> headings;
+  if(fromNote) {
+    for(const auto& heading : heap::notes::headingsOf(markdown)) {
+      headings.insert(heap::notes::detail::normalise(heading));
+    }
   }
   for(const QString& t : targets) {
+    // Same precedence as a click. A hidden note's folder or heading must
+    // never settle an ambiguous reference in a task or Docs page.
+    const auto hit = heap::notes::resolveLink(t, notes, origin, &index);
+    if(hit.kind != heap::notes::LinkTarget::Missing) {
+      continue;
+    }
+    if(!headings.isEmpty()) {
+      const auto heading = heap::notes::headingPartOf(t);
+      const auto name = heap::notes::noteNameOf(t);
+      if(headings.contains(heap::notes::detail::normalise(heap::notes::detail::unescapeLink(t))) ||
+         ((name.isEmpty() || heading.isEmpty()) && headings.contains(heap::notes::detail::normalise(name.isEmpty() ? heading : name)))) {
+        continue;
+      }
+    }
     if(tasks.contains(t)) {
       const QVariantMap m = tasks.value(t);
+      if(m.isEmpty()) {
+        out.insert(t, QVariantMap{{"kind", QStringLiteral("task")}, {"label", t}});
+        continue;
+      }
       const QString profile = m.value(QStringLiteral("profileName")).toString();
       QString tip =
           m.value(QStringLiteral("title")).toString() + QStringLiteral(" \u00B7 ") + m.value(QStringLiteral("statusName")).toString();
@@ -3261,10 +3615,7 @@ QVariantMap AppController::wikiTargets(const QString& markdown) const {
                              {"tip", tip}});
       continue;
     }
-    if(resolveNoteLink(t).value(QStringLiteral("kind")).toString() == QStringLiteral("missing")) {
-      out.insert(t,
-                 QVariantMap{{"kind", QStringLiteral("missing")}, {"label", t + QStringLiteral(" \u00B7 ") + tr_("notes.wiki.missing")}});
-    }
+    out.insert(t, QVariantMap{{"kind", QStringLiteral("missing")}, {"label", t + QStringLiteral(" \u00B7 ") + tr_("notes.wiki.missing")}});
   }
   return out;
 }
@@ -3282,12 +3633,14 @@ QVariantList AppController::tasksLinkingToNote(const QString& noteId) const {
   // Read as a link is followed: [[C\# basics]] names "C# basics", which
   // splitting on '#' missed (KNOW-12).
   const QVector<Note>& notes = m_notes.items();
-  const auto links = [&](const QString& text) {
-    if(!text.contains(QStringLiteral("[["))) {
-      return false;
-    }
-    for(const QString& t : wikiTargetsOf(text)) {
-      const heap::notes::LinkTarget hit = heap::notes::resolveLink(t, notes, QString());
+  std::optional<heap::notes::BacklinkIndex> index;
+  const auto links = [&](const QString& key, const QString& text) {
+    for(const auto& span : m_taskReadCache->links(key, text)) {
+      if(!index) {
+        index.emplace(notes);
+      }
+      const QString t = text.mid(span.start, span.length);
+      const heap::notes::LinkTarget hit = heap::notes::resolveLink(t, notes, QString(), &*index);
       if(hit.kind != heap::notes::LinkTarget::Missing && hit.noteId == noteId) {
         return true;
       }
@@ -3295,7 +3648,8 @@ QVariantList AppController::tasksLinkingToNote(const QString& noteId) const {
     return false;
   };
   for(const Task& t : m_tasks.items()) {
-    if(links(t.desc) || links(t.local.notes)) {
+    if((!t.desc.isEmpty() && links(QLatin1Char('d') + t.id, t.desc)) ||
+       (!t.local.notes.isEmpty() && links(QLatin1Char('l') + t.id, t.local.notes))) {
       out.append(QVariantMap{{"id", t.id}, {"title", t.title}});
     }
   }
@@ -3314,7 +3668,8 @@ QVariantList AppController::outgoingNoteLinks(const QString& markdown) const {
   for(const QVariant& v : heap::notes::collectBacklinks(markdown)) {
     QVariantMap m = v.toMap();
     const heap::notes::LinkTarget t = heap::notes::resolveLink(m.value("target").toString(), m_notes.items(), m_activeNoteId);
-    m["kind"] = t.kind == heap::notes::LinkTarget::NoteRef      ? QStringLiteral("note")
+    m["kind"] = t.kind == heap::notes::LinkTarget::Ambiguous    ? QStringLiteral("ambiguous")
+                : t.kind == heap::notes::LinkTarget::NoteRef    ? QStringLiteral("note")
                 : t.kind == heap::notes::LinkTarget::HeadingRef ? QStringLiteral("heading")
                                                                 : QStringLiteral("missing");
     m["noteId"] = t.noteId;
@@ -3343,12 +3698,16 @@ QVariantMap AppController::noteStats(const QString& markdown) const {
   QVariantMap out;
   out["lines"] = markdown.isEmpty() ? 0 : static_cast<int>(markdown.count(QLatin1Char('\n'))) + 1;
   int mentions = 0;
-  for(auto it = mentionRx.globalMatch(markdown); it.hasNext(); it.next()) {
-    ++mentions;
+  if(markdown.contains(QLatin1Char('@'))) {
+    for(auto it = mentionRx.globalMatch(markdown); it.hasNext(); it.next()) {
+      ++mentions;
+    }
   }
   int tickets = 0;
-  for(auto it = ticketRx.globalMatch(markdown); it.hasNext(); it.next()) {
-    ++tickets;
+  if(markdown.contains(QLatin1Char('#'))) {
+    for(auto it = ticketRx.globalMatch(markdown); it.hasNext(); it.next()) {
+      ++tickets;
+    }
   }
   out["mentions"] = mentions;
   out["tickets"] = tickets;
@@ -3363,7 +3722,7 @@ void AppController::setAppSettingsJson(const QString& v) {
   if(v == m_appSettingsJson) {
     return;
   }
-  m_appSettingsJson = v;
+  m_appSettingsJson = checkedIntegrationSettings(v);
   emit appSettingsJsonChanged();
   scheduleSave();
 }
@@ -3526,18 +3885,13 @@ void AppController::syncNoteChecklistsForTask(const QString& taskId, bool done) 
   if(row >= 0) {
     const QString ext = externalKeyOf(m_tasks.items().at(row));
     if(!ext.isEmpty() && !tokens.contains(ext, Qt::CaseInsensitive)) {
-      tokens << ext;
+      const auto choices = noteTaskTargets({ext});
+      if(choices.size() == 1 && choices.first().toMap().value("id").toString() == taskId) {
+        tokens << ext;
+      }
     }
   }
-  QStringList escapedTokens;
-  for(const QString& tok : tokens) {
-    escapedTokens << QRegularExpression::escape(tok);
-  }
-  const QRegularExpression lineRe(QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s.*(?:\[\[(?:%1)\]\]|\((?:%1)\)).*)$)")
-                                      .arg(escapedTokens.join(QLatin1Char('|'))),
-                                  QRegularExpression::CaseInsensitiveOption);
-
-  const QString targetMark = done ? QStringLiteral("x") : QStringLiteral(" ");
+  const QScopedValueRollback<bool> appUndo(m_noteAppHistory, true);
   const QVector<Note> notes = m_notes.items();
   for(const Note& n : notes) {
     bool quickHit = false;
@@ -3550,20 +3904,9 @@ void AppController::syncNoteChecklistsForTask(const QString& taskId, bool done) 
     if(!quickHit) {
       continue;
     }
-    QStringList lines = n.body.split(QLatin1Char('\n'));
-    bool changed = false;
-    for(QString& line : lines) {
-      const QRegularExpressionMatch m = lineRe.match(line);
-      if(!m.hasMatch()) {
-        continue;
-      }
-      if(m.captured(2) != targetMark) {
-        line = m.captured(1) + targetMark + m.captured(3);
-        changed = true;
-      }
-    }
-    if(changed) {
-      setNoteBody(n.id, lines.join(QLatin1Char('\n')));
+    const QString body = heap::notes::markLinkedChecklists(n.body, tokens, done);
+    if(body != n.body) {
+      setNoteBody(n.id, body);
     }
   }
 }
@@ -3593,6 +3936,10 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
   // Placed after the guards so a rejected or no-op move records nothing. It
   // covers the recurrence spawn and the focus block below too, which the old
   // hand-written undo did not.
+  if((statusCategory(newStatus) == QLatin1String("done")) != (statusCategory(prevStatus) == QLatin1String("done"))) {
+    emit aboutToChangeActiveNote();
+    syncActiveNoteBody();
+  }
   const UndoScope scope(this, tr_("task.moveUndone").arg(taskId));
   // Capture before any upsert can invalidate the `t` reference (HEAP-77).
   const QString recurrence = t.recurrence;
@@ -3658,21 +4005,29 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
     stem.remove(kRSuffix);
     // Done → In Progress → Done again is one completion, not two: when the
     // series already holds an open copy on that date, none is spawned.
-    bool alreadySpawned = false;
+    const QString successor = srcRow < 0 ? QString() : m_tasks.items().at(srcRow).local.nextOccurrenceId;
+    bool alreadySpawned = !successor.isEmpty() && m_tasks.indexOfId(successor) >= 0;
     const QRegularExpression series(QStringLiteral("^%1(-r\\d+)?$").arg(QRegularExpression::escape(stem)));
     for(const Task& other : m_tasks.items()) {
+      if(alreadySpawned) {
+        break;
+      }
       if(other.id == taskId || other.archived || statusCategory(other.status) == QStringLiteral("done") ||
          (other.recurrence != recurrence && other.recurrence != seriesRule) || !series.match(other.id).hasMatch()) {
         continue;
       }
-      const QDate otherDate = other.dueAt.isValid() ? other.dueAt.date() : other.scheduledAt.date();
+      const QDateTime otherDue = heap::local::effectiveDueAt(other);
+      const QDate otherDate = otherDue.isValid()            ? otherDue.date()
+                              : other.scheduledAt.isValid() ? other.scheduledAt.date()
+                              : other.local.reminder        ? other.local.remindAt.date()
+                                                            : QDate();
       if(otherDate == next) {
         alreadySpawned = true;
         break;
       }
     }
     if(next.isValid() && srcRow >= 0 && !alreadySpawned) {
-      Task copy = m_tasks.items().at(srcRow);  // clone title/desc/priority/branch
+      Task copy = heap::recur::nextPlan(m_tasks.items().at(srcRow), base.daysTo(next));
       QString newId;
       int n = 1;
       do {
@@ -3684,37 +4039,13 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
       copy.status = statusIndexOf(QStringLiteral("todo")) >= 0 || m_statuses.isEmpty()
                         ? QStringLiteral("todo")
                         : m_statuses.constFirst().toMap().value("id").toString();
-      copy.archived = false;
-      // A fresh occurrence has ticked none of its checklist yet.
-      static const QRegularExpression kTicked(QStringLiteral(R"(^(\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\])"), QRegularExpression::MultilineOption);
-      copy.desc.replace(kTicked, QStringLiteral("\\1[ ]"));
       const QVector<::Task> column = columnTasks(copy.status, QString());
       copy.rank = heap::board::between(column.isEmpty() ? 0.0 : column.last().rank, 0.0, !column.isEmpty(), false);
-      // Roll each datetime onto the next occurrence, keeping the clock time the
-      // user set (a 09:00 standup recurs at 09:00, not at midnight) and the gap
-      // between the two dates. A field the task never carried stays invalid —
-      // rebuilding it would manufacture a phantom midnight deadline/schedule and
-      // fire spurious reminders.
-      const int shift = static_cast<int>(base.daysTo(next));
-      if(copy.dueAt.isValid()) {
-        copy.dueAt = QDateTime(copy.dueAt.date().addDays(shift), copy.dueAt.time());
-      }
-      if(copy.scheduledAt.isValid()) {
-        copy.scheduledAt = QDateTime(copy.scheduledAt.date().addDays(shift), copy.scheduledAt.time());
-      }
-      if(copy.local.reminder && copy.local.remindAt.isValid()) {
-        copy.local.remindAt = QDateTime(copy.local.remindAt.date().addDays(shift), copy.local.remindAt.time());
-      }
       copy.statusChangedAt = QDateTime::currentDateTime();
-      copy.trackedSeconds = 0;
-      copy.local.sessions.clear();
-      copy.timerStartedAt = QDateTime();
-      copy.recurrence = seriesRule;  // stays recurring
-      copy.externalId.clear();       // a new local occurrence, not the synced issue
-      copy.externalUrl.clear();
-      copy.externalProvider.clear();
-      copy.assignee.clear();
-      copy.externalMeta = {};
+      copy.recurrence = seriesRule;
+      Task previous = m_tasks.items().at(srcRow);
+      previous.local.nextOccurrenceId = newId;
+      m_tasks.upsert(previous);
       m_tasks.upsert(copy);
       // The day as everywhere else ("tomorrow, Tue, Oct 13"), not an ISO
       // date and the copy's "-r1" id (A2-19); the copy is planned, not due.
@@ -3794,7 +4125,7 @@ void AppController::meetingChimesAt(const QDateTime& now) {
     return;
   }
   const QDate today = now.date();
-  QVector<CalEvent> occurrences = heap::cal::expandedEvents(m_events.items(), today.addDays(-1), today.addDays(1));
+  QVector<CalEvent> occurrences = reminderOccurrences(today);
   // The standup is a meeting too, at the time from the settings.
   const QVariantMap notif = s.value(QStringLiteral("notifications")).toMap();
   const QTime standup = heap::cal::clockTime(
@@ -3814,7 +4145,8 @@ void AppController::meetingChimesAt(const QDateTime& now) {
   for(const heap::notify::SnoozedReminder& r : m_snoozed) {
     const auto [kind, ref] = heap::notify::parseRoutingId(r.id);
     if(heap::safety::isAppointment(kind)) {
-      snoozed.insert(ref);
+      const auto meeting = heap::notify::parseMeetingRef(ref);
+      snoozed.insert(meeting.start.isValid() ? heap::cal::meetingReminderKey(meeting.id, meeting.start) : ref);
     }
   }
   const QVector<heap::cal::DueChime> due = heap::cal::dueMeetingChimes(occurrences, now, sound.chimeMinutes, sentReminderKeys(), snoozed);
@@ -3883,19 +4215,6 @@ bool AppController::trackerWriteEnabled(const QString& providerId) const {
                                                              .toMap()
                                                              .value(QStringLiteral("writeStatus"))
                                                              .toBool();
-}
-
-bool AppController::trackerAskBeforeWrite(const QString& providerId) const {
-  const QVariant v =
-      settingsMap().value(QStringLiteral("integrations")).toMap().value(providerId).toMap().value(QStringLiteral("askBeforeWrite"));
-  return !v.isValid() || v.toBool();
-}
-
-void AppController::setTrackerAskBeforeWrite(const QString& providerId, bool ask) {
-  if(trackerAskBeforeWrite(providerId) == ask) {
-    return;
-  }
-  setIntegrationField(providerId, QStringLiteral("askBeforeWrite"), ask);
 }
 
 void AppController::setTrackerWriteEnabled(const QString& providerId, bool enabled) {
@@ -3976,11 +4295,11 @@ void AppController::loadTrackerImages() const {
   }
 }
 
-heap::integrations::TrackerImageState AppController::trackerImageState(const QString& provider,
+heap::integrations::TrackerImageState AppController::trackerImageState(const Task& task,
                                                                        const heap::integrations::TrackerAttachment& f) const {
   heap::integrations::TrackerImageState st;
   loadTrackerImages();
-  const QString key = provider + QChar('\n') + f.id;
+  const QString key = trackerAssetKey(activeProfileId(), task, f.id);
   const QString local = m_trackerImageIds.value(key);
   if(!local.isEmpty() && heap::attachments::Store(attachmentsDir()).contains(local)) {
     st.localId = local;
@@ -3988,6 +4307,10 @@ heap::integrations::TrackerImageState AppController::trackerImageState(const QSt
   }
   if(f.size > kMaxTrackerImageBytes) {
     st.error = QStringLiteral("tooBig");
+    return st;
+  }
+  if(!matchesCommentAddress(task)) {
+    st.error = QStringLiteral("notConnected");
     return st;
   }
   // Once per attachment, and a failure waits 5 minutes, then 10, 20…
@@ -4019,27 +4342,27 @@ heap::integrations::TrackerImageState AppController::trackerImageState(const QSt
   auto* self = const_cast<AppController*>(this);
   QMetaObject::invokeMethod(
       self,
-      [self, provider, f]() {
-        self->fetchTrackerImage(provider, f.id, f.name, f.mime);
+      [self, taskId = task.id, key, f]() {
+        self->fetchTrackerImage(taskId, key, f.id, f.name, f.mime);
       },
       Qt::QueuedConnection);
   return st;
 }
 
-QString AppController::trackerAvatar(const QString& provider, const QString& url) const {
-  if(provider.isEmpty() || url.isEmpty()) {
+QString AppController::trackerAvatar(const Task& task, const QString& url) const {
+  if(task.externalProvider.isEmpty() || url.isEmpty()) {
     return {};
   }
   loadTrackerImages();
   // Kept with the ticket pictures, one per address: the same store, the same
   // one ask and the same waits after a failure (2026-10-20 incident rules).
-  const QString key = trackerAvatarKey(provider, url);
+  const QString key = trackerAssetKey(activeProfileId(), task, url, true);
   const QString local = m_trackerImageIds.value(key);
   if(!local.isEmpty() && heap::attachments::Store(attachmentsDir()).contains(local)) {
     return QStringLiteral("attachments/") + local;
   }
   const QDateTime now = fetchNow();
-  if(m_trackerImageBackoff.pending(key, now) || !m_trackerImageBackoff.due(key, now, 0)) {
+  if(!matchesCommentAddress(task) || m_trackerImageBackoff.pending(key, now) || !m_trackerImageBackoff.due(key, now, 0)) {
     return {};
   }
   if(!settingsMap().value(QStringLiteral("integrations")).toMap().value(QStringLiteral("trackerImages"), true).toBool() ||
@@ -4051,15 +4374,20 @@ QString AppController::trackerAvatar(const QString& provider, const QString& url
   auto* self = const_cast<AppController*>(this);
   QMetaObject::invokeMethod(
       self,
-      [self, provider, url]() {
-        self->fetchTrackerImage(provider, url, QStringLiteral("avatar"), QString(), /*avatar=*/true);
+      [self, taskId = task.id, key, url]() {
+        self->fetchTrackerImage(taskId, key, url, QStringLiteral("avatar"), QString(), /*avatar=*/true);
       },
       Qt::QueuedConnection);
   return {};
 }
 
-QString AppController::trackerAvatarKey(const QString& provider, const QString& url) {
-  return provider + QStringLiteral("\navatar\n") + url;
+QString AppController::trackerAssetKey(const QString& profile, const Task& task, const QString& id, bool avatar) {
+  // The attachment number is local to an instance. Legacy tickets may
+  // lack a scope, in which case even avatars need the ticket address.
+  const auto url = avatar && !task.externalMeta.scope.isEmpty() ? QString() : task.externalUrl;
+  const QJsonArray tuple{profile, task.externalMeta.scope, task.externalProvider, url, id};
+  const auto digest = QCryptographicHash::hash(QJsonDocument(tuple).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256);
+  return (avatar ? QStringLiteral("v2\navatar\n") : QStringLiteral("v2\nattachment\n")) + QString::fromLatin1(digest.toHex());
 }
 
 QString AppController::withTrackerImages(const Task& t, const QString& markdown) const {
@@ -4067,10 +4395,9 @@ QString AppController::withTrackerImages(const Task& t, const QString& markdown)
   if(!markdown.contains(QLatin1String("!["))) {
     return markdown;
   }
-  const QString provider = t.externalProvider;
   return heap::integrations::rewriteTrackerImages(
-      markdown, heap::integrations::trackerAttachments(t.externalMeta.details), [this, &provider](const TrackerAttachment& f) {
-        return trackerImageState(provider, f);
+      markdown, heap::integrations::trackerAttachments(t.externalMeta.details), [this, &t](const TrackerAttachment& f) {
+        return trackerImageState(t, f);
       });
 }
 
@@ -4090,7 +4417,7 @@ QVariantList AppController::trackerImages(const QString& taskId) const {
     if(!heap::integrations::isTrackerPicture(f)) {
       continue;
     }
-    QString local = m_trackerImageIds.value(t.externalProvider + QChar('\n') + f.id);
+    QString local = m_trackerImageIds.value(trackerAssetKey(activeProfileId(), t, f.id));
     if(!local.isEmpty() && !store.contains(local)) {
       local.clear();
     }
@@ -4109,19 +4436,40 @@ QVariantMap AppController::trackerImage(const QString& taskId, const QString& at
     if(f.id != attachmentId) {
       continue;
     }
-    const heap::integrations::TrackerImageState st = trackerImageState(t.externalProvider, f);
+    const heap::integrations::TrackerImageState st = trackerImageState(t, f);
     return {{QStringLiteral("attId"), st.localId}, {QStringLiteral("loading"), st.loading}, {QStringLiteral("error"), st.error}};
   }
   return {{QStringLiteral("error"), QStringLiteral("missing")}};
 }
 
 void AppController::fetchTrackerImage(
-    const QString& providerId, const QString& attachmentId, const QString& name, const QString& mime, bool avatar) {
+    const QString& taskId, const QString& key, const QString& attachmentId, const QString& name, const QString& mime, bool avatar) {
+  const auto row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    m_trackerImageBackoff.forget(key);
+    return;
+  }
+  const auto providerId = m_tasks.items().at(row).externalProvider;
+  const auto current = [this, taskId, key, attachmentId, avatar, providerId, epoch = m_accessEpoch.value(providerId)] {
+    const int row = m_tasks.indexOfId(taskId);
+    if(row < 0 || epoch != m_accessEpoch.value(providerId)) {
+      return false;
+    }
+    const auto& task = m_tasks.items().at(row);
+    return trackerAssetKey(activeProfileId(), task, attachmentId, avatar) == key && matchesCommentAddress(task);
+  };
+  if(!current()) {
+    m_trackerImageBackoff.forget(key);
+    return;
+  }
   // An avatar is asked for by its address, and is small.
-  const QString key = avatar ? trackerAvatarKey(providerId, attachmentId) : providerId + QChar('\n') + attachmentId;
   const qint64 maxBytes = avatar ? kMaxTrackerAvatarBytes : kMaxTrackerImageBytes;
   const QString host = featureHostOf(providerId);
-  const auto fail = [this, key, host](const QString& error) {
+  const auto fail = [this, key, host, current](const QString& error) {
+    if(!current()) {
+      m_trackerImageBackoff.forget(key);
+      return;
+    }
     m_trackerImageBackoff.failed(key, error);
     // The provider says only why, in words: an HTTP status in them counts as
     // that status, anything else as no answer.
@@ -4144,7 +4492,11 @@ void AppController::fetchTrackerImage(
   }
   ensureFreshToken(
       providerId,
-      [this, providerId, attachmentId, name, mime, key, fail, avatar, maxBytes]() {
+      [this, providerId, attachmentId, name, mime, key, fail, avatar, maxBytes, current]() {
+        if(!current()) {
+          m_trackerImageBackoff.forget(key);
+          return;
+        }
         heap::integrations::IntegrationProvider* live = nullptr;
         for(const auto& p : m_syncProviders) {
           if(p->id() == providerId) {
@@ -4156,16 +4508,21 @@ void AppController::fetchTrackerImage(
           return;
         }
         // One connection per fetch, dropped once it answers.
-        auto* guard = new QObject(this);
+        auto* guard = new QObject(live);
         connect(
             live,
             &heap::integrations::IntegrationProvider::attachmentFetched,
             guard,
-            [this, guard, attachmentId, name, mime, key, fail, maxBytes](const QString& id, const QByteArray& bytes, const QString& error) {
+            [this, guard, attachmentId, name, mime, key, fail, maxBytes, current](
+                const QString& id, const QByteArray& bytes, const QString& error) {
               if(id != attachmentId) {
                 return;
               }
               guard->deleteLater();
+              if(!current()) {
+                m_trackerImageBackoff.forget(key);
+                return;
+              }
               if(!error.isEmpty() || bytes.isEmpty()) {
                 fail(providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
                 return;
@@ -4245,8 +4602,11 @@ QString AppController::trackerColumn(const QString& providerId,
   return column;
 }
 
-QString AppController::commentCacheKey(const Task& t) {
-  return t.externalProvider + QChar('\n') + (t.externalUrl.isEmpty() ? t.externalMeta.project + QChar('\n') + t.externalId : t.externalUrl);
+QString AppController::commentCacheKey(const Task& t) const {
+  return QString::fromUtf8(
+      QJsonDocument(
+          QJsonArray{activeProfileId(), t.externalMeta.scope, t.externalProvider, t.externalMeta.project, t.externalId, t.externalUrl})
+          .toJson(QJsonDocument::Compact));
 }
 
 QString AppController::commentCachePath() const {
@@ -4264,8 +4624,7 @@ void AppController::loadCommentCache() const {
   }
 }
 
-void AppController::storeTicketComments(const Task& t, const QVector<heap::integrations::ExternalComment>& comments, int total) {
-  loadCommentCache();
+static QJsonObject commentPage(const Task& t, const QVector<heap::integrations::ExternalComment>& comments, int total, int older) {
   // A cache, not data: the newest few per ticket, a long one clipped, and
   // only the tickets read most recently.
   constexpr int kKeep = 30;
@@ -4288,10 +4647,15 @@ void AppController::storeTicketComments(const Task& t, const QVector<heap::integ
                             {QStringLiteral("createdAt"), c.createdAt.toString(Qt::ISODateWithMs)},
                             {QStringLiteral("url"), url}});
   }
-  m_commentCache.insert(commentCacheKey(t),
-                        QJsonObject{{QStringLiteral("comments"), list},
-                                    {QStringLiteral("total"), total >= 0 ? total : static_cast<int>(comments.size())},
-                                    {QStringLiteral("fetchedAt"), QDateTime::currentDateTime().toString(Qt::ISODateWithMs)}});
+  return QJsonObject{{QStringLiteral("comments"), list},
+                     {QStringLiteral("older"), older},
+                     {QStringLiteral("total"), total >= 0 ? total : static_cast<int>(comments.size())},
+                     {QStringLiteral("fetchedAt"), QDateTime::currentDateTime().toString(Qt::ISODateWithMs)}};
+}
+
+void AppController::storeTicketComments(const Task& t, const QJsonObject& page) {
+  loadCommentCache();
+  m_commentCache.insert(commentCacheKey(t), page);
   heap::integrations::commentcache::trim(m_commentCache);
   // Written a moment later, once for a burst of reads (opening ticket after
   // ticket), not the whole file per read.
@@ -4328,6 +4692,10 @@ QVariantMap AppController::ticketComments(const QString& taskId) const {
   }
   loadCommentCache();
   const QJsonObject entry = m_commentCache.value(commentCacheKey(t)).toObject();
+  return renderTicketComments(t, entry);
+}
+
+QVariantMap AppController::renderTicketComments(const Task& t, const QJsonObject& entry) const {
   if(entry.isEmpty()) {
     return {};
   }
@@ -4357,13 +4725,14 @@ QVariantMap AppController::ticketComments(const QString& taskId) const {
                     {QStringLiteral("mine"), c.value(QStringLiteral("mine")).toBool()},
                     // The author's picture once stored ("attachments/<id>"),
                     // else empty and the initials are drawn; asks for it once.
-                    {QStringLiteral("avatar"), trackerAvatar(t.externalProvider, c.value(QStringLiteral("avatarUrl")).toString())},
+                    {QStringLiteral("avatar"), trackerAvatar(t, c.value(QStringLiteral("avatarUrl")).toString())},
                     {QStringLiteral("body"), heap::md::markdownForTextItem(md)},
                     {QStringLiteral("parts"), parts},
                     {QStringLiteral("createdAt"), QDateTime::fromString(c.value(QStringLiteral("createdAt")).toString(), Qt::ISODate)},
                     {QStringLiteral("url"), c.value(QStringLiteral("url")).toString()}});
   }
   return {{QStringLiteral("comments"), out},
+          {QStringLiteral("older"), entry.value(QStringLiteral("older")).toInt()},
           {QStringLiteral("total"), entry.value(QStringLiteral("total")).toInt()},
           {QStringLiteral("fetchedAt"), QDateTime::fromString(entry.value(QStringLiteral("fetchedAt")).toString(), Qt::ISODate)}};
 }
@@ -4497,13 +4866,16 @@ void AppController::pushStatusToTracker(const QString& taskId, const QString& st
   if(isReviewItem(t)) {
     return;
   }
-  // A tracker heap cannot write to has nothing to send to, and one whose
-  // switch is off is only ever read: the move stays a local one (APP-243).
-  // The card's own "send" is the user asking for this one write.
+  // With the status permission off, moving a card only changes its
+  // local column. A retry cannot override a revoked permission.
   if(!heap::integrations::writesStatus(t.externalProvider)) {
     return;
   }
-  if(mode == PushMode::Auto && !trackerWriteEnabled(t.externalProvider)) {
+  if(!trackerWriteEnabled(t.externalProvider)) {
+    if(mode != PushMode::Auto) {
+      emit toast(tr_("transition.off"), QStringLiteral("warning"));
+      return;
+    }
     // The first such move says so on its card, once: moved here only, and
     // where writing is turned on (coach mark). Nothing is turned on.
     if(!t.archived) {
@@ -4522,18 +4894,6 @@ void AppController::pushStatusToTracker(const QString& taskId, const QString& st
     markPushHeld(taskId, status, tr_("int.heldOutOfScope"));
     return;
   }
-  // Writes on, but the user asked to be asked first (R3-147): held, and the
-  // card waits as "not sent" until they answer send or only here.
-  if(mode == PushMode::Auto && trackerAskBeforeWrite(t.externalProvider)) {
-    const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(t.externalProvider);
-    const QString from = t.externalMeta.column.isEmpty() ? QString() : columnDisplayName(t.externalMeta.column);
-    const QString key = externalKeyOf(t);
-    const QString title = t.title;
-    const QString provider = t.externalProvider;
-    markPushHeld(taskId, status, QString());
-    emit trackerWriteAsk(taskId, key, title, d ? d->displayName : provider, provider, from, columnDisplayName(status));
-    return;
-  }
   // The write goes to the repo the issue came from, never simply the one in
   // the settings card: after the filter changes, a card kept from the old repo
   // would otherwise close or reopen whatever issue has its number in the new
@@ -4542,7 +4902,14 @@ void AppController::pushStatusToTracker(const QString& taskId, const QString& st
   const QString project = t.externalMeta.project;
   const QString providerId = t.externalProvider;
   const QString externalId = t.externalId;
+  const auto key = pushKey(providerId, project, externalId);
+  if(m_pendingChecks.contains(key) || m_pendingPushes.contains(key)) {
+    return;
+  }
+  const auto address = trackerStatusKey(taskId);
+  const PendingCheck check{taskId, status, mode, address, m_statusUndoRevisions.value(taskId)};
   if(t.externalMeta.crossProject && project.isEmpty()) {
+    m_pendingPushes.insert(key, check);
     // Its number means nothing in the configured repo, and its own is unknown:
     // there is nowhere the write could go. Say so rather than drop the move.
     onTaskPushed(providerId, externalId, project, false, QStringLiteral("the issue's repo is unknown — sync it again first"));
@@ -4557,45 +4924,46 @@ void AppController::pushStatusToTracker(const QString& taskId, const QString& st
     queueTrackerPush(taskId, status);
     return;
   }
-  // Remembered until the tracker answers, so a failure can name the card and
-  // offer to send the same status again.
-  const QString key = pushKey(providerId, project, externalId);
-  // Every write is preceded by a fresh look at the issue (APP-204): still in
-  // the filter, and still in the status heap last saw. Only "send anyway",
-  // which the user confirmed with that very answer in front of them, skips it.
-  const bool check = mode != PushMode::Confirmed;
-  if(check) {
-    m_pendingChecks.insert(key, PendingCheck{.taskId = taskId, .status = status, .mode = mode});
-  } else {
-    m_pendingPushes.insert(key, taskId);
+  const auto cfg = integrationConfig(providerId);
+  const auto owner = cfg.value(QStringLiteral("profileId")).toString();
+  if((!owner.isEmpty() && owner != activeProfileId()) || !trackerEnabled(providerId) ||
+     !trackerMatchesScope(providerId, t.externalMeta.scope) ||
+     heap::net::FeatureGate::instance().isPaused(heap::net::features::sync(providerId)) ||
+     heap::net::FeatureGate::instance().isPaused(heap::net::features::edit(providerId))) {
+    markPushHeld(taskId, status, tr_("ticketForm.changed"));
+    return;
   }
-  // The card says "sending" until the tracker answers (APP-163).
-  m_tasks.setPushRuntime(taskId, true, QString());
+  m_pendingChecks.insert(key, check);
+  m_tasks.setPushRuntime(taskId, true, {});
+  const auto abandon = [this, key, check]() {
+    if(m_pendingChecks.value(key).address != check.address) {
+      return;
+    }
+    m_pendingChecks.remove(key);
+    if(trackerStatusKey(check.taskId) == check.address) {
+      queueTrackerPush(check.taskId, check.status);
+    }
+  };
   ensureFreshToken(
       providerId,
-      [this, providerId, externalId, status, project, key, taskId, check]() {
+      [this, providerId, externalId, project, key, check, abandon]() {
+        if(m_pendingChecks.value(key).address != check.address) {
+          return;
+        }
+        if(trackerStatusKey(check.taskId) != check.address || !trackerWriteEnabled(providerId)) {
+          m_pendingChecks.remove(key);
+          m_tasks.setPushRuntime(check.taskId, false, tr_("ticketForm.changed"));
+          return;
+        }
         for(const auto& provider : m_syncProviders) {
           if(provider->id() == providerId) {
-            if(check) {
-              provider->checkIssue(externalId, project);
-            } else {
-              provider->pushStatusChange(externalId, status, project);
-            }
+            provider->checkIssue(externalId, project);
             return;
           }
         }
-        // Rebuilt away while the token renewed (signed out meanwhile).
-        m_pendingPushes.remove(key);
-        m_pendingChecks.remove(key);
-        queueTrackerPush(taskId, status);
+        abandon();
       },
-      [this, key, taskId, status]() {
-        // The token could not be renewed — offline, or the session ended.
-        // Either way the move has not reached the tracker yet.
-        m_pendingPushes.remove(key);
-        m_pendingChecks.remove(key);
-        queueTrackerPush(taskId, status);
-      });
+      abandon);
 }
 
 void AppController::onIssueChecked(const QString& providerId,
@@ -4613,13 +4981,19 @@ void AppController::onIssueChecked(const QString& providerId,
   }
   const PendingCheck check = *pending;
   m_pendingChecks.erase(pending);
+  if(m_statusUndoRevisions.value(check.taskId) != check.undoRevision) {
+    return;
+  }
   const int row = m_tasks.indexOfId(check.taskId);
   if(row < 0) {
     return;
   }
-  // The card moved again while the check was out: that later move is the one
-  // to send, and it asked for its own check.
+  // A later move must not reuse a check or confirmation for this one.
   const QString status = m_tasks.items().at(row).status;
+  if(trackerStatusKey(check.taskId) != check.address || !trackerWriteEnabled(providerId)) {
+    markPushHeld(check.taskId, status, tr_("ticketForm.changed"));
+    return;
+  }
   if(!ok) {
     if(httpStatus == 0 && error != QStringLiteral("unsupported")) {
       // Never reached the tracker: the same as a push that could not go out.
@@ -4629,6 +5003,7 @@ void AppController::onIssueChecked(const QString& providerId,
     }
     // A tracker that cannot be asked is not written to, and neither is one
     // that answered the question with an error: the write would be blind.
+    m_pendingPushes.insert(key, check);
     onTaskPushed(providerId,
                  externalId,
                  project,
@@ -4638,7 +5013,7 @@ void AppController::onIssueChecked(const QString& providerId,
   }
   Task t = m_tasks.items().at(row);
   using heap::integrations::IntegrationProvider;
-  if(filterMatch == IntegrationProvider::FilterOut) {
+  if(filterMatch == IntegrationProvider::FilterOut && check.mode != PushMode::Confirmed) {
     // Not mine any more (assignee changed, moved out of the JQL…): the write
     // is held and the user decides, with the tracker's status in front of
     // them. heap never sends it on its own.
@@ -4684,8 +5059,18 @@ void AppController::onIssueChecked(const QString& providerId,
     scheduleSave();
     return;
   }
-  // Still mine and where heap left it: the write goes out.
-  m_pendingPushes.insert(key, t.id);
+  if(providerId == QLatin1String("jira")) {
+    prepareJiraTransition(check);
+    return;
+  }
+  if(check.mode == PushMode::Auto || check.mode == PushMode::Retry) {
+    const auto* d = heap::integrations::findDescriptor(providerId);
+    markPushHeld(t.id, status, {});
+    emit trackerWriteAsk(
+        t.id, externalKeyOf(t), t.title, d ? d->displayName : providerId, providerId, remoteStatus, columnDisplayName(status));
+    return;
+  }
+  m_pendingPushes.insert(key, check);
   for(const auto& provider : m_syncProviders) {
     if(provider->id() == providerId) {
       provider->pushStatusChange(externalId, status, project);
@@ -4697,12 +5082,17 @@ void AppController::onIssueChecked(const QString& providerId,
   queueTrackerPush(t.id, status);
 }
 
-void AppController::confirmTrackerPush(const QString& taskId) {
+void AppController::confirmTrackerPush(const QString& taskId, const QString& address, bool outside) {
   const int row = m_tasks.indexOfId(taskId);
-  if(row < 0) {
+  if(row < 0 || address.isEmpty() || trackerStatusKey(taskId) != address) {
+    emit toast(tr_("ticketForm.changed"), QStringLiteral("warning"));
     return;
   }
-  pushStatusToTracker(taskId, m_tasks.items().at(row).status, PushMode::Confirmed);
+  const auto& task = m_tasks.items().at(row);
+  if(task.externalMeta.unsyncedStatus != task.status || (outside && !task.externalMeta.outOfScope)) {
+    return;
+  }
+  pushStatusToTracker(taskId, task.status, outside ? PushMode::Confirmed : PushMode::Explicit);
 }
 
 void AppController::discardTrackerPush(const QString& taskId) {
@@ -4731,18 +5121,18 @@ void AppController::onTaskPushed(const QString& providerId,
                                  bool ok,
                                  const QString& error,
                                  const QString& remoteStatus) {
-  const QString taskId = m_pendingPushes.take(pushKey(providerId, project, externalId));
-  int row = taskId.isEmpty() ? -1 : m_tasks.indexOfId(taskId);
-  if(row < 0) {
-    for(int i = 0; i < m_tasks.rowCount(); ++i) {
-      const Task& t = m_tasks.items().at(i);
-      if(t.externalProvider == providerId && t.externalId == externalId && t.externalMeta.project == project) {
-        row = i;
-        break;
-      }
-    }
+  const auto check = m_pendingPushes.take(pushKey(providerId, project, externalId));
+  if(m_statusUndoRevisions.value(check.taskId) != check.undoRevision) {
+    emit toast(tr_("transition.unknown"), QStringLiteral("warning"));
+    return;
   }
+  const auto taskId = check.taskId;
+  const int row = taskId.isEmpty() ? -1 : m_tasks.indexOfId(taskId);
   if(row < 0) {
+    return;
+  }
+  if(check.address.isEmpty() || check.address != trackerStatusKey(taskId)) {
+    markPushHeld(taskId, m_tasks.items().at(row).status, tr_("ticketForm.changed"));
     return;
   }
   Task t = m_tasks.items().at(row);
@@ -4751,9 +5141,8 @@ void AppController::onTaskPushed(const QString& providerId,
   const QString wanted = ok ? QString() : t.status;
   // The issue's status in the tracker is the one just written, not the one the
   // last pull saw. Left stale, a reopen in the tracker would match it and read
-  // as "nothing moved" (INT-3). A push the tracker did not describe leaves the
-  // base unknown, and the next pull goes by open/closed. A pull-only answer
-  // wrote nothing, so the base still holds.
+  // as "nothing moved" (INT-3). An unconfirmed write preserves the previous
+  // base and the local unsynced flag until a fresh read can reconcile them.
   const bool wrote = ok && error != QStringLiteral("pull-only");
   const bool baseMoves = wrote && t.externalMeta.status != remoteStatus;
   // A status the tracker took settles a status conflict: the user's side is
@@ -4773,6 +5162,7 @@ void AppController::onTaskPushed(const QString& providerId,
     m_tasks.upsert(t);
     scheduleSave();
   }
+  inboxWrite(t, !ok);
   if(wrote) {
     // The history says what went out, not only what came in (APP-165).
     m_history.append(
@@ -4816,6 +5206,9 @@ bool AppController::isSafeLink(const QString& url) const {
 
 bool AppController::openExternalLink(const QString& url) {
   const QUrl u(url.trimmed(), QUrl::StrictMode);
+  if(u.scheme() == QLatin1String("tabless")) {
+    return handleDeepLink(url);
+  }
   if(!heap::net::isOpenableExternalLink(u)) {
     emit toast(tr_("link.refused"), QStringLiteral("warning"));
     return false;
@@ -4839,7 +5232,7 @@ void AppController::retryTrackerPush(const QString& taskId) {
   if(row < 0) {
     return;
   }
-  pushStatusToTracker(taskId, m_tasks.items().at(row).status, PushMode::Explicit);
+  pushStatusToTracker(taskId, m_tasks.items().at(row).status, PushMode::Retry);
 }
 
 // Tasks of one column, in the order the board shows them. Ties on rank fall
@@ -5010,6 +5403,19 @@ bool splitTaskId(const QString& id, QString& stem, int& number) {
   stem = id.left(dash);
   return true;
 }
+
+int nextSequence(int n) {
+  return n == std::numeric_limits<int>::max() ? n : n + 1;
+}
+
+QString availableTaskId(const QString& stem, int next, const QSet<QString>& used) {
+  qint64 number = qMax(1, next);
+  QString candidate;
+  do {
+    candidate = stem + QLatin1Char('-') + QString::number(number++);
+  } while(used.contains(candidate));
+  return candidate;
+}
 }  // namespace
 
 QString AppController::mintTaskId(const QString& stem) const {
@@ -5023,7 +5429,7 @@ QString AppController::mintTaskId(const QString& stem) const {
       QString s;
       int n = 0;
       if(splitTaskId(t.id, s, n) && s == stem && n >= next) {
-        next = n + 1;
+        next = nextSequence(n);
       }
     }
   };
@@ -5035,18 +5441,14 @@ QString AppController::mintTaskId(const QString& stem) const {
       scan(p.tasks);
     }
   }
-  QString candidate;
-  do {
-    candidate = QStringLiteral("%1-%2").arg(stem).arg(next++);
-  } while(taken.contains(candidate));
-  return candidate;
+  return availableTaskId(stem, next, taken);
 }
 
 void AppController::noteTaskIdUsed(const QString& id) {
   QString stem;
   int n = 0;
-  if(splitTaskId(id, stem, n) && n + 1 > m_taskSeq.value(stem, 1)) {
-    m_taskSeq.insert(stem, n + 1);
+  if(splitTaskId(id, stem, n) && nextSequence(n) > m_taskSeq.value(stem, 1)) {
+    m_taskSeq.insert(stem, nextSequence(n));
   }
 }
 
@@ -5063,23 +5465,6 @@ QVariantMap AppController::newQuickTaskDraft(const QString& ticketKey) const {
   return m;
 }
 
-QString AppController::taskIdForKey(const QString& key) const {
-  if(key.isEmpty()) {
-    return {};
-  }
-  if(m_tasks.indexOfId(key) >= 0) {
-    return key;
-  }
-  // A tracker card answers to its key too ("tabless done INC-100"): a local
-  // task given that id made two tasks answer to one key (A3-7).
-  for(const ::Task& t : m_tasks.items()) {
-    if(!t.externalId.isEmpty() && externalKeyOf(t).compare(key, Qt::CaseInsensitive) == 0) {
-      return t.id;
-    }
-  }
-  return {};
-}
-
 QString AppController::displayKey(const QString& id) const {
   // The name a card shows: a tracker card's key, else its own id (A3-10).
   // A deleted task is gone from the model; its id is all there is.
@@ -5092,7 +5477,12 @@ QString AppController::displayKey(const QString& id) const {
 }
 
 bool AppController::ticketKeyTaken(const QString& key) const {
-  return !taskIdForKey(key).isEmpty();
+  // Every occurrence reserves the key, even if opening it would require
+  // disambiguation. A local task must never replace a tracker ticket.
+  const auto& tasks = m_tasks.items();
+  return std::any_of(tasks.cbegin(), tasks.cend(), [&key](const auto& task) {
+    return matchesTaskAddress(task, key);
+  });
 }
 
 heap::capture::ProfileSigil AppController::profileSigilIn(const QString& raw) const {
@@ -5104,13 +5494,190 @@ heap::capture::ProfileSigil AppController::profileSigilIn(const QString& raw) co
   return heap::capture::findProfileSigil(raw, names);
 }
 
-QVariantMap AppController::captureParse(const QString& raw, const QDateTime& reference, const QStringList& rejected) const {
+bool AppController::addCapturedReminder(const QVariantMap& match, const QDateTime& at) {
+  const auto id = match.value("id").toString();
+  const int row = m_tasks.indexOfId(id);
+  if(!at.isValid() || row < 0 || match.value("profileId").toString() != m_activeProfileId) {
+    return false;
+  }
+  auto task = m_tasks.items().at(row);
+  if(task.archived || statusCategory(task.status) == QStringLiteral("done") || task.title != match.value("title").toString() ||
+     task.externalUrl != match.value("url").toString() || task.local.remindAt != match.value("remindAt").toDateTime() ||
+     task.local.remindLead != match.value("lead").toInt() || task.local.remindAt == at) {
+    return false;
+  }
+  const UndoScope scope(this, tr_("undo.remind").arg(id));
+  task.local.remindAt = at;
+  task.local.remindLead = -1;
+  m_tasks.upsert(task);
+  scheduleSave();
+  return true;
+}
+
+QVariantMap AppController::captureMeetingDraft(const QVariantMap& task, const QVariantMap& parsed, const QString& rule) const {
+  const auto at = task.value("scheduledAt").toDateTime().toLocalTime();
+  if(!at.isValid() || !task.value("scheduledHasTime").toBool() || (!task.value("recurrence").toString().isEmpty() && rule.isEmpty())) {
+    return {};
+  }
+  const auto raw = parsed.value("cleanInput").toString();
+  const auto meta = heap::text::extractMeta(raw);
+  auto end = parsed.value("whenEnd").toDateTime().toLocalTime();
+  if(!end.isValid() || end <= at) {
+    end = at.addSecs(1800);
+  }
+  auto event = newEventDraft(at.time().msecsSinceStartOfDay() / 3600000.0, at.date());
+  event["taskId"] = task.value("id");
+  event["title"] = task.value("title");
+  event["type"] = heap::text::meetingType(raw);
+  event["end"] = end.time().msecsSinceStartOfDay() / 3600000.0;
+  if(end.date() != at.date()) {
+    event["endDate"] = end.date();
+  }
+  event["tz"] = parsed.value("whenTz");
+  event["rrule"] = rule;
+  if(!meta.desc.isEmpty()) {
+    event["context"] = meta.desc;
+  }
+  QStringList attendees;
+  QSet<QString> seen;
+  for(const auto& handle : meta.handles) {
+    const auto id = personIdForHandle(handle);
+    const auto identity = id.isEmpty() ? "@" + handle.toCaseFolded() : id;
+    if(seen.contains(identity)) {
+      continue;
+    }
+    seen.insert(identity);
+    const auto name = personById(id).value("name").toString();
+    // Two colleagues may have the same display name. Keep the handle on
+    // ambiguous or unresolved names so the editor never guesses a person.
+    attendees.append(name.isEmpty() || personIdForHandle(name) != id ? "@" + handle : name);
+  }
+  event["attendees"] = attendees.join(", ");
+  return event;
+}
+
+namespace {
+
+bool privateOneOff(const CalEvent& event, const QString& profile) {
+  return !profile.isEmpty() && event.profileId == profile && event.rrule.isEmpty() && event.masterId.isEmpty() &&
+         event.invitation.isEmpty() && event.response.isEmpty() && !heap::cal::isSubscriptionEventId(event.id);
+}
+
+bool privateFocusSlot(const CalEvent& event, const QString& profile) {
+  // A task reservation is a single local-clock span. Moving a schedule
+  // must not flatten a multi-day, all-day or zoned calendar entry.
+  return event.type == QLatin1String("focus") && privateOneOff(event, profile) && !event.allDay && event.tz.isEmpty() &&
+         (!event.endDate.isValid() || event.endDate == event.date);
+}
+
+// A manual calendar link does not confer ownership. A capture creates
+// both records at once. Store its receipt on the task, where an incoming
+// ICS update cannot create it. Any change to either side breaks the pair.
+QString mirrorReceipt(const Task& task, const CalEvent& event) {
+  auto record = heap::state::taskToJson(task);
+  record.remove(QStringLiteral("captureMirror"));
+  const QJsonArray pair{record, heap::state::eventToJson(event)};
+  return QString::fromLatin1(
+      QCryptographicHash::hash(QJsonDocument(pair).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+}
+
+bool capturedTogether(const Task& task, const CalEvent& event, const QString& profile) {
+  const auto receipt = task.extra.value(QStringLiteral("captureMirror")).toString();
+  return !receipt.isEmpty() && event.extra.value(QStringLiteral("capturePair")).toBool() && task.externalProvider.isEmpty() &&
+         task.externalId.isEmpty() && task.externalUrl.isEmpty() && task.id == event.taskId && event.type == QLatin1String("sync") &&
+         privateOneOff(event, profile) && receipt == mirrorReceipt(task, event);
+}
+
+// Only an unchanged slot created for the task can be reclaimed
+// automatically. User-created and imported events can also be "focus".
+QString focusReceipt(const CalEvent& event) {
+  auto record = heap::state::eventToJson(event);
+  record.remove(QStringLiteral("taskFocusBlock"));
+  return QString::fromLatin1(
+      QCryptographicHash::hash(QJsonDocument(record).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+}
+
+bool ownedFocusBlock(const CalEvent& event, const QString& profile) {
+  const auto receipt = event.extra.value(QStringLiteral("taskFocusBlock")).toString();
+  return !receipt.isEmpty() && privateFocusSlot(event, profile) && receipt == focusReceipt(event);
+}
+
+}  // namespace
+
+bool AppController::saveCapturedTask(const QVariantMap& task, const QVariantMap& meeting) {
+  const auto id = task.value("id").toString();
+  const auto event = meeting.value("id").toString();
+  const auto rule = meeting.value("rrule").toString();
+  if(!task.value("_isNew").toBool() || task.value("title").toString().trimmed().isEmpty() || m_tasks.indexOfId(id) >= 0) {
+    return false;
+  }
+  if(meeting.isEmpty()) {
+    return saveTask(task);
+  }
+  if(meeting.value("profileId").toString() != m_activeProfileId || meeting.value("taskId").toString() != id || event.isEmpty() ||
+     m_events.indexOfId(event) >= 0 || !meeting.value("date").toDate().isValid() ||
+     (!rule.isEmpty() && !heap::cal::parseRRule(rule).isValid())) {
+    return false;
+  }
+  const UndoScope scope(this, tr_("event.editUndone").arg(meeting.value("title").toString()));
+  if(!saveTask(task)) {
+    return false;
+  }
+  saveEvent(meeting);
+  const int eventRow = m_events.indexOfId(event);
+  if(eventRow >= 0) {
+    auto saved = m_events.items().at(eventRow);
+    const auto row = m_tasks.indexOfId(id);
+    if(row >= 0 && saved.type == QLatin1String("sync") && privateOneOff(saved, m_activeProfileId)) {
+      auto captured = m_tasks.items().at(row);
+      saved.extra.insert(QStringLiteral("capturePair"), true);
+      captured.extra.insert(QStringLiteral("captureMirror"), mirrorReceipt(captured, saved));
+      m_events.upsert(saved);
+      m_tasks.upsert(captured);
+    }
+    return true;
+  }
+  m_tasks.removeById(id);
+  return false;
+}
+
+QVariantMap AppController::captureParse(const QString& raw,
+                                        const QDateTime& reference,
+                                        const QStringList& rejected,
+                                        const QString& targetProfile) const {
   // "+Side project" names the profile (A5-21); the rest is read without it.
   const heap::capture::ProfileSigil sigil = profileSigilIn(raw);
-  const heap::text::TaskMeta meta = heap::text::extractMeta(heap::capture::withoutSigil(raw, sigil));
+  const auto text = heap::capture::withoutSigil(raw, sigil);
+  auto meta = heap::text::extractMeta(text);
+  const auto profile = sigil.index >= 0 ? m_profiles.at(sigil.index).id : targetProfile.isEmpty() ? m_activeProfileId : targetProfile;
+  const int index = profileIndexOf(profile);
+  QVariantList matches;
+  if(!meta.ticketKey.isEmpty() && index >= 0) {
+    const auto& tasks = profile == m_activeProfileId ? m_tasks.items() : m_profiles.at(index).tasks;
+    for(const auto& task : tasks) {
+      if(task.id != meta.ticketKey && (task.externalId.isEmpty() || externalKeyOf(task).compare(meta.ticketKey, Qt::CaseInsensitive))) {
+        continue;
+      }
+      matches.append(QVariantMap{{"id", task.id},
+                                 {"profileId", profile},
+                                 {"title", task.title},
+                                 {"url", task.externalUrl},
+                                 {"provider", task.externalProvider},
+                                 {"remindAt", task.local.remindAt},
+                                 {"lead", task.local.remindLead}});
+    }
+  }
+  if(!matches.isEmpty()) {
+    const auto key = meta.ticketKey;
+    meta = heap::text::extractMeta(text, /*keepTicketKey=*/true);
+    meta.ticketKey = key;
+  }
   QVariantMap out;
   out["profileId"] = sigil.index >= 0 ? m_profiles.at(sigil.index).id : QString();
   out["profileName"] = sigil.index >= 0 ? m_profiles.at(sigil.index).name : QString();
+  out["profileAmbiguous"] = sigil.ambiguous;
+  out["profileStart"] = sigil.start;
+  out["profileEnd"] = sigil.end;
   heap::capture::Parsed p;
   if(m_chrono) {
     p = heap::capture::parse(meta.title, *m_chrono, reference.isValid() ? reference : QDateTime::currentDateTime(), rejected);
@@ -5133,8 +5700,10 @@ QVariantMap AppController::captureParse(const QString& raw, const QDateTime& ref
   out["ticketKey"] = meta.ticketKey;
   // A key another task already holds stays in the title (TASKS-22); the
   // input offers to open that task instead (APP-266).
-  out["ticketTakenId"] = taskIdForKey(meta.ticketKey);
-  out["ticketTaken"] = !out.value("ticketTakenId").toString().isEmpty();
+  out["cleanInput"] = text;
+  out["ticketMatches"] = matches;
+  out["ticketTakenId"] = matches.size() == 1 ? matches.first().toMap().value("id") : QVariant();
+  out["ticketTaken"] = !matches.isEmpty();
   out["estimateMinutes"] = p.estimateMinutes;
   out["recurrence"] = p.recurrence;
   QVariantList spans;
@@ -5186,6 +5755,8 @@ QVariantMap AppController::quickTaskDraft(const QString& raw, const QDateTime& r
   // "+Side project": the profile the capture saves into (A5-21).
   if(sigil.index >= 0) {
     draft["_targetProfileId"] = m_profiles.at(sigil.index).id;
+  } else if(sigil.ambiguous) {
+    draft["_ambiguousProfile"] = true;
   }
 
   // The date words and the estimate are cut out of the title. A date after
@@ -5231,6 +5802,165 @@ QVariantMap AppController::quickTaskDraft(const QString& raw, const QDateTime& r
   return draft;
 }
 
+QVariantMap AppController::saveCaptureBatch(const QVariantList& lines,
+                                            const QDateTime& reference,
+                                            const QString& status,
+                                            const QString& label) {
+  const auto origin = m_activeProfileId;
+  if(m_undoScopeDepth || !reference.isValid() || lines.isEmpty()) {
+    return {};
+  }
+  heap::undo::Entry entry;
+  entry.serial = ++m_undoSerialCounter;
+  entry.at = QDateTime::currentDateTime();
+  int saved = 0;
+  QString last;
+  QVariantList items;
+  QStringList remaining;
+  // Normal saveTask/savePerson validation runs under each target profile.
+  // Only this outer transaction owns its undo, in the starting workspace.
+  {
+    const QScopedValueRollback<int> group(m_undoScopeDepth, 1);
+    for(const auto& line : lines) {
+      const auto request = line.toMap();
+      const QString raw = request.value("raw").toString();
+      const QString profile = request.value("profileId").toString();
+      const auto sigil = profileSigilIn(raw);
+      if(sigil.ambiguous || profileIndexOf(profile) < 0 || !request.value("valid").toBool() ||
+         (sigil.index >= 0 && m_profiles.at(sigil.index).id != profile)) {
+        remaining.append(raw);
+        continue;
+      }
+      setActiveProfileId(profile);
+      if(m_activeProfileId != profile) {
+        remaining.append(raw);
+        continue;
+      }
+      const auto rejected = request.value("rejected").toStringList();
+      const bool reminder = request.value("kind").toString() == "reminder";
+      const auto clean = heap::capture::withoutSigil(raw, sigil);
+      if(request.value("kind").toString() == "contact") {
+        const auto meta = heap::text::extractMeta(clean);
+        const auto parsed = captureParse(raw, reference, rejected);
+        const bool self = request.value("asReminder").toBool();
+        const auto reminderInfo = self ? reminderCapture(raw, reference, rejected) : QVariantMap();
+        auto at = (self ? reminderInfo.value("at") : parsed.value("when")).toDateTime();
+        if(self && !at.isValid()) {
+          const auto key = request.value("choice").toString();
+          for(const auto& option : reminderInfo.value("options").toList()) {
+            if(option.toMap().value("key").toString() == key) {
+              at = option.toMap().value("at").toDateTime();
+              break;
+            }
+          }
+          if(!at.isValid() && key != "none") {
+            remaining.append(raw);
+            continue;
+          }
+        }
+        auto question = (self ? reminderInfo : parsed).value("title").toString();
+        question.remove(QRegularExpression(QStringLiteral(R"((?<!\S)@[\p{L}\d_.-]+)")));
+        question = question.simplified();
+        if(question.isEmpty() || (self && (!reminderInfo.value("found").toBool() || reminderInfo.value("expired").toBool()))) {
+          remaining.append(raw);
+          continue;
+        }
+        bool ok = !meta.handles.isEmpty();
+        const auto people = m_people.items();
+        QSet<QString> seen;
+        for(const auto& handle : meta.handles) {
+          const auto source = personIdForHandle(handle);
+          const auto address = source.isEmpty() ? "@" + handle.toCaseFolded() : source;
+          if(seen.contains(address)) {
+            continue;
+          }
+          seen.insert(address);
+          const auto person = personById(source);
+          auto d = newPersonDraft();
+          d["_captureHandle"] = handle;
+          d["name"] = person.isEmpty() ? "@" + handle : person.value("name").toString() + " · @" + handle;
+          d["role"] = person.value("role");
+          d["color"] = person.value("color", d.value("color"));
+          d["question"] = question;
+          if(at.isValid()) {
+            d["remindAt"] = at;
+            d["remindHasTime"] = self || parsed.value("whenHasTime").toBool();
+          }
+          if(!savePerson(d)) {
+            ok = false;
+            break;
+          }
+        }
+        if(!ok) {
+          m_people.reset(people);
+          remaining.append(raw);
+          continue;
+        }
+        for(const auto& person : m_people.items()) {
+          if(std::none_of(people.cbegin(), people.cend(), [&](const Person& original) {
+               return person.id == original.id;
+             })) {
+            entry.capturedPeople[profile].append(person);
+            items.append(QVariantMap{{"id", person.id}, {"kind", "contact"}, {"profileId", profile}, {"at", person.remindAt}});
+          }
+        }
+        ++saved;
+        continue;
+      }
+      auto draft =
+          reminder ? reminderDraft(raw, reference, request.value("choice").toString(), rejected) : quickTaskDraft(raw, reference, rejected);
+      draft["_profileId"] = profile;
+      if(statusIndexOf(status) >= 0) {
+        draft["status"] = status;
+      } else if(!m_statuses.isEmpty()) {
+        draft["status"] = m_statuses.first().toMap().value("id");
+      }
+      const auto title = draft.value("title").toString().trimmed();
+      if(title.size() > 200) {
+        draft["title"] = title.left(200).trimmed();
+        draft["desc"] = (title.mid(200) + "\n\n" + draft.value("desc").toString()).trimmed();
+      }
+      const bool book = request.value("book").toBool();
+      QVariantMap meeting;
+      if(book && !reminder) {
+        meeting = captureMeetingDraft(draft, captureParse(raw, reference, rejected, profile), request.value("rule").toString());
+      }
+      if(title.isEmpty() || (book && meeting.isEmpty()) || !saveCapturedTask(draft, meeting)) {
+        remaining.append(raw);
+        continue;
+      }
+      if(book) {
+        const auto location = m_events.indexOfId(meeting.value("id").toString());
+        entry.capturedEvents.append(m_events.items().at(location));
+      }
+      const auto id = draft.value("id").toString();
+      const int row = m_tasks.indexOfId(id);
+      if(row < 0) {
+        remaining.append(raw);
+        continue;
+      }
+      const auto& task = m_tasks.items().at(row);
+      entry.capturedTasks[profile].append(task);
+      items.append(QVariantMap{{"id", task.id},
+                               {"kind", book ? "meeting" : (reminder ? "reminder" : "task")},
+                               {"profileId", profile},
+                               {"at", reminder ? task.local.remindAt : task.scheduledAt}});
+      if(profile == origin) {
+        last = id;
+      }
+      ++saved;
+    }
+    setActiveProfileId(origin);
+  }
+  if(saved > 0) {
+    entry.label = label.arg(saved);
+    m_undo.push(std::move(entry));
+    emit pendingUndoChanged();
+    scheduleSave();
+  }
+  return {{"saved", saved}, {"remaining", remaining}, {"last", last}, {"items", items}};
+}
+
 heap::capture::WorkHours AppController::workHours() const {
   heap::capture::WorkHours w;
   w.startHour = m_workdayStart;
@@ -5249,7 +5979,8 @@ QVariantMap AppController::reminderCapture(const QString& raw, const QDateTime& 
     return out;
   }
   const QDateTime now = reference.isValid() ? reference : QDateTime::currentDateTime();
-  const QVariantMap p = captureParse(heap::capture::withoutRemindPhrase(raw, phrase), now, rejected);
+  const auto content = heap::capture::withoutRemindPhrase(raw, phrase);
+  const QVariantMap p = captureParse(content, now, rejected);
   const heap::capture::WorkHours w = workHours();
   const QDateTime at =
       heap::capture::reminderMoment(p.value("when").toDateTime(), p.value("whenHasTime").toBool(), p.value("remind").toDateTime(), now, w);
@@ -5258,9 +5989,11 @@ QVariantMap AppController::reminderCapture(const QString& raw, const QDateTime& 
   out["phraseStart"] = phrase.start;
   out["phraseEnd"] = phrase.start + static_cast<int>(phrase.text.size());
   out["title"] = p.value("title");
+  out["recurrence"] = p.value("recurrence");
   out["timed"] = at.isValid();
   out["at"] = at;
   out["past"] = at.isValid() && at < now;
+  out["expired"] = at.isValid() && at.secsTo(now) > heap::cal::kTaskReminderLateHours * 3600LL;
   QVariantList options;
   if(!at.isValid()) {
     for(const heap::capture::ReminderOption& o : heap::capture::reminderOptions(now, w)) {
@@ -5309,8 +6042,10 @@ QVector<Profile> AppController::profilesSnapshot() const {
   for(Profile& p : out) {
     if(p.id == m_activeProfileId) {
       // The stored copy of the active profile lags its live models.
-      p.tasks = m_tasks.items();
+      p.tasks = committedTrackerTasks();
       p.statuses = m_statuses;
+      p.statusLog = m_statusLog;
+      p.people = m_people.items();
     }
   }
   return out;
@@ -5389,11 +6124,131 @@ void AppController::createTaskFromTemplate(const QString& name) {
   noteTaskIdUsed(t.id);
   focusBlockOnStatusChange(t.id, QString(), t.status);
   scheduleSave();
-  emit toast(tr_("task.fromTemplate").arg(it->name));
+  emit undoableToast(tr_("task.fromTemplate").arg(it->name), 6);
   emit openTaskRequested(t.id, m_activeProfileId);  // open the editor so the user fills in the blank
 }
 
+namespace {
+
+// Calendar rows are global. A task key by itself is only a usable address
+// when no other profile has a claim. Use the same rule for a single rename,
+// a prefix change and a deletion. Snapshot the rows before mutating a model.
+QVector<CalEvent> editableTaskLinks(const EventModel& events,
+                                    const QVector<Profile>& profiles,
+                                    const QString& owner,
+                                    const QSet<QString>& ids) {
+  QVector<CalEvent> links;
+  QSet<QString> global;
+  for(const auto& e : events.items()) {
+    if(e.taskId.isEmpty() || !ids.contains(e.taskId) || heap::cal::isSubscriptionEventId(e.id) ||
+       heap::cal::isSubscriptionEventId(e.masterId)) {
+      continue;
+    }
+    if(e.profileId.isEmpty()) {
+      global.insert(e.taskId);
+    } else if(e.profileId != owner) {
+      continue;
+    }
+    links.append(e);
+  }
+  if(!global.isEmpty()) {
+    for(const auto& profile : profiles) {
+      if(profile.id != owner) {
+        for(const auto& task : profile.tasks) {
+          global.remove(task.id);
+          for(const auto& oldId : task.formerIds) {
+            global.remove(oldId);
+          }
+        }
+      }
+    }
+    links.erase(std::remove_if(links.begin(),
+                               links.end(),
+                               [&](const CalEvent& e) {
+                                 return e.profileId.isEmpty() && !global.contains(e.taskId);
+                               }),
+                links.end());
+  }
+  return links;
+}
+
+void remapEventTasks(EventModel& events, const QVector<Profile>& profiles, const QString& owner, const QHash<QString, QString>& ids) {
+  auto linked = editableTaskLinks(events, profiles, owner, QSet<QString>(ids.keyBegin(), ids.keyEnd()));
+  for(auto& e : linked) {
+    const bool managed = ownedFocusBlock(e, owner);
+    e.taskId = ids.value(e.taskId);
+    if(managed) {
+      e.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(e));
+    }
+    events.upsert(e);
+  }
+}
+
+void remapLocalTaskLinks(Task& task, const QString& profile, const QHash<QString, QString>& ids) {
+  task.local.nextOccurrenceId = ids.value(task.local.nextOccurrenceId, task.local.nextOccurrenceId);
+  for(TaskLink& link : task.links) {
+    link.targetId = ids.value(link.targetId, link.targetId);
+  }
+  for(LocalLink& link : task.local.related) {
+    if(link.profileId.isEmpty() || link.profileId == profile) {
+      link.target = ids.value(link.target, link.target);
+    }
+  }
+  for(LocalCheckItem& item : task.local.checklist) {
+    item.cardId = ids.value(item.cardId, item.cardId);
+  }
+  task.local.notes = heap::notes::remapTaskLinks(task.local.notes, ids);
+  if(task.externalProvider.isEmpty()) {
+    task.desc = heap::notes::remapTaskLinks(task.desc, ids);
+  }
+}
+
+}  // namespace
+
+void AppController::remapDocumentTasks(const QHash<QString, QString>& ids) {
+  const QScopedValueRollback<bool> appUndo(m_noteAppHistory, true);
+  const auto notes = m_notes.items();
+  for(const Note& n : notes) {
+    const QString body = heap::notes::remapTaskLinks(n.body, ids);
+    if(body != n.body) {
+      setNoteBody(n.id, body);
+    }
+  }
+  const auto pages = m_docPages.items();
+  for(const DocPage& page : pages) {
+    const QString body = heap::notes::remapTaskLinks(page.body, ids);
+    if(body != page.body) {
+      setDocPageBody(page.id, body);
+    }
+  }
+}
+
+void AppController::rekeyTask(Task& task, const QString& originalId, bool retainAlias) {
+  const QHash<QString, QString> ids{{originalId, task.id}};
+  remapEventTasks(m_events, m_profiles, m_activeProfileId, ids);
+  m_tasks.removeById(originalId);
+  if(retainAlias && !task.formerIds.contains(originalId)) {
+    task.formerIds.append(originalId);
+  }
+  task.formerIds.removeAll(task.id);
+  remapLocalTaskLinks(task, m_activeProfileId, ids);
+  const auto previousTasks = m_tasks.items();
+  for(const auto& before : previousTasks) {
+    Task after = before;
+    remapLocalTaskLinks(after, m_activeProfileId, ids);
+    if(after != before) {
+      m_tasks.upsert(after);
+    }
+  }
+  remapDocumentTasks(ids);
+  noteTaskIdUsed(task.id);
+}
+
 bool AppController::saveTask(const QVariantMap& draft) {
+  if(draft.value("_ambiguousProfile").toBool()) {
+    emit toast(tr_("capture.ambiguousProfile"), QStringLiteral("warning"));
+    return false;
+  }
   Task t;
   const bool isNew = draft.value("_isNew").toBool();
   const QString originalId = draft.value("_originalId").toString().trimmed();
@@ -5403,7 +6258,8 @@ bool AppController::saveTask(const QVariantMap& draft) {
   // (PRES-1); the editor goes back to its profile before saving, so this is
   // the line nothing is allowed past.
   const QString draftProfile = draft.value("_profileId").toString();
-  if(!draftProfile.isEmpty() && draftProfile != m_activeProfileId) {
+  const QString targetProfile = draft.value("_targetProfileId").toString();
+  if((!draftProfile.isEmpty() && draftProfile != m_activeProfileId) || (!targetProfile.isEmpty() && targetProfile != m_activeProfileId)) {
     emit toast(tr_("task.otherProfile").arg(t.id.isEmpty() ? originalId : t.id), QStringLiteral("warning"));
     return false;
   }
@@ -5483,6 +6339,9 @@ bool AppController::saveTask(const QVariantMap& draft) {
     }
   }
 
+  if(!isNew && !originalId.isEmpty() && originalId != t.id) {
+    flushNotesForUndo();
+  }
   const int priorRow = isNew ? -1 : m_tasks.indexOfId(originalId.isEmpty() ? t.id : originalId);
   const Task* prior = priorRow >= 0 ? &m_tasks.items().at(priorRow) : nullptr;
   // A status no column has, or a priority outside P0..P3, hides the card: no
@@ -5504,7 +6363,10 @@ bool AppController::saveTask(const QVariantMap& draft) {
   // whole save, before anything is written: saving the rest and closing the
   // editor lost the status the user picked. The branch typed in this same
   // save counts.
-  if(prior != nullptr && prior->status != t.status && t.status == QStringLiteral("review") &&
+  if(t.branch == QLatin1String("(detached HEAD)")) {
+    t.branch.clear();
+  }
+  if(prior != nullptr && prior->status != t.status && statusCategory(t.status) == QStringLiteral("review") &&
      settingsMap().value("tasks").toMap().value("requireBranchOnReview", false).toBool() && t.branch.trimmed().isEmpty()) {
     emit toast(tr_("branch.required"));
     playSound_(static_cast<int>(heap::platform::SoundCue::Refuse));
@@ -5515,6 +6377,7 @@ bool AppController::saveTask(const QVariantMap& draft) {
   // calendar links and the row itself.
   const UndoScope scope(this, tr_(isNew ? "task.createUndone" : "task.editUndone").arg(t.id));
   const QString statusBefore = prior != nullptr ? prior->status : QString();
+  const QDateTime reserved = prior && prior->scheduledHasTime ? prior->scheduledAt : QDateTime();
 
   // Preserve fields the editor doesn't expose. Without this, opening an
   // archived ticket and hitting Save silently unarchives it (struct
@@ -5561,12 +6424,18 @@ bool AppController::saveTask(const QVariantMap& draft) {
       // to the top and its "blocks" links were gone.
       t.rank = prev.rank;
       t.links = prev.links;
+      // Changing an estimate, title or deadline does not resize a reservation.
+      t.scheduledMinutes = t.scheduledHasTime ? prev.scheduledMinutes : 0;
       t.extra = prev.extra;  // keys a newer build wrote (PLAT-15)
+      t.formerIds = prev.formerIds;
       // The editor does not carry the local layer (APP-244): any save used
       // to rebuild the task without it. Keep it, then route the priority and
       // due date the editor showed (the effective ones) through it, so a
       // tracker card's tracker fields stay the tracker's.
       t.local = prev.local;
+      if(t.recurrence != prev.recurrence) {
+        t.local.nextOccurrenceId.clear();
+      }
       if(!t.externalId.isEmpty()) {
         const QString chosenPriority = t.priority;
         const QDateTime chosenDue = t.dueAt;
@@ -5617,12 +6486,7 @@ bool AppController::saveTask(const QVariantMap& draft) {
     const int row = m_tasks.indexOfId(originalId);
     if(row >= 0) {
       // Re-key dependent events first so live bindings update once.
-      for(const auto& e : m_events.items()) {
-        if(e.taskId == originalId) {
-          m_events.setTaskId(e.id, t.id);
-        }
-      }
-      m_tasks.removeById(originalId);
+      rekeyTask(t, originalId, true);
     }
   }
 
@@ -5657,6 +6521,9 @@ bool AppController::saveTask(const QVariantMap& draft) {
     t.status = statusBefore;
   }
   m_tasks.upsert(t);
+  if(reserved.isValid() && (!t.scheduledHasTime || t.scheduledAt != reserved)) {
+    moveLinkedFocusBlocks(t.id, reserved, t.scheduledHasTime ? t.scheduledAt : QDateTime());
+  }
   if(isNew) {
     noteTaskIdUsed(t.id);
     focusBlockOnStatusChange(t.id, QString(), t.status);
@@ -5668,6 +6535,29 @@ bool AppController::saveTask(const QVariantMap& draft) {
   return true;
 }
 
+AppController::TaskEventChanges AppController::taskEventChanges(const QSet<QString>& taskIds) const {
+  TaskEventChanges changes;
+  for(const CalEvent& e : editableTaskLinks(m_events, m_profiles, m_activeProfileId, taskIds)) {
+    const int row = m_tasks.indexOfId(e.taskId);
+    if(row >= 0 && (ownedFocusBlock(e, m_activeProfileId) || capturedTogether(m_tasks.items().at(row), e, m_activeProfileId))) {
+      changes.remove.append(e.id);
+    } else {
+      changes.detach.append(e.id);
+    }
+  }
+  return changes;
+}
+
+void AppController::releaseTaskEvents(const QSet<QString>& taskIds) {
+  const auto changes = taskEventChanges(taskIds);
+  for(const auto& id : changes.detach) {
+    m_events.setTaskId(id, {});
+  }
+  for(const auto& id : changes.remove) {
+    m_events.removeById(id);
+  }
+}
+
 void AppController::deleteTask(const QString& id) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0) {
@@ -5675,23 +6565,11 @@ void AppController::deleteTask(const QString& id) {
   }
   const UndoScope scope(this, tr_("task.restored").arg(id));
   const ::Task removed = m_tasks.items().at(row);
-  // A task owns its calendar presence: the meeting event a QuickCapture "sync"
-  // spawned, plus any focus blocks dragged onto the day grid. Remove them with
-  // the task so a sync is deleted in one action, not two (HEAP-104). The scope
-  // records them, so undo puts each block back where it was.
-  QStringList linkedEventIds;
-  for(const CalEvent& e : m_events.items()) {
-    if(e.taskId == id) {
-      linkedEventIds << e.id;
-    }
-  }
-  for(const QString& eventId : linkedEventIds) {
-    m_events.removeById(eventId);
-  }
+  releaseTaskEvents({id});
   // Deleting a mirrored issue is how the user says "not mine". Without a note
   // of that, the next pull re-creates it verbatim and the deletion looks like
   // it never happened. Undo lifts the note again (applyUndoEntry).
-  dismissExternalTask(removed.externalProvider, removed.externalId);
+  setExternalTaskDismissed(removed, true);
   m_tasks.removeById(id);
   const QString removedKey = externalKeyOf(removed);
   emit undoableToast(tr_("task.deleted").arg(removedKey.isEmpty() ? id : removedKey), 5);
@@ -5786,7 +6664,7 @@ bool AppController::migrateLowkeyTheme(QJsonObject& app) {
   QJsonObject appearance = app.value(QStringLiteral("appearance")).toObject();
   const QJsonObject before = appearance;
   appearance.insert(QStringLiteral("darkPreset"), QStringLiteral("heap-ink"));
-  appearance.insert(QStringLiteral("lightPreset"), QStringLiteral("heap-light"));
+  appearance.insert(QStringLiteral("lightPreset"), QStringLiteral("porcelain"));
   appearance.remove(QStringLiteral("accent"));  // a pre-theme accent would tint it again
   if(appearance == before) {
     return false;
@@ -5796,7 +6674,35 @@ bool AppController::migrateLowkeyTheme(QJsonObject& app) {
 }
 
 QString AppController::mintEventId() {
-  return QString("ev-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  return QString("ev-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+QVariantMap AppController::eventTaskTarget(const QString& address, const QString& profileId, bool stored) const {
+  const auto key = address.trimmed();
+  if(key.isEmpty()) {
+    return {};
+  }
+  // A stored task id belongs to its original workspace. With legacy
+  // unowned meetings only a unique id may be opened. For a new link the
+  // editor names the chosen workspace and stores it with the id.
+  QVariantMap result;
+  for(const auto& profile : m_profiles) {
+    if(!profileId.isEmpty() && profile.id != profileId) {
+      continue;
+    }
+    const auto& tasks = profile.id == m_activeProfileId ? m_tasks.items() : profile.tasks;
+    for(const auto& task : tasks) {
+      if(stored ? task.id != key : !matchesTaskAddress(task, key)) {
+        continue;
+      }
+      if(!result.isEmpty()) {
+        return {{"ambiguous", true}};
+      }
+      const auto external = displayTicketKey(task);
+      result = {{"id", task.id}, {"key", external.isEmpty() ? task.id : external}, {"title", task.title}, {"profileId", profile.id}};
+    }
+  }
+  return result;
 }
 
 QVariantMap AppController::newEventDraft(double startHour, const QDate& date) const {
@@ -5831,6 +6737,9 @@ void AppController::saveEvent(const QVariantMap& draft) {
   const UndoScope scope(this, tr_("event.editUndone").arg(draft.value("title").toString()));
   CalEvent e;
   e.id = draft.value("id").toString();
+  if(e.id.trimmed().isEmpty()) {
+    e.id = mintEventId();
+  }
   // Every key a draft may omit keeps the stored value: the editors do not all
   // carry every field around, and an ordinary edit must not silently turn a
   // weekly meeting into a single one or wipe its notes.
@@ -5845,7 +6754,7 @@ void AppController::saveEvent(const QVariantMap& draft) {
   e.end = draft.value("end").toDouble();
   e.attendees = draft.value("attendees").toString();
   e.date = draft.value("date").toDate();
-  e.taskId = draft.value("taskId").toString();
+  e.taskId = str("taskId", prev ? prev->taskId : QString());
   // EventEditor no longer exposes profileId — preserve the prior value
   // (round-tripped through showForId) when the draft omits the key, so
   // existing saved attribution survives an edit.
@@ -5867,7 +6776,24 @@ void AppController::saveEvent(const QVariantMap& draft) {
   // edits it — so it is always the stored one.
   if(prev) {
     e.exdates = prev->exdates;
+    e.invitation = prev->invitation;
+    e.conferenceUrl = prev->conferenceUrl;
+    e.transparency = prev->transparency;
+    e.response = prev->response;
     e.extra = prev->extra;  // keys a newer build wrote (PLAT-15)
+  } else if(!e.masterId.isEmpty()) {
+    const int row = m_events.indexOfId(e.masterId);
+    if(row >= 0) {
+      const auto& parent = m_events.items().at(row);
+      e.invitation = parent.invitation;
+      e.response = parent.response;
+      e.transparency = parent.transparency;
+      e.conferenceUrl = parent.conferenceUrl;
+    }
+  }
+  if(draft.contains("conferenceUrl") && draft.value("conferenceUrl").toString() != e.conferenceUrl) {
+    e.conferenceUrl = draft.value("conferenceUrl").toString().trimmed();
+    e.invitation.remove("conference");
   }
   // A series put into another zone by its master (an editor opened by id, a
   // capture just made): its days are the old zone's, and its first meeting
@@ -5940,6 +6866,11 @@ void AppController::storeEvent(CalEvent e) {
   e.end = span.end;
   const int prevRow = m_events.indexOfId(e.id);
   const std::optional<CalEvent> before = prevRow >= 0 ? std::optional<CalEvent>(m_events.items().at(prevRow)) : std::nullopt;
+  if(before && (before->taskId != e.taskId || before->profileId != e.profileId)) {
+    e.extra.remove(QStringLiteral("taskFocusBlock"));
+    // Unlinking and later relinking the same task is a manual link too.
+    e.extra.remove(QStringLiteral("capturePair"));
+  }
   m_events.upsert(e);
   if(before) {
     followFocusBlock(*before, &e);
@@ -6020,6 +6951,7 @@ QVariantMap occurrenceToVariant(const CalEvent& e) {
   m["attendees"] = e.attendees;
   m["date"] = e.date;
   m["taskId"] = e.taskId;
+  m["taskSlot"] = heap::cal::representsTaskSlot(e);
   m["profileId"] = e.profileId;
   m["context"] = e.context;
   m["allDay"] = e.allDay;
@@ -6031,6 +6963,19 @@ QVariantMap occurrenceToVariant(const CalEvent& e) {
   m["location"] = e.location;
   m["notes"] = e.notes;
   m["url"] = e.url;
+  m["joinUrl"] = heap::cal::meetingLink(e);
+  m["conferenceUrl"] = e.conferenceUrl;
+  m["imported"] = e.invitation.contains("uid");
+  m["organizer"] = heap::cal::detail::attendeeName(heap::cal::detail::parseLine(e.invitation.value("organizer").toString()));
+  QStringList guestDetails;
+  const auto guests = e.invitation.value("guests").toArray();
+  for(const auto guest : guests) {
+    const auto line = heap::cal::detail::parseLine(guest.toString());
+    const QString name = heap::cal::detail::attendeeName(line);
+    const QString address = heap::cal::detail::calAddress(line.value);
+    guestDetails << (!address.contains('@') || address == name ? name : name + " <" + address + ">");
+  }
+  m["guestDetails"] = guestDetails.join(QLatin1Char('\n'));
   m["reminderMinutes"] = e.reminderMinutes;
   m["response"] = e.response;
   return m;
@@ -6172,6 +7117,42 @@ QDate mapOccurrence(const QString& oldText, const QDate& oldStart, const QString
 
 }  // namespace
 
+QVariantMap AppController::resolveEventOccurrence(const QString& eventId, const QDate& sourceDate) const {
+  if(!sourceDate.isValid()) {
+    return {};
+  }
+  const int row = m_events.indexOfId(eventId);
+  if(row < 0) {
+    return {};
+  }
+  const auto& entry = m_events.items().at(row);
+  QDate pivot = entry.rrule.isEmpty() ? entry.date : sourceDate;
+  if(!entry.rrule.isEmpty()) {
+    for(const auto& item : m_events.items()) {
+      if(item.masterId == eventId && item.originalDate == sourceDate) {
+        pivot = item.date;
+        break;
+      }
+    }
+  }
+  // An exception keeps the date it replaces even if moved to another month.
+  // Source and viewer can also be on opposite sides of the date line.
+  const auto rows = eventOccurrences(pivot.addDays(-2), pivot.addDays(2));
+  QVariantMap match;
+  for(const auto& value : rows) {
+    const auto item = value.toMap();
+    if(item.value("occurrenceDate").toDate() != sourceDate ||
+       (item.value("id").toString() != eventId && item.value("masterId").toString() != eventId)) {
+      continue;
+    }
+    if(!match.isEmpty()) {
+      return {};
+    }
+    match = item;
+  }
+  return match;
+}
+
 QVariantList AppController::eventOccurrences(const QDate& from, const QDate& to) const {
   QVariantList out;
   QDate covered;
@@ -6229,19 +7210,20 @@ QVariantMap blockToVariant(const heap::plan::Block& b) {
           {"lastDay", b.lastDay},
           {"dayNo", b.dayNo},
           {"dayCount", b.dayCount},
+          {"busy", b.busy},
           {"overlapsWith", b.overlapsWith}};
 }
 
 // Meetings from every profile that touch `date`: the day before too, for one
 // across midnight.
-QVector<heap::plan::EventIn> dayEvents(const QVector<CalEvent>& all, const QDate& date) {
+QVector<heap::plan::EventIn> dayEvents(const QVector<CalEvent>& all, const QDate& date, const QString& profile = {}) {
   QVector<heap::plan::EventIn> events;
   for(const heap::cal::Occurrence& o : heap::cal::expandEvents(all, date.addDays(-1), date)) {
     heap::plan::EventIn e;
     e.id = o.event.id;
     e.title = o.event.title;
     e.type = o.event.type;
-    e.taskId = o.event.taskId;
+    e.taskId = heap::cal::representsTaskSlot(o.event) ? o.event.taskId : QString();
     e.attendees = o.event.attendees;
     e.date = o.event.date;
     e.endDate = o.event.endDate;
@@ -6252,6 +7234,10 @@ QVector<heap::plan::EventIn> dayEvents(const QVector<CalEvent>& all, const QDate
     e.srcTz = o.srcTz;
     e.srcStart = o.srcStart;
     e.response = o.event.response;
+    e.transparency = o.event.transparency;
+    if(o.event.profileId != profile) {
+      e.profileId = o.event.profileId;
+    }
     events.append(e);
   }
   return events;
@@ -6291,7 +7277,7 @@ void AppController::doNotDisturbFor(int minutes, const QDateTime& now) {
 QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const {
   QVariantMap out;
   const QDateTime now = QDateTime::currentDateTime();
-  const QVector<heap::plan::EventIn> events = dayEvents(m_events.items(), date);
+  const QVector<heap::plan::EventIn> events = dayEvents(m_events.items(), date, m_activeProfileId);
 
   // The tasks: this profile's, or every profile's with its name.
   struct Src {
@@ -6299,30 +7285,28 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     QString profileName;
     bool own;
     QString profileId;
+    heap::board::ColumnStage stage;
   };
 
   QVector<Src> all;
+  all.reserve(m_tasks.items().size());
+  const auto localStages = heap::board::columnStages(m_statuses);
   for(const Task& t : m_tasks.items()) {
-    all.append({&t, QString(), true, QString()});
+    all.append({&t, {}, true, {}, heap::board::stageFor(localStages, t.status)});
   }
-  // Another profile's row says whose it is (A1-17): its name and colour.
   QHash<QString, QString> colorOf;
-  QVector<Profile> snapshot;
   if(allProfiles) {
-    snapshot = profilesSnapshot();
-    for(const Profile& p : std::as_const(snapshot)) {
+    for(const Profile& p : m_profiles) {
       if(p.id == m_activeProfileId) {
         continue;
       }
       colorOf.insert(p.id, p.color);
+      const auto stages = heap::board::columnStages(p.statuses);
       for(const Task& t : p.tasks) {
-        all.append({&t, p.name, false, p.id});
+        all.append({&t, p.name, false, p.id, heap::board::stageFor(stages, t.status)});
       }
     }
   }
-  const auto category = [this](const Src& s) {
-    return s.own ? statusCategory(s.task->status) : heap::board::defaultCategoryFor(s.task->status);
-  };
 
   // Every profile's block is as long as its own profile draws it: its
   // estimate, else the focus block length (F1-new-11). Another profile's
@@ -6338,7 +7322,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     in.id = t.id;
     in.title = t.title;
     in.status = t.status;
-    in.category = category(s);
+    in.category = s.stage.category;
     in.scheduledAt = t.scheduledAt;
     in.minutes = heap::integrations::planMinutes(t) > 0 ? heap::integrations::planMinutes(t) : noEstimateMin;
     in.profileName = s.profileName;
@@ -6396,32 +7380,36 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   // In progress, deadlines, overdue, undated.
   QVariantList inProgress;
   QVariantList dayOnly;
+  QVariantList unfinished;
   QVariantList reminders;
   QVariantList deadlines;
   QVariantList overdue;
+  const Task* onlyUndated = nullptr;
   QVector<heap::plan::DueEntry> dueEntries;
   const int horizon = deadlineHorizon();
   int dueToday = 0;
   int undated = 0;
   for(const Src& s : std::as_const(all)) {
     const Task& t = *s.task;
-    const QString cat = category(s);
+    const auto& cat = s.stage.category;
     if(t.archived || cat == QLatin1String("done")) {
       continue;
     }
     const QDateTime due = heap::local::effectiveDueAt(t);
     const bool dueHasTime = heap::local::effectiveDueHasTime(t);
-    if(cat == QLatin1String("prog") || (s.own && isDoingStatus(t.status))) {
+    if(s.stage.doing) {
       QVariantMap m{{"id", t.id},
                     {"title", t.title},
                     {"status", t.status},
                     {"category", cat},
                     {"isTiming", t.timerStartedAt.isValid()},
+                    {"trackedSeconds", t.trackedSeconds},
+                    {"startedAt", t.timerStartedAt},
                     {"branch", t.branch},
                     {"profileName", s.profileName},
                     {"profileId", s.profileId},
                     {"profileColor", colorOf.value(s.profileId)}};
-      if(t.id == m_focusedTaskId) {
+      if(s.own && t.id == m_focusedTaskId) {
         m["repo"] = m_focusedRepoState;
       }
       inProgress.append(m);
@@ -6468,6 +7456,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     // A reminder to self is on Today, not "without a date".
     if(s.own && !t.someday && !t.local.reminder && !due.isValid() && !t.scheduledAt.isValid()) {
       ++undated;
+      onlyUndated = &t;
     }
     // A reminder to self (dogfood 2026-10-22): at its time on its day; one
     // with no time, or one from an earlier day still open, at the bottom of
@@ -6492,6 +7481,22 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
                                      {"profileColor", colorOf.value(s.profileId)}});
       }
     }
+    // A missed plan is neither a missed deadline nor a reservation for today.
+    // Leave the original schedule and any date-relative alerts untouched.
+    if(date == m_today && !t.someday && !t.local.reminder && t.scheduledAt.isValid() && t.scheduledAt.date() < date) {
+      unfinished.append(QVariantMap{{"kind", "task"},
+                                    {"id", t.id},
+                                    {"title", t.title},
+                                    {"status", t.status},
+                                    {"category", cat},
+                                    {"dayOnly", true},
+                                    {"unfinished", true},
+                                    {"scheduledAt", t.scheduledAt},
+                                    {"due", due},
+                                    {"profileName", s.profileName},
+                                    {"profileId", s.profileId},
+                                    {"profileColor", colorOf.value(s.profileId)}});
+    }
     // Planned for the day without a time (IDIOT-CAL-10): "fix login
     // tomorrow" showed on the week's column and nowhere on Today.
     if(t.scheduledAt.isValid() && !t.scheduledHasTime && t.scheduledAt.date() == date) {
@@ -6509,6 +7514,10 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     }
   }
   out["inProgress"] = inProgress;
+  std::stable_sort(unfinished.begin(), unfinished.end(), [](const QVariant& a, const QVariant& b) {
+    return a.toMap().value("scheduledAt").toDateTime() > b.toMap().value("scheduledAt").toDateTime();
+  });
+  out["unfinished"] = unfinished;
   out["dayOnly"] = dayOnly;
   out["reminders"] = reminders;
   // By day, the earliest first; in a day by the hour, then the ones due by
@@ -6532,6 +7541,11 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   out["deadlineHorizon"] = horizon;
   out["overdue"] = overdue;
   out["undated"] = undated;
+  // Keep the first task reachable after the capture notice expires. The
+  // aggregate view can contain the same task key in another profile.
+  if(undated == 1 && onlyUndated) {
+    out["onlyUndated"] = QVariantMap{{"id", onlyUndated->id}, {"profileId", m_activeProfileId}, {"title", onlyUndated->title}};
+  }
   // The week's last working day: Today offers the weekly recap there, so it
   // is found where the week ends instead of only in the command line.
   bool lastWorkday = isWorkDay(date);
@@ -6549,11 +7563,31 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
 QVariantList AppController::openPings() const {
   QVariantList people;
   for(const Person& p : m_people.items()) {
-    if(p.state == QLatin1String("todo")) {
-      people.append(QVariantMap{{"id", p.id}, {"name", p.name}, {"question", p.question}, {"color", p.color}});
+    if(p.state == QLatin1String("todo") && (!p.remindAt.isValid() || p.remindAt.date() <= m_today)) {
+      people.append(QVariantMap{{"id", p.id},
+                                {"name", p.name},
+                                {"question", p.question},
+                                {"color", p.color},
+                                {"replyOwed", p.extra.value("replyOwed").toBool()}});
     }
   }
   return people;
+}
+
+bool AppController::deferPing(const QString& personId, const QString& profileId) {
+  const int row = m_people.indexOfId(personId);
+  if(profileId != m_activeProfileId || row < 0 || m_people.items().at(row).state != QLatin1String("todo")) {
+    return false;
+  }
+  const auto next = heap::capture::nextWorkdayStart(QDateTime::currentDateTime(), workHours());
+  if(m_people.items().at(row).remindAt >= next) {
+    return false;
+  }
+  const UndoScope scope(this, tr_("person.linkUndone"));
+  m_people.setRemindAt(personId, next, true);
+  emit undoableToast(tr_("person.deferred").arg(personById(personId).value("when").toString()), 6);
+  scheduleSave();
+  return true;
 }
 
 QVariantList AppController::pingRows() const {
@@ -6576,6 +7610,8 @@ QVariantList AppController::pingRowsAt(const QDateTime& now) const {
                     {"color", p.color},
                     {"state", p.state},
                     {"waiting", !isTodo},
+                    {"future", timed && p.remindAt.date() > now.date()},
+                    {"replyOwed", isTodo && p.extra.value("replyOwed").toBool()},
                     {"stateAt", p.stateAt},
                     {"ago", isTodo ? QString() : heap::people::agoShort(p.stateAt, now, ru)},
                     {"remindAt", timed ? QVariant(p.remindAt) : QVariant()},
@@ -6608,7 +7644,8 @@ QVariantList AppController::sidebarPingRowsAt(const QDateTime& now) const {
   // itself (dogfood 2026-10-22, src/git/WaitsCleanup.h).
   QVariantList replied;
   for(const Person& p : m_people.items()) {
-    const QDateTime readAt = QDateTime::fromString(m_pingsRead.value(QStringLiteral("p:") + p.id).toString(), Qt::ISODateWithMs);
+    const QDateTime readAt =
+        QDateTime::fromString(m_pingsRead.value(m_activeProfileId + QStringLiteral("/p:") + p.id).toString(), Qt::ISODateWithMs);
     if(p.state != QLatin1String("replied") || !heap::waits::answeredRowStays(p.stateAt, readAt, now)) {
       continue;
     }
@@ -6780,9 +7817,91 @@ bool AppController::isLocalZone(const QString& tz) const {
   return !tz.contains(QLatin1Char('/')) && !zone.hasDaylightTime() && zone.offsetFromUtc(now) == local.offsetFromUtc(now);
 }
 
-void AppController::saveOccurrence(const QVariantMap& draft, const QString& scope) {
+QVariantMap AppController::calendarChangePreview(const QVariantMap& event, const QDate& day, double start, double end) const {
+  if(!day.isValid() || !std::isfinite(start) || !std::isfinite(end) || start < 0 || start >= 24 || end <= start) {
+    return {};
+  }
+  const QString id = event.value("id").toString();
+  const QString masterId = event.value("masterId").toString();
+  const auto original = event.value("originalDate", event.value("occurrenceDate")).toDate();
+  const bool task = event.value("isTask").toBool();
+  QVariantMap info;
+  QStringList clashes;
+  const auto plan = todayData(day, false);
+  for(const QString& key : {QStringLiteral("blocks"), QStringLiteral("allDay")}) {
+    const auto blocks = plan.value(key).toList();
+    for(const auto& item : blocks) {
+      const auto block = item.toMap();
+      if(!block.value("busy").toBool()) {
+        continue;
+      }
+      const bool blockTask = block.value("kind").toString() == "task";
+      if(blockTask == task && block.value("id").toString() == id &&
+         (masterId.isEmpty() || block.value("occurrence").toString() == original.toString(Qt::ISODate))) {
+        continue;
+      }
+      if(task && !blockTask && block.value("eventType").toString() == "focus") {
+        const int row = m_events.indexOfId(block.value("id").toString());
+        if(row >= 0 && m_events.items().at(row).taskId == id &&
+           (m_events.items().at(row).profileId.isEmpty() || m_events.items().at(row).profileId == m_activeProfileId)) {
+          continue;
+        }
+      }
+      if(key == "allDay" || (block.value("start").toDouble() < end && block.value("end").toDouble() > start)) {
+        clashes.append(block.value("title").toString());
+      }
+    }
+  }
+  info["conflicts"] = clashes;
+  const int row = m_events.indexOfId(masterId);
+  if(row < 0) {
+    return info;
+  }
+  const auto& master = m_events.items().at(row);
+  QList<QDate> moves;
+  for(const auto& e : m_events.items()) {
+    if(e.masterId == masterId && e.originalDate.isValid()) {
+      moves.append(e.date);
+    }
+  }
+  std::sort(moves.begin(), moves.end());
+  info["overrides"] = static_cast<int>(moves.size());
+  info["excluded"] = static_cast<int>(master.exdates.size());
+  if(!moves.isEmpty()) {
+    info["firstOverride"] = heap::text::formatDate(moves.first(), "dayMonthYear", m_language);
+  }
+  const QString tz = event.value("tz", master.tz).toString();
+  if(tz.isEmpty() || !original.isValid()) {
+    return info;
+  }
+  const QTimeZone zone(tz.toUtf8());
+  const auto local = QTimeZone::systemTimeZone();
+  if(!zone.isValid() || zone == local) {
+    return info;
+  }
+  const auto proposed = heap::cal::wallInstant(day, start, local).toTimeZone(zone);
+  info["foreign"] = heap::text::formatDateTime(proposed, "dayMonthYear", m_language, twelveHourClock()) + ' ' + zoneName(tz);
+  // Only warn for a real subsequent rule date. A DST boundary itself
+  // is often a Sunday on which nobody meets.
+  const auto rule = heap::cal::parseRRule(master.rrule);
+  const auto dates = heap::cal::expand(rule, master.date, original.addDays(1), original.addDays(390));
+  const auto delta = original.daysTo(proposed.date());
+  for(const auto& date : dates) {
+    if(master.exdates.contains(date)) {
+      continue;
+    }
+    const auto future = QDateTime(date.addDays(delta), proposed.time(), zone).toTimeZone(local);
+    if(future.isValid() && future.time() != proposed.toTimeZone(local).time()) {
+      info["dst"] = heap::text::formatDateTime(future, "dayMonthYear", m_language, twelveHourClock());
+      break;
+    }
+  }
+  return info;
+}
+
+QString AppController::saveOccurrence(const QVariantMap& draft, const QString& scope) {
   if(refuseSubscriptionEdit(draft.value("id").toString(), draft.value("masterId").toString())) {
-    return;
+    return {};
   }
   const UndoScope editScope(this, tr_("event.editUndone").arg(draft.value("title").toString()));
   const QString masterId = draft.value("masterId").toString();
@@ -6793,8 +7912,9 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
   if(masterId.isEmpty() || !original.isValid() || masterRow < 0) {
     if(masterId.isEmpty() || scope == QStringLiteral("all")) {
       saveEvent(draft);
+      return draft.value("id").toString();
     }
-    return;
+    return {};
   }
   const CalEvent master = m_events.items().at(masterRow);
 
@@ -6817,7 +7937,7 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
       d["tz"] = master.tz;
     }
     saveEvent(d);
-    return;
+    return d.value("id").toString();
   }
 
   // The edited occurrence, written in the series' own clock. For a floating
@@ -6857,9 +7977,19 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
     e.type = draft.value("type").toString();
     e.attendees = draft.value("attendees").toString();
     e.context = draft.value("context").toString();
+    if(draft.contains("taskId")) {
+      e.taskId = draft.value("taskId").toString();
+    }
+    if(draft.contains("profileId")) {
+      e.profileId = draft.value("profileId").toString();
+    }
     e.allDay = allDay;
     e.start = newStart;
     e.end = newEnd;
+    if(draft.contains("conferenceUrl") && draft.value("conferenceUrl").toString() != e.conferenceUrl) {
+      e.conferenceUrl = draft.value("conferenceUrl").toString().trimmed();
+      e.invitation.remove("conference");
+    }
     for(const char* key : {"location", "notes", "url"}) {
       if(draft.contains(QLatin1String(key))) {
         const QString v = draft.value(QLatin1String(key)).toString();
@@ -6901,7 +8031,7 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
         m_events.removeById(id);
       }
       storeEvent(m);
-      return;
+      return m.id;
     }
     // A moved occurrence (a stored override) is measured against where it
     // sits now, not the date it replaced: renaming Monday's meeting that was
@@ -6943,7 +8073,7 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
     const std::optional<QString> movedRule = moveRuleDays(master.rrule, original, original.addDays(shift));
     if(!movedRule.has_value() && draftRule == master.rrule) {
       emit toast(tr_("event.cannotMoveSeries"), QStringLiteral("warning"));
-      return;
+      return {};
     }
     const QString shiftedOld = movedRule.value_or(master.rrule);
     // Re-read rather than shifted: its days are not a fixed distance from the
@@ -7022,6 +8152,10 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
         follow(ov.location, master.location, m.location);
         follow(ov.notes, master.notes, m.notes);
         follow(ov.url, master.url, m.url);
+        follow(ov.conferenceUrl, master.conferenceUrl, m.conferenceUrl);
+        if(ov.conferenceUrl != before.conferenceUrl) {
+          ov.invitation.remove("conference");
+        }
         if(m.reminderMinutes != master.reminderMinutes && ov.reminderMinutes == master.reminderMinutes) {
           ov.reminderMinutes = m.reminderMinutes;
         }
@@ -7044,7 +8178,7 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
       }
     }
     storeEvent(m);
-    return;
+    return moved && !patternChanged ? moved->id : m.id;
   }
 
   // "following": split the series. The old master stops the day before this
@@ -7069,6 +8203,10 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
   CalEvent tail = master;
   applyDraftFields(tail);
   tail.id = mintEventId();
+  // A split exports as a second series. Sharing the original UID would
+  // collapse the two masters when a calendar reimports them.
+  tail.invitation.remove("uid");
+  tail.invitation.remove("sequence");
   tail.masterId.clear();
   tail.originalDate = QDate();
   tail.date = newDate;
@@ -7122,6 +8260,8 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
       continue;
     }
     ov.masterId = tail.id;
+    ov.invitation.remove("uid");
+    ov.invitation.remove("sequence");
     ov.originalDate = carriedDay(ov.originalDate);
     m_events.upsert(ov);
   }
@@ -7133,6 +8273,7 @@ void AppController::saveOccurrence(const QVariantMap& draft, const QString& scop
     m_events.upsert(head);
   }
   storeEvent(tail);
+  return tail.id;
 }
 
 void AppController::moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope) {
@@ -7340,6 +8481,27 @@ void AppController::writeCalendarSubscriptionSettings(const QVariantList& list) 
   setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
 }
 
+void AppController::calendarReadSucceeded(const QString& id, const QDateTime& from, const QDateTime& until) {
+  auto& state = m_calSubState[id];
+  state.lastSync = QDateTime::currentDateTime();
+  state.error.clear();
+  const auto previous = m_calendarReads.value(id).toObject();
+  QJsonObject read{{"at", state.lastSync.toUTC().toString(Qt::ISODate)}};
+  if(previous.contains("alarms")) {
+    read["alarms"] = previous.value("alarms");
+  }
+  if(from.isValid() && until.isValid()) {
+    read["from"] = from.toUTC().toString(Qt::ISODate);
+    read["until"] = until.toUTC().toString(Qt::ISODate);
+  }
+  m_calendarReads.insert(id, read);
+  // Changed events already schedule a save. Avoid rewriting a large user
+  // workspace every minute just to touch a timestamp on an unchanged feed.
+  if(!previous.contains("at") || previous.value("from") != read.value("from")) {
+    scheduleSave();
+  }
+}
+
 QVariantList AppController::calendarSubscriptions() const {
   QHash<QString, int> counts;
   for(const CalEvent& e : m_events.items()) {
@@ -7360,9 +8522,19 @@ QVariantList AppController::calendarSubscriptions() const {
     m.insert(QStringLiteral("live"), desktop && m_outlookLive);
     m.insert(QStringLiteral("minMinutes"), desktop ? heap::cal::kDesktopMinutesMin : heap::cal::kLinkMinutesMin);
     m.insert(QStringLiteral("events"), counts.value(id));
-    m.insert(QStringLiteral("lastSync"), st.lastSync.isValid() ? st.lastSync.toString(Qt::ISODate) : QString());
+    m["canReauthenticate"] = m.value("kind").toString() == "caldav" && !m.value("user").toString().isEmpty() &&
+                             heap::cal::dav::mayAuthenticate(m.value("url").toUrl());
+    const auto read = m_calendarReads.value(id).toObject();
+    m.insert(QStringLiteral("lastSync"), read.value("at").toString());
+    m.insert(QStringLiteral("coverageFrom"), read.value("from").toString());
+    m.insert(QStringLiteral("coverageUntil"), read.value("until").toString());
+    m.insert(QStringLiteral("cached"), !read.isEmpty() && !st.lastSync.isValid());
+    m.insert(QStringLiteral("effectiveMinutes"),
+             heap::cal::effectiveSubscriptionMinutes(desktop, m.value("minutes").toInt(), m_outlookLive));
     m.insert(QStringLiteral("error"), st.error);
     m.insert(QStringLiteral("busy"), st.busy);
+    m.insert(QStringLiteral("writing"), st.writing);
+    m.insert(QStringLiteral("writeEnabled"), !st.authorizedProfile.isEmpty() && st.authorizedProfile == m_activeProfileId);
     out.append(m);
   }
   return out;
@@ -7416,55 +8588,117 @@ QVariantMap AppController::addCalDavCalendar(
   return {{"ok", true}, {"id", id}};
 }
 
-void AppController::fetchCalDavSubscription(const QString& id, const QVariantMap& settings) {
+bool AppController::retryCalDavPassword(const QString& id, const QString& address, const QString& user, const QString& password) {
+  if(id.isEmpty() || user.isEmpty() || password.isEmpty() || !m_secretStore || !heap::cal::dav::mayAuthenticate(QUrl(address)) ||
+     m_calSubState.value(id).busy) {
+    return false;
+  }
+  QVariantMap source;
+  for(const auto& item : calendarSubscriptionSettings()) {
+    const auto entry = item.toMap();
+    if(entry.value("id").toString() != id) {
+      continue;
+    }
+    if(!source.isEmpty() || entry.value("kind").toString() != "caldav" || entry.value("url").toString() != address ||
+       entry.value("user").toString() != user) {
+      return false;
+    }
+    source = entry;
+  }
+  if(source.isEmpty()) {
+    return false;
+  }
+  heap::net::FeatureGate::instance().retryOnce(heap::net::features::calendar(id));
+  return fetchCalDavSubscription(id, source, password);
+}
+
+bool AppController::fetchCalDavSubscription(const QString& id, const QVariantMap& settings, const QString& replacementPassword) {
   CalSubState& st = m_calSubState[id];
   const QUrl address(settings.value(QStringLiteral("url")).toString());
   if(!heap::net::FeatureGate::instance().allow(heap::net::features::calendar(id), /*backoff=*/true)) {
-    return;
+    return false;
+  }
+  if(!replacementPassword.isEmpty()) {
+    // A replacement is tried once for the displayed source. Keep its saved
+    // password, local alarms and meeting IDs until a complete read succeeds.
+    st.lastAttempt = QDateTime::currentDateTime();
+    st.authorizedProfile.clear();
+    st.davCalendars.clear();
   }
   st.busy = true;
   emit calendarSubscriptionsChanged();
   auto* client = new heap::cal::dav::CalDavClient(this);
-  connect(client, &heap::cal::dav::CalDavClient::finished, this, [this, client, id](const heap::cal::dav::FetchResult& r) {
-    client->deleteLater();
-    if(!m_calSubState.contains(id)) {
-      return;  // removed while it was being read
-    }
-    heap::net::FeatureGate::instance().report(heap::net::features::calendar(id), r.ok ? 200 : r.httpStatus, r.host);
-    CalSubState& state = m_calSubState[id];
-    state.busy = false;
-    if(!r.ok) {
-      state.davCalendars.clear();  // found again next time: a calendar may have moved
-      const QString key = QStringLiteral("calsub.dav.") + r.error;
-      const QString text = tr_(key);
-      state.error = text == key ? r.error : text;
-      if(r.error == QStringLiteral("tooBig")) {
-        state.error = tr_("calsub.tooBig");
-      }
-    } else {
-      state.davCalendars = r.calendars;
-      const heap::cal::IcsImport parsed =
-          heap::cal::dav::importCalendarData(r.results, QTimeZone::systemTimeZone(), calendarSelfAddresses(r.user));
-      if(!parsed.recognised) {
-        state.error = tr_("calsub.dav.invalidData");
-        emit calendarSubscriptionsChanged();
-        return;
-      }
-      replaceSubscriptionEvents(id, heap::cal::subscriptionEvents(parsed, id));
-      m_calSubState[id].lastSync = QDateTime::currentDateTime();
-      m_calSubState[id].error.clear();
-    }
-    emit calendarSubscriptionsChanged();
-  });
-  // The same window as the Outlook read: two weeks back, three months ahead.
-  const QDateTime from = QDate::currentDate().addDays(-14).startOfDay();
-  const QDateTime to = QDate::currentDate().addDays(92).startOfDay();
+  // Use exactly the range requested, including if the reply arrives tomorrow.
+  const auto today = QDate::currentDate();
+  const auto from = today.addDays(-14).startOfDay();
+  const auto to = today.addDays(92).startOfDay();
+  connect(client,
+          &heap::cal::dav::CalDavClient::finished,
+          this,
+          [this, client, id, from, to, address, replacementPassword](const heap::cal::dav::FetchResult& r) {
+            client->deleteLater();
+            if(!m_calSubState.contains(id)) {
+              return;  // removed while it was being read
+            }
+            const auto sources = calendarSubscriptionSettings();
+            if(std::count_if(sources.cbegin(), sources.cend(), [&id, &address, &r](const QVariant& data) {
+                 const auto entry = data.toMap();
+                 return entry.value("id").toString() == id && entry.value("kind").toString() == "caldav" &&
+                        entry.value("url").toUrl() == address && entry.value("user").toString() == r.user;
+               }) != 1) {
+              m_calSubState.remove(id);
+              emit calendarSubscriptionsChanged();
+              return;
+            }
+            heap::net::FeatureGate::instance().report(heap::net::features::calendar(id), r.ok ? 200 : r.httpStatus, r.host);
+            CalSubState& state = m_calSubState[id];
+            state.busy = false;
+            state.targets.clear();
+            state.version.clear();
+            if(!r.ok) {
+              state.davCalendars.clear();  // found again next time: a calendar may have moved
+              const QString key = QStringLiteral("calsub.dav.") + r.error;
+              const QString text = tr_(key);
+              state.error = text == key ? r.error : text;
+              if(r.error == QStringLiteral("tooBig")) {
+                state.error = tr_("calsub.tooBig");
+              }
+            } else {
+              state.davCalendars = r.calendars;
+              QHash<QString, QVariantMap> targets;
+              const auto parsed = heap::cal::dav::importCalendarData(
+                  r.results, QTimeZone::systemTimeZone(), calendarSelfAddresses(r.user), &targets, r.user);
+              if(!parsed.recognised) {
+                state.error = tr_("calsub.dav.invalidData");
+                emit calendarSubscriptionsChanged();
+                return;
+              }
+              if(!replacementPassword.isEmpty()) {
+                m_secretStore->setValue(kCalSubSecretProvider, id, replacementPassword);
+                m_calSubSecretsLoaded.insert(id);
+              }
+              const auto prefix = heap::cal::subscriptionPrefix(id);
+              for(auto it = targets.cbegin(); it != targets.cend(); ++it) {
+                auto target = it.value();
+                target["user"] = r.user;
+                state.targets.insert(prefix + it.key(), target);
+              }
+              state.version = QUuid::createUuid().toString(QUuid::WithoutBraces);
+              replaceSubscriptionEvents(id, heap::cal::subscriptionEvents(parsed, id));
+              calendarReadSucceeded(id, from, to);
+            }
+            emit calendarSubscriptionsChanged();
+          });
+  const auto password =
+      replacementPassword.isEmpty() && m_secretStore ? m_secretStore->value(kCalSubSecretProvider, id) : replacementPassword;
   client->fetch(address,
                 settings.value(QStringLiteral("user")).toString(),
-                m_secretStore ? m_secretStore->value(kCalSubSecretProvider, id) : QString(),
+                password,
                 from,
                 to,
-                st.davCalendars);
+                st.davCalendars,
+                !st.authorizedProfile.isEmpty() && st.authorizedProfile == m_activeProfileId);
+  return true;
 }
 
 QVariantMap AppController::addOutlookDesktopCalendar(int minutes) {
@@ -7486,6 +8720,9 @@ QVariantMap AppController::addOutlookDesktopCalendar(int minutes) {
 }
 
 void AppController::removeCalendarSubscription(const QString& id) {
+  if(m_calSubState.value(id).writing) {
+    return;
+  }
   QVariantList list = calendarSubscriptionSettings();
   for(qsizetype i = list.size() - 1; i >= 0; --i) {
     if(list.at(i).toMap().value(QStringLiteral("id")).toString() == id) {
@@ -7505,9 +8742,160 @@ void AppController::removeCalendarSubscription(const QString& id) {
   m_secretStore->remove(kCalSubSecretProvider, id);
   m_calSubSecretsLoaded.remove(id);
   m_calSubState.remove(id);
+  m_calendarReads.remove(id);
   writeCalendarSubscriptionSettings(list);
   scheduleSave();
   emit calendarSubscriptionsChanged();
+}
+
+QVariantMap AppController::calendarActions(const QString& eventId) const {
+  const QString id = heap::cal::subscriptionOfEventId(eventId);
+  if(id.isEmpty()) {
+    return {};
+  }
+  const CalSubState state = m_calSubState.value(id);
+  QVariantMap info{{"id", id}, {"busy", state.busy}, {"version", state.version}, {"error", state.error}};
+  QString kind;
+  for(const QVariant& v : calendarSubscriptionSettings()) {
+    const auto settings = v.toMap();
+    if(settings.value("id").toString() == id) {
+      kind = settings.value("kind", "link").toString();
+      break;
+    }
+  }
+  info["kind"] = kind;
+  const auto target = state.targets.value(eventId);
+  const bool enabled = !state.authorizedProfile.isEmpty() && state.authorizedProfile == m_activeProfileId;
+  info["writeEnabled"] = enabled;
+  info["account"] = target.value("account");
+  info["outlookReminder"] = target.value("outlookReminder", CalEvent::kReminderDefault);
+  info["personal"] = target.value("status", -1).toInt() == 0;
+  info["recurring"] = target.value("recurrence").toInt() > 0;
+  info["series"] = target.value("series").toBool();
+  info["reason"] = target.value("reason", "noRights");
+  info["canDiscover"] = kind == "caldav" && !enabled && info["reason"] == "noScheduling";
+  QStringList actions;
+  if(!state.busy && state.error.isEmpty() && m_events.indexOfId(eventId) >= 0) {
+    if(kind == "outlook") {
+      actions = heap::cal::outlookAllowedActions(target);
+    } else if(kind == "caldav") {
+      actions = target.value("actions").toStringList();
+    }
+  }
+  info["actions"] = actions;
+  return info;
+}
+
+void AppController::setCalendarWriteEnabled(const QString& id, bool enabled) {
+  auto it = m_calSubState.find(id);
+  if(it == m_calSubState.end() || it->writing) {
+    return;
+  }
+  it->authorizedProfile = enabled ? m_activeProfileId : QString();
+  if(enabled && it->targets.size() > 0 && it->targets.cbegin().value().contains("resource")) {
+    refreshCalendarSubscription(id);
+  }
+  emit calendarSubscriptionsChanged();
+}
+
+bool AppController::submitCalendarAction(const QString& eventId, const QString& version, const QString& action, const QString& value) {
+  const auto info = calendarActions(eventId);
+  const QString id = info.value("id").toString();
+  if(QStandardPaths::isTestModeEnabled() || version.isEmpty() || version != info.value("version").toString() ||
+     !info.value("writeEnabled").toBool() || !info.value("actions").toStringList().contains(action)) {
+    emit toast(tr_("calsub.changeConflict"));
+    return false;
+  }
+  auto& state = m_calSubState[id];
+  const auto target = state.targets.value(eventId);
+  QDateTime start;
+  if(action == "move") {
+    const QString format = QStringLiteral("yyyy-MM-dd HH:mm");
+    start = QDateTime::fromString(value.trimmed(), format);
+    if(!start.isValid() || start.toString(format) != value.trimmed() || start == target.value("start").toDateTime()) {
+      emit toast(tr_("calsub.badStart"));
+      return false;
+    }
+  }
+  if(info.value("kind").toString() == "caldav") {
+    QVariantMap source;
+    for(const auto& item : calendarSubscriptionSettings()) {
+      if(item.toMap().value("id").toString() == id) {
+        source = item.toMap();
+      }
+    }
+    const QUrl address(source.value("url").toString());
+    const QString user = source.value("user").toString();
+    if(user != target.value("user").toString() || !heap::cal::dav::sameOrigin(address, target.value("resource").toUrl()) ||
+       !heap::net::FeatureGate::instance().allow(heap::net::features::calendar(id), true)) {
+      emit toast(tr_("calsub.davDenied"));
+      return false;
+    }
+    state.busy = state.writing = true;
+    state.targets.clear();
+    state.version.clear();
+    auto* client = new heap::cal::dav::CalDavClient(this);
+    connect(client, &heap::cal::dav::CalDavClient::finished, this, [this, client, id](const heap::cal::dav::FetchResult& r) {
+      client->deleteLater();
+      if(!m_calSubState.contains(id)) {
+        return;
+      }
+      auto& current = m_calSubState[id];
+      current.busy = current.writing = false;
+      current.error = r.ok ? QString()
+                           : tr_(r.error == "conflict"   ? "calsub.changeConflict"
+                                 : r.error == "noRights" ? "calsub.davDenied"
+                                                         : "calsub.changeUnknown");
+      emit toast(r.ok ? tr_("calsub.davConfirmed") : current.error);
+      fetchCalendarSubscription(id);
+      emit calendarSubscriptionsChanged();
+    });
+    client->submit(address, user, m_secretStore ? m_secretStore->value(kCalSubSecretProvider, id) : QString(), target, action, start);
+    emit calendarSubscriptionsChanged();
+    return true;
+  }
+  if(info.value("kind").toString() != "outlook" || m_outlookThread) {
+    return false;
+  }
+  auto result = std::make_shared<heap::cal::OutlookRead>();
+  int alarm = CalEvent::kReminderDefault;
+  if(action == "alarm") {
+    bool parsed = false;
+    alarm = value.toInt(&parsed);
+    if(!parsed || !heap::cal::validOutlookAlarm(target, alarm)) {
+      emit toast(tr_("calsub.changeConflict"));
+      return false;
+    }
+  }
+  const heap::cal::OutlookChange change{target, action, start, alarm};
+  auto* worker = QThread::create([change, result]() {
+    const auto at = change.target.value("start").toDateTime();
+    *result = heap::cal::readOutlookCalendar(at.addSecs(-60), at.addSecs(60), change);
+  });
+  m_outlookThread = worker;
+  state.busy = state.writing = true;
+  state.targets.clear();
+  state.version.clear();
+  connect(worker, &QThread::finished, this, [this, worker, result, id, action]() {
+    if(m_outlookThread == worker) {
+      m_outlookThread = nullptr;
+    }
+    worker->deleteLater();
+    if(!m_calSubState.contains(id)) {
+      return;
+    }
+    auto& current = m_calSubState[id];
+    current.busy = current.writing = false;
+    emit toast(tr_(result->ok                    ? (action == "alarm" ? "calsub.outlookAlarmSaved" : "calsub.outlookSubmitted")
+                   : result->error == "conflict" ? "calsub.changeConflict"
+                                                 : "calsub.changeUnknown"));
+    m_outlookReadAgain = false;
+    fetchCalendarSubscription(id);
+    emit calendarSubscriptionsChanged();
+  });
+  worker->start();
+  emit calendarSubscriptionsChanged();
+  return true;
 }
 
 void AppController::refreshCalendarSubscription(const QString& id) {
@@ -7736,7 +9124,7 @@ void AppController::fetchCalendarSubscription(const QString& id) {
     m_outlookThread = worker;
     st.busy = true;
     emit calendarSubscriptionsChanged();
-    connect(worker, &QThread::finished, this, [this, worker, result, id]() {
+    connect(worker, &QThread::finished, this, [this, worker, result, id, from, to]() {
       if(m_outlookThread == worker) {
         m_outlookThread = nullptr;
       }
@@ -7746,10 +9134,16 @@ void AppController::fetchCalendarSubscription(const QString& id) {
       }
       CalSubState& state = m_calSubState[id];
       state.busy = false;
+      state.targets.clear();
+      state.version.clear();
       if(result->ok) {
+        const QString prefix = heap::cal::subscriptionPrefix(id);
+        for(const auto& item : std::as_const(result->items)) {
+          state.targets.insert(prefix + item.key, item.target);
+        }
+        state.version = QUuid::createUuid().toString(QUuid::WithoutBraces);
         replaceSubscriptionEvents(id, heap::cal::outlookEvents(result->items, id));
-        m_calSubState[id].lastSync = QDateTime::currentDateTime();
-        m_calSubState[id].error.clear();
+        calendarReadSucceeded(id, from, to);
       } else {
         state.error = result->error;
       }
@@ -7818,8 +9212,7 @@ void AppController::fetchCalendarSubscription(const QString& id) {
     } else {
       QString error;
       if(applyCalendarSubscriptionFeed(id, reply->readAll(), &error) >= 0) {
-        m_calSubState[id].lastSync = QDateTime::currentDateTime();
-        m_calSubState[id].error.clear();
+        calendarReadSucceeded(id);
       } else {
         m_calSubState[id].error = error;
       }
@@ -7840,9 +9233,9 @@ bool AppController::hideDeclinedMeetings() const {
 int AppController::applyCalendarSubscriptionFeed(const QString& id, const QByteArray& body, QString* error) {
   const heap::cal::IcsImport parsed =
       heap::cal::parseIcs(QString::fromUtf8(body), QTimeZone::systemTimeZone(), QString(), calendarSelfAddresses());
-  if(!parsed.recognised) {
+  if(!parsed.snapshotComplete) {
     if(error != nullptr) {
-      *error = tr_("calsub.notCalendar");
+      *error = tr_(parsed.recognised ? "calsub.partial" : "calsub.notCalendar");
     }
     return -1;
   }
@@ -7886,7 +9279,7 @@ int AppController::replaceSubscriptionEvents(const QString& id, const QVector<Ca
   return masters;
 }
 
-QVariantMap AppController::importIcs(const QUrl& fileUrl) {
+QVariantMap AppController::importIcs(const QUrl& fileUrl, bool preview, const QString& expected) {
   QVariantMap out;
   out["imported"] = 0;
   out["updated"] = 0;
@@ -7899,7 +9292,9 @@ QVariantMap AppController::importIcs(const QUrl& fileUrl) {
     out["error"] = tr_("ics.error.open");
     return out;
   }
-  const heap::cal::IcsImport parsed = heap::cal::parseIcs(QString::fromUtf8(f.readAll()), QTimeZone::systemTimeZone(), icsUidDomain());
+  const QByteArray bytes = f.readAll();
+  const heap::cal::IcsImport parsed =
+      heap::cal::parseIcs(QString::fromUtf8(bytes), QTimeZone::systemTimeZone(), icsUidDomain(), calendarSelfAddresses());
   f.close();
   // A file with no calendar in it is an error to name, not "0 imported".
   if(!parsed.recognised) {
@@ -7907,109 +9302,52 @@ QVariantMap AppController::importIcs(const QUrl& fileUrl) {
     return out;
   }
 
-  int imported = 0;
-  int updated = 0;
-  {
-    // One undo step for the whole file: an import that brought in forty events
-    // is one thing the user did, and undoing it forty times is not a feature.
-    UndoScope scope(this, tr_("undo.importIcs"));
-    for(const CalEvent& incoming : parsed.events) {
-      CalEvent e = incoming;
-      // A moved occurrence is known by its series and the date it replaces,
-      // not by an id: a file names it UID + RECURRENCE-ID, which the codec
-      // turns into "<uid>-yyyyMMdd" while heap's own is an ev-… id. Matched
-      // by id, every moved occurrence in our own export came back a second
-      // time, and again on each round trip (TIME-10, audit 2026-09-30).
-      // Copies an earlier import already doubled are folded into the one
-      // that is kept.
-      if(!e.masterId.isEmpty() && e.originalDate.isValid()) {
-        QStringList same;
-        for(const CalEvent& s0 : m_events.items()) {
-          if(s0.masterId == e.masterId && s0.originalDate == e.originalDate) {
-            same << s0.id;
-          }
-        }
-        if(!same.isEmpty() && !same.contains(e.id)) {
-          e.id = same.first();
-        }
-        for(const QString& dup : std::as_const(same)) {
-          if(dup != e.id) {
-            m_events.removeById(dup);
-          }
-        }
-      }
-      // The UID is what makes importing the same file twice an update rather
-      // than a second copy of everybody's calendar.
-      const int existing = m_events.indexOfId(e.id);
-      if(existing >= 0) {
-        const CalEvent& was = m_events.items().at(existing);
-        // What heap knows and the file does not stays heap's: attribution,
-        // the task link, the kind of event (a focus block must not turn into
-        // a meeting that reminds), and anything the file left blank.
-        e.profileId = was.profileId;
-        e.taskId = was.taskId;
-        if(incoming.type == QStringLiteral("sync") && !was.type.isEmpty()) {
-          e.type = was.type;
-        }
-        if(e.attendees.isEmpty()) {
-          e.attendees = was.attendees;
-        }
-        if(e.context.isEmpty()) {
-          e.context = was.context;
-        }
-        if(e.notes.isEmpty()) {
-          e.notes = was.notes;
-        }
-        if(e.url.isEmpty()) {
-          e.url = was.url;
-        }
-        if(e.location.isEmpty()) {
-          e.location = was.location;
-        }
-        if(e.reminderMinutes == CalEvent::kReminderDefault) {
-          e.reminderMinutes = was.reminderMinutes;
-        }
-        updated++;
-      } else {
-        e.profileId = m_activeProfileId;
-        imported++;
-      }
-      m_events.upsert(e);
+  // Reject a stale confirmation if the file, current profile or calendar
+  // changed while the native file chooser or confirmation sheet was open.
+  if(preview || !expected.isEmpty()) {
+    QCryptographicHash check(QCryptographicHash::Sha256);
+    check.addData(bytes);
+    check.addData(m_activeProfileId.toUtf8());
+    check.addData(QJsonDocument(heap::state::eventsToJson(m_events.items())).toJson(QJsonDocument::Compact));
+    const QString token = QString::fromLatin1(check.result().toHex());
+    if(!expected.isEmpty() && token != expected) {
+      out["error"] = tr_("ics.changed");
+      return out;
     }
-    // Occurrences the file cancels in a series it does not carry are deleted
-    // from the stored series, as deleteOccurrence would (TIME-9).
-    for(const heap::cal::IcsImport::Cancelled& c : parsed.cancelled) {
-      const int row = m_events.indexOfId(c.masterId);
-      if(row < 0 || !m_events.items().at(row).masterId.isEmpty()) {
-        continue;
-      }
-      CalEvent master = m_events.items().at(row);
-      QStringList doomed;
-      for(const CalEvent& ov : m_events.items()) {
-        if(ov.masterId == c.masterId && ov.originalDate == c.date) {
-          doomed << ov.id;
-        }
-      }
-      for(const QString& id : std::as_const(doomed)) {
-        m_events.removeById(id);
-      }
-      if(!master.exdates.contains(c.date)) {
-        master.exdates.append(c.date);
-        std::sort(master.exdates.begin(), master.exdates.end());
-        m_events.upsert(master);
-        updated++;
-      }
-    }
-    scope.setRedoLabel(tr_("ics.reimported").arg(imported + updated));
+    out["token"] = token;
   }
-  if(imported > 0 || updated > 0) {
+  auto plan = heap::cal::planIcsImport(parsed,
+                                       m_events.items(),
+                                       m_activeProfileId,
+                                       icsUidDomain(),
+                                       tr_("ics.stale"),
+                                       tr_("ics.ambiguous"),
+                                       tr_("ics.detached"),
+                                       m_language,
+                                       twelveHourClock());
+  for(const auto& method : parsed.unsupportedMethods) {
+    plan.warnings << tr_("ics.unsupportedMethod").arg(method);
+  }
+  for(const auto& uid : parsed.unsafeSeries) {
+    plan.warnings << tr_("ics.unsafeSeries").arg(uid);
+  }
+  for(const auto& [title, fields] : std::as_const(plan.changes)) {
+    QStringList labels;
+    for(const auto& field : fields) {
+      labels << tr_("ics.change." + field);
+    }
+    plan.warnings << title + " · " + labels.join(", ");
+  }
+  if(!preview && (plan.imported > 0 || plan.updated > 0)) {
+    UndoScope scope(this, tr_("undo.importIcs"));
+    m_events.reset(std::move(plan.events));
+    scope.setRedoLabel(tr_("ics.reimported").arg(plan.imported + plan.updated));
     scheduleSave();
   }
-
-  out["imported"] = imported;
-  out["updated"] = updated;
-  out["skipped"] = parsed.skipped;
-  out["warnings"] = parsed.warnings;
+  out["imported"] = plan.imported;
+  out["updated"] = plan.updated;
+  out["skipped"] = plan.skipped;
+  out["warnings"] = plan.warnings;
   return out;
 }
 
@@ -8021,427 +9359,106 @@ QString AppController::icsUidDomain() const {
   return m_installId + QStringLiteral(".heap");
 }
 
-bool AppController::exportIcsToFile(const QUrl& fileUrl) const {
+QVariantMap AppController::previewCalendarExport(const QVariantMap& options) const {
+  if(!heap::cal::validCalendarRange(options) || options.value("profileId", m_activeProfileId).toString() != m_activeProfileId) {
+    return {{"count", 0}, {"invalidRange", true}};
+  }
+  const auto picked = heap::cal::exportCalendar(m_events.items(), m_activeProfileId, options);
+  const QByteArray data = QJsonDocument(heap::state::eventsToJson(picked)).toJson(QJsonDocument::Compact);
+  const QString token = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+  return {{"count", static_cast<int>(picked.size())}, {"token", token}};
+}
+
+bool AppController::exportIcsToFile(const QUrl& fileUrl, const QVariantMap& options) const {
   const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
-  if(path.isEmpty()) {
+  if(path.isEmpty() || !heap::cal::validCalendarRange(options) ||
+     options.value("profileId", m_activeProfileId).toString() != m_activeProfileId) {
     return false;
   }
-  // Stored events, so a series leaves as one VEVENT with its RRULE rather than
-  // as every occurrence heap happened to have expanded.
-  const QString doc = heap::cal::toIcs(m_events.items(), QTimeZone::systemTimeZone(), QDateTime::currentDateTimeUtc(), icsUidDomain());
+  if(options.contains("token") && previewCalendarExport(options).value("token") != options.value("token")) {
+    return false;
+  }
+  const auto selected = heap::cal::exportCalendar(m_events.items(), m_activeProfileId, options);
+  const QString doc = heap::cal::toIcs(selected, QTimeZone::systemTimeZone(), QDateTime::currentDateTimeUtc(), icsUidDomain());
   QSaveFile f(path);
   if(!f.open(QIODevice::WriteOnly)) {
     qWarning("todocpp: cannot open %s for writing: %s", qUtf8Printable(path), qUtf8Printable(f.errorString()));
     return false;
   }
-  f.write(doc.toUtf8());
-  return f.commit();
+  const QByteArray bytes = doc.toUtf8();
+  return f.write(bytes) == bytes.size() && f.commit();
 }
 
-namespace {
-
-// Every .md under `root`, as paths relative to it. Depth-limited: a vault that
-// contains a symlink to its own parent is otherwise a walk that does not end.
-constexpr int kMaxVaultDepth = 12;
-constexpr int kMaxVaultFiles = 20000;
-
-// `rootCanonical` is the chosen folder with links resolved. A directory whose
-// real location is outside it is somewhere else on the disk — a junction, a
-// symlink, a mount — and neither its files nor a loop back through it belong to
-// this vault. `seen` stops the same real directory being walked twice.
-void collectMarkdown(
-    const QDir& root, const QString& prefix, int depth, const QString& rootCanonical, QSet<QString>& seen, QStringList& out) {
-  if(depth > kMaxVaultDepth || out.size() >= kMaxVaultFiles) {
-    return;
-  }
-  const QFileInfoList entries = root.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
-  for(const QFileInfo& info : entries) {
-    const QString rel = prefix.isEmpty() ? info.fileName() : prefix + QLatin1Char('/') + info.fileName();
-    if(heap::notes::isIgnoredPath(rel)) {
-      continue;
-    }
-    // Not through a link: a vault synced from elsewhere may well contain one
-    // pointing back at a parent. isSymLink() alone misses NTFS junctions.
-    if(info.isSymLink() || info.isJunction()) {
-      continue;
-    }
-    if(info.isDir()) {
-      const QString real = info.canonicalFilePath();
-      const bool inside = real.startsWith(rootCanonical + QLatin1Char('/'), Qt::CaseInsensitive);
-      if(real.isEmpty() || !inside || seen.contains(real)) {
-        continue;
-      }
-      seen.insert(real);
-      collectMarkdown(QDir(info.absoluteFilePath()), rel, depth + 1, rootCanonical, seen, out);
-    } else if(info.suffix().compare(QLatin1String("md"), Qt::CaseInsensitive) == 0 ||
-              info.suffix().compare(QLatin1String("markdown"), Qt::CaseInsensitive) == 0) {
-      out << rel;
-    }
-  }
-}
-
-QString newNoteId() {
-  return QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
-}
-
-}  // namespace
-
-QVariantMap AppController::planNotesImport(const QUrl& folderUrl, QVector<heap::notes::VaultPlanItem>* plan) const {
-  QVariantMap out;
-  out["imported"] = 0;
-  out["updated"] = 0;
-  out["unchanged"] = 0;
-  out["kept"] = 0;
-  out["conflicts"] = 0;
-  out["skipped"] = 0;
-  out["files"] = 0;
-  out["warnings"] = QStringList();
-
-  const QString path = folderUrl.isLocalFile() ? folderUrl.toLocalFile() : folderUrl.toString();
-  const QDir root(path);
-  if(path.isEmpty() || !root.exists()) {
-    out["error"] = tr_("notes.vault.badFolder");
-    return out;
-  }
-  out["folder"] = QDir::toNativeSeparators(root.absolutePath());
-
-  QStringList relatives;
-  QSet<QString> seen;
-  const QString rootCanonical = QFileInfo(root.absolutePath()).canonicalFilePath();
-  seen.insert(rootCanonical);
-  collectMarkdown(root, QString(), 0, rootCanonical, seen, relatives);
-  relatives.sort();
-
-  QStringList warnings;
-  int skipped = 0;
-  QVector<heap::notes::VaultSource> sources;
-  sources.reserve(relatives.size());
-  int attachmentCount = 0;
-  for(const QString& rel : relatives) {
-    QFile f(root.filePath(rel));
-    if(f.size() > heap::notes::kMaxVaultFileBytes) {
-      skipped++;
-      warnings << tr_("notes.vault.tooBig").arg(rel).arg(f.size() / (1024 * 1024));
-      continue;
-    }
-    if(!f.open(QIODevice::ReadOnly)) {
-      skipped++;
-      warnings << tr_("notes.vault.unreadable").arg(rel);
-      continue;
-    }
-    const QByteArray bytes = f.readAll();
-    f.close();
-    bool binary = false;
-    QString text = heap::notes::decodeVaultBytes(bytes, &binary);
-    if(binary) {
-      skipped++;
-      warnings << tr_("notes.vault.binary").arg(rel);
-      continue;
-    }
-    // Files the note links (images, PDFs) come in as attachments and the link
-    // is rewritten to point at the stored copy. A preview only hashes them.
-    const heap::attachments::Store attachmentStore(attachmentsDir());
-    const heap::attachments::VaultRefResult refs = heap::attachments::importVaultRefs(
-        text, root, rel, plan != nullptr ? &attachmentStore : nullptr, m_language == QStringLiteral("ru"));
-    text = refs.text;
-    attachmentCount += static_cast<int>(refs.attachments.size());
-    warnings << refs.warnings;
-    sources.append({rel, text});
-  }
-
-  const QVector<heap::notes::VaultPlanItem> items =
-      heap::notes::planImport(m_notes.items(), sources, &newNoteId, tr_("notes.vault.conflictSuffix"));
-  int imported = 0;
-  int updated = 0;
-  int unchanged = 0;
-  int kept = 0;
-  int conflicts = 0;
-  int checklists = 0;
-  int checklistItems = 0;
-  for(const heap::notes::VaultPlanItem& it : items) {
-    switch(it.action) {
-      case heap::notes::VaultAction::Create: {
-        imported++;
-        // What "- [ ] → tasks" would make (R2-070): new notes only, so a
-        // re-import never makes the same tasks twice.
-        const qsizetype open = heap::notes::openChecklistItems(it.note.body).size();
-        if(open > 0) {
-          checklists++;
-          checklistItems += static_cast<int>(open);
-        }
-        break;
-      }
-      case heap::notes::VaultAction::Update:
-        updated++;
-        break;
-      case heap::notes::VaultAction::Unchanged:
-        unchanged++;
-        break;
-      case heap::notes::VaultAction::KeepLocal:
-        kept++;
-        break;
-      case heap::notes::VaultAction::Conflict:
-        conflicts++;
-        warnings << tr_("notes.vault.conflict").arg(it.path);
-        break;
-    }
-  }
-  if(plan != nullptr) {
-    *plan = items;
-  }
-  out["imported"] = imported;
-  out["updated"] = updated;
-  out["unchanged"] = unchanged;
-  out["kept"] = kept;
-  out["conflicts"] = conflicts;
-  out["checklists"] = checklists;
-  out["checklistItems"] = checklistItems;
-  out["skipped"] = skipped;
-  out["files"] = static_cast<int>(relatives.size());
-  out["warnings"] = warnings;
-  out["attachments"] = attachmentCount;
-  return out;
-}
-
-QVariantMap AppController::previewNotesFolder(const QUrl& folderUrl) {
-  // What heap has typed but not yet written is heap's side of the
-  // comparison, so the preview has to see it.
-  emit aboutToChangeActiveNote();
-  syncActiveNoteBody();
-  return planNotesImport(folderUrl, nullptr);
-}
-
-QVariantMap AppController::importNotesFolder(const QUrl& folderUrl, bool checklistTasks) {
-  // The editor's debounced keystrokes are part of the note: without this flush
-  // an edit made a moment ago looked "untouched since the last import" and the
-  // older file overwrote it.
-  emit aboutToChangeActiveNote();
-  adoptOrphanNotesState();
-  syncActiveNoteBody();
-
-  QVector<heap::notes::VaultPlanItem> plan;
-  QVariantMap out = planNotesImport(folderUrl, &plan);
-  if(out.contains("error")) {
-    return out;
-  }
-
-  bool changed = false;
-  {
-    // One undo step for the whole folder: importing the wrong vault is taken
-    // back with one Ctrl+Z, not one per file.
-    const UndoScope scope(this, tr_("notes.vault.undo"));
-    for(const heap::notes::VaultPlanItem& it : plan) {
-      const int row = m_notes.indexOfId(it.note.id);
-      if(row < 0 || !(m_notes.items().at(row) == it.note)) {
-        m_notes.upsert(it.note);
-        changed = true;
-      }
-      if(it.action == heap::notes::VaultAction::Conflict) {
-        m_notes.upsert(it.copy);
-        changed = true;
-      }
-    }
-    // Asked for in the dialog: each open "- [ ]" of a new note becomes a
-    // task in the first column, in the same undo step.
-    int made = 0;
-    if(checklistTasks) {
-      for(const heap::notes::VaultPlanItem& it : plan) {
-        if(it.action != heap::notes::VaultAction::Create) {
-          continue;
-        }
-        for(const QString& title : heap::notes::openChecklistItems(it.note.body)) {
-          QVariantMap draft = newTaskDraft(QString());
-          draft["title"] = title;
-          if(saveTask(draft)) {
-            made++;
-          }
-        }
-      }
-    }
-    out["tasksMade"] = made;
-  }
-
-  if(changed) {
-    // The open note may have just been rewritten from disk.
-    const int row = m_notes.indexOfId(m_activeNoteId);
-    if(row >= 0) {
-      if(m_notes.items().at(row).body != m_notesState) {
-        m_notesState = m_notes.items().at(row).body;
-        emit notesStateChanged();
-      }
-    } else if(!m_notes.items().isEmpty() && m_activeNoteId.isEmpty()) {
-      m_activeNoteId = m_notes.items().first().id;
-      m_notesState = m_notes.items().first().body;
-      emit activeNoteChanged();
-      emit notesStateChanged();
-    }
-    scheduleSave();
-  }
-  return out;
-}
-
-bool AppController::exportNoteToFile(const QString& id, const QUrl& fileUrl) {
-  emit aboutToChangeActiveNote();
-  adoptOrphanNotesState();
-  syncActiveNoteBody();
-  const int row = m_notes.indexOfId(id);
-  const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
-  if(row < 0 || path.isEmpty()) {
-    return false;
-  }
-  // The same file a folder export writes for this note (title, front matter).
-  const QVector<heap::notes::VaultFile> files = heap::notes::exportVault({m_notes.items().at(row)});
-  if(files.isEmpty()) {
-    return false;
-  }
-  QSaveFile f(path);
-  if(!f.open(QIODevice::WriteOnly)) {
-    return false;
-  }
-  f.write(files.first().contents.toUtf8());
-  return f.commit();
-}
-
-QVariantMap AppController::exportNotesFolder(const QUrl& folderUrl, const QString& subfolder) {
-  QVariantMap out;
-  out["written"] = 0;
-  out["skipped"] = 0;
-
-  emit aboutToChangeActiveNote();
-  adoptOrphanNotesState();
-  syncActiveNoteBody();
-
-  const QString path = folderUrl.isLocalFile() ? folderUrl.toLocalFile() : folderUrl.toString();
-  const QDir parent(path);
-  if(path.isEmpty() || !parent.exists()) {
-    out["error"] = tr_("notes.vault.badFolder");
-    return out;
-  }
-
-  // Never into files that are already there. An export goes into a folder of
-  // its own — the name typed into the dialog, or a dated one — and when that
-  // name is taken it gets a suffix rather than a merge: the user's own
-  // team/Meeting.md must not turn into heap's Meeting.md.
-  QString name = subfolder.trimmed();
-  if(name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive)) {
-    name.chop(3);
-  }
-  name = name.trimmed().isEmpty()
-             ? QStringLiteral("tabless-notes-%1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HHmm")))
-             : heap::notes::detail::sanitiseFileName(name);
-  QString target = name;
-  for(int n = 2; parent.exists(target); ++n) {
-    target = QStringLiteral("%1 %2").arg(name).arg(n);
-  }
-  if(!parent.mkpath(target)) {
-    out["error"] = tr_("notes.vault.badFolder");
-    return out;
-  }
-  const QDir root(parent.filePath(target));
-
-  int written = 0;
-  int skipped = 0;
-  QHash<QString, QString> pathOf;
-  for(const heap::notes::VaultFile& file : heap::notes::exportVault(m_notes.items())) {
-    const QString full = root.filePath(file.path);
-    QDir().mkpath(QFileInfo(full).absolutePath());
-    // The folder is new, so nothing should be here. If something is — two
-    // names the filesystem folds together — skip rather than overwrite.
-    if(QFileInfo::exists(full)) {
-      skipped++;
-      continue;
-    }
-    // QSaveFile, like every other write in this app: a half-written note is
-    // worse than one that was not exported.
-    QSaveFile f(full);
-    if(!f.open(QIODevice::WriteOnly)) {
-      skipped++;
-      continue;
-    }
-    // attachments/ sits at the root of the export, so a note in team/ links
-    // its files as ../attachments/<id>: relative to the file, which is how
-    // every other editor resolves it. Import reads it back.
-    const QString up = QStringLiteral("../").repeated(static_cast<int>(file.path.count(QLatin1Char('/'))));
-    f.write(heap::attachments::prefixRefLinks(file.contents, up).toUtf8());
-    if(f.commit()) {
-      written++;
-      pathOf.insert(file.noteId, file.path);
-    } else {
-      skipped++;
-    }
-  }
-
-  // Remember what each note looked like when it left, so importing this
-  // folder back later can tell an edit made here from one made there.
-  for(const Note& n : QVector<Note>(m_notes.items())) {
-    const auto it = pathOf.constFind(n.id);
-    if(it == pathOf.constEnd()) {
-      continue;
-    }
-    const QString hash = heap::notes::contentHash(n);
-    if(n.vaultPath != it.value() || n.vaultHash != hash) {
-      Note next = n;
-      next.vaultPath = it.value();
-      next.vaultHash = hash;
-      m_notes.upsert(next);
-    }
-  }
-  if(!pathOf.isEmpty()) {
-    scheduleSave();
-  }
-
-  // The files the exported notes link, into attachments/ at the root. The
-  // links say "attachments/<id>" relative to each file (see above), so the
-  // folder reads the same in heap, in another editor and when it is imported
-  // back.
-  int files = 0;
-  {
-    const heap::attachments::Store store(attachmentsDir());
-    QStringList ids;
-    for(const Note& n : m_notes.items()) {
-      if(pathOf.contains(n.id)) {
-        for(const QString& id : heap::attachments::refsIn(n.body)) {
-          if(!ids.contains(id)) {
-            ids << id;
-          }
-        }
-      }
-    }
-    if(!ids.isEmpty() && root.mkpath(QStringLiteral("attachments"))) {
-      for(const QString& id : ids) {
-        const QString dest = root.filePath(QStringLiteral("attachments/") + id);
-        if(store.contains(id) && QFile::copy(store.pathFor(id), dest)) {
-          // The store keeps its files read-only; the copy is the user's.
-          QFile::setPermissions(dest, QFile::permissions(dest) | QFile::WriteOwner);
-          files++;
-        }
-      }
-    }
-  }
-
-  out["written"] = written;
-  out["skipped"] = skipped;
-  out["attachments"] = files;
-  out["folder"] = QDir::toNativeSeparators(root.absolutePath());
-  return out;
-}
-
-QVariantMap AppController::resolveNoteLink(const QString& target) const {
-  const heap::notes::LinkTarget t = heap::notes::resolveLink(target, m_notes.items(), m_activeNoteId);
+QVariantMap AppController::resolveNoteLink(const QString& target, bool fromNote) const {
+  const auto t = heap::notes::resolveLink(target, m_notes.items(), fromNote ? m_activeNoteId : QString());
   QVariantMap out;
   switch(t.kind) {
+    case heap::notes::LinkTarget::Ambiguous: {
+      out["kind"] = QStringLiteral("ambiguous");
+      out["heading"] = t.heading;
+      QVariantList choices;
+      const QSettings roots(dataDir() + QStringLiteral("/vault-roots.ini"), QSettings::IniFormat);
+      for(const QString& id : t.candidates) {
+        const int row = m_notes.indexOfId(id);
+        if(row < 0) {
+          continue;
+        }
+        const Note& n = m_notes.items().at(row);
+        const QString root = n.vaultSource.isEmpty() ? QString() : roots.value(n.vaultSource).toString();
+        const QString path = root.isEmpty() ? n.folder : QDir::toNativeSeparators(QDir(root).filePath(n.vaultPath));
+        choices.append(QVariantMap{{"id", id}, {"title", n.title}, {"folder", path}});
+      }
+      out["choices"] = choices;
+      break;
+    }
     case heap::notes::LinkTarget::NoteRef: {
       out["kind"] = QStringLiteral("note");
       out["noteId"] = t.noteId;
       const int row = m_notes.indexOfId(t.noteId);
       out["title"] = row >= 0 ? m_notes.items().at(row).title : QString();
+      // Incident notes address the original note by ID and its source line
+      // by number plus content. A moved line is safe only if still unique.
+      static const QRegularExpression sourceLine(QStringLiteral(R"(^L([1-9]\d*)-([a-f0-9]{24})$)"));
+      const auto match = sourceLine.match(heap::notes::headingPartOf(target));
+      if(row >= 0 && target.startsWith(QStringLiteral("id:")) && match.hasMatch()) {
+        const QString& body = m_notes.items().at(row).body;
+        const int expected = match.captured(1).toInt() - 1;
+        const QString hash = match.captured(2);
+        const auto lines = QStringView(body).split(QLatin1Char('\n'));
+        int line = -1;
+        if(expected >= 0 && expected < lines.size() && heap::notes::lineFingerprint(lines.at(expected)) == hash) {
+          line = expected;
+        } else {
+          for(int i = 0; i < lines.size(); ++i) {
+            if(heap::notes::lineFingerprint(lines.at(i)) != hash) {
+              continue;
+            }
+            if(line >= 0) {
+              line = -1;
+              break;
+            }
+            line = i;
+          }
+        }
+        out["sourceLine"] = line;
+      }
       break;
     }
-    case heap::notes::LinkTarget::HeadingRef:
+    case heap::notes::LinkTarget::HeadingRef: {
       out["kind"] = QStringLiteral("heading");
       out["noteId"] = t.noteId;
       out["heading"] = t.heading;
+      const int row = m_notes.indexOfId(t.noteId);
+      if(row >= 0) {
+        const auto& body = m_notes.items().at(row).body;
+        const int offset = heap::notes::headingOffset(body, t.heading);
+        if(offset >= 0) {
+          // Editor routes use zero-based lines, including a heading on line 0.
+          out["sourceLine"] = static_cast<int>(QStringView(body).left(offset).count(QLatin1Char('\n')));
+        }
+      }
       break;
+    }
     case heap::notes::LinkTarget::Missing:
       out["kind"] = QStringLiteral("missing");
       out["title"] = target.trimmed();
@@ -8452,7 +9469,7 @@ QVariantMap AppController::resolveNoteLink(const QString& target) const {
 
 QVariantList AppController::backlinksToNote(const QString& noteId) const {
   QVariantList out;
-  for(const heap::notes::Backlink& b : heap::notes::backlinksTo(noteId, m_notes.items())) {
+  for(const heap::notes::Backlink& b : heap::notes::backlinksTo(noteId, m_notes.items(), m_noteReadCache.get())) {
     QVariantMap m;
     m["noteId"] = b.noteId;
     m["title"] = b.noteTitle;
@@ -8467,27 +9484,37 @@ QStringList AppController::unresolvedNoteLinks() const {
   return heap::notes::unresolvedLinksIn(m_notesState, m_notes.items(), m_activeNoteId);
 }
 
-QString AppController::createNoteForLink(const QString& target) {
-  // "[[C\# basics]]" asks for a note called "C# basics".
-  const QString title = heap::notes::detail::unescapeLink(target).trimmed();
-  if(title.isEmpty()) {
-    return {};
-  }
-  // If it exists after all, open it rather than making a second one with the
-  // same name — which would leave the link ambiguous forever.
-  const heap::notes::LinkTarget existing = heap::notes::resolveLink(title, m_notes.items(), m_activeNoteId);
-  if(existing.kind == heap::notes::LinkTarget::NoteRef) {
+QString AppController::createNoteForLink(const QString& target, bool fromNote) {
+  const QString origin = fromNote ? m_activeNoteId : QString();
+  const auto existing = heap::notes::resolveLink(target, m_notes.items(), origin);
+  if(!existing.noteId.isEmpty()) {
     setActiveNoteId(existing.noteId);
     return existing.noteId;
   }
-  // Filed beside the note that asked for it: a note created from a link
-  // belongs with its neighbours, not at the root.
+  const QString address = heap::notes::noteNameOf(target);
+  if(existing.kind == heap::notes::LinkTarget::Ambiguous || address.isEmpty() || address.startsWith(QStringLiteral("id:"))) {
+    return {};
+  }
+  // An explicit path takes precedence. Unqualified links inherit a folder
+  // only if the editor actually belongs to that note.
   QString folder;
-  const int row = m_notes.indexOfId(m_activeNoteId);
-  if(row >= 0) {
+  const int row = m_notes.indexOfId(origin);
+  const auto separator = address.lastIndexOf(QLatin1Char('/'));
+  if(separator > 0) {
+    folder = cleanFolder(address.left(separator));
+  } else if(row >= 0) {
     folder = m_notes.items().at(row).folder;
   }
-  return newNote(title, folder);
+  const QString title = address.mid(separator + 1).trimmed();
+  if(title.isEmpty()) {
+    return {};
+  }
+  const QString id = newNote(title, folder);
+  const QString heading = heap::notes::headingPartOf(target);
+  if(!heading.isEmpty() && heading != title) {
+    setNoteBody(id, noteBody(id) + QStringLiteral("## %1\n\n").arg(heading));
+  }
+  return id;
 }
 
 QString AppController::openDailyNote() {
@@ -8555,8 +9582,11 @@ QString AppController::docPageBody(const QString& id) const {
 }
 
 QString AppController::newDocPage(const QString& title, const QString& parentId) {
+  if(!validDocParent({}, parentId)) {
+    return {};
+  }
   DocPage p;
-  p.id = QStringLiteral("doc-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  p.id = QStringLiteral("doc-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
   p.parentId = parentId;
   p.title = title.trimmed().isEmpty() ? tr_("docs.untitledPage") : title.trimmed();
   p.created = QDateTime::currentDateTime();
@@ -8578,6 +9608,14 @@ void AppController::renameDocPage(const QString& id, const QString& title) {
     return;
   }
   DocPage p = m_docPages.items().at(row);
+  if(p.title == title.trimmed()) {
+    return;
+  }
+  const UndoScope scope(this, tr_("docs.undo.editPage").arg(title.trimmed()));
+  const QString heading = QStringLiteral("# ") + p.title;
+  if(p.body == heading || p.body.startsWith(heading + QLatin1Char('\n')) || p.body.startsWith(heading + QStringLiteral("\r\n"))) {
+    p.body.replace(2, p.title.size(), title.trimmed());
+  }
   p.title = title.trimmed();
   p.updated = QDateTime::currentDateTime();
   m_docPages.upsert(p);
@@ -8600,34 +9638,32 @@ void AppController::setDocPageBody(const QString& id, const QString& body) {
 }
 
 void AppController::deleteDocPage(const QString& id) {
-  if(m_docPages.indexOfId(id) < 0) {
+  const auto profile = m_activeProfileId;
+  const auto doomed = m_docPages.subtreeIds(id);
+  if(doomed.isEmpty()) {
     return;
   }
   // The open page's last words go in before the undo records it, so Undo
   // brings the page back with them (KNOW-15).
   emit flushEditorsRequested();
-  if(m_docPages.indexOfId(id) < 0) {
+  if(profile != m_activeProfileId || m_docPages.subtreeIds(id) != doomed) {
     return;
   }
-  // The subtree goes too. A page whose parent is gone would be unreachable in
-  // the tree and invisible everywhere else — deleted in every sense except the
-  // one that frees the space.
-  QStringList doomed{id};
-  for(int i = 0; i < doomed.size(); ++i) {
-    for(const DocPage& p : m_docPages.items()) {
-      if(p.parentId == doomed.at(i) && !doomed.contains(p.id)) {
-        doomed << p.id;
-      }
-    }
-  }
-  // The open page's unsaved keystrokes go in first, so undoing the delete
-  // brings back what was on screen rather than the last save.
-  emit flushEditorsRequested();
   const QString title = m_docPages.items().at(m_docPages.indexOfId(id)).title;
   {
     const UndoScope scope(this, tr_("docs.undo.deletePage"));
-    for(const QString& gone : doomed) {
-      m_docPages.removeById(gone);
+    if(doomed.size() == 1) {
+      m_docPages.removeById(id);
+    } else {
+      const QSet<QString> remove(doomed.cbegin(), doomed.cend());
+      auto kept = m_docPages.items();
+      kept.erase(std::remove_if(kept.begin(),
+                                kept.end(),
+                                [&](const DocPage& p) {
+                                  return remove.contains(p.id);
+                                }),
+                 kept.end());
+      m_docPages.reset(std::move(kept));
     }
     if(doomed.contains(m_activeDocPageId)) {
       m_activeDocPageId = m_docPages.rowCount() > 0 ? m_docPages.items().first().id : QString();
@@ -8641,26 +9677,33 @@ void AppController::deleteDocPage(const QString& id) {
                      8);
 }
 
-void AppController::moveDocPage(const QString& id, const QString& newParentId, const QString& beforeId) {
-  const int row = m_docPages.indexOfId(id);
-  if(row < 0 || id == newParentId) {
-    return;
-  }
-  // A page cannot be dropped inside its own subtree: the tree would lose the
-  // branch entirely, since nothing would reach it from the root.
+bool AppController::validDocParent(const QString& id, const QString& newParentId) const {
+  // Imported catalogues can have orphaned or cyclic subtrees. Let users
+  // repair them by moving a node to root, never move more pages into one.
+  QSet<QString> seen;
   QString walk = newParentId;
   while(!walk.isEmpty()) {
-    if(walk == id) {
-      return;
+    if(walk == id || seen.contains(walk)) {
+      return false;
     }
+    seen.insert(walk);
     const int at = m_docPages.indexOfId(walk);
     if(at < 0) {
-      break;
+      return false;
     }
     walk = m_docPages.items().at(at).parentId;
   }
+  return true;
+}
+
+void AppController::moveDocPage(const QString& id, const QString& newParentId, const QString& beforeId) {
+  const int row = m_docPages.indexOfId(id);
+  if(row < 0 || !validDocParent(id, newParentId)) {
+    return;
+  }
 
   DocPage p = m_docPages.items().at(row);
+  const UndoScope scope(this, tr_("docs.undo.editPage").arg(p.title));
   p.parentId = newParentId;
 
   QVector<DocPage> siblings = childrenOf(m_docPages.items(), newParentId);
@@ -8725,7 +9768,7 @@ QString AppController::scheduledLabelFor(const QString& taskId, const QDate& dat
   }
   double earliest = -1.0;
   for(const CalEvent& e : m_events.items()) {
-    if(e.taskId != taskId || e.date != date) {
+    if(e.taskId != taskId || e.date != date || e.profileId != m_activeProfileId) {
       continue;
     }
     if(earliest < 0.0 || e.start < earliest) {
@@ -8893,25 +9936,17 @@ void AppController::deleteEvent(const QString& id) {
   const CalEvent removedEvent = m_events.items().at(row);
   UndoScope scope(this, tr_("event.restored").arg(removedEvent.title));
   scope.setRedoLabel(tr_("event.deleted").arg(removedEvent.title));
-  // A QuickCapture "sync" is one thing shown twice: the meeting event and the
-  // task that mirrors it on the board. Deleting the meeting must take the mirror
-  // task with it, else the user has to hunt it down separately (HEAP-104). Only
-  // a "sync" owns its task — a "focus" block is just a scheduled slice of a task
-  // that must outlive the block.
+  // Deleting an event is not permission to delete a manually linked
+  // ticket or other meetings. Only an untouched Quick Capture pair
+  // with no further links is a single object (HEAP-104).
   const CalEvent& ev = removedEvent;
-  if(ev.type == QStringLiteral("sync") && !ev.taskId.isEmpty()) {
-    if(m_tasks.indexOfId(ev.taskId) >= 0) {
-      // Sweep the task's other blocks (a focus slice, say) so none is left
-      // pointing at a task that no longer exists.
-      QStringList siblingIds;
-      for(const CalEvent& sib : m_events.items()) {
-        if(sib.id != ev.id && sib.taskId == ev.taskId) {
-          siblingIds << sib.id;
-        }
-      }
-      for(const QString& sibId : siblingIds) {
-        m_events.removeById(sibId);
-      }
+  const int taskRow = m_tasks.indexOfId(ev.taskId);
+  if(taskRow >= 0 && capturedTogether(m_tasks.items().at(taskRow), ev, m_activeProfileId) && taskRelations(ev.taskId).isEmpty()) {
+    const auto& events = m_events.items();
+    const bool shared = std::any_of(events.cbegin(), events.cend(), [&ev](const CalEvent& other) {
+      return other.id != ev.id && other.taskId == ev.taskId && (other.profileId.isEmpty() || other.profileId == ev.profileId);
+    });
+    if(!shared) {
       m_tasks.removeById(ev.taskId);
     }
   }
@@ -8947,7 +9982,7 @@ void AppController::scheduleTask(const QString& taskId, double startHour, const 
   const heap::cal::HourRange hours = heap::cal::clampHours(startHour, startHour + durMin / 60.0, step);
 
   CalEvent e;
-  e.id = QString("ev-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  e.id = mintEventId();
   const QString focusWord = m_language == QLatin1String("ru") ? QString::fromUtf8("Фокус") : QStringLiteral("Focus");
   e.title = QStringLiteral("%1 · %2").arg(focusWord, t.title.left(36));
   e.type = "focus";
@@ -8957,6 +9992,7 @@ void AppController::scheduleTask(const QString& taskId, double startHour, const 
   e.date = day;
   e.taskId = t.id;
   e.profileId = m_activeProfileId;
+  e.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(e));
   m_events.upsert(e);
 
   // The task itself has to know when it is happening. Only DayCalendar reads
@@ -8995,14 +10031,18 @@ void AppController::scheduleTaskAtNextFreeSlot(const QString& taskId, const QDat
 }
 
 QVector<QPair<double, double>> AppController::busySpans(const QDate& date, const QString& exceptTaskId, const QDateTime& now) const {
-  QVector<heap::plan::EventIn> events = dayEvents(m_events.items(), date);
-  if(!exceptTaskId.isEmpty()) {
-    events.erase(std::remove_if(events.begin(),
-                                events.end(),
-                                [&](const heap::plan::EventIn& e) {
-                                  return e.taskId == exceptTaskId;
-                                }),
-                 events.end());
+  QVector<heap::plan::EventIn> events = dayEvents(m_events.items(), date, m_activeProfileId);
+  const int row = m_tasks.indexOfId(exceptTaskId);
+  if(row >= 0 && m_tasks.items().at(row).scheduledHasTime) {
+    const auto at = m_tasks.items().at(row).scheduledAt;
+    events.removeIf([&](const heap::plan::EventIn& e) {
+      if(!e.profileId.isEmpty() || e.taskId != exceptTaskId || QDateTime(e.date, heap::cal::hourToTime(e.start)) != at) {
+        return false;
+      }
+      // Only a reservation that will move with this task frees its old slot.
+      const auto i = m_events.indexOfId(e.id);
+      return i >= 0 && privateFocusSlot(m_events.items().at(i), m_activeProfileId);
+    });
   }
   QVector<heap::plan::TaskIn> timed;
   for(const Task& t : m_tasks.items()) {
@@ -9021,8 +10061,15 @@ QVector<QPair<double, double>> AppController::busySpans(const QDate& date, const
   }
   const heap::plan::Day day = heap::plan::buildDay(date, now, events, timed, m_workdayStart, m_workdayEnd, true);
   QVector<QPair<double, double>> out;
+  for(const heap::plan::Block& b : day.allDay) {
+    if(b.busy) {
+      return {{0.0, 24.0}};
+    }
+  }
   for(const heap::plan::Block& b : day.blocks) {
-    out.append({qMax(0.0, b.start), qMin(24.0, b.end)});
+    if(b.busy) {
+      out.append({qMax(0.0, b.start), qMin(24.0, b.end)});
+    }
   }
   return out;
 }
@@ -9062,6 +10109,98 @@ bool AppController::placeTaskAt(const QString& taskId, const QDate& date, double
     return false;
   }
   return rescheduleTask(taskId, QStringLiteral("scheduled"), QDateTime(date, heap::cal::hourToTime(start)), true);
+}
+
+QVariantMap AppController::todaySlotChoices(
+    const QDate& date, double start, double end, bool allProfiles, int limit, const QString& contains, const QString& requestedId) const {
+  const auto now = QDateTime::currentDateTime();
+  if(!date.isValid() || date < now.date() || !std::isfinite(start) || !std::isfinite(end) || start < 0 || start >= end || end > 24) {
+    return {};
+  }
+  const double earliest = date == now.date() ? now.time().msecsSinceStartOfDay() / 3600000.0 : 0.;
+  // The now line on Today has a sorting epsilon. Round its minute back
+  // before rounding the actual start up so a block never starts in the past.
+  const int first = qMax(qRound(start * 60), static_cast<int>(std::ceil(earliest * 60)));
+  const int last = static_cast<int>(std::floor(end * 60 + 1e-8));
+  if(last <= first) {
+    return {};
+  }
+  const auto gaps = todayData(date, allProfiles).value("free").toList();
+  if(std::none_of(gaps.cbegin(), gaps.cend(), [&](const QVariant& value) {
+       const auto gap = value.toMap();
+       return first >= gap.value("start").toDouble() * 60 - 1e-8 && last <= gap.value("end").toDouble() * 60 + 1e-8;
+     })) {
+    return {};
+  }
+
+  struct Pick {
+    int row;
+    int total;
+    int score;
+    QString priority;
+  };
+
+  QVector<Pick> picks;
+  const auto& tasks = m_tasks.items();
+  const int fallback = taskBlockMinutes(QString());
+  for(int row = 0; row < tasks.size(); ++row) {
+    const auto& task = tasks.at(row);
+    if((!requestedId.isEmpty() && task.id != requestedId) ||
+       (!contains.isEmpty() && !task.id.contains(contains, Qt::CaseInsensitive) && !task.title.contains(contains, Qt::CaseInsensitive)) ||
+       task.archived || task.someday || task.scheduledHasTime || task.scheduledAt.date() > date ||
+       statusCategory(task.status) == QLatin1String("done")) {
+      continue;
+    }
+    const auto priority = heap::local::effectivePriority(task);
+    const int estimate = heap::integrations::planMinutes(task);
+    const int total = estimate > 0 ? estimate : fallback;
+    int score = priority == "P0" ? 0 : priority == "P1" ? 1 : priority == "P2" ? 2 : 3;
+    if(total > last - first) {
+      score += 8;
+    }
+    if(!task.scheduledAt.isValid()) {
+      score += 4;
+    }
+    picks.append({row, total, score, priority});
+  }
+  std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) {
+    return a.score < b.score;
+  });
+  QVariantList out;
+  for(const auto& pick : std::as_const(picks)) {
+    const auto& task = tasks.at(pick.row);
+    out.append(QVariantMap{{"id", task.id},
+                           {"title", task.title},
+                           {"profile", m_activeProfileId},
+                           {"allProfiles", allProfiles},
+                           {"day", date.toString(Qt::ISODate)},
+                           {"first", first},
+                           {"last", last},
+                           {"priority", pick.priority},
+                           {"planned", task.scheduledAt.toString(Qt::ISODate)},
+                           {"total", pick.total},
+                           {"minutes", qMin(pick.total, last - first)}});
+    if(out.size() >= qMax(1, limit)) {
+      break;
+    }
+  }
+  return {{"rows", out}, {"total", picks.size()}, {"more", out.size() < picks.size()}};
+}
+
+bool AppController::placeIntoTodaySlot(const QVariantMap& choice) {
+  const auto date = QDate::fromString(choice.value("day").toString(), Qt::ISODate);
+  const int first = choice.value("first").toInt();
+  const int last = choice.value("last").toInt();
+  const auto picks =
+      todaySlotChoices(date, first / 60., last / 60., choice.value("allProfiles").toBool(), 1, {}, choice.value("id").toString())
+          .value("rows")
+          .toList();
+  if(!picks.contains(choice)) {
+    emit toast(tr_("calendar.slotTaken"), QStringLiteral("warning"));
+    return false;
+  }
+  const int row = m_tasks.indexOfId(choice.value("id").toString());
+  return commitTaskBlock(row, QDateTime(date, QTime(first / 60, first % 60)), choice.value("minutes").toInt());
 }
 
 int AppController::carryTasks(const QStringList& ids, const QString& mode) {
@@ -9157,9 +10296,12 @@ int AppController::carryTasksAt(const QStringList& ids, const QString& mode, con
     if(t.scheduledAt == was && t.scheduledHasTime == wasTimed && t.someday == wasSomeday) {
       continue;
     }
+    if(!t.scheduledHasTime) {
+      t.scheduledMinutes = 0;
+    }
     m_tasks.upsert(t);
-    if(t.scheduledHasTime && wasTimed) {
-      moveLinkedFocusBlocks(t.id, was, t.scheduledAt);
+    if(wasTimed) {
+      moveLinkedFocusBlocks(t.id, was, t.scheduledHasTime ? t.scheduledAt : QDateTime());
     }
     const QDateTime due = heap::local::effectiveDueAt(t);
     if(due.isValid() && due.date() < today && statusCategory(t.status) != QLatin1String("done")) {
@@ -9239,10 +10381,13 @@ bool AppController::rescheduleTask(const QString& taskId, const QString& field, 
   } else {
     slot = next;
     slotHasTime = nextHasTime;
+    if(!due && !nextHasTime) {
+      t.scheduledMinutes = 0;
+    }
   }
   m_tasks.upsert(t);
-  if(!due && nextHasTime) {
-    moveLinkedFocusBlocks(t.id, was, next);
+  if(!due && currentHasTime) {
+    moveLinkedFocusBlocks(t.id, was, nextHasTime ? next : QDateTime());
   }
 
   QString what;
@@ -9272,47 +10417,70 @@ bool AppController::resizeTaskBlock(const QString& taskId, const QDate& date, do
   if(row < 0 || !date.isValid()) {
     return false;
   }
-  Task t = m_tasks.items().at(row);
   const heap::cal::HourRange hours = heap::cal::clampHours(startHour, endHour, snapStepHours());
   const QDateTime at(date, heap::cal::hourToTime(hours.start));
-  const int minutes = static_cast<int>(std::lround((hours.end - hours.start) * 60.0));
-  if(t.scheduledAt == at && t.scheduledHasTime && t.estimateMinutes == minutes) {
+  return commitTaskBlock(row, at, qRound((hours.end - hours.start) * 60.0));
+}
+
+bool AppController::commitTaskBlock(int row, const QDateTime& at, int minutes) {
+  if(row < 0 || !at.isValid() || minutes <= 0) {
+    return false;
+  }
+  Task t = m_tasks.items().at(row);
+  if(t.scheduledAt == at && t.scheduledHasTime && taskBlockMinutes(t.id) == minutes) {
     return false;
   }
   const UndoScope scope(this, tr_("undo.schedule").arg(t.id));
-  const QDateTime was = t.scheduledAt;
+  const QDateTime was = t.scheduledHasTime ? t.scheduledAt : QDateTime();
   t.scheduledAt = at;
   t.scheduledHasTime = true;
-  t.estimateMinutes = minutes;
+  t.scheduledMinutes = minutes;
   m_tasks.upsert(t);
-  moveLinkedFocusBlocks(t.id, was, at);
-  emit undoableToast(tr_("reschedule.block").arg(t.id, dateTimeLabel(at, QStringLiteral("weekdayDay")), eventHourLabel(hours.end)), 5);
+  moveLinkedFocusBlocks(t.id, was, at, minutes);
+  const double end = at.time().msecsSinceStartOfDay() / 3600000.0 + minutes / 60.0;
+  emit undoableToast(tr_("reschedule.block").arg(t.id, dateTimeLabel(at, QStringLiteral("weekdayDay")), eventHourLabel(end)), 5);
   scheduleSave();
   return true;
 }
 
-void AppController::moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now) {
-  if(!was.isValid() || !now.isValid()) {
+void AppController::moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now, int minutes) {
+  if(!was.isValid()) {
     return;
   }
   // Only the block the old schedule was read from, and only a one-off: a
   // series is moved through its own scope question, not from a task's date.
   QVector<CalEvent> moved;
+  QStringList released;
   for(const CalEvent& e : m_events.items()) {
-    if(e.type != QStringLiteral("focus") || e.taskId != taskId || !e.rrule.isEmpty() || e.allDay) {
+    if(e.taskId != taskId || !privateFocusSlot(e, m_activeProfileId)) {
       continue;
     }
     if(QDateTime(e.date, heap::cal::hourToTime(e.start)) != was) {
       continue;
     }
+    const bool managed = ownedFocusBlock(e, m_activeProfileId);
+    // Clearing a scheduled time frees only the reservation the task
+    // itself made. Keep manually linked events on the calendar.
+    if(!now.isValid()) {
+      if(managed) {
+        released.append(e.id);
+      }
+      continue;
+    }
     CalEvent m = e;
-    const double length = e.end - e.start;
+    const double length = minutes > 0 ? minutes / 60.0 : e.end - e.start;
     const double start = now.time().hour() + (now.time().minute() / 60.0);
     m.date = now.date();
     m.start = start;
     m.end = qMin(24.0, start + length);
     m.endDate = QDate();
+    if(managed) {
+      m.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(m));
+    }
     moved.append(m);
+  }
+  for(const auto& id : released) {
+    m_events.removeById(id);
   }
   for(const CalEvent& m : moved) {
     m_events.upsert(m);
@@ -9320,30 +10488,61 @@ void AppController::moveLinkedFocusBlocks(const QString& taskId, const QDateTime
 }
 
 void AppController::followFocusBlock(const CalEvent& before, const CalEvent* after) {
-  if(before.type != QStringLiteral("focus") || before.taskId.isEmpty()) {
+  if(before.taskId.isEmpty() || !privateFocusSlot(before, before.profileId)) {
     return;
   }
-  const int row = m_tasks.indexOfId(before.taskId);
-  if(row < 0) {
+  const int profile = profileIndexOf(before.profileId);
+  if(profile < 0) {
     return;
   }
-  Task t = m_tasks.items().at(row);
+  const bool active = before.profileId == m_activeProfileId;
+  const auto& tasks = active ? m_tasks.items() : m_profiles.at(profile).tasks;
+  const auto item = std::ranges::find(tasks, before.taskId, &Task::id);
+  if(item == tasks.cend()) {
+    return;
+  }
+  Task t = *item;
   const QDateTime was(before.date, heap::cal::hourToTime(before.start));
   // Only a schedule that came from this block follows it: a task the user
   // scheduled for some other time keeps that time.
-  if(t.scheduledAt.isValid() && t.scheduledAt != was) {
+  if(!t.scheduledHasTime || t.scheduledAt != was) {
     return;
   }
   if(after != nullptr) {
+    if(after->taskId != before.taskId || !privateFocusSlot(*after, before.profileId)) {
+      return;
+    }
+    if(before.date == after->date && before.start == after->start && before.end == after->end) {
+      return;
+    }
     t.scheduledAt = QDateTime(after->date, heap::cal::hourToTime(after->start));
+    if(after->end > after->start) {
+      t.scheduledMinutes = qRound((after->end - after->start) * 60);
+    }
     t.scheduledHasTime = true;
   } else {
     // The block is gone: the task has no slot any more and goes back to the
     // "needs a slot" rail.
     t.scheduledAt = QDateTime();
+    t.scheduledMinutes = 0;
     t.scheduledHasTime = false;
   }
-  m_tasks.upsert(t);
+  if(active) {
+    m_tasks.upsert(t);
+    return;
+  }
+  const int index = static_cast<int>(item - tasks.cbegin());
+  if(m_undoScopeDepth > 0) {
+    auto& edits = m_pendingFocusEdits[before.profileId];
+    const auto existing = std::ranges::find(edits, t.id, &heap::undo::Edit<Task>::id);
+    if(existing == edits.end()) {
+      edits.append({t.id, index, index, true, true, *item, t});
+    } else {
+      existing->after = t;
+    }
+  }
+  m_profiles[profile].tasks[index] = std::move(t);
+  emit profilesChanged();
 }
 
 double AppController::nextFreeSlot(const QDate& date, double durationHours) const {
@@ -9417,6 +10616,10 @@ double AppController::nextFreeSlot(const QDate& date, double durationHours) cons
 void AppController::cyclePerson(const QString& id) {
   const int row = m_people.indexOfId(id);
   const QString before = row >= 0 ? m_people.items().at(row).state : QString();
+  if(before == QLatin1String("pinged")) {
+    setPersonState(id, QStringLiteral("replied"));
+    return;
+  }
   m_people.cycleState(id);
   personStateMoved(id, before);
   scheduleSave();
@@ -9432,10 +10635,22 @@ void AppController::setPersonState(const QString& id, const QString& state) {
   if(before == state) {
     return;
   }
+  if(before == QLatin1String("todo") && state == QLatin1String("pinged") && person.extra.value("replyOwed").toBool()) {
+    finishWriting(id, m_activeProfileId);
+    return;
+  }
+  if(heap::safety::replyEndsWaiting(before, state) && chooseWaitingQuestion(id)) {
+    return;
+  }
   // "Wrote" took the person off Today with no way back (dogfood 2026-10-16):
   // the move is undoable, and the toast says so.
   const UndoScope scope(this, tr_("person.stateUndone").arg(person.name));
   m_people.setState(id, state);
+  if(person.extra.value("replyOwed").toBool()) {
+    auto updated = m_people.items().at(row);
+    updated.extra.remove("replyOwed");
+    m_people.upsert(updated);
+  }
   personStateMoved(id, before);
   if(state == QLatin1String("pinged") || state == QLatin1String("replied")) {
     emit undoableToast(tr_(state == QLatin1String("pinged") ? "person.pinged" : "person.replied").arg(person.name), 6);
@@ -9461,6 +10676,7 @@ QVariantMap AppController::newPersonDraft() const {
   const QColor c = palette[m_people.rowCount() % n];
   QVariantMap m;
   m["_isNew"] = true;
+  m["_profileId"] = m_activeProfileId;
   // Empty id signals "auto-derive from name on save" — see savePerson().
   m["id"] = QString();
   m["name"] = QString();
@@ -9474,20 +10690,21 @@ QVariantMap AppController::newPersonDraft() const {
 QString AppController::personIdForAuthor(const QString& login, const QString& email, const QString& name) const {
   const QString who = login.trimmed();
   const QString mail = email.trimmed();
-  if(!who.isEmpty()) {
-    for(const Person& p : m_people.items()) {
-      if(p.id.compare(who, Qt::CaseInsensitive) == 0 ||
-         p.extra.value(QStringLiteral("login")).toString().compare(who, Qt::CaseInsensitive) == 0) {
-        return p.id;
+  QString found;
+  for(const Person& p : m_people.items()) {
+    const auto account = p.extra.value("email").toString();
+    const bool matchMail = !mail.isEmpty() && account.compare(mail, Qt::CaseInsensitive) == 0;
+    const bool matchHandle = !who.isEmpty() && (p.id.compare(who, Qt::CaseInsensitive) == 0 ||
+                                                p.extra.value("login").toString().compare(who, Qt::CaseInsensitive) == 0);
+    if(matchMail || matchHandle) {
+      if(!found.isEmpty() || (!mail.isEmpty() && !account.isEmpty() && !matchMail)) {
+        return {};
       }
+      found = p.id;
     }
   }
-  if(!mail.isEmpty()) {
-    for(const Person& p : m_people.items()) {
-      if(p.extra.value(QStringLiteral("email")).toString().compare(mail, Qt::CaseInsensitive) == 0) {
-        return p.id;
-      }
-    }
+  if(!found.isEmpty()) {
+    return found;
   }
   const QString byName = name.trimmed().isEmpty() ? QString() : personIdForHandle(name);
   return byName.isEmpty() && !who.isEmpty() ? personIdForHandle(who) : byName;
@@ -9517,14 +10734,27 @@ QString AppController::personIdForHandle(const QString& handle) const {
   if(want.isEmpty()) {
     return {};
   }
-  for(const Person& p : m_people.items()) {
-    if(norm(p.name).compare(want, Qt::CaseInsensitive) == 0 || p.id.compare(want, Qt::CaseInsensitive) == 0) {
-      return p.id;
-    }
-  }
-  // "@oleg" for "Oleg T.": a unique first-word match is still a match.
   QString found;
   for(const Person& p : m_people.items()) {
+    if(p.extra.contains("captureHandle")) {
+      continue;
+    }
+    if(norm(p.name).compare(want, Qt::CaseInsensitive) == 0 || p.id.compare(want, Qt::CaseInsensitive) == 0 ||
+       norm(p.extra.value("mmLogin").toString()).compare(want, Qt::CaseInsensitive) == 0) {
+      if(!found.isEmpty()) {
+        return {};
+      }
+      found = p.id;
+    }
+  }
+  if(!found.isEmpty()) {
+    return found;
+  }
+  // "@oleg" for "Oleg T.": a unique first-word match is still a match.
+  for(const Person& p : m_people.items()) {
+    if(p.extra.contains("captureHandle")) {
+      continue;
+    }
     const QString first = norm(p.name).section(QLatin1Char(' '), 0, 0);
     if(first.compare(want, Qt::CaseInsensitive) == 0) {
       if(!found.isEmpty()) {
@@ -9540,6 +10770,9 @@ QString AppController::personIdForHandle(const QString& handle) const {
   // name names them when it names nobody else. Two people it fits ("Руслан
   // Лосев" too) and it names neither.
   for(const Person& p : m_people.items()) {
+    if(p.extra.contains("captureHandle")) {
+      continue;
+    }
     if(heap::text::personMatchRank(want, p.name, p.id) >= heap::text::PersonRank::ExactHandle) {
       if(!found.isEmpty()) {
         return {};
@@ -9563,7 +10796,12 @@ QVariantList AppController::matchPeople(const QString& query, int limit) const {
   const QVector<Person>& people = m_people.items();
   QVector<Hit> hits;
   for(qsizetype i = 0; i < people.size(); ++i) {
-    const int rank = heap::text::personMatchRank(query, people[i].name, people[i].id);
+    if(people[i].extra.contains("captureHandle")) {
+      continue;
+    }
+    const auto login = people[i].extra.value("mmLogin").toString();
+    const int rank = qMax(heap::text::personMatchRank(query, people[i].name, people[i].id),
+                          login.isEmpty() ? 0 : heap::text::personMatchRank(query, people[i].name, login));
     if(rank > heap::text::PersonRank::NoMatch) {
       hits.push_back({rank, i});
     }
@@ -9591,6 +10829,7 @@ QVariantMap AppController::personById(const QString& id) const {
   const QModelIndex mi = m_people.index(row, 0);
   QVariantMap m;
   m["_isNew"] = false;
+  m["_profileId"] = m_activeProfileId;
   m["id"] = m_people.data(mi, PersonModel::IdRole);
   m["name"] = m_people.data(mi, PersonModel::NameRole);
   m["role"] = m_people.data(mi, PersonModel::RoleRole);
@@ -9602,10 +10841,14 @@ QVariantMap AppController::personById(const QString& id) const {
   const Person& p = m_people.items().at(row);
   const QDateTime now = QDateTime::currentDateTime();
   const bool ru = m_language == QStringLiteral("ru");
+  m["history"] = p.extra.value("questionHistory").toArray().toVariantList();
+  m["replyOwed"] = p.state == QLatin1String("todo") && p.extra.value("replyOwed").toBool();
   m["stateAt"] = p.stateAt;
   m["ago"] = heap::people::agoShort(p.stateAt, now, ru);
   m["remindAt"] = p.remindAt.isValid() ? QVariant(p.remindAt) : QVariant();
   m["remindHasTime"] = p.remindAt.isValid() && p.remindHasTime;
+  m["canDefer"] =
+      p.state == QLatin1String("todo") && (!p.remindAt.isValid() || p.remindAt < heap::capture::nextWorkdayStart(now, workHours()));
   m["when"] = p.remindAt.isValid() ? heap::people::whenShort(p.remindAt, p.remindHasTime, now, ru, twelveHourClock()) : QString();
   return m;
 }
@@ -9624,8 +10867,41 @@ QVariantMap AppController::personLinks(const QString& id) const {
     }
     const Task& task = m_tasks.items().at(t);
     const QString key = externalKeyOf(task);
-    tasks.append(QVariantMap{{"id", task.id}, {"key", key.isEmpty() ? task.id : key}, {"title", task.title}});
+    tasks.append(QVariantMap{{"id", task.id},
+                             {"key", key.isEmpty() ? task.id : key},
+                             {"title", task.title},
+                             {"since", w.since},
+                             {"profileId", m_activeProfileId}});
   }
+  // Recognise a person's name only when no other person fits the same
+  // token. "Alex" must not expose both colleagues' meetings. A captured
+  // question is not a second copy of the contact it refers to.
+  const auto identifies = [&](const QString& line) {
+    if(p.extra.contains("captureHandle")) {
+      return false;
+    }
+    static const QRegularExpression separator(QStringLiteral("[,;/\\n]"));
+    for(const auto& token : line.split(separator, Qt::SkipEmptyParts)) {
+      const auto matches = [&](const Person& candidate) {
+        if(candidate.extra.contains("captureHandle")) {
+          return false;
+        }
+        const auto login = candidate.extra.value("mmLogin").toString();
+        return heap::people::attendeesName(token, candidate.name, candidate.id) ||
+               (!login.isEmpty() && heap::people::attendeesName(token, QString(), login));
+      };
+      if(!matches(p)) {
+        continue;
+      }
+      const auto& roster = m_people.items();
+      if(std::none_of(roster.cbegin(), roster.cend(), [&](const Person& other) {
+           return p.id != other.id && matches(other);
+         })) {
+        return true;
+      }
+    }
+    return false;
+  };
   // Upcoming meetings: the next two weeks, today's only if not over yet.
   QVariantList meetings;
   const QTime nowTime = QTime::currentTime();
@@ -9633,22 +10909,67 @@ QVariantMap AppController::personLinks(const QString& id) const {
   for(const QVariant& v : eventOccurrences(m_today, m_today.addDays(14))) {
     const QVariantMap e = v.toMap();
     const QDate day = e.value("date").toDate();
-    if(!heap::people::attendeesName(e.value("attendees").toString(), p.name, p.id)) {
+    const auto owner = e.value("profileId").toString();
+    if((!owner.isEmpty() && owner != m_activeProfileId) || !identifies(e.value("attendees").toString())) {
       continue;
     }
     if(day == m_today && !e.value("allDay").toBool() && e.value("end").toDouble() <= nowHour) {
       continue;
     }
-    meetings.append(QVariantMap{
-        {"id", e.value("id")}, {"date", day}, {"start", e.value("start")}, {"allDay", e.value("allDay")}, {"title", e.value("title")}});
-    if(meetings.size() >= 5) {
-      break;
-    }
+    meetings.append(QVariantMap{{"id", e.value("id")},
+                                {"date", day},
+                                {"start", e.value("start")},
+                                {"occurrence", e.value("occurrenceDate").toDate().toString(Qt::ISODate)},
+                                {"allDay", e.value("allDay")},
+                                {"title", e.value("title")}});
   }
-  return {{"tasks", tasks}, {"meetings", meetings}};
+  std::stable_sort(meetings.begin(), meetings.end(), [](const QVariant& x, const QVariant& y) {
+    const auto a = x.toMap();
+    const auto b = y.toMap();
+    if(a.value("date").toDate() != b.value("date").toDate()) {
+      return a.value("date").toDate() < b.value("date").toDate();
+    }
+    return a.value("start").toDouble() < b.value("start").toDouble();
+  });
+  return {{"tasks", tasks}, {"meetings", meetings.mid(0, 5)}};
 }
 
 bool AppController::savePerson(const QVariantMap& draft) {
+  if(draft.contains("_profileId") && draft.value("_profileId").toString() != m_activeProfileId) {
+    emit toast(tr_("person.staleQuestion"));
+    return false;
+  }
+  const bool isNew = draft.value("_isNew").toBool();
+  const QString contactKey = draft.value("_contactKey").toString();
+  if(isNew && !contactKey.isEmpty()) {
+    // A directory refresh can remove a candidate, link it to an existing
+    // person or leave several rows with the same legacy handle. Never take
+    // the first match or silently detach the old owner.
+    int matches = 0;
+    const auto contacts = QJsonDocument::fromJson(m_docsState.toUtf8()).object().value("contacts").toArray();
+    for(const auto& row : contacts) {
+      const auto contact = row.toObject();
+      if(docsContactKey(contact) != contactKey) {
+        continue;
+      }
+      if(m_people.indexOfId(contact.value("personId").toString()) >= 0) {
+        emit toast(tr_("person.staleQuestion"));
+        return false;
+      }
+      ++matches;
+    }
+    if(matches != 1) {
+      emit toast(tr_("person.staleQuestion"));
+      return false;
+    }
+  }
+  const QString originalId = draft.value("_originalId").toString();
+  const QString sourceId = !isNew && !originalId.isEmpty() ? originalId : draft.value("id").toString();
+  const int beforeRow = isNew ? -1 : m_people.indexOfId(sourceId);
+  if(!isNew && beforeRow < 0 && !originalId.isEmpty()) {
+    emit toast(tr_("person.staleQuestion"));
+    return false;
+  }
   Person p;
   p.id = draft.value("id").toString();
   p.name = draft.value("name").toString();
@@ -9690,9 +11011,18 @@ bool AppController::savePerson(const QVariantMap& draft) {
     p.id = QString("p-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
   }
   // Keys a newer build wrote stay with the person (PLAT-15).
-  if(const int prevRow = m_people.indexOfId(draft.value("id").toString()); prevRow >= 0) {
-    const Person& prev = m_people.items().at(prevRow);
+  if(beforeRow >= 0) {
+    const Person& prev = m_people.items().at(beforeRow);
+    if(heap::safety::replyEndsWaiting(prev.state, p.state) && chooseWaitingQuestion(prev.id)) {
+      return false;
+    }
     p.extra = prev.extra;
+    if(!prev.question.trimmed().isEmpty() && prev.question != p.question) {
+      QJsonArray history = p.extra.value("questionHistory").toArray();
+      history.prepend(
+          QJsonObject{{"title", prev.question}, {"state", prev.state}, {"at", QDateTime::currentDateTime().toString(Qt::ISODateWithMs)}});
+      p.extra.insert("questionHistory", history);
+    }
     if(!draftHasWhen) {
       p.remindAt = prev.remindAt;
       p.remindHasTime = prev.remindHasTime;
@@ -9702,9 +11032,36 @@ bool AppController::savePerson(const QVariantMap& draft) {
   } else {
     p.stateAt = QDateTime::currentDateTime();
   }
+  if(isNew && !draft.value("_captureHandle").toString().isEmpty()) {
+    // Additional questions do not overwrite the original person's current
+    // question or impersonate them on the next handle lookup. Only attach
+    // verified account addresses, never a guess based on a display name.
+    const auto handle = draft.value("_captureHandle").toString();
+    p.extra.insert("captureHandle", handle);
+    const auto source = personIdForHandle(handle);
+    QJsonArray addresses;
+    for(const auto& row : mattermostTargets(source)) {
+      const auto target = row.toMap();
+      const auto host = target.value("host").toString();
+      const auto owner = target.value("owner").toString();
+      const auto peer = target.value("peer").toString();
+      const QJsonObject address{{"host", host}, {"owner", owner}, {"peer", peer}};
+      if(!host.isEmpty() && !owner.isEmpty() && !peer.isEmpty() && !addresses.contains(address)) {
+        addresses.append(address);
+      }
+    }
+    if(!addresses.isEmpty()) {
+      p.extra.insert("questionPeers", addresses);
+    }
+  }
+  if(p.state == QLatin1String("todo") && p.remindAt.isValid() && p.remindHasTime &&
+     (beforeRow < 0 || p.question != m_people.items().at(beforeRow).question || p.remindAt != m_people.items().at(beforeRow).remindAt)) {
+    p.extra.insert("askGeneration", QUuid::createUuid().toString(QUuid::WithoutBraces));
+  }
   if(p.state != QLatin1String("todo")) {
     p.remindAt = {};
     p.remindHasTime = false;
+    p.extra.remove("replyOwed");
   }
   // Added from a tracker comment (dogfood 2026-10-23): the login and address
   // it showed, so the next comment of theirs finds them.
@@ -9714,29 +11071,30 @@ bool AppController::savePerson(const QVariantMap& draft) {
       p.extra.insert(QLatin1String(key), v);
     }
   }
-  const bool isNew = draft.value("_isNew").toBool();
   // upsert() on an id someone else holds replaces that person whole — name,
   // role, question — with no undo (SHELL-24). A new person, or an edit that
   // moves to another id, must pick a free one.
-  const QString originalId = draft.value("_originalId").toString();
   const int holder = m_people.indexOfId(p.id);
-  if(holder >= 0 && (isNew || (!originalId.isEmpty() && originalId != p.id))) {
+  if(holder >= 0 && holder != beforeRow) {
     emit toast(tr_("person.idTaken").arg(p.id, m_people.items().at(holder).name), QStringLiteral("warning"));
     return false;
   }
   const UndoScope scope(this, tr_(isNew ? "person.createUndone" : "person.editUndone").arg(p.name));
-  const int beforeRow = m_people.indexOfId(!isNew && !originalId.isEmpty() ? originalId : p.id);
   const QString stateBefore = beforeRow >= 0 ? m_people.items().at(beforeRow).state : QString();
   // An edit that changes the id renames the person: upsert() alone added a
   // second one under the new id and left the old one in the list (SHELL-25).
   // The renamed person keeps its place, and the Docs contacts linked to the
   // old id follow it.
-  const int renamedRow = !isNew && !originalId.isEmpty() && originalId != p.id ? m_people.indexOfId(originalId) : -1;
-  if(renamedRow >= 0) {
-    p.extra = m_people.items().at(renamedRow).extra;
-    m_people.removeById(originalId);
-    m_people.insertAt(renamedRow, p);
-    relinkDocsContacts(originalId, p.id);
+  if(beforeRow >= 0 && sourceId != p.id) {
+    m_people.removeById(sourceId);
+    m_people.insertAt(beforeRow, p);
+    relinkDocsContacts(sourceId, p.id);
+    for(auto& wait : m_waitingOn) {
+      if(wait.personId == sourceId) {
+        wait.personId = p.id;
+      }
+    }
+    emit waitingOnChanged();
   } else {
     m_people.upsert(p);
   }
@@ -9749,9 +11107,9 @@ bool AppController::savePerson(const QVariantMap& draft) {
   if(draft.value("_createContact").toBool()) {
     appendDocsContact(p);
   } else {
-    linkDocsContact(draft.value("_contactKey").toString(), p.id);
+    linkDocsContact(contactKey, p.id);
   }
-  if(isNew) {
+  if(isNew && !draft.contains("_captureHandle")) {
     emit undoableToast(tr_("person.added").arg(p.name), 5);
   }
   scheduleSave();
@@ -9793,6 +11151,10 @@ QVariantList AppController::pingCandidates() const {
     m[QStringLiteral("channel")] = c.value(QStringLiteral("channel")).toString();
     m[QStringLiteral("color")] = c.value(QStringLiteral("color")).toString();
     m[QStringLiteral("source")] = c.value(QStringLiteral("source")).toString();
+    if(!c.value("mmHost").toString().isEmpty()) {
+      m["server"] = c.value("mmHost").toString();
+      m["handle"] = c.value("mm").toObject().value("mattermost").toString(m.value("handle").toString());
+    }
     m[QStringLiteral("state")] = QString();
     m[QStringLiteral("active")] = false;
     if(!personId.isEmpty()) {
@@ -9818,7 +11180,8 @@ QVariantList AppController::pingCandidates() const {
     m[QStringLiteral("personId")] = p.id;
     m[QStringLiteral("name")] = p.name;
     m[QStringLiteral("role")] = p.role;
-    m[QStringLiteral("handle")] = QLatin1Char('@') + p.id;
+    m[QStringLiteral("handle")] = QLatin1Char('@') + p.extra.value("mmLogin").toString(p.id);
+    m["questionCopy"] = p.extra.contains("captureHandle");
     m[QStringLiteral("channel")] = QString();
     m[QStringLiteral("color")] = p.color.name();
     m[QStringLiteral("source")] = QString();
@@ -9892,6 +11255,7 @@ void AppController::linkDocsContact(const QString& contactKey, const QString& pe
       return;
     }
     c.insert(QStringLiteral("personId"), personId);
+    c.remove("personDismissed");
     list.replace(i, c);
     docs.insert(QStringLiteral("contacts"), list);
     setDocsState(QString::fromUtf8(QJsonDocument(docs).toJson(QJsonDocument::Compact)));
@@ -9910,6 +11274,9 @@ void AppController::relinkDocsContacts(const QString& fromPersonId, const QStrin
       continue;
     }
     c.insert(QStringLiteral("personId"), toPersonId);
+    if(toPersonId.isEmpty()) {
+      c.insert("personDismissed", true);
+    }
     list.replace(i, c);
     changed = true;
   }
@@ -9990,6 +11357,7 @@ void AppController::deletePerson(const QString& id) {
   const Person removedPerson = m_people.items().at(row);
   const UndoScope scope(this, tr_("person.restored").arg(removedPerson.name));
   m_people.removeById(id);
+  relinkDocsContacts(id, {});
   personStateMoved(id, removedPerson.state);
   emit undoableToast(tr_("person.deleted").arg(removedPerson.name), 5);
   scheduleSave();
@@ -10354,11 +11722,15 @@ QVariantMap AppController::taskById(const QString& id) const {
   m["recurrence"] = t.recurrence;
   m["labels"] = labelsToVariant(t.labels);
   m["estimateMinutes"] = t.estimateMinutes;
+  m["blockMinutes"] = taskBlockMinutes(t.id);
   m["someday"] = t.someday;
   m["assignee"] = t.assignee;
   m["externalKey"] = externalKeyOf(t);
   m["externalUrl"] = t.externalUrl;
   m["externalProvider"] = t.externalProvider;
+  if(t.externalProvider == QStringLiteral("jira")) {
+    m["trackerSite"] = heap::local::IssueIndex::site(t.externalUrl);
+  }
   // Everything the editor's read-only ticket strip shows (HEAP-117).
   m["ticket"] = ticketToVariant(t);
   // My own tags (APP-239), apart from the tracker's labels.
@@ -10416,7 +11788,7 @@ QString AppController::matchesElsewhere(const QString& text) const {
     if(p.id == m_activeProfileId) {
       continue;
     }
-    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, p.statuses);
+    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, p.statuses, m_profileNews.value(p.id).latest);
     const QString free = q.freeText();
     int n = 0;
     for(const Task& t : p.tasks) {
@@ -10459,7 +11831,7 @@ QVariantMap AppController::commandLine(const QString& text, int limit) const {
   QVariantList tasks;
   int total = 0;
   if(!cq.commandsOnly && (!cq.tokens.isEmpty() || !cq.text.isEmpty())) {
-    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(cq.query(), m_today, m_statuses, m_syncNewIds);
+    const heap::query::TaskQuery q = heap::query::TaskQuery::compile(cq.query(), m_today, m_statuses, syncNewTaskIds());
     const QString free = q.freeText();
     QString typedId = cq.text.trimmed();
     // "SD-105" alone is a ticket chip, not text: it is still the key asked for.
@@ -10565,6 +11937,10 @@ QVariantList AppController::sprintMarkers(const QDate& from, const QDate& to) co
   QVariantList out;
   for(const heap::integrations::SprintMarker& m : heap::integrations::sprintMarkers(m_tasks.items(), from, to)) {
     out.append(QVariantMap{{QStringLiteral("name"), m.name},
+                           {QStringLiteral("sprintId"), m.id},
+                           {QStringLiteral("site"), m.site},
+                           {QStringLiteral("key"), m.key},
+                           {QStringLiteral("disambiguate"), m.ambiguous},
                            {QStringLiteral("state"), m.state},
                            {QStringLiteral("start"), m.start},
                            {QStringLiteral("end"), m.end},
@@ -10580,6 +11956,9 @@ QVariantMap AppController::currentSprint() const {
     return {};
   }
   return {{QStringLiteral("name"), m.name},
+          {QStringLiteral("site"), m.site},
+          {QStringLiteral("sprintId"), m.id},
+          {QStringLiteral("key"), m.key},
           {QStringLiteral("start"), m.start},
           {QStringLiteral("end"), m.end},
           {QStringLiteral("daysLeft"), m.end.isValid() ? static_cast<int>(m_today.daysTo(m.end)) : -1}};
@@ -10882,14 +12261,6 @@ void AppController::copyActiveProfileMarkdownToClipboard() {
   emit toast(tr_("profile.mdCopied"));
 }
 
-namespace {
-QString formatTrackedDuration(int secs) {
-  const int h = secs / 3600;
-  const int m = (secs % 3600) / 60;
-  return h > 0 ? QStringLiteral("%1h %2m").arg(h).arg(m) : QStringLiteral("%1m").arg(m);
-}
-}  // namespace
-
 void AppController::rememberStatuses() {
   m_knownStatus.clear();
   for(const Task& t : m_tasks.items()) {
@@ -10981,10 +12352,18 @@ QVariantMap AppController::weeklyRecapFor(const QDate& today) const {
   return QVariantMap{{"weekStart", lastWeek.toString(Qt::ISODate)}, {"weekEnd", thisWeek.toString(Qt::ISODate)}, {"groups", groups}};
 }
 
-QVariantMap AppController::weekFacts(const QDate& day) const {
+QVariantMap AppController::weekFacts(const QDate& day, bool includeUnassigned) const {
   const QDate start = heap::recap::weekStart(day.isValid() ? day : QDate::currentDate());
   const QDate end = start.addDays(7);
   QVector<const Task*> closed;
+  const auto now = QDateTime::currentDateTime();
+  const auto weekSeconds = [&](const Task& t) {
+    int sum = 0;
+    for(QDate d = start; d < end; d = d.addDays(1)) {
+      sum += heap::local::sessions::secondsOn(t.local.sessions, d, t.timerStartedAt, now);
+    }
+    return sum;
+  };
   for(const Task& t : m_tasks.items()) {
     if(statusCategory(t.status) == QLatin1String("done") && t.statusChangedAt.isValid() && t.statusChangedAt.date() >= start &&
        t.statusChangedAt.date() < end) {
@@ -11004,7 +12383,8 @@ QVariantMap AppController::weekFacts(const QDate& day) const {
   QVariantList rows;
   QVariantList perDay{0, 0, 0, 0, 0, 0, 0};
   for(const Task* t : closed) {
-    rows.append(QVariantMap{{"id", t->id}, {"key", keyOf(*t)}, {"title", t->title}, {"closedAt", t->statusChangedAt}});
+    rows.append(QVariantMap{
+        {"id", t->id}, {"key", keyOf(*t)}, {"title", t->title}, {"closedAt", t->statusChangedAt}, {"weekSeconds", weekSeconds(*t)}});
     const auto i = static_cast<qsizetype>(start.daysTo(t->statusChangedAt.date()));
     perDay[i] = perDay.at(i).toInt() + 1;
   }
@@ -11079,14 +12459,6 @@ QVariantMap AppController::weekFacts(const QDate& day) const {
 
   // In progress now: the task on the timer first, then the ones in a column
   // of the working stages, each with its time on the timer in the week.
-  const QDateTime now = QDateTime::currentDateTime();
-  const auto weekSeconds = [&](const Task& t) {
-    int sum = 0;
-    for(QDate d = start; d < end; d = d.addDays(1)) {
-      sum += heap::local::sessions::secondsOn(t.local.sessions, d, t.timerStartedAt, now);
-    }
-    return sum;
-  };
   QVector<const Task*> working;
   for(const Task& t : m_tasks.items()) {
     const QString cat = statusCategory(t.status);
@@ -11110,8 +12482,27 @@ QVariantMap AppController::weekFacts(const QDate& day) const {
                               {"timing", t->timerStartedAt.isValid()},
                               {"weekSeconds", weekSeconds(*t)}});
   }
+  QVariantList meetings;
+  int meetingMinutes = 0;
+  for(const auto& slot : heap::recap::reportCalendar(m_events.items(), start, end.addDays(-1), pid, includeUnassigned)) {
+    if(!heap::cal::isMeeting(slot.event)) {
+      continue;
+    }
+    const auto minutes = static_cast<int>(slot.start.secsTo(slot.end) / 60);
+    meetingMinutes += minutes;
+    meetings.append(QVariantMap{{"id", slot.event.id},
+                                {"title", slot.event.title},
+                                {"date", slot.start.date()},
+                                {"occurrence", slot.occurrence},
+                                {"minutes", minutes},
+                                {"start", slot.start.time().msecsSinceStartOfDay() / 3600000.0}});
+  }
   return QVariantMap{{"weekStart", start},
                      {"weekEnd", end.addDays(-1)},
+                     {"profileId", pid},
+                     {"profileName", profileById(pid).value("name")},
+                     {"meetings", meetings},
+                     {"meetingMinutes", meetingMinutes},
                      {"closed", rows},
                      {"perDay", perDay},
                      {"created", created},
@@ -11120,63 +12511,13 @@ QVariantMap AppController::weekFacts(const QDate& day) const {
                      {"inWork", inWork}};
 }
 
-void AppController::copyWeeklyReportToClipboard() {
-  snapshotActiveProfile();
-  const int pi = profileIndexOf(m_activeProfileId);
-  if(pi < 0) {
-    return;
-  }
-  const Profile& p = m_profiles[pi];
-  const QDate since = QDate::currentDate().addDays(-7);
-
-  QVector<const Task*> shipped;
-  int totalSecs = 0;
-  for(const Task& t : p.tasks) {
-    if(statusCategory(t.status) == QLatin1String("done") && t.statusChangedAt.isValid() && t.statusChangedAt.date() >= since) {
-      shipped.push_back(&t);
-      totalSecs += t.trackedSeconds;
-    }
-  }
-
-  QString md;
-  md += QStringLiteral("# What I shipped — ") + p.name + QStringLiteral("\n\n");
-  md += QStringLiteral("_") + since.toString(Qt::ISODate) + QStringLiteral(" → ") + QDate::currentDate().toString(Qt::ISODate) +
-        QStringLiteral("_\n\n");
-  if(shipped.isEmpty()) {
-    md += QStringLiteral("_Nothing marked done in the last 7 days._\n");
-  } else {
-    md += QStringLiteral("**") + QString::number(shipped.size()) + QStringLiteral(" task(s) shipped");
-    if(totalSecs > 0) {
-      md += QStringLiteral(" · ") + formatTrackedDuration(totalSecs) + QStringLiteral(" tracked");
-    }
-    md += QStringLiteral("**\n\n");
-    for(const Task* t : shipped) {
-      QString line = QStringLiteral("- ");
-      if(!t->id.isEmpty()) {
-        line += QStringLiteral("`") + t->id + QStringLiteral("` ");
-      }
-      line += t->title;
-      QStringList meta;
-      meta << QStringLiteral("done ") + t->statusChangedAt.date().toString(Qt::ISODate);
-      if(t->trackedSeconds > 0) {
-        meta << formatTrackedDuration(t->trackedSeconds);
-      }
-      line += QStringLiteral("  — ") + meta.join(QStringLiteral(" · "));
-      md += line + QStringLiteral("\n");
-    }
-  }
-
-  copyToClipboard(md);
-  emit toast(tr_("profile.weeklyCopied"));
-}
-
 // Stops the timers running in the profiles that are not active, each one
 // recorded as a session the way TaskModel::stopTiming does. Returns whether
 // any was running. `onlyId` limits it to one task.
-bool AppController::stopTimersInOtherProfiles_(const QString& onlyId) {
+bool AppController::stopTimersInOtherProfiles_(const QString& onlyId, const QString& profileId) {
   bool any = false;
   for(Profile& p : m_profiles) {
-    if(p.id == m_activeProfileId) {
+    if(p.id == m_activeProfileId || (!profileId.isEmpty() && p.id != profileId)) {
       continue;
     }
     for(Task& t : p.tasks) {
@@ -11205,7 +12546,7 @@ void AppController::startTaskTimer(const QString& id) {
   for(const Profile& p : std::as_const(m_profiles)) {
     const QVector<Task>& tasks = p.id == m_activeProfileId ? m_tasks.items() : p.tasks;
     for(const Task& t : tasks) {
-      if(t.id != id && t.timerStartedAt.isValid()) {
+      if((p.id != m_activeProfileId || t.id != id) && t.timerStartedAt.isValid()) {
         const QString key = externalKeyOf(t);
         stoppedKey = key.isEmpty() ? t.id : key;
         stoppedSecs = static_cast<int>(t.timerStartedAt.secsTo(now));
@@ -11219,6 +12560,13 @@ void AppController::startTaskTimer(const QString& id) {
     stopTimersInOtherProfiles_();
     m_tasks.startTiming(id);
   }
+  if(immersion() && (m_immersionTaskId != id || m_immersionProfileId != m_activeProfileId)) {
+    m_immersionTaskId = id;
+    m_immersionProfileId = m_activeProfileId;
+    m_immersionStartedTimer = false;
+    emit immersionChanged();
+  }
+  emit timerStateChanged();
   if(!stoppedKey.isEmpty()) {
     emit undoableToast(tr_("timer.switched").arg(stoppedKey, durationWords_(stoppedSecs)), 6);
   }
@@ -11226,10 +12574,18 @@ void AppController::startTaskTimer(const QString& id) {
   refreshTray();
 }
 
-void AppController::stopTaskTimer(const QString& id) {
-  if(m_tasks.indexOfId(id) < 0) {
-    // The timer the sidebar shows may run in another profile (IDIOT-CAL-6).
-    if(stopTimersInOtherProfiles_(id)) {
+void AppController::stopTaskTimer(const QString& id, const QString& profileId) {
+  if(id.isEmpty()) {
+    return;
+  }
+  if((!profileId.isEmpty() && profileId != m_activeProfileId) || m_tasks.indexOfId(id) < 0) {
+    // Older callers without a profile may only stop the visible timer.
+    const auto timer = runningTimer();
+    if(profileId.isEmpty() && timer.value("id").toString() != id) {
+      return;
+    }
+    if(stopTimersInOtherProfiles_(id, profileId.isEmpty() ? timer.value("profileId").toString() : profileId)) {
+      emit timerStateChanged();
       scheduleSave();
       refreshTray();
     }
@@ -11237,6 +12593,7 @@ void AppController::stopTaskTimer(const QString& id) {
   }
   const UndoScope scope(this, tr_("undo.timer").arg(id));
   m_tasks.stopTiming(id);
+  emit timerStateChanged();
   scheduleSave();
   refreshTray();
   if(devToolsSettings().value(QStringLiteral("contextBreadcrumb"), false).toBool()) {
@@ -11356,12 +12713,24 @@ bool AppController::hasExample() const {
   return profileIndexOf(QString::fromLatin1(kExampleProfileId)) >= 0;
 }
 
+static QString availableExampleEventId(const EventModel& events, const QString& id) {
+  if(events.indexOfId(id) < 0) {
+    return id;
+  }
+  static const QRegularExpression suffix(QStringLiteral("-[0-9]{13}$"));
+  QString prefix = id;
+  prefix.remove(suffix).append(QChar('-'));
+  qint64 next = QDateTime::currentMSecsSinceEpoch();
+  QString fresh;
+  do {
+    fresh = prefix + QString::number(next++);
+  } while(events.indexOfId(fresh) >= 0);
+  return fresh;
+}
+
 QString AppController::openExample() {
   const QString id = QString::fromLatin1(kExampleProfileId);
   if(!hasExample()) {
-    snapshotActiveProfile();
-    parkWorkspaceUndo(m_activeProfileId);
-    clearPendingUndo();  // undo is scoped to the active workspace
     QVector<CalEvent> events;
     Profile p = buildExampleProfile(&events);
     // Task ids are app-wide; a sample id the person already uses gets a
@@ -11372,20 +12741,15 @@ QString AppController::openExample() {
     }
     // Meeting ids too: a second example after a removal must not collide.
     for(CalEvent& e : events) {
-      if(m_events.indexOfId(e.id) >= 0) {
-        e.id = e.id + QStringLiteral("-") + QString::number(QDateTime::currentMSecsSinceEpoch());
-      }
+      e.id = availableExampleEventId(m_events, e.id);
       m_events.upsert(e);
     }
     m_profiles.push_back(p);
-    m_activeProfileId = p.id;
-    applyProfileToModels(p);
+    // Use the ordinary switch. In particular it flushes the outgoing note
+    // and parks this workspace's undo stack before replacing its models.
+    setActiveProfileId(id);
     emit profilesChanged();
-    emit activeProfileChanged();
-    scheduleSave();
-    return id;
-  }
-  if(m_activeProfileId != id) {
+  } else {
     setActiveProfileId(id);
   }
   return id;
@@ -11446,23 +12810,29 @@ int AppController::exampleChanges() const {
   return n;
 }
 
-// A meeting the example came with, in either language, now or as 0.8.0 -
-// 0.8.5 made it; matched by title, since the sample's dates follow the day
-// it was opened on.
+// Personal meetings often have the same title as a sample (e.g. "Daily
+// standup"). Only the shipped id/title pairs identify removable examples.
+// openExample appends a timestamp when the original id was already taken.
 bool AppController::isSampleEvent(const CalEvent& e) {
-  static const QSet<QString> titles = [] {
-    QSet<QString> out;
-    for(const QString& t : SampleData::legacy::eventTitles()) {
-      out.insert(t);
+  if(!e.rrule.isEmpty() || !e.masterId.isEmpty() || !e.notes.isEmpty() || !e.url.isEmpty() || !e.location.isEmpty()) {
+    return false;
+  }
+  static const QMultiHash<QString, QString> samples = [] {
+    QMultiHash<QString, QString> out;
+    const auto legacy = SampleData::legacy::eventTitles();
+    for(int i = 0; i < legacy.size(); ++i) {
+      out.insert(QStringLiteral("ev-%1").arg(i % 5 + 1), legacy.at(i));
     }
     for(const SampleData::Lang lang : {SampleData::Lang::En, SampleData::Lang::Ru}) {
-      for(const CalEvent& s : SampleData::events(QDate::currentDate(), lang)) {
-        out.insert(s.title);
+      for(const CalEvent& sample : SampleData::events(QDate::currentDate(), lang)) {
+        out.insert(sample.id, sample.title);
       }
     }
     return out;
   }();
-  return titles.contains(e.title);
+  static const QRegularExpression suffix(QStringLiteral("-[0-9]{13}$"));
+  QString id = e.id;
+  return samples.contains(id.remove(suffix), e.title);
 }
 
 void AppController::removeExample() {
@@ -11479,16 +12849,7 @@ void AppController::removeExample() {
     own.docsState = QStringLiteral(R"({"sections":[],"snippets":[],"contacts":[]})");
     m_profiles.push_back(own);
   }
-  // Its sample meetings go with it rather than staying behind unassigned.
-  // The person's own stay: deleteProfile detaches them into its undo entry,
-  // so Undo gives them back with the profile (DATA-1: they were deleted for
-  // good, without a question).
-  for(int r = m_events.rowCount() - 1; r >= 0; --r) {
-    const CalEvent& e = m_events.items().at(r);
-    if(e.profileId == id && isSampleEvent(e)) {
-      m_events.removeById(e.id);
-    }
-  }
+  // Keep the full calendar for the snapshot and the undo entry.
   deleteProfile(id);
 }
 
@@ -11658,6 +13019,8 @@ void AppController::resetToFirstRun() {
   m_profiles.clear();
   m_activeProfileId.clear();
   m_rootExtra = {};
+  m_calendarReads = {};
+  m_calSubState.clear();
   m_history.clear();
   m_threadIgnores = {};
   m_waitSnoozes = {};
@@ -11708,7 +13071,7 @@ void AppController::resetSettingsToDefaults() {
     }
   }
   // A new install's look, not the built-in fallback (heap. dark, normal).
-  QJsonObject appearance{{"darkPreset", "heap-ink"}, {"lightPreset", "heap-light"}, {"contrast", "normal"}};
+  QJsonObject appearance{{"darkPreset", "heap-ink"}, {"lightPreset", "porcelain"}, {"contrast", "normal"}};
   const QJsonObject oldAppearance = current.value("appearance").toObject();
   if(oldAppearance.contains("customThemes")) {
     appearance["customThemes"] = oldAppearance.value("customThemes");  // the user's own work
@@ -11718,19 +13081,34 @@ void AppController::resetSettingsToDefaults() {
   if(!repos.isEmpty()) {
     next["git"] = QJsonObject{{"watchedRepos", repos}};
   }
-  m_settingsBeforeReset = m_appSettingsJson;
+  m_settingsBeforeReset = QString::fromUtf8(QJsonDocument(current).toJson(QJsonDocument::Compact));
   setAppSettingsJson(QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact)));
+  m_settingsAfterReset = m_appSettingsJson;
+  m_settingsResetSerial = ++m_undoSerialCounter;
+  emit settingsUndoChanged();
   emit settingsReset(tr_("settings.resetDone"));
 }
 
-void AppController::undoSettingsReset() {
-  if(m_settingsBeforeReset.isNull()) {
-    return;
+bool AppController::undoSettingsReset(double expectedSerial) {
+  if(!m_settingsResetSerial || (expectedSerial && expectedSerial != settingsUndoSerial())) {
+    emit toast(tr_("undo.gone"), QStringLiteral("warning"));
+    return false;
   }
-  const QString previous = m_settingsBeforeReset;
-  m_settingsBeforeReset = QString();
-  setAppSettingsJson(previous);
+  // An old toast must never turn writes back on, forget a new account,
+  // or replace newer edits made while the user was reading the notice.
+  bool clean = false;
+  const auto restored = heap::undo::rebaseJsonState(m_appSettingsJson, m_settingsAfterReset, m_settingsBeforeReset, &clean);
+  if(!clean) {
+    emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+    return false;
+  }
+  m_settingsResetSerial = 0;
+  m_settingsBeforeReset.clear();
+  m_settingsAfterReset.clear();
+  emit settingsUndoChanged();
+  setAppSettingsJson(restored);
   emit toast(tr_("settings.resetUndone"));
+  return true;
 }
 
 void AppController::startFresh() {
@@ -11819,6 +13197,7 @@ AppController::UndoScope::UndoScope(AppController* owner, QString label) :
     m_tasks(m_outermost ? owner->m_tasks.items() : QVector<::Task>{}),
     m_events(m_outermost ? owner->m_events.items() : QVector<::CalEvent>{}),
     m_people(m_outermost ? owner->m_people.items() : QVector<::Person>{}),
+    m_waits(m_outermost ? owner->m_waitingOn : QVector<WaitingOn>{}),
     m_docPages(m_outermost ? owner->m_docPages.items() : QVector<::DocPage>{}),
     m_notes(m_outermost ? owner->m_notes.items() : QVector<::Note>{}),
     m_statuses(m_outermost ? owner->m_statuses : QVariantList{}),
@@ -11830,6 +13209,8 @@ AppController::UndoScope::UndoScope(AppController* owner, QString label) :
   if(m_outermost) {
     m_serial = ++owner->m_undoSerialCounter;
     owner->m_openUndoSerial = m_serial;
+    owner->m_pendingWorktrees = {};
+    owner->m_pendingFocusEdits.clear();
   }
 }
 
@@ -11847,6 +13228,8 @@ AppController::UndoScope::~UndoScope() {
   entry.label = m_label;
   entry.serial = m_serial;
   entry.redoLabel = m_redoLabel;
+  entry.worktrees = std::move(m_owner->m_pendingWorktrees);
+  entry.otherFocusEdits = std::move(m_owner->m_pendingFocusEdits);
   entry.tasks = heap::undo::diff(m_tasks, m_owner->m_tasks.items(), [](const ::Task& t) {
     return t.id;
   });
@@ -11856,6 +13239,11 @@ AppController::UndoScope::~UndoScope() {
   entry.people = heap::undo::diff(m_people, m_owner->m_people.items(), [](const ::Person& p) {
     return p.id;
   });
+  if(m_waits != m_owner->m_waitingOn) {
+    entry.waits = heap::undo::diff(m_waits, m_owner->m_waitingOn, [](const WaitingOn& w) {
+      return w.taskId;
+    });
+  }
   entry.docPages = heap::undo::diff(m_docPages, m_owner->m_docPages.items(), [](const ::DocPage& p) {
     return p.id;
   });
@@ -11895,7 +13283,68 @@ AppController::UndoScope::~UndoScope() {
   }
 }
 
-void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward) {
+bool AppController::applyCapturedRows(const heap::undo::Entry& entry, bool backward) {
+  // Stage all changes first. A profile that disappeared, a reused key, or
+  // an edit in another workspace rejects the entire undo (and redo).
+  auto staged = profilesSnapshot();
+  const auto apply = [backward](auto& rows, const auto& captured) {
+    for(const auto& item : captured) {
+      const auto found = std::find_if(rows.cbegin(), rows.cend(), [&](const auto& row) {
+        return row.id == item.id;
+      });
+      if(backward) {
+        if(found == rows.cend() || *found != item) {
+          return false;
+        }
+        rows.erase(found);
+      } else {
+        if(found != rows.cend()) {
+          return false;
+        }
+        rows.append(item);
+      }
+    }
+    return true;
+  };
+  auto events = m_events.items();
+  if(!apply(events, entry.capturedEvents)) {
+    emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+    return false;
+  }
+  auto affected = entry.capturedTasks.keys();
+  affected.append(entry.capturedPeople.keys());
+  affected.removeDuplicates();
+  for(const auto& id : std::as_const(affected)) {
+    const int row = profileIndexOf(id);
+    if(row < 0 || !apply(staged[row].tasks, entry.capturedTasks.value(id)) || !apply(staged[row].people, entry.capturedPeople.value(id))) {
+      emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+      return false;
+    }
+  }
+  if(!entry.capturedEvents.isEmpty()) {
+    m_events.reset(std::move(events));
+  }
+  for(const auto& id : std::as_const(affected)) {
+    const int row = profileIndexOf(id);
+    if(id == m_activeProfileId) {
+      if(entry.capturedTasks.contains(id)) {
+        m_tasks.reset(staged.at(row).tasks);
+      }
+      if(entry.capturedPeople.contains(id)) {
+        m_people.reset(staged.at(row).people);
+      }
+    } else {
+      m_profiles[row].tasks = staged.at(row).tasks;
+      m_profiles[row].people = staged.at(row).people;
+    }
+  }
+  emit profilesChanged();
+  scheduleSave();
+  return true;
+}
+
+bool AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward) {
+  const QScopedValueRollback<bool> appUndo(m_noteAppHistory, !entry.notes.isEmpty() && !entry.tasks.isEmpty());
   if(entry.profileRemoved) {
     // A profile is the whole workspace, so this is a swap rather than a diff.
     // Only the undo direction is meaningful: redoing a profile deletion would
@@ -11911,6 +13360,22 @@ void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
       restored.id = makeProfileId(restored.name);
     }
     restored.name = uniqueProfileName(restored.name);
+    // Sample events were removed with the profile. Restore them without
+    // overwriting calendar rows or tasks created while the profile was gone.
+    QHash<QString, QString> renamed;
+    if(entry.profile.id == QLatin1String(kExampleProfileId)) {
+      renamed = reissueSharedTaskIds(restored, nullptr);
+      for(WaitingOn& w : restored.waitingOn) {
+        w.taskId = renamed.value(w.taskId, w.taskId);
+      }
+      for(auto it = entry.events.crbegin(); it != entry.events.crend(); ++it) {
+        CalEvent sample = it->before;
+        sample.profileId = restored.id;
+        sample.taskId = renamed.value(sample.taskId, sample.taskId);
+        sample.id = availableExampleEventId(m_events, sample.id);
+        m_events.insertAt(it->rowBefore, sample);
+      }
+    }
     // Give back the events the deletion detached — only those still detached;
     // one the user has since assigned elsewhere stays where they put it.
     for(const QString& eventId : entry.profileEventIds) {
@@ -11921,42 +13386,132 @@ void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
       CalEvent e = m_events.items().at(row);
       if(e.profileId.isEmpty()) {
         e.profileId = restored.id;
+        e.taskId = renamed.value(e.taskId, e.taskId);
         m_events.upsert(e);
       }
     }
     m_profiles.insert(idx, restored);
+    putQuickNotes(m_settingsExtra, restored.id, entry.quickNotes);
     m_activeProfileId = restored.id;
     applyProfileToModels(restored);
     emit profilesChanged();
     emit activeProfileChanged();
-    return;
+    return true;
   }
 
-  if(backward) {
-    heap::undo::applyBackward(m_tasks, entry.tasks);
-    heap::undo::applyBackward(m_events, entry.events);
-  } else {
-    heap::undo::applyForward(m_tasks, entry.tasks);
-    heap::undo::applyForward(m_events, entry.events);
+  // A bulk move, a timer and its block, or a checklist promoted to a
+  // separate card must stand or fall as one operation. Check every model
+  // before the first write, including the worktree side effect.
+  auto tasks = entry.tasks;
+  auto events = entry.events;
+  // Stage the owner side too. Undo must leave both the block and the
+  // schedule alone if the user moved the task again in its own workspace.
+  auto linked = entry.otherFocusEdits;
+  for(auto it = linked.begin(); it != linked.end(); ++it) {
+    const int profile = profileIndexOf(it.key());
+    if(profile < 0 || it.key() == m_activeProfileId) {
+      emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+      return false;
+    }
+    const auto& rows = m_profiles.at(profile).tasks;
+    for(auto& edit : it.value()) {
+      const auto live = std::ranges::find(rows, edit.id, &Task::id);
+      const auto& expected = backward ? edit.after : edit.before;
+      auto& desired = backward ? edit.before : edit.after;
+      if(live == rows.cend() || (*live != expected && !heap::undo::detail::rebase(*live, expected, desired))) {
+        emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+        return false;
+      }
+      edit.rowBefore = static_cast<int>(live - rows.cbegin());
+    }
   }
-  // Notes and doc pages are typed into without undo steps: the entry's own
-  // changes are merged onto them rather than the recorded copies put back
-  // whole, which would take that typing with them (KNOW-1). People likewise:
-  // a chip click or a Mattermost import since an edit stays.
+  auto waits = m_waitingOn;
+  bool docsClean = true;
+  const auto docs = entry.docsStateTouched ? heap::undo::rebaseJsonState(m_docsState,
+                                                                         backward ? entry.docsStateAfter : entry.docsStateBefore,
+                                                                         backward ? entry.docsStateBefore : entry.docsStateAfter,
+                                                                         &docsClean)
+                                           : m_docsState;
+  bool ignoresClean = true;
+  const auto ignores = entry.threadIgnoresTouched
+                           ? heap::git::rebaseIgnores(m_threadIgnores,
+                                                      backward ? entry.threadIgnoresAfter : entry.threadIgnoresBefore,
+                                                      backward ? entry.threadIgnoresBefore : entry.threadIgnoresAfter,
+                                                      &ignoresClean)
+                           : m_threadIgnores;
+  bool snoozesClean = true;
+  const auto snoozes = entry.waitSnoozesTouched ? heap::git::rebaseIgnores(m_waitSnoozes,
+                                                                           backward ? entry.waitSnoozesAfter : entry.waitSnoozesBefore,
+                                                                           backward ? entry.waitSnoozesBefore : entry.waitSnoozesAfter,
+                                                                           &snoozesClean)
+                                                : m_waitSnoozes;
+  if(!docsClean || !ignoresClean || !snoozesClean ||
+     (entry.statusesTouched && m_statuses != (backward ? entry.statusesAfter : entry.statusesBefore)) ||
+     (entry.savedViewsTouched && m_savedViews != (backward ? entry.savedViewsAfter : entry.savedViewsBefore)) ||
+     !heap::undo::stageChanges(m_tasks, tasks, backward) || !heap::undo::stageChanges(m_events, events, backward) ||
+     !heap::undo::rebaseWaits(waits, entry.waits, backward) || !heap::undo::mergeableSince(m_people, entry.people, backward) ||
+     !heap::undo::mergeableSince(m_docPages, entry.docPages, backward) || !heap::undo::mergeableSince(m_notes, entry.notes, backward)) {
+    emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+    return false;
+  }
+  if(!entry.worktrees.after.isEmpty() && !replayWorktrees(entry, backward)) {
+    return false;
+  }
+  for(auto it = linked.cbegin(); it != linked.cend(); ++it) {
+    auto& rows = m_profiles[profileIndexOf(it.key())].tasks;
+    for(const auto& edit : it.value()) {
+      rows[edit.rowBefore] = backward ? edit.before : edit.after;
+    }
+  }
+  // An undo or redo is local. Invalidate the previous confirmation, never
+  // start a provider request or revive a queued write, and retain the actual
+  // remote status so a deliberate new send is possible.
+  for(qsizetype i = 0; i < tasks.size(); ++i) {
+    auto& edit = tasks[i];
+    const auto& recorded = entry.tasks.at(i);
+    auto& target = backward ? edit.before : edit.after;
+    const auto& from = backward ? edit.after : edit.before;
+    const bool present = backward ? edit.existsAfter : edit.existedBefore;
+    const bool keep = backward ? edit.existedBefore : edit.existsAfter;
+    if((from.externalProvider.isEmpty() && target.externalProvider.isEmpty()) ||
+       (present && keep && from.status == target.status &&
+        recorded.before.externalMeta.pushQueued == recorded.after.externalMeta.pushQueued &&
+        recorded.before.externalMeta.unsyncedStatus == recorded.after.externalMeta.unsyncedStatus)) {
+      continue;
+    }
+    ++m_statusUndoRevisions[edit.id];
+    m_jiraTransitions.remove(edit.id);
+    m_tasks.setPushRuntime(edit.id, false, {});
+    if(!keep || target.externalProvider.isEmpty()) {
+      continue;
+    }
+    auto& meta = target.externalMeta;
+    meta.pushQueued = false;
+    if(present && target.status != from.status && !isReviewItem(target) &&
+       (trackerWriteEnabled(target.externalProvider) || !meta.unsyncedStatus.isEmpty())) {
+      const auto remoteColumn =
+          meta.status.isEmpty()
+              ? meta.column
+              : trackerColumn(target.externalProvider, meta.status, statusOverridesFor(target.externalProvider), meta.column);
+      meta.unsyncedStatus = remoteColumn == target.status ? QString() : target.status;
+    }
+  }
+  if(backward) {
+    heap::undo::applyBackward(m_tasks, tasks);
+    heap::undo::applyBackward(m_events, events);
+  } else {
+    heap::undo::applyForward(m_tasks, tasks);
+    heap::undo::applyForward(m_events, events);
+  }
   heap::undo::applyMerged(m_people, entry.people, backward);
+  if(!entry.waits.isEmpty()) {
+    m_waitingOn = std::move(waits);
+    emit waitingOnChanged();
+  }
   heap::undo::applyMerged(m_docPages, entry.docPages, backward);
   heap::undo::applyMerged(m_notes, entry.notes, backward);
   if(!entry.notes.isEmpty()) {
     reconcileActiveNote();
-  }
-
-  // Undoing a move is a move too: the tracker was told about the first one, so
-  // it has to hear the status the card is going back to, or the next pull
-  // re-applies the move the user just took back.
-  for(const heap::undo::Edit<::Task>& e : entry.tasks) {
-    if(e.existedBefore && e.existsAfter && e.before.status != e.after.status) {
-      pushStatusToTracker(e.id, backward ? e.before.status : e.after.status);
-    }
   }
 
   // A deleted task told its tracker "not mine"; bringing it back has to
@@ -11964,9 +13519,9 @@ void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
   for(const heap::undo::Edit<::Task>& e : entry.tasks) {
     if(e.existedBefore && !e.existsAfter) {
       if(backward) {
-        restoreExternalTask(e.before.externalProvider, e.before.externalId);
+        setExternalTaskDismissed(e.before, false);
       } else {
-        dismissExternalTask(e.before.externalProvider, e.before.externalId);
+        setExternalTaskDismissed(e.before, true);
       }
     }
   }
@@ -11979,10 +13534,7 @@ void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
     const QString was = m_docsState;
     // Only what the entry changed, by id, on top of the blob as it is now:
     // an entry edited after a deletion keeps its edit (KNOW-2).
-    m_docsState = heap::undo::rebaseDocsState(m_docsState,
-                                              backward ? entry.docsStateAfter : entry.docsStateBefore,
-                                              backward ? entry.docsStateBefore : entry.docsStateAfter,
-                                              nullptr);
+    m_docsState = docs;
     emit docsStateChanged();
     // Same reasoning as the tasks above: a contact coming back must stop
     // being "dismissed", and one going again must be dismissed again.
@@ -11994,19 +13546,20 @@ void AppController::applyUndoEntry(const heap::undo::Entry& entry, bool backward
   if(entry.threadIgnoresTouched) {
     // Key by key on top of the marks as they are now: another thread set
     // aside since stays aside.
-    setThreadIgnores(heap::git::rebaseIgnores(m_threadIgnores,
-                                              backward ? entry.threadIgnoresAfter : entry.threadIgnoresBefore,
-                                              backward ? entry.threadIgnoresBefore : entry.threadIgnoresAfter,
-                                              nullptr));
+    setThreadIgnores(ignores);
   }
   if(entry.waitSnoozesTouched) {
-    setWaitSnoozes(heap::git::rebaseIgnores(m_waitSnoozes,
-                                            backward ? entry.waitSnoozesAfter : entry.waitSnoozesBefore,
-                                            backward ? entry.waitSnoozesBefore : entry.waitSnoozesAfter,
-                                            nullptr));
+    setWaitSnoozes(snoozes);
   }
   // The status-count cache drops itself from the task model's own signals, so
   // nothing here has to remember to invalidate it.
+  if(!entry.worktrees.after.isEmpty()) {
+    refreshFocusedTaskId();
+  }
+  if(!linked.isEmpty()) {
+    emit profilesChanged();
+  }
+  return true;
 }
 
 double AppController::undoSerialForToast() const {
@@ -12027,9 +13580,8 @@ bool AppController::undoEntry(double serialValue) {
     return false;
   }
   // The common case — nothing happened since the toast — is a plain undo.
-  if(serial == 0 || top->serial == serial) {
-    undo();
-    return true;
+  if(serial && top->serial == serial) {
+    return undoCurrent(top->serial);
   }
   const heap::undo::Entry* found = m_undo.findUndoable(serial);
   if(found == nullptr) {
@@ -12038,6 +13590,15 @@ bool AppController::undoEntry(double serialValue) {
     return false;
   }
   const heap::undo::Entry copy = *found;
+  if(!copy.capturedTasks.isEmpty() || !copy.capturedPeople.isEmpty()) {
+    if(!applyCapturedRows(copy, true)) {
+      return false;
+    }
+    m_undo.removeUndoable(serial);
+    emit pendingUndoChanged();
+    emit toast(copy.label);
+    return true;
+  }
   if(copy.profileMove) {
     heap::undo::Entry e = copy;
     const QString other = profileMoveOtherSide_(e);
@@ -12069,7 +13630,7 @@ bool AppController::undoEntry(double serialValue) {
   }
   bool docsClean = true;
   if(copy.docsStateTouched) {
-    heap::undo::rebaseDocsState(m_docsState, copy.docsStateAfter, copy.docsStateBefore, &docsClean);
+    heap::undo::rebaseJsonState(m_docsState, copy.docsStateAfter, copy.docsStateBefore, &docsClean);
   }
   bool ignoresClean = true;
   if(copy.threadIgnoresTouched) {
@@ -12079,17 +13640,21 @@ bool AppController::undoEntry(double serialValue) {
   if(copy.waitSnoozesTouched) {
     heap::git::rebaseIgnores(m_waitSnoozes, copy.waitSnoozesAfter, copy.waitSnoozesBefore, &snoozesClean);
   }
-  const bool clean = statusesClean && ignoresClean && snoozesClean && heap::undo::untouchedSince(m_tasks, copy.tasks) &&
-                     heap::undo::untouchedSince(m_events, copy.events) && heap::undo::mergeableSince(m_people, copy.people) &&
-                     heap::undo::mergeableSince(m_docPages, copy.docPages) && heap::undo::mergeableSince(m_notes, copy.notes) &&
-                     docsClean && (!copy.savedViewsTouched || m_savedViews == copy.savedViewsAfter);
+  auto waits = m_waitingOn;
+  const bool clean = heap::undo::rebaseWaits(waits, copy.waits, true) && statusesClean && ignoresClean && snoozesClean &&
+                     heap::undo::untouchedSince(m_tasks, copy.tasks) && heap::undo::untouchedSince(m_events, copy.events) &&
+                     heap::undo::mergeableSince(m_people, copy.people) && heap::undo::mergeableSince(m_docPages, copy.docPages) &&
+                     heap::undo::mergeableSince(m_notes, copy.notes) && docsClean &&
+                     (!copy.savedViewsTouched || m_savedViews == copy.savedViewsAfter);
   if(!clean) {
     emit toast(tr_("undo.changedSince"));
     return false;
   }
   heap::undo::Entry partial = copy;
   partial.statusesTouched = false;  // columns are merged below, not swapped whole
-  applyUndoEntry(partial, /*backward=*/true);
+  if(!applyUndoEntry(partial, /*backward=*/true)) {
+    return false;
+  }
   if(copy.statusesTouched && statuses != m_statuses) {
     m_statuses = statuses;
     emit statusesChanged();
@@ -12178,20 +13743,43 @@ bool AppController::undoWouldRemoveTask(const QString& id) const {
 bool AppController::undoIsKnowledgeOnly() const {
   const heap::undo::Entry* top = m_undo.peekUndo();
   if(top == nullptr || top->profileRemoved || top->profileMove || top->statusesTouched || top->savedViewsTouched ||
-     top->threadIgnoresTouched) {
+     top->threadIgnoresTouched || !top->worktrees.after.isEmpty()) {
     return false;
   }
-  return top->tasks.isEmpty() && top->events.isEmpty() && top->people.isEmpty();
+  return top->waits.isEmpty() && top->capturedTasks.isEmpty() && top->capturedPeople.isEmpty() && top->tasks.isEmpty() &&
+         top->events.isEmpty() && top->people.isEmpty();
 }
 
 void AppController::undo() {
+  undoCurrent(0);
+}
+
+bool AppController::undoCurrent(quint64 expectedSerial) {
   if(!m_undo.canUndo()) {
-    return;
+    return false;
   }
   flushNotesForUndo();
+  if(expectedSerial && (!m_undo.peekUndo() || expectedSerial != m_undo.peekUndo()->serial)) {
+    emit toast(tr_("undo.changedSince"), QStringLiteral("warning"));
+    return false;
+  }
   heap::undo::Entry* entry = m_undo.takeUndo();
   if(entry == nullptr) {
-    return;
+    return false;
+  }
+  if(!entry->capturedTasks.isEmpty() || !entry->capturedPeople.isEmpty()) {
+    const auto copy = *entry;
+    const bool ok = applyCapturedRows(copy, true);
+    if(ok) {
+      m_lastUndoneLabel = copy.label;
+      if(!m_undoQuiet) {
+        emit toast(copy.label);
+      }
+    } else {
+      m_undo.discardRedo();
+    }
+    emit pendingUndoChanged();
+    return ok;
   }
   if(entry->profileMove) {
     // A move between profiles (A5-14): back from the other profile, and the
@@ -12217,7 +13805,7 @@ void AppController::undo() {
       playSound_(static_cast<int>(heap::platform::SoundCue::Undo));
     }
     scheduleSave();
-    return;
+    return ok;
   }
   heap::undo::refreshLeaving(m_notes, entry->notes, /*backward=*/true);
   heap::undo::refreshLeaving(m_docPages, entry->docPages, /*backward=*/true);
@@ -12226,7 +13814,11 @@ void AppController::undo() {
   // would not survive it.
   const heap::undo::Entry copy = *entry;
   const bool wasProfile = copy.profileRemoved;
-  applyUndoEntry(copy, /*backward=*/true);
+  if(!applyUndoEntry(copy, /*backward=*/true)) {
+    m_undo.discardRedo();
+    emit pendingUndoChanged();
+    return false;
+  }
   if(wasProfile) {
     m_undo.clear();
   }
@@ -12237,6 +13829,7 @@ void AppController::undo() {
   }
   playSound_(static_cast<int>(heap::platform::SoundCue::Undo));
   scheduleSave();
+  return true;
 }
 
 QString AppController::undoQuietly() {
@@ -12271,6 +13864,16 @@ void AppController::redo() {
   if(entry == nullptr) {
     return;
   }
+  if(!entry->capturedTasks.isEmpty() || !entry->capturedPeople.isEmpty()) {
+    const auto copy = *entry;
+    if(applyCapturedRows(copy, false)) {
+      emit toast(tr_("undo.redone"));
+    } else {
+      m_undo.removeUndoable(copy.serial);
+    }
+    emit pendingUndoChanged();
+    return;
+  }
   if(entry->profileMove) {
     const bool ok = applyProfileMove_(*entry, /*backward=*/false);
     const heap::undo::Entry copy = *entry;
@@ -12289,7 +13892,11 @@ void AppController::redo() {
   heap::undo::refreshLeaving(m_docPages, entry->docPages, /*backward=*/false);
   heap::undo::refreshLeaving(m_people, entry->people, /*backward=*/false);
   const heap::undo::Entry copy = *entry;
-  applyUndoEntry(copy, /*backward=*/false);
+  if(!applyUndoEntry(copy, /*backward=*/false)) {
+    m_undo.removeUndoable(copy.serial);
+    emit pendingUndoChanged();
+    return;
+  }
   emit pendingUndoChanged();
   emit toast(copy.redoLabel.isEmpty() ? tr_("undo.redone") : copy.redoLabel);
   scheduleSave();
@@ -12362,68 +13969,18 @@ void AppController::openLogsFolder() const {
 
 QString AppController::issueReportBody() const {
   const auto scrubbed = [](const QString& text) {
-    return heap::diag::scrubPersonalPaths(text, QDir::homePath(), heap::diag::currentUserName());
+    return heap::diag::scrubDiagnostics(text, QDir::homePath(), heap::diag::currentUserName());
   };
-  QString body = QStringLiteral(
-                     "<!-- Describe the problem above this line. The diagnostics below are "
-                     "filled in automatically — please keep them. -->\n\n"
-                     "---\n"
-                     "**Diagnostics**\n"
-                     "- Tabless version: %1\n"
-                     "- OS: %2 (%3)\n"
-                     "- Qt: %4\n"
-                     "- The full log is on your clipboard — paste it below if it helps.\n\n"
-                     "<details><summary>Recent log tail</summary>\n\n"
-                     "```\n%5\n```\n</details>\n")
-                     .arg(QCoreApplication::applicationVersion(),
-                          QSysInfo::prettyProductName(),
-                          QSysInfo::currentCpuArchitecture(),
-                          QString::fromLatin1(qVersion()),
-                          // A URL is not private: a short tail, and no home
-                          // folder or user name in it (PLAT-28).
-                          heap::diag::tailLines(scrubbed(heap::logging::logTail()), 25, 1500));
-
-  // Corruption recoveries are the failures nobody reports because nobody sees
-  // them. Attach them to the report the user is already writing (HEAP-156).
-  const QString recovery = heap::diag::tailLines(scrubbed(heap::recovery::tail()), 8, 600);
-  if(!recovery.isEmpty()) {
-    body += QStringLiteral("\n<details><summary>Recovery log</summary>\n\n```\n%1\n```\n</details>\n").arg(recovery);
-  }
-  return body;
-}
-
-QString AppController::issueReportPreview() const {
-  const auto scrubbed = [](const QString& text) {
-    return heap::diag::scrubPersonalPaths(text, QDir::homePath(), heap::diag::currentUserName());
+  QString out = QStringLiteral("Diagnostics · Tabless %1 · %2 (%3) · Qt %4")
+                    .arg(appVersion(), QSysInfo::prettyProductName(), QSysInfo::currentCpuArchitecture(), QString::fromLatin1(qVersion()));
+  const auto append = [&](const QString& label, const QString& lines) {
+    if(!lines.trimmed().isEmpty()) {
+      // Indented Markdown code blocks cannot be closed by pasted fences.
+      out += QStringLiteral("\n\n") + label + QStringLiteral("\n\n    ") + QString(lines).replace(QChar('\n'), QStringLiteral("\n    "));
+    }
   };
-  // The form's preview (X/N-Err-Storage): the facts on one line, then the
-  // short log tail, scrubbed as for the URL (PLAT-28).
-  QString out = QStringLiteral("Tabless %1 · %2 · Qt %3").arg(appVersion(), QSysInfo::prettyProductName(), QString::fromLatin1(qVersion()));
-  const QString tail = heap::diag::tailLines(scrubbed(heap::logging::logTail()), 25, 1500);
-  if(!tail.trimmed().isEmpty()) {
-    out += QChar('\n') + tail;
-  }
-  const QString recovery = heap::diag::tailLines(scrubbed(heap::recovery::tail()), 8, 600);
-  if(!recovery.trimmed().isEmpty()) {
-    out += QChar('\n') + recovery;
-  }
-  return out;
-}
-
-QString AppController::issueDiagnostics() const {
-  const auto scrubbed = [](const QString& text) {
-    return heap::diag::scrubPersonalPaths(text, QDir::homePath(), heap::diag::currentUserName());
-  };
-  QString out = QStringLiteral("Tabless %1 · %2 (%3) · Qt %4\n\n```\n%5\n```\n")
-                    .arg(QCoreApplication::applicationVersion(),
-                         QSysInfo::prettyProductName(),
-                         QSysInfo::currentCpuArchitecture(),
-                         QString::fromLatin1(qVersion()),
-                         scrubbed(heap::logging::logTail(12000)));
-  const QString recovery = scrubbed(heap::recovery::tail());
-  if(!recovery.isEmpty()) {
-    out += QStringLiteral("\nRecovery log:\n```\n%1\n```\n").arg(recovery);
-  }
+  append(QStringLiteral("Log"), heap::diag::tailLines(scrubbed(heap::logging::logTail()), 25, 1500));
+  append(QStringLiteral("Recovery log"), heap::diag::tailLines(scrubbed(heap::recovery::tail()), 8, 600));
   return out;
 }
 
@@ -12438,37 +13995,18 @@ bool AppController::exportRecoveryLog(const QUrl& fileUrl) {
   return ok;
 }
 
-void AppController::reportAnIssue() {
-  const QString body = issueReportBody();
-  // The long version goes where only the user can see it until they paste it.
-  if(QClipboard* clipboard = QGuiApplication::clipboard()) {
-    clipboard->setText(issueDiagnostics());
-    emit toast(tr_("issue.logCopied"));
-  }
-
-  QUrl url(QStringLiteral("https://github.com/sectapunterx/tabless/issues/new"));
-  QUrlQuery query;
-  query.addQueryItem(QStringLiteral("title"), QStringLiteral("[bug] "));
-  query.addQueryItem(QStringLiteral("body"), body);
-  url.setQuery(query);
-  QDesktopServices::openUrl(url);
+bool AppController::issueReportFits(const QString& body) const {
+  return heap::diag::issueDraftUrl(body).isValid();
 }
 
-void AppController::openIssueReport(const QString& body) const {
-  QUrl url(QStringLiteral("https://github.com/sectapunterx/tabless/issues/new"));
-  QUrlQuery query;
-  query.addQueryItem(QStringLiteral("title"), QStringLiteral("[bug] "));
-  // What the person saw in the preview, under a line for their own words.
-  const QString text = body.trimmed().isEmpty()
-                           ? QString()
-                           : QStringLiteral("<!-- Describe the problem above this line. -->\n\n```\n") + body + QStringLiteral("\n```\n");
-  query.addQueryItem(QStringLiteral("body"), text);
-  url.setQuery(query);
-  QDesktopServices::openUrl(url);
+bool AppController::openIssueReport(const QString& body) const {
+  const QUrl url = heap::diag::issueDraftUrl(body);
+  return url.isValid() && QDesktopServices::openUrl(url);
 }
 
 void AppController::checkForUpdates() {
-  if(!m_updater || m_updater->isChecking() || m_updatesFromStore || m_updatePhase == QLatin1String("downloading")) {
+  if(!m_updater || m_updater->isChecking() || m_updatesFromStore || m_updatePhase == QLatin1String("downloading") ||
+     m_updatePhase == QLatin1String("verifying") || m_updatePhase == QLatin1String("installing")) {
     return;
   }
   // A press within half a minute of the last check keeps what it said.
@@ -12482,7 +14020,7 @@ void AppController::checkForUpdates() {
 }
 
 void AppController::autoCheckForUpdates() {
-  if(!m_updater || m_updatesFromStore || !m_updatePhase.isEmpty() ||
+  if(!m_updater || m_updatesFromStore || manualUpdatesOnly() || QStandardPaths::isTestModeEnabled() || !m_updatePhase.isEmpty() ||
      !settingsMap().value("updates").toMap().value("autoCheck", true).toBool()) {
     return;
   }
@@ -12516,7 +14054,7 @@ void AppController::downloadUpdate() {
     openLatestRelease();
     return;
   }
-  if(m_updater->isDownloading() || m_updatePhase == QLatin1String("installing")) {
+  if(m_updater->isDownloading() || m_updatePhase == QLatin1String("installing") || m_updatePhase == QLatin1String("verifying")) {
     return;
   }
   if(m_updatePhase == QLatin1String("ready")) {
@@ -12539,33 +14077,119 @@ void AppController::cancelUpdateDownload() {
   setUpdatePhase(QString(), QStringLiteral("update.available"), m_updater->latestTag());
 }
 
+void AppController::prepareExit(bool install) {
+  if(m_exitStage != ExitStage::Idle) {
+    return;
+  }
+  if(m_profileTransfer && m_profileTransfer->busy()) {
+    // Let an accepted file operation finish before capturing the final save.
+    m_exitStage = ExitStage::Preparing;
+    connect(
+        m_profileTransfer,
+        &ProfileTransfer::busyChanged,
+        this,
+        [this, install]() {
+          m_exitStage = ExitStage::Idle;
+          prepareExit(install);
+        },
+        Qt::SingleShotConnection);
+    return;
+  }
+  if(install) {
+    m_exitStage = ExitStage::Verifying;
+    installUpdate();
+    return;
+  }
+  beginExitSave(false);
+}
+
+void AppController::reportExitResult(bool ready, bool unsaved) {
+  m_exitStage = ExitStage::Idle;
+  emit exitPrepared(ready, unsaved);
+}
+
+void AppController::beginExitSave(bool install) {
+  m_exitStage = ExitStage::Preparing;
+  emit flushEditorsRequested();
+  m_exitStage = install ? ExitStage::SavingForUpdate : ExitStage::Saving;
+  if(m_loading || m_saveBlocked || !m_saver) {
+    if(install) {
+      setUpdatePhase(QStringLiteral("ready"), QStringLiteral("backup.snapshotFailed"));
+    }
+    const bool unsaved = m_editsWhileBlocked || m_storageState == QLatin1String("writeFailed");
+    reportExitResult(!install && !unsaved && !m_loading, unsaved);
+    return;
+  }
+  // Serialize the newest edits and the update snapshot on the existing worker.
+  // The dialog stays responsive even with a large workspace on a slow volume.
+  if(m_saveTimer) {
+    m_saveTimer->stop();
+  }
+  saveStateNow();
+}
+
+void AppController::finishExitSave(const heap::storage::SaveOutcome& outcome) {
+  const bool install = m_exitStage == ExitStage::SavingForUpdate;
+  if((!install && m_exitStage != ExitStage::Saving) || outcome.generation != m_saveGeneration) {
+    return;
+  }
+  if(!outcome.ok || (install && !outcome.updateSnapshot)) {
+    if(install) {
+      setUpdatePhase(QStringLiteral("ready"), QStringLiteral("backup.snapshotFailed"));
+      emit toast(updateStatus(), QStringLiteral("warning"));
+    }
+    reportExitResult(false, !outcome.ok);
+    return;
+  }
+  if(m_saveTimer && m_saveTimer->isActive()) {
+    // A background sync or a late editor committed while the worker was writing.
+    m_saveTimer->stop();
+    saveStateNow();
+    return;
+  }
+  if(install) {
+    QString error;
+    if(!heap::update::startInstall(static_cast<heap::update::PackageKind>(m_packageKind), m_updatePackage, m_updateSha256, error)) {
+      qWarning() << "update install failed:" << error;
+      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.installFailed"), error);
+      emit toast(updateStatus(), QStringLiteral("warning"));
+      reportExitResult(false);
+      return;
+    }
+    setUpdatePhase(QStringLiteral("installing"), QStringLiteral("update.installing"));
+  }
+  reportExitResult(true);
+}
+
 void AppController::installUpdate() {
   if(m_updatePhase != QLatin1String("ready") || m_updatePackage.isEmpty()) {
+    reportExitResult(false);
     return;
   }
-  snapshotBeforeChange(QStringLiteral("update"));
-  // The package was checked when it arrived; check it again now, so a file
-  // touched on disk since then is not what gets installed.
-  if(heap::update::sha256OfFile(m_updatePackage) != m_updateSha256) {
-    QFile::remove(m_updatePackage);
-    m_updatePackage.clear();
-    setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
-    emit toast(updateStatus(), QStringLiteral("warning"));
-    return;
-  }
-  flushSave();
-  QString error;
-  if(!heap::update::startInstall(static_cast<heap::update::PackageKind>(m_packageKind), m_updatePackage, m_updateSha256, error)) {
-    qWarning() << "update install failed:" << error;
-    setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.installFailed"), error);
-    emit toast(updateStatus(), QStringLiteral("warning"));
-    return;
-  }
-  setUpdatePhase(QStringLiteral("installing"), QStringLiteral("update.installing"));
-  // Quit from the event loop, after this call has returned to QML.
-  QTimer::singleShot(0, this, []() {
-    QCoreApplication::quit();
+  const QString path = m_updatePackage;
+  const auto expected = m_updateSha256;
+  auto matches = std::make_shared<bool>(false);
+  setUpdatePhase(QStringLiteral("verifying"), QStringLiteral("update.verifying"));
+  auto* worker = QThread::create([path, expected, matches] {
+    *matches = !expected.isEmpty() && heap::update::sha256OfFile(path) == expected;
   });
+  connect(worker, &QThread::finished, this, [this, path, expected, matches] {
+    if(m_updatePhase != QLatin1String("verifying") || path != m_updatePackage || expected != m_updateSha256) {
+      reportExitResult(false);
+      return;
+    }
+    if(!(*matches)) {
+      QFile::remove(m_updatePackage);
+      m_updatePackage.clear();
+      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
+      emit toast(updateStatus(), QStringLiteral("warning"));
+      reportExitResult(false);
+      return;
+    }
+    beginExitSave(true);
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  worker->start(QThread::LowPriority);
 }
 
 void AppController::syncNow(bool here) {
@@ -12595,41 +14219,39 @@ void AppController::syncNow(bool here) {
     emit toast(tr_("sync.noTracker"));
     return;
   }
+  QStringList skipped;
   for(const QString& id : directories) {
+    if(!trackerInWorkspace(id)) {
+      if(here) {
+        skipped << id;
+      }
+      continue;
+    }
     if(!here && !trackerAutoSync(id)) {
       continue;  // switched to by-hand only
     }
-    fetchDirectory(id, /*rebindProfile=*/here);
+    fetchDirectory(id, /*byHand=*/here);
   }
   for(const QString& id : std::as_const(calendars)) {
     fetchCalendarSubscription(id);
   }
-  if(m_syncProviders.empty()) {
-    return;
-  }
-  // No "Syncing…" toast: the header says so if it takes a while (APP-186),
-  // and the result is the one message a sync gets (APP-180).
-  ++m_syncRunSerial;
-  // A pull by hand counts too: the next periodic one is a full period away.
-  m_lastTrackerSync = QDateTime::currentDateTime();
-  saveLastTrackerSync();
   // Collect the ids first: refreshing a token rebuilds m_syncProviders.
   QStringList ids;
   ids.reserve(static_cast<qsizetype>(m_syncProviders.size()));
   for(const auto& provider : m_syncProviders) {
-    ids.append(provider->id());
-  }
-  // A tracker bound to another profile had its pull dropped unmerged: Sync
-  // everything left a GitLab MR beside its Jira issue, where a card's own
-  // Sync now (which binds) folded it (0.9.4). Every binding is written
-  // before any pull leaves.
-  if(here) {
-    for(const QString& id : std::as_const(ids)) {
-      if(integrationConfig(id).value(QStringLiteral("profileId")).toString() != activeProfileId()) {
-        setIntegrationField(id, QStringLiteral("profileId"), activeProfileId());
-      }
+    if(trackerInWorkspace(provider->id())) {
+      ids.append(provider->id());
+    } else if(here) {
+      skipped << provider->id();
     }
   }
+  noteSkippedProfiles(skipped);
+  if(ids.isEmpty()) {
+    return;
+  }
+  ++m_syncRunSerial;
+  m_lastTrackerSync = QDateTime::currentDateTime();
+  saveLastTrackerSync();
   for(const QString& id : std::as_const(ids)) {
     // One round a tracker: a pull still under way is not asked again.
     if(m_syncInFlight.contains(id)) {
@@ -12647,6 +14269,14 @@ void AppController::syncNow(bool here) {
 }
 
 void AppController::syncProviderNow(const QString& providerId, bool byHand) {
+  if(!trackerInWorkspace(providerId)) {
+    m_settlePulls.remove(providerId);
+    if(byHand) {
+      noteSkippedProfiles({providerId});
+      emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("trackerProfile.other"));
+    }
+    return;
+  }
   // One rule for every pull (net/FeatureGate.h): after a failure the next
   // automatic one waits 5 min, 10, 20 … up to a day (or the Retry-After);
   // a tracker that kept failing is paused and asked once a day. By hand, one
@@ -12657,19 +14287,49 @@ void AppController::syncProviderNow(const QString& providerId, bool byHand) {
     emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("int.disabledSync").arg(providerDisplayName(providerId)));
     return;
   }
+  if(const auto* forge = reviewProvider(providerId); forge && forge->throttledUntil().isValid()) {
+    m_settlePulls.remove(providerId);
+    if(byHand) {
+      const auto message = tr_("ci.backoff").arg(dateTimeLabel(forge->throttledUntil(), QStringLiteral("dayMonth")));
+      emit toast(message, QStringLiteral("warning"));
+      emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
+    }
+    return;
+  }
   const QString feature = heap::net::features::sync(providerId);
   heap::net::FeatureGate& gate = heap::net::FeatureGate::instance();
   if(byHand) {
     gate.retryOnce(feature);
   }
-  if(!gate.allow(feature, /*backoff=*/true)) {
+  if(!gate.allow(feature, /*backoff=*/true) || !bindTrackerHere(providerId)) {
     m_settlePulls.remove(providerId);
     return;
   }
   setSyncInFlight(providerId, true);
+  const int serial = m_syncInFlight.value(providerId);
+  const auto current = [this, providerId, serial, profile = activeProfileId(), epoch = m_accessEpoch.value(providerId)]() {
+    // A successful token rotation retires the old provider and drops its
+    // in-flight marker. Never drop the marker for a newer request.
+    if(m_accessEpoch.value(providerId) != epoch || m_syncInFlight.value(providerId, serial) != serial) {
+      return false;
+    }
+    if(profile != activeProfileId() || !trackerInWorkspace(providerId) || !trackerEnabled(providerId)) {
+      m_settlePulls.remove(providerId);
+      setSyncInFlight(providerId, false);
+      emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("ticketForm.changed"));
+      return false;
+    }
+    return true;
+  };
   ensureFreshToken(
       providerId,
-      [this, providerId]() {
+      [this, providerId, current]() {
+        if(!current()) {
+          return;
+        }
+        if(!m_syncInFlight.contains(providerId)) {
+          setSyncInFlight(providerId, true);
+        }
         for(const auto& provider : m_syncProviders) {
           if(provider->id() == providerId) {
             // The project statuses follow the pull by themselves, once a
@@ -12681,7 +14341,10 @@ void AppController::syncProviderNow(const QString& providerId, bool byHand) {
         setSyncInFlight(providerId, false);
         emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("sync.noTracker"));
       },
-      [this, providerId]() {
+      [this, providerId, current]() {
+        if(!current()) {
+          return;
+        }
         setSyncInFlight(providerId, false);
         // The token could not be renewed (offline, or the provider refused):
         // a failed attempt all the same, so the next one backs off.
@@ -12712,18 +14375,27 @@ QString AppController::uniqueTaskId(const QString& base) const {
   return candidate;
 }
 
-// The Jira issues a review can fold into, by key ("PROJ-123"). An archived
-// one counts too: a merged MR names a ticket already done and archived here,
-// and kept a card of its own beside it. A live one wins over an archived one.
+// A bare key stops being reliable once two Jira sites use it. Explicit
+// URLs can still name either ticket, including one in the archive.
 QHash<QString, QString> AppController::jiraIssuesByKey() const {
   QHash<QString, QString> byKey;
+  QHash<QString, QString> addresses;
+  const auto scope = scopeFingerprintFor(QStringLiteral("jira"));
   for(const Task& cur : m_tasks.items()) {
-    if(cur.externalProvider != QLatin1String("jira") || cur.externalId.isEmpty()) {
+    if(cur.externalProvider != QLatin1String("jira") || cur.externalId.isEmpty() ||
+       !heap::integrations::connections::sameSlot(cur.externalMeta.scope, scope)) {
       continue;
     }
     const QString key = cur.externalId.toUpper();
-    if(!cur.archived || !byKey.contains(key)) {
+    const auto url = heap::integrations::jiraAddress(cur.externalUrl);
+    if(!url.isEmpty() && (!cur.archived || !byKey.contains(url))) {
+      byKey.insert(url, cur.id);
+    }
+    if(addresses.contains(key) && (url.isEmpty() || addresses.value(key) != url)) {
+      byKey.insert(key, {});
+    } else if(!byKey.contains(key) || (!cur.archived && !byKey.value(key).isEmpty())) {
       byKey.insert(key, cur.id);
+      addresses.insert(key, url);
     }
   }
   return byKey;
@@ -12766,23 +14438,32 @@ bool AppController::foldedBeats(const FoldedReview& a, const FoldedReview& b) {
   return heap::git::reviewBeats(pick(a), pick(b));
 }
 
-void AppController::applyFold(const QString& issueId, const FoldedReview& review) {
-  FoldedReview r = review;
+void AppController::keepReviewRun(FoldedReview& r, const FoldedReview& previous) {
   // A pull that did not read this request's CI (past the cap, or the read
   // failed) keeps the run the last one read, with the commit it was about:
   // against the head this pull saw, it is shown as old, not as current.
-  const auto prev = m_foldedReviews.constFind(issueId);
-  if(prev != m_foldedReviews.constEnd() && prev->url == r.url && !r.details.contains(QStringLiteral("pipeline"))) {
+  if(previous.url == r.url && previous.scope == r.scope && previous.provider == r.provider && previous.externalId == r.externalId &&
+     previous.project == r.project && !r.details.contains(QStringLiteral("pipeline"))) {
+    r.seenAt = previous.seenAt;
     for(const QString& key : {QStringLiteral("pipeline"),
                               QStringLiteral("pipelineUrl"),
                               QStringLiteral("pipelineAt"),
                               QStringLiteral("ciRef"),
+                              QStringLiteral("ciAttempt"),
                               QStringLiteral("ciSha"),
                               QStringLiteral("ciHead")}) {
-      if(prev->details.contains(key)) {
-        r.details.insert(key, prev->details.value(key));
+      if(previous.details.contains(key)) {
+        r.details.insert(key, previous.details.value(key));
       }
     }
+  }
+}
+
+void AppController::applyFold(const QString& issueId, const FoldedReview& review) {
+  FoldedReview r = review;
+  const auto previous = m_foldedReviews.constFind(issueId);
+  if(previous != m_foldedReviews.constEnd()) {
+    keepReviewRun(r, *previous);
   }
   m_foldedReviews.insert(issueId, r);
   m_tasks.setGitInfoForId(issueId, reviewGitFacts(r.details, r.externalId, r.url, r.seenAt));
@@ -12807,8 +14488,45 @@ int AppController::foldReviewCardsIntoIssues(bool archive) {
   // one over a merged one (dogfood 2026-10-21; GitLab says "opened", which
   // the old test for "open" never matched).
   QHash<QString, FoldedReview> best;
+  IssueReviews fresh;
+  const QHash<QString, QString> scopes{{QStringLiteral("gitlab"), scopeFingerprintFor(QStringLiteral("gitlab"))},
+                                       {QStringLiteral("github"), scopeFingerprintFor(QStringLiteral("github"))}};
+  QSet<QString> enabled;
+  for(auto it = scopes.cbegin(); it != scopes.cend(); ++it) {
+    if(reviewFoldOn(it.key())) {
+      enabled.insert(it.key());
+    }
+  }
+  // Loading another site can turn a once unique Jira key into an
+  // ambiguous one. Never keep a prior guess attached to either site.
+  for(auto it = m_foldedReviews.begin(); it != m_foldedReviews.end();) {
+    if(issueByKey.value(it->issueAddress) == it.key() && scopes.value(it->provider) == it->scope) {
+      ++it;
+      continue;
+    }
+    if(m_tasks.gitFactsFor(it.key()).value(QStringLiteral("prUrl")).toString() == it->url) {
+      m_tasks.setGitInfoForId(it.key(), reviewGitFacts({}, {}, {}, {}));
+    }
+    it = m_foldedReviews.erase(it);
+  }
   for(const Task& cur : m_tasks.items()) {
-    if(cur.externalProvider.isEmpty() || cur.externalProvider == QLatin1String("jira") || !reviewFoldOn(cur.externalProvider)) {
+    if(cur.externalProvider == QLatin1String("jira")) {
+      for(auto it = cur.local.reviewLinks.constBegin(); it != cur.local.reviewLinks.constEnd(); ++it) {
+        const auto candidate = linkedReview(cur, it.key());
+        if(candidate.url.isEmpty() || !enabled.contains(candidate.provider) || candidate.scope != scopes.value(candidate.provider) ||
+           issueByKey.value(candidate.issueAddress) != cur.id) {
+          continue;
+        }
+        const auto found = best.constFind(cur.id);
+        if(found == best.cend() || found->url == candidate.url || foldedBeats(candidate, *found)) {
+          best.insert(cur.id, candidate);
+        }
+      }
+      continue;
+    }
+    const auto scope = scopes.value(cur.externalProvider);
+    if(!enabled.contains(cur.externalProvider) || !heap::integrations::connections::sameSlot(cur.externalMeta.scope, scope) ||
+       (!cur.externalMeta.scope.isEmpty() && cur.externalMeta.scope != scope)) {
       continue;
     }
     const QJsonObject& details = cur.externalMeta.details;
@@ -12817,26 +14535,32 @@ int AppController::foldReviewCardsIntoIssues(bool archive) {
       continue;
     }
     int link = 0;
-    const QString key = heap::integrations::linkedIssueKey(details.value(QStringLiteral("sourceBranch")).toString(),
-                                                           cur.externalMeta.title.isEmpty() ? cur.title : cur.externalMeta.title,
-                                                           cur.externalMeta.body,
-                                                           issueKeys,
-                                                           &link);
-    if(key.isEmpty()) {
+    const QString key = heap::integrations::linkedIssueAddress(details.value(QStringLiteral("sourceBranch")).toString(),
+                                                               cur.externalMeta.title.isEmpty() ? cur.title : cur.externalMeta.title,
+                                                               cur.externalMeta.body,
+                                                               issueKeys,
+                                                               &link);
+    const QString issueId = issueByKey.value(key);
+    if(issueId.isEmpty()) {
       continue;
     }
-    const QString issueId = issueByKey.value(key);
     FoldedReview cand;
     cand.details = details;
+    cand.title = cur.externalMeta.title.isEmpty() ? cur.title : cur.externalMeta.title;
+    cand.issueAddress = key;
     cand.externalId = cur.externalId;
     cand.url = cur.externalUrl;
     cand.provider = cur.externalProvider;
     cand.cardId = cur.id;
     cand.project = cur.externalMeta.project;
+    cand.scope = cur.externalMeta.scope;
     cand.createdAt = cur.externalMeta.createdAt;
     cand.updatedAt = cur.externalMeta.updatedAt;
     cand.seenAt = m_reviewSeenAt.value(cur.externalUrl);
     cand.link = link;
+    if(archive && !cur.archived && !cand.url.isEmpty()) {
+      fresh[issueId].insert(cand.url, cand);
+    }
     const auto at = best.constFind(issueId);
     if(at == best.constEnd() || foldedBeats(cand, *at)) {
       best.insert(issueId, cand);
@@ -12847,11 +14571,14 @@ int AppController::foldReviewCardsIntoIssues(bool archive) {
     }
     offerReviewFoldHint(issueId, cur);
   }
+  if(archive && !fresh.isEmpty()) {
+    storeReviewLinks(fresh);
+  }
   for(auto it = best.constBegin(); it != best.constEnd(); ++it) {
     const auto shown = m_foldedReviews.constFind(it.key());
     if(shown != m_foldedReviews.constEnd()) {
       // A pull's own pick is fresher than a saved card of the same request.
-      if(shown->url == it->url || !foldedBeats(*it, *shown)) {
+      if(shown->selected || shown->url == it->url || !foldedBeats(*it, *shown)) {
         continue;
       }
     } else {
@@ -12964,10 +14691,25 @@ void AppController::offerReviewFoldHint(const QString& issueId, const Task& revi
 static heap::ci::Observation reviewObservation(const heap::integrations::ExternalTask& ext) {
   heap::ci::Observation o;
   o.key = heap::ci::keyOf(ext.url);
-  o.run = ext.details.value(QStringLiteral("ciSha")).toString();
+  o.run = ext.details.value(QStringLiteral("ciHead")).toString();
+  if(o.run.isEmpty()) {
+    o.run = ext.details.value(QStringLiteral("ciSha")).toString();
+  }
+  o.attempt = ext.details.value(QStringLiteral("ciAttempt")).toString();
+  if(o.attempt.isEmpty() && ext.providerId == QLatin1String("gitlab")) {
+    const auto pipeline = ext.details.value(QStringLiteral("ciRef")).toString();
+    if(!pipeline.isEmpty()) {
+      o.attempt = pipeline + QChar('/') + ext.details.value(QStringLiteral("pipelineAt")).toString();
+    }
+  }
   o.state = heap::ci::normalState(ext.details.value(QStringLiteral("pipeline")).toString());
+  const auto current = ext.details.value(QStringLiteral("headSha")).toString();
+  if(!current.isEmpty() && !o.run.isEmpty() && o.run != current) {
+    o.state.clear();
+  }
   o.finishedAt = QDateTime::fromString(ext.details.value(QStringLiteral("pipelineAt")).toString(), Qt::ISODate);
-  o.title = ext.externalId + QChar(' ') + ext.title;
+  o.title =
+      ext.project + (ext.externalId.startsWith(QChar('!')) ? QString() : QStringLiteral("#")) + ext.externalId + QChar(' ') + ext.title;
   return o;
 }
 
@@ -12998,7 +14740,7 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   // config is global — so without this, a timer tick while another profile is
   // open imports every ticket into that profile. Same bind-on-first-use rule
   // the contact merge has: claim the profile the card was connected from, and
-  // stay out of any other. A manual sync rebinds it.
+  // stay out of any other until the person changes the binding in Settings.
   const QString boundProfile = integrationConfig(providerId).value(QStringLiteral("profileId")).toString();
   if(boundProfile.isEmpty()) {
     setIntegrationField(providerId, QStringLiteral("profileId"), activeProfileId());
@@ -13021,15 +14763,16 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   // to the task that "#5 of repo B" is about to claim. Collected up front
   // because the decision for one issue depends on the whole batch.
   QSet<QString> claimedByUrl;
-  const bool hadCardsBefore = std::any_of(m_tasks.items().cbegin(), m_tasks.items().cend(), [&providerId](const Task& cur) {
-    return cur.externalProvider == providerId;
-  });
+  const auto here = [&providerId, &scopeNow](const Task& cur) {
+    return cur.externalProvider == providerId && heap::integrations::connections::sameSlot(cur.externalMeta.scope, scopeNow);
+  };
+  const bool hadCardsBefore = std::any_of(m_tasks.items().cbegin(), m_tasks.items().cend(), here);
   for(const heap::integrations::ExternalTask& ext : issues) {
     if(ext.url.isEmpty()) {
       continue;
     }
     for(const Task& cur : m_tasks.items()) {
-      if(cur.externalProvider == providerId && cur.externalUrl == ext.url) {
+      if(here(cur) && cur.externalUrl == ext.url) {
         claimedByUrl.insert(cur.id);
         break;
       }
@@ -13047,11 +14790,14 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   // First come used to win, and an open GitLab MR ("opened") never beat a
   // merged one met before it (dogfood 2026-10-21).
   QHash<QString, FoldedReview> foldBest;
+  IssueReviews linked;
+  QSet<QString> reviewUrls;
   const QDateTime pulledAt = QDateTime::currentDateTime();
 
   for(const heap::integrations::ExternalTask& ext : issues) {
     // An issue the user deleted here stays deleted.
-    if(ext.externalId.isEmpty() || dismissed.contains(ext.externalId)) {
+    if(ext.externalId.isEmpty() || dismissed.contains(ext.externalId) ||
+       (!dismissed.isEmpty() && dismissed.contains(dismissalKey(ext.externalId, ext.url)))) {
       continue;
     }
     // Before folding: a review folded into its Jira issue has CI all the
@@ -13061,6 +14807,10 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
       const QString reviewKind = ext.details.value(QStringLiteral("kind")).toString();
       const QString stage = ext.details.value(QStringLiteral("state")).toString();
       if((reviewKind == QLatin1String("mr") || reviewKind == QLatin1String("pr")) && !ext.url.isEmpty()) {
+        reviewUrls.insert(ext.url);
+      }
+      if((reviewKind == QLatin1String("mr") || reviewKind == QLatin1String("pr")) && !ext.url.isEmpty() &&
+         ext.details.contains(QStringLiteral("pipeline"))) {
         m_reviewSeenAt.insert(ext.url, pulledAt);
       }
       if((reviewKind == QLatin1String("mr") || reviewKind == QLatin1String("pr")) &&
@@ -13075,7 +14825,7 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     QString existingId;
     if(!ext.url.isEmpty()) {
       for(const Task& cur : m_tasks.items()) {
-        if(cur.externalProvider == providerId && cur.externalUrl == ext.url) {
+        if(here(cur) && cur.externalUrl == ext.url) {
           existingId = cur.id;
           break;
         }
@@ -13083,11 +14833,20 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     }
     if(existingId.isEmpty()) {
       for(const Task& cur : m_tasks.items()) {
-        if(cur.externalProvider != providerId || cur.externalId != ext.externalId) {
+        if(!here(cur) || cur.externalId != ext.externalId) {
           continue;
         }
         // Another issue in this batch owns that row by URL; leave it alone.
         if(claimedByUrl.contains(cur.id)) {
+          continue;
+        }
+        // A project key or issue number also exists on another instance.
+        // Keep the address of a known ticket immutable, even when the new
+        // account happens to use the same project slug.
+        if((providerId == QLatin1String("jira") || providerId == QLatin1String("github") || providerId == QLatin1String("gitlab") ||
+            providerId == QLatin1String("redmine") || providerId == QLatin1String("gitea") || providerId == QLatin1String("forgejo")) &&
+           !cur.externalUrl.isEmpty() && !ext.url.isEmpty() &&
+           QUrl(cur.externalUrl).adjusted(QUrl::StripTrailingSlash) != QUrl(ext.url).adjusted(QUrl::StripTrailingSlash)) {
           continue;
         }
         // Projects have to be compatible: either side may not know its own yet.
@@ -13104,21 +14863,31 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
       const QString reviewKind = ext.details.value(QStringLiteral("kind")).toString();
       if(reviewKind == QLatin1String("pr") || reviewKind == QLatin1String("mr")) {
         int link = 0;
-        const QString key = heap::integrations::linkedIssueKey(
+        const QString key = heap::integrations::linkedIssueAddress(
             ext.details.value(QStringLiteral("sourceBranch")).toString(), ext.title, ext.body, issueKeys, &link);
-        if(!key.isEmpty()) {
-          const QString issueId = issueByKey.value(key);
+        const QString issueId = issueByKey.value(key);
+        if(!issueId.isEmpty()) {
           FoldedReview cand;
           cand.details = ext.details;
+          cand.title = ext.title;
+          cand.issueAddress = key;
           cand.externalId = ext.externalId;
           cand.url = ext.url;
           cand.provider = providerId;
           cand.cardId = existingId;
           cand.project = ext.project;
+          cand.scope = scopeNow;
           cand.createdAt = ext.createdAt;
           cand.updatedAt = ext.updatedAt;
-          cand.seenAt = pulledAt;
+          cand.seenAt = m_reviewSeenAt.value(ext.url);
           cand.link = link;
+          if(!cand.url.isEmpty()) {
+            const auto row = m_tasks.indexOfId(issueId);
+            if(row >= 0) {
+              keepReviewRun(cand, linkedReview(m_tasks.items().at(row), heap::integrations::connections::reviewKey(cand.url, cand.scope)));
+            }
+            linked[issueId].insert(cand.url, cand);
+          }
           const auto at = foldBest.constFind(issueId);
           if(at == foldBest.constEnd() || foldedBeats(cand, *at)) {
             foldBest.insert(issueId, cand);
@@ -13133,7 +14902,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
             seenIds.insert(existingId);
             keepFoldedCiCurrent(existingId, ext.details);
             const int at = m_tasks.indexOfId(existingId);
-            if(at >= 0 && !m_tasks.items().at(at).archived) {
+            if(at >= 0 && (!m_tasks.items().at(at).archived ||
+                           m_tasks.items().at(at).externalMeta.details.value(QStringLiteral("foldedInto")).toString() != issueId)) {
               markReviewFolded(existingId, issueId);
               ++stats.updated;
             }
@@ -13245,7 +15015,11 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     for(auto it = ext.transitionCategories.constBegin(); it != ext.transitionCategories.constEnd(); ++it) {
       learnTrackerStatusCategory(providerId, it.key(), it.value());
     }
-    const QString mapped = trackerColumn(providerId, ext.status, statusOverrides, QStringLiteral("todo"));
+    // Board/list scoped workflow names retain the default column of
+    // their human label until an explicit mapping is chosen.
+    const auto listName = ext.details.value(QStringLiteral("listName")).toString();
+    const auto fallback = listName.isEmpty() ? QStringLiteral("todo") : StatusMap::column(listName, {}, QStringLiteral("todo"));
+    const QString mapped = trackerColumn(providerId, ext.status, statusOverrides, fallback);
     const auto isDone = [](const QString& column) {
       return column == QStringLiteral("done");
     };
@@ -13264,7 +15038,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
                                                                                                          mapped,
                                                                                                          t.externalMeta.column,
                                                                                                          localOwnsColumn || review);
-    if(statusPull == StatusPull::TakeRemote) {
+    const bool listUnknown = !isNewRow && ext.details.value(QStringLiteral("unknownList")).toBool();
+    if(!listUnknown && statusPull == StatusPull::TakeRemote) {
       t.status = mapped;
       if(!t.externalMeta.unsyncedStatus.isEmpty() && t.externalMeta.status != ext.status) {
         // The tracker moved it (to where the card already is, or with
@@ -13291,8 +15066,10 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
                         {QStringLiteral("tracker"), providerDisplayName(providerId)}});
       }
     }
-    t.externalMeta.column = mapped;
-    t.externalMeta.status = ext.status;
+    if(!listUnknown) {
+      t.externalMeta.column = mapped;
+      t.externalMeta.status = ext.status;
+    }
     t.externalMeta.goneUpstream = false;
     t.externalMeta.outOfScope = false;
     t.externalMeta.scope = scopeNow;
@@ -13328,7 +15105,8 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     // The tracker owns this deadline only while the user has not touched it.
     // Comparing against the value the tracker last sent is what tells the two
     // apart — a local edit, or a snooze, makes them differ and then wins.
-    const bool syncOwnedDue = !t.dueAt.isValid() || t.dueAt == t.externalMeta.dueAt;
+    const bool validDue = !ext.details.contains(QStringLiteral("unknownDue"));
+    const bool syncOwnedDue = validDue && (!t.dueAt.isValid() || t.dueAt == t.externalMeta.dueAt);
     if(syncOwnedDue) {
       t.dueAt = ext.dueAt;  // an invalid value clears a deadline dropped upstream
       t.dueHasTime = ext.dueAt.isValid() && ext.dueHasTime;
@@ -13353,7 +15131,9 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     }
     t.externalMeta.createdAt = ext.createdAt;
     t.externalMeta.updatedAt = ext.updatedAt;
-    t.externalMeta.dueAt = ext.dueAt;
+    if(validDue) {
+      t.externalMeta.dueAt = ext.dueAt;
+    }
     t.externalMeta.crossProject = ext.crossProject;
     {
       QJsonObject details = ext.details;
@@ -13392,6 +15172,15 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
     }
     m_tasks.upsert(t);
     (row >= 0 ? stats.updated : stats.added)++;
+    if(!review && !t.externalUrl.isEmpty()) {
+      if(row < 0 && hadCardsBefore) {
+        inboxTicket(t, QStringLiteral("ticket"), t.externalId);
+      } else if(row >= 0 && before.externalMeta.commentCount >= 0 && t.externalMeta.commentCount > before.externalMeta.commentCount) {
+        inboxTicket(t,
+                    QStringLiteral("comments"),
+                    QString::number(t.externalMeta.commentCount) + QChar('/') + t.externalMeta.updatedAt.toString(Qt::ISODateWithMs));
+      }
+    }
     if(row < 0) {
       stats.addedIds.append(t.id);
     }
@@ -13405,8 +15194,7 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   if(complete) {
     for(int i = 0; i < m_tasks.rowCount(); ++i) {
       Task t = m_tasks.items().at(i);
-      if(t.externalProvider != providerId || t.externalId.isEmpty() || seenIds.contains(t.id) || t.externalMeta.goneUpstream ||
-         t.externalMeta.outOfScope) {
+      if(!here(t) || t.externalId.isEmpty() || seenIds.contains(t.id) || t.externalMeta.goneUpstream || t.externalMeta.outOfScope) {
         continue;
       }
       // An empty scope is a card from before scopes were kept: nothing says
@@ -13417,8 +15205,16 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
           goneCandidates->append(t.externalId);
           continue;
         }
-        t.externalMeta.goneUpstream = true;
-        ++stats.gone;
+        if(providerId == QLatin1String("redmine") || providerId == QLatin1String("asana") || providerId == QLatin1String("todoist") ||
+           providerId == QLatin1String("clickup") || providerId == QLatin1String("trello")) {
+          // A task failing an assignment, board or active-only filter
+          // need not be deleted. Keep the local work and the last status.
+          t.externalMeta.outOfScope = true;
+          ++stats.outOfScope;
+        } else {
+          t.externalMeta.goneUpstream = true;
+          ++stats.gone;
+        }
       } else {
         t.externalMeta.outOfScope = true;
         ++stats.outOfScope;
@@ -13434,10 +15230,28 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   // them. Written even when nothing else changed — a status appearing for the
   // first time is news whether or not the issue carrying it was new.
   const bool learned = rememberSeenStatuses(providerId, seenStatuses);
+  if((providerId == QLatin1String("github") || providerId == QLatin1String("gitlab")) && reviewFoldOn(providerId) &&
+     storeReviewLinks(linked, providerId, complete, reviewUrls)) {
+    scheduleSave();
+  }
   for(auto it = foldBest.constBegin(); it != foldBest.constEnd(); ++it) {
     // Another forge's request for the same issue keeps its place when it is
     // the better one; this forge's last pick gives way to this pull's.
     const auto shown = m_foldedReviews.constFind(it.key());
+    if(shown != m_foldedReviews.cend() && shown->selected) {
+      if(shown->provider != providerId) {
+        continue;
+      }
+      auto pinned = linked.value(it.key()).value(shown->url);
+      if(!pinned.url.isEmpty()) {
+        pinned.selected = true;
+        applyFold(it.key(), pinned);
+        continue;
+      }
+      if(!complete) {
+        continue;
+      }
+    }
     if(shown != m_foldedReviews.constEnd() && shown->provider != providerId && !foldedBeats(*it, *shown)) {
       continue;
     }
@@ -13466,6 +15280,63 @@ AppController::MergeStats AppController::mergeExternalTasks(const QString& provi
   return stats;
 }
 
+void AppController::applyReviewCiUpdate(const QString& providerId, const heap::integrations::ExternalTask& review, bool checkedCi) {
+  const QScopedValueRollback<bool> fromTracker(m_historySync, true);
+  auto observation = reviewObservation(review);
+  const auto scope = scopeFingerprintFor(providerId);
+  const auto now = QDateTime::currentDateTime();
+  if(checkedCi) {
+    m_reviewSeenAt.insert(review.url, now);
+  } else if(auto* forge = reviewProvider(providerId)) {
+    forge->noteReviewMetadata(review);
+  }
+  QString cardId;
+  for(const Task& t : m_tasks.items()) {
+    if(t.externalProvider == providerId && t.externalUrl == review.url && t.externalMeta.scope == scope &&
+       t.externalId == review.externalId && t.externalMeta.project == review.project) {
+      cardId = t.id;
+      observation.taskId = cardId;
+      break;
+    }
+  }
+  // Never merge this partial answer as a fresh issue list. Preserve
+  // the user's column, notes, other reviews and all unrelated cards.
+  IssueReviews refreshed;
+  const auto reviewKey = heap::integrations::connections::reviewKey(review.url, scope);
+  const auto jiraScope = scopeFingerprintFor(QStringLiteral("jira"));
+  for(const Task& issue : m_tasks.items()) {
+    if(!issue.local.reviewLinks.contains(reviewKey) || !heap::integrations::connections::sameSlot(issue.externalMeta.scope, jiraScope)) {
+      continue;
+    }
+    auto folded = linkedReview(issue, reviewKey);
+    if(folded.provider == providerId && folded.url == review.url && folded.scope == scope && folded.externalId == review.externalId &&
+       folded.project == review.project && reviewFoldOn(providerId)) {
+      observation.taskId = issue.id;
+      folded.details = review.details;
+      if(checkedCi) {
+        folded.seenAt = now;
+      }
+      const auto pick = m_foldedReviews.value(observation.taskId);
+      if(pick.url == review.url) {
+        folded.selected = pick.selected;
+        applyFold(observation.taskId, folded);
+      }
+      refreshed[observation.taskId].insert(review.url, folded);
+      break;
+    }
+  }
+  if(!refreshed.isEmpty() && storeReviewLinks(refreshed)) {
+    scheduleSave();
+  }
+  if(!cardId.isEmpty()) {
+    keepFoldedCiCurrent(cardId, review.details);
+  }
+  bumpMrRevision();
+  if(checkedCi && !observation.taskId.isEmpty() && review.details.value(QStringLiteral("mine")).toBool(true)) {
+    observeCiAt({observation}, QStringLiteral("tracker:") + providerId, now);
+  }
+}
+
 void AppController::keepFoldedCiCurrent(const QString& cardId, const QJsonObject& pulled) {
   const int at = m_tasks.indexOfId(cardId);
   if(at < 0) {
@@ -13479,6 +15350,7 @@ void AppController::keepFoldedCiCurrent(const QString& cardId, const QJsonObject
                             QStringLiteral("pipelineUrl"),
                             QStringLiteral("pipelineAt"),
                             QStringLiteral("ciRef"),
+                            QStringLiteral("ciAttempt"),
                             QStringLiteral("ciSha"),
                             QStringLiteral("ciHead"),
                             QStringLiteral("headSha"),
@@ -13487,9 +15359,17 @@ void AppController::keepFoldedCiCurrent(const QString& cardId, const QJsonObject
                             QStringLiteral("draft"),
                             QStringLiteral("approvalsRequired"),
                             QStringLiteral("reviewers"),
+                            QStringLiteral("mine"),
+                            QStringLiteral("roles"),
+                            QStringLiteral("sourceBranch"),
                             QStringLiteral("state")}) {
     const QJsonValue v = pulled.value(key);
-    if(!v.isUndefined() && t.externalMeta.details.value(key) != v) {
+    if(v.isUndefined() && pulled.contains(QStringLiteral("pipeline")) &&
+       (key == QLatin1String("pipelineAt") || key == QLatin1String("pipelineUrl") || key == QLatin1String("ciRef") ||
+        key == QLatin1String("ciSha") || key == QLatin1String("ciHead") || key == QLatin1String("ciAttempt"))) {
+      changed = t.externalMeta.details.contains(key) || changed;
+      t.externalMeta.details.remove(key);
+    } else if(!v.isUndefined() && t.externalMeta.details.value(key) != v) {
       t.externalMeta.details.insert(key, v);
       changed = true;
     }
@@ -13510,48 +15390,99 @@ QString AppController::ciSeenFilePath() const {
   return heap::paths::dataDir() + QStringLiteral("/ci-seen.json");
 }
 
-void AppController::observeCiAt(const QVector<heap::ci::Observation>& seen, const QString& source, const QDateTime& now) {
-  if(!m_ciSeenLoaded) {
-    m_ciSeenLoaded = true;
-    QFile f(ciSeenFilePath());
-    if(f.open(QIODevice::ReadOnly)) {
-      m_ciSeen = heap::ci::seenFromJson(QJsonDocument::fromJson(f.readAll()).object(), now);
-    }
+void AppController::loadCiSeen(const QDateTime& now) {
+  if(m_ciSeenLoaded) {
+    return;
   }
+  m_ciSeenLoaded = true;
+  QFile f(ciSeenFilePath());
+  if(!f.exists()) {
+    return;
+  }
+  QJsonDocument data;
+  if(f.open(QIODevice::ReadOnly)) {
+    data = QJsonDocument::fromJson(f.readAll());
+  }
+  if(!data.isObject()) {
+    m_ciSeenWritable = false;
+    QTimer::singleShot(0, this, [this] {
+      emit toast(tr_("ci.historyUnavailable"), QStringLiteral("warning"));
+    });
+    return;
+  }
+  m_ciSeen = heap::ci::seenFromJson(data.object(), now);
+}
+
+QString AppController::ciSeenPrefix(const QString& providerId) const {
+  const auto cfg = settingsMap().value(QStringLiteral("integrations")).toMap().value(providerId).toMap();
+  const auto account = cfg.value(QStringLiteral("accountId")).toString();
+  const auto connection = cfg.value(QStringLiteral("connectionId")).toString();
+  QString prefix = activeProfileId() + QChar('\n');
+  // An existing single connection keeps its keys. Git and a tracker pull
+  // share this namespace, irrespective of how either found the review.
+  if(!account.isEmpty() || !connection.isEmpty()) {
+    prefix += providerId + QChar('/') + connection + QChar('/') + account + QChar('\n');
+  }
+  return prefix;
+}
+
+void AppController::observeCiAt(const QVector<heap::ci::Observation>& seen, const QString& source, const QDateTime& now) {
+  loadCiSeen(now);
   const QVariantMap notif = settingsMap().value(QStringLiteral("notifications")).toMap();
   const bool onFailed = notif.value(QStringLiteral("ciFailed"), true).toBool();
   const bool onPassed = notif.value(QStringLiteral("ciPassed"), true).toBool();
   QVector<std::pair<heap::ci::Observation, heap::ci::News>> news;
   QSet<QString> once;  // the same merge request twice in one batch
+  QHash<QString, QString> prefixes;
   bool changed = false;
   for(const heap::ci::Observation& o : seen) {
     if(o.key.isEmpty() || once.contains(o.key)) {
       continue;
     }
     once.insert(o.key);
-    const auto it = m_ciSeen.constFind(o.key);
+    const auto provider = o.key.contains(QStringLiteral("/-/merge_requests/")) ? QStringLiteral("gitlab") : QStringLiteral("github");
+    if(!prefixes.contains(provider)) {
+      prefixes.insert(provider, ciSeenPrefix(provider));
+    }
+    const QString key = prefixes.value(provider) + o.key;
+    const auto it = m_ciSeen.constFind(key);
     const std::optional<heap::ci::Seen> before = it == m_ciSeen.constEnd() ? std::nullopt : std::optional<heap::ci::Seen>(*it);
     const heap::ci::News n = heap::ci::newsOf(before, o, now);
     if((n == heap::ci::News::Failed && onFailed) || (n == heap::ci::News::Passed && onPassed)) {
       news.append({o, n});
     }
     const std::optional<heap::ci::Seen> after = heap::ci::nextSeen(before, o, now);
-    if(after.has_value() && (!before.has_value() || before->run != after->run || before->state != after->state)) {
-      m_ciSeen.insert(o.key, *after);
+    if(after.has_value() && (!before.has_value() || before->run != after->run || before->state != after->state ||
+                             before->attempt != after->attempt || before->finishedAt != after->finishedAt)) {
+      m_ciSeen.insert(key, *after);
       changed = true;
+      if(n != heap::ci::News::None || after->state != QLatin1String("success")) {
+        inboxCi(o, *after, now);
+      }
+    } else if(after && before && after->at > before->at) {
+      // Advance the observation watermark without a disk write per poll.
+      m_ciSeen[key].at = after->at;
     }
   }
   // The first batch of a source after launch carries what finished while the
   // app was closed: one summary at most.
-  const bool summary = !m_ciSourcesHeard.contains(source);
-  m_ciSourcesHeard.insert(source);
-  if(changed) {
-    QDir().mkpath(heap::paths::dataDir());
-    QSaveFile f(ciSeenFilePath());
-    if(f.open(QIODevice::WriteOnly)) {
-      f.write(QJsonDocument(heap::ci::seenToJson(m_ciSeen)).toJson(QJsonDocument::Compact));
-      f.commit();
-    }
+  const auto batch = (prefixes.isEmpty() ? activeProfileId() + QChar('\n') : prefixes.constBegin().value()) + source;
+  const bool summary = !m_ciSourcesHeard.contains(batch);
+  m_ciSourcesHeard.insert(batch);
+  if(changed && m_ciSeenWritable) {
+    bumpMrRevision();
+    m_inboxWriter.start([this, path = ciSeenFilePath(), snapshot = m_ciSeen] {
+      QSaveFile f(path);
+      const auto bytes = QJsonDocument(heap::ci::seenToJson(snapshot)).toJson(QJsonDocument::Compact);
+      if(!QDir().mkpath(QFileInfo(path).absolutePath()) || !f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit()) {
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+              emit toast(tr_("ci.historyUnavailable"), QStringLiteral("warning"));
+            },
+            Qt::QueuedConnection);
+      }
+    });
   }
   for(const heap::ci::Message& m : heap::ci::compose(news, summary)) {
     QString title;
@@ -13579,6 +15510,7 @@ AppController::MergeStats AppController::settleMissingIssues(const QString& prov
   // deleted. Then marked outside the filter, which it is — and which keeps the
   // next sync from asking about it again.
   MergeStats stats = mergeExternalTasks(providerId, idPrefix, found, /*complete=*/false);
+  const auto scope = scopeFingerprintFor(providerId);
   QSet<QString> foundIds;
   for(const auto& e : found) {
     foundIds.insert(e.externalId);
@@ -13587,6 +15519,10 @@ AppController::MergeStats AppController::settleMissingIssues(const QString& prov
   for(int i = 0; i < m_tasks.rowCount(); ++i) {
     Task t = m_tasks.items().at(i);
     if(t.externalProvider != providerId || t.externalId.isEmpty()) {
+      continue;
+    }
+    if(!heap::integrations::connections::sameSlot(t.externalMeta.scope, scope) ||
+       (!t.externalMeta.scope.isEmpty() && t.externalMeta.scope != scope)) {
       continue;
     }
     if(foundIds.contains(t.externalId) && !t.externalMeta.outOfScope) {
@@ -13599,8 +15535,14 @@ AppController::MergeStats AppController::settleMissingIssues(const QString& prov
       m_tasks.upsert(t);
       marked = true;
     } else if(missing.contains(t.externalId) && !t.externalMeta.goneUpstream) {
-      t.externalMeta.goneUpstream = true;
-      ++stats.gone;
+      if(providerId == QLatin1String("redmine")) {
+        t.externalMeta.outOfScope = true;
+        t.externalMeta.details.insert(QStringLiteral("visibilityUnknown"), true);
+        ++stats.outOfScope;
+      } else {
+        t.externalMeta.goneUpstream = true;
+        ++stats.gone;
+      }
       m_tasks.upsert(t);
       marked = true;
     }
@@ -13678,7 +15620,7 @@ void AppController::reportSync(const QString& label, const MergeStats& stats, bo
   if(!newIds.isEmpty()) {
     // A background sync used to disappear as a ten-second in-window toast.
     // Never pop up for initial imports or for a manual refresh.
-    if(settlePull && m_livePresence != heap::integrations::live::Presence::Active && m_unseenTaskIds.contains(newIds.first()) &&
+    if(settlePull && m_livePresence != heap::integrations::live::Presence::Active && isTaskUnseen(newIds.first()) &&
        settingsMap().value(QStringLiteral("notifications")).toMap().value(QStringLiteral("desktopNotif"), true).toBool()) {
       const auto kind = QStringLiteral("tracker");
       emit notification(tr_("sync.newTickets").arg(label).arg(newIds.size()),
@@ -13697,13 +15639,16 @@ void AppController::noteSyncAdded(const QStringList& ids, bool markUnseen) {
   if(ids.isEmpty()) {
     return;
   }
-  if(m_syncNewSerial != m_syncRunSerial) {
-    m_syncNewIds = ids;
-    m_syncNewSerial = m_syncRunSerial;
+  auto& news = m_profileNews[m_activeProfileId];
+  if(news.serial != m_syncRunSerial) {
+    news.latest = ids;
+    news.serial = m_syncRunSerial;
   } else {
+    QSet<QString> known(news.latest.cbegin(), news.latest.cend());
     for(const QString& id : ids) {
-      if(!m_syncNewIds.contains(id)) {
-        m_syncNewIds.append(id);
+      if(!known.contains(id)) {
+        known.insert(id);
+        news.latest.append(id);
       }
     }
   }
@@ -13715,9 +15660,10 @@ void AppController::noteSyncAdded(const QStringList& ids, bool markUnseen) {
 
 void AppController::markTasksUnseen(const QStringList& taskIds) {
   bool changed = false;
+  auto& unseen = m_profileNews[m_activeProfileId].unseen;
   for(const QString& id : taskIds) {
-    if(!id.isEmpty() && !m_unseenTaskIds.contains(id)) {
-      m_unseenTaskIds.insert(id);
+    if(!id.isEmpty() && !unseen.contains(id)) {
+      unseen.insert(id);
       changed = true;
     }
   }
@@ -13728,18 +15674,27 @@ void AppController::markTasksUnseen(const QStringList& taskIds) {
 }
 
 void AppController::markTaskSeen(const QString& taskId) {
-  if(m_unseenTaskIds.remove(taskId)) {
+  auto it = m_profileNews.find(m_activeProfileId);
+  if(it != m_profileNews.end() && it->unseen.remove(taskId)) {
     ++m_unseenRevision;
     emit unseenTasksChanged();
   }
 }
 
 void AppController::logEvent(const QString& kind, const QString& message, const QStringList& taskIds, const QString& route) {
+  logForProfile(m_activeProfileId, kind, message, taskIds, route);
+}
+
+void AppController::logForProfile(
+    const QString& profile, const QString& kind, const QString& message, const QStringList& taskIds, const QString& route, double serial) {
   if(message.trimmed().isEmpty()) {
     return;
   }
-  m_eventLog.add(QDateTime::currentDateTime(), kind.isEmpty() ? QStringLiteral("info") : kind, message, taskIds, route);
-  emit eventLogChanged();
+  const QString& owner = profile.isEmpty() ? m_activeProfileId : profile;
+  m_eventLog.add(QDateTime::currentDateTime(), kind.isEmpty() ? QStringLiteral("info") : kind, message, taskIds, route, owner, serial);
+  if(owner == m_activeProfileId) {
+    emit eventLogChanged();
+  }
 }
 
 void AppController::toastAndLog(const QString& message, const QString& kind, const QStringList& taskIds, const QString& route) {
@@ -14056,7 +16011,8 @@ QByteArray providerBuildKey(QVariantMap cfg) {
   for(const char* key : kBookkeeping) {
     cfg.remove(QLatin1String(key));
   }
-  return QJsonDocument(QJsonObject::fromVariantMap(cfg)).toJson(QJsonDocument::Compact);
+  return QCryptographicHash::hash(QJsonDocument(QJsonObject::fromVariantMap(cfg)).toJson(QJsonDocument::Compact),
+                                  QCryptographicHash::Sha256);
 }
 }  // namespace
 
@@ -14082,12 +16038,37 @@ void AppController::applyIntegrationSettings() {
   // Wire one provider's signals into the shared merge/push/toast handlers.
   const auto wire = [this](heap::integrations::IntegrationProvider* provider, const QString& idPrefix, const QString& label) {
     const QString providerId = provider->id();
+    // Let the action finish and preserve its draft before revoking grants.
+    // A provider replaced in the meantime must not revoke the new one.
+    const auto managers = provider->findChildren<QNetworkAccessManager*>();
+    for(auto* manager : managers) {
+      connect(manager, &QNetworkAccessManager::finished, provider, [this, provider, providerId](QNetworkReply* reply) {
+        const auto status = heap::integrations::replyHttpStatus(reply);
+        const auto verb = reply->operation();
+        const bool writing = verb != QNetworkAccessManager::GetOperation && verb != QNetworkAccessManager::HeadOperation;
+        if(provider->retired() || (status != 401 && status != 403) || (status == 403 && !writing && !m_syncInFlight.contains(providerId)) ||
+           reply->hasRawHeader("Retry-After") || reply->rawHeader("X-RateLimit-Remaining") == "0") {
+          return;
+        }
+        QTimer::singleShot(0, provider, [this, provider, providerId, status]() {
+          if(!provider->retired() && !(status == 401 && m_refreshing.contains(providerId))) {
+            revokeTrackerWrites(providerId);
+          }
+        });
+      });
+    }
     connect(provider,
             &heap::integrations::IntegrationProvider::tasksFetched,
             this,
             [this, provider, providerId, idPrefix, label](const QVector<heap::integrations::ExternalTask>& issues) {
               m_retriedAfter401.remove(providerId);
               setSyncInFlight(providerId, false);
+              if(!trackerInWorkspace(providerId)) {
+                m_settlePulls.remove(providerId);
+                emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("ticketForm.changed"));
+                return;
+              }
+              const auto epoch = m_accessEpoch.value(providerId);
               // What the board now accounts for, for the live probe.
               QDateTime newest;
               for(const heap::integrations::ExternalTask& issue : issues) {
@@ -14103,8 +16084,10 @@ void AppController::applyIntegrationSettings() {
               const bool previouslySynced = m_liveProbe.value(providerId).lastPull.isValid();
               if(heap::integrations::live::pullAnswered(m_liveProbe[providerId], newest, QDateTime::currentDateTime())) {
                 // A probe saw a change while this pull ran: one more takes it in.
-                QTimer::singleShot(0, this, [this, providerId]() {
-                  livePull(providerId, QDateTime::currentDateTime());
+                QTimer::singleShot(0, this, [this, providerId, epoch]() {
+                  if(m_accessEpoch.value(providerId) == epoch) {
+                    livePull(providerId, QDateTime::currentDateTime());
+                  }
                 });
               }
               // The tracker answered, so it is reachable again.
@@ -14122,21 +16105,26 @@ void AppController::applyIntegrationSettings() {
               const MergeStats stats = mergeExternalTasks(
                   providerId, idPrefix, issues, provider->lastPullComplete(), provider->canLookUpIssues() ? &goneCandidates : nullptr);
               // An empty filter on the first pull is a valid baseline too.
-              if(previouslySynced && !stats.addedIds.isEmpty() && !m_unseenTaskIds.contains(stats.addedIds.first())) {
+              if(previouslySynced && !stats.addedIds.isEmpty() && !isTaskUnseen(stats.addedIds.first())) {
                 markTasksUnseen(stats.addedIds);
               }
               // Moves made while the tracker was out of reach go now that it
               // answers (INT-6). Deferred: sending builds on the provider list,
               // which this handler's own settings writes may rebuild.
-              QTimer::singleShot(0, this, [this, providerId]() {
-                flushQueuedPushes(providerId);
+              QTimer::singleShot(0, this, [this, providerId, epoch]() {
+                if(m_accessEpoch.value(providerId) == epoch) {
+                  flushQueuedPushes(providerId);
+                }
               });
               // When the moves happened, from the tracker's own history, for
               // the cards that do not know yet (dogfood 2026-10-19). Deferred
               // like the pushes.
               if(canFetchStatusChanges && !stats.statusTimesWanted.isEmpty()) {
                 // One batch a sync, the moved ones first (see the merge).
-                QTimer::singleShot(0, this, [this, providerId, wanted = stats.statusTimesWanted.mid(0, kStatusTimeBatch)]() {
+                QTimer::singleShot(0, this, [this, providerId, epoch, wanted = stats.statusTimesWanted.mid(0, kStatusTimeBatch)]() {
+                  if(m_accessEpoch.value(providerId) != epoch) {
+                    return;
+                  }
                   for(const auto& p : m_syncProviders) {
                     if(p->id() == providerId) {
                       m_statusTimesAsked.insert(providerId, wanted);
@@ -14151,7 +16139,10 @@ void AppController::applyIntegrationSettings() {
               // up only on the next sync. One quiet follow-up pull a little
               // later picks it up; it only speaks if it found something.
               if(!settlePull && providerId == QStringLiteral("jira")) {
-                QTimer::singleShot(kSettlePullDelayMs, this, [this, providerId]() {
+                QTimer::singleShot(kSettlePullDelayMs, this, [this, providerId, epoch]() {
+                  if(m_accessEpoch.value(providerId) != epoch) {
+                    return;
+                  }
                   m_settlePulls.insert(providerId);
                   syncProviderNow(providerId);
                 });
@@ -14161,21 +16152,25 @@ void AppController::applyIntegrationSettings() {
                 return;
               }
               // The toast waits for the lookup, so it says once what happened.
-              m_pendingLookups.insert(providerId, {stats, settlePull});
+              m_pendingLookups.insert(providerId, {stats, settlePull, activeProfileId()});
               // Deferred for the same reason as the pushes: the provider this
               // handler was called from may be rebuilt by now.
-              QTimer::singleShot(0, this, [this, providerId, idPrefix, label, goneCandidates]() {
+              QTimer::singleShot(0, this, [this, providerId, label, goneCandidates, epoch]() {
+                if(m_accessEpoch.value(providerId) != epoch) {
+                  return;
+                }
                 for(const auto& p : m_syncProviders) {
                   if(p->id() == providerId) {
                     p->lookUpIssues(goneCandidates);
                     return;
                   }
                 }
-                // Disconnected meanwhile: nothing to ask, so the old answer.
+                // Disconnected meanwhile. A cancelled read says nothing about
+                // the cards missing from an assigned/open search.
                 const PendingSyncReport pending = m_pendingLookups.take(providerId);
-                MergeStats total = pending.stats;
-                total.gone += settleMissingIssues(providerId, idPrefix, {}, goneCandidates).gone;
-                reportSync(label, total, pending.settlePull);
+                if(pending.profileId == activeProfileId()) {
+                  reportSync(label, pending.stats, pending.settlePull);
+                }
               });
             });
     connect(provider,
@@ -14185,43 +16180,24 @@ void AppController::applyIntegrationSettings() {
               applyTrackerStatusChanges(providerId, changes);
               countStatusTimeTries(providerId, m_statusTimesAsked.take(providerId), changes);
             });
+    if(auto* forge = qobject_cast<heap::integrations::RestIssueProvider*>(provider)) {
+      connect(forge, &heap::integrations::RestIssueProvider::reviewPollingChanged, this, [this, providerId]() {
+        if(trackerInWorkspace(providerId)) {
+          notifyReviewPolling();
+        }
+      });
+    }
     connect(provider,
             &heap::integrations::IntegrationProvider::reviewCiUpdated,
             this,
             [this, providerId](const heap::integrations::ExternalTask& review) {
-              if(!liveUpdatesEnabled() || !trackerAutoSync(providerId) ||
+              const auto dismissed = dismissedTasks(providerId);
+              if(!trackerLiveHere(providerId) ||
                  integrationConfig(providerId).value(QStringLiteral("profileId")).toString() != activeProfileId() ||
-                 dismissedTasks(providerId).contains(review.externalId)) {
+                 dismissed.contains(review.externalId) || dismissed.contains(dismissalKey(review.externalId, review.url))) {
                 return;
               }
-              const QScopedValueRollback<bool> fromTracker(m_historySync, true);
-              auto observation = reviewObservation(review);
-              const auto now = QDateTime::currentDateTime();
-              m_reviewSeenAt.insert(review.url, now);
-              QString cardId;
-              for(const Task& t : m_tasks.items()) {
-                if(t.externalProvider == providerId && t.externalUrl == review.url) {
-                  cardId = t.id;
-                  observation.taskId = cardId;
-                  break;
-                }
-              }
-              // Never merge this partial answer as a fresh issue list. Preserve
-              // the user's column, notes, other reviews and all unrelated cards.
-              for(auto it = m_foldedReviews.cbegin(); it != m_foldedReviews.cend(); ++it) {
-                if(it->provider == providerId && it->url == review.url) {
-                  auto folded = it.value();
-                  observation.taskId = it.key();
-                  folded.details = review.details;
-                  folded.seenAt = now;
-                  applyFold(observation.taskId, folded);
-                  break;
-                }
-              }
-              if(!cardId.isEmpty()) {
-                keepFoldedCiCurrent(cardId, review.details);
-              }
-              observeCiAt({observation}, QStringLiteral("tracker:") + providerId, now);
+              applyReviewCiUpdate(providerId, review);
             });
     connect(provider,
             &heap::integrations::IntegrationProvider::changesProbed,
@@ -14234,6 +16210,9 @@ void AppController::applyIntegrationSettings() {
             this,
             [this, providerId, idPrefix, label](const QVector<heap::integrations::ExternalTask>& found, const QStringList& missing) {
               const PendingSyncReport pending = m_pendingLookups.take(providerId);
+              if(pending.profileId != activeProfileId()) {
+                return;
+              }
               const MergeStats settled = settleMissingIssues(providerId, idPrefix, found, missing);
               MergeStats total = pending.stats;
               total.updated += settled.updated;
@@ -14250,10 +16229,16 @@ void AppController::applyIntegrationSettings() {
             this,
             [this, provider, providerId, label](int status, const QString& error) {
               setSyncInFlight(providerId, false);
+              if(!trackerInWorkspace(providerId)) {
+                m_settlePulls.remove(providerId);
+                emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("ticketForm.changed"));
+                return;
+              }
               // The live updates wait out a failure, a 429's Retry-After first,
               // instead of pulling again at the next minute.
               heap::integrations::live::pullFailed(
                   m_liveProbe[providerId], status, provider->lastRetryAfterSecs(), QDateTime::currentDateTime());
+              notifyReviewPolling();
               // A failed follow-up pull is not news: the pull before it answered.
               // It still counts toward the tracker's health (FeatureGate).
               if(m_settlePulls.remove(providerId)) {
@@ -14271,7 +16256,11 @@ void AppController::applyIntegrationSettings() {
                  cfg.value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth") &&
                  !cfg.value(QStringLiteral("refreshToken")).toString().isEmpty()) {
                 m_retriedAfter401.insert(providerId);
-                refreshOAuthToken(providerId, [this, providerId, label, error, status](bool ok) {
+                const auto epoch = m_accessEpoch.value(providerId);
+                refreshOAuthToken(providerId, [this, providerId, label, error, status, epoch](bool ok) {
+                  if(m_accessEpoch.value(providerId) != epoch) {
+                    return;
+                  }
                   if(ok) {
                     syncProviderNow(providerId);
                   } else {
@@ -14316,8 +16305,11 @@ void AppController::applyIntegrationSettings() {
             &heap::integrations::IntegrationProvider::assignableUsersFound,
             this,
             [this, providerId](const QString& externalId, const QString& query, const QVariantList& users, const QString& error) {
-              const QString key = providerId + QChar('\n') + externalId + QChar('\n') + query;
-              const QString taskId = m_assigneeSearches.take(key);
+              const auto key = assigneeSearchKey(providerId, externalId, query);
+              const QString taskId = m_assigneeSearches.take(key).task;
+              if(taskId.isEmpty()) {
+                return;
+              }
               const QDateTime now = fetchNow();
               if(error.isEmpty()) {
                 m_assigneeSearchBackoff.succeeded(key, now);
@@ -14368,6 +16360,9 @@ void AppController::applyIntegrationSettings() {
   // trackers run on RestIssueProvider; the awkward few (Jira, Trello) are
   // bespoke. Adding a provider is a registry entry — no change here.
   for(const heap::integrations::ProviderDescriptor& d : heap::integrations::providerCatalog()) {
+    if(d.archiveOnly) {
+      continue;
+    }
     const QVariantMap cfg = integrationConfig(d.id);
     // A directory has none of the IntegrationProvider verbs, so it is built
     // separately — and unlike a tracker, only when its config actually changed.
@@ -14403,12 +16398,19 @@ void AppController::applyIntegrationSettings() {
       }
     }
     if(provider) {
+      provider->setIssueCreationEnabled(cfg.value(QStringLiteral("writeCreate")).toBool());
+      if(auto* jira = qobject_cast<heap::integrations::JiraProvider*>(provider.get())) {
+        jira->setWorklogEnabled(cfg.value(QStringLiteral("writeWorklog")).toBool());
+      }
       wire(provider.get(), d.id + QStringLiteral("-"), d.displayName);
       m_syncProviderKeys.insert(d.id, buildKey);
       m_syncProviders.push_back(std::move(provider));
     }
   }
 
+  if(m_syncProviderKeys != previousKeys) {
+    resetCiReads();
+  }
   // The rest are gone or changed: their pulls in flight go with them, and
   // none of those will answer now.
   for(auto& old : previous) {
@@ -14423,8 +16425,8 @@ void AppController::applyIntegrationSettings() {
     m_liveProbe[id].inFlight = false;
     // Nor an edit's or a search's answer: those end now, the card goes
     // back. After this rebuild, as the answer would have come.
-    QTimer::singleShot(0, this, [this, id]() {
-      abandonTrackerEdits(id);
+    QTimer::singleShot(0, this, [this, id, through = m_trackerEditSerial]() {
+      abandonTrackerEdits(id, through);
     });
     // Retired, not destroyed: this runs on every settings write, and a write
     // can come from inside a provider's own signal — the tasksFetched handler
@@ -14434,6 +16436,16 @@ void AppController::applyIntegrationSettings() {
     // controller at once, freed once control is back in the event loop.
     old->disconnect(this);
     old->retire();
+    // A reply already in the event queue may finish before deleteLater().
+    // Stop any remaining network work on a connection the user paused.
+    if(!trackerEnabled(id)) {
+      const auto pending = old->findChildren<QNetworkReply*>();
+      for(auto* reply : pending) {
+        if(reply->isRunning()) {
+          reply->abort();
+        }
+      }
+    }
     old.release()->deleteLater();
   }
 
@@ -14509,6 +16521,10 @@ heap::integrations::MattermostClient* AppController::directoryClient(const QStri
           this,
           [this, providerId, label](const QVector<heap::integrations::ExternalContact>& contacts) {
             setSyncInFlight(providerId, false);
+            if(!trackerInWorkspace(providerId)) {
+              emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("ticketForm.changed"));
+              return;
+            }
             const int changed = mergeExternalContacts(providerId, contacts);
             recordSyncHealth(providerId, true, static_cast<int>(contacts.size()), 0, QString());
             emit integrationActionFinished(providerId, QStringLiteral("sync"), true, QString());
@@ -14592,7 +16608,21 @@ void AppController::restoreExternalTask(const QString& providerId, const QString
   QVariantMap byProfile = integrationConfig(providerId).value(QStringLiteral("dismissedTasks")).toMap();
   QStringList ids = byProfile.value(activeProfileId()).toStringList();
   if(ids.removeAll(externalId) == 0) {
-    return;
+    // Older callers supply just a number. Only accept it when unambiguous.
+    const auto prefix = externalId + QChar('\n');
+    QString match;
+    for(const auto& item : std::as_const(ids)) {
+      if(item.startsWith(prefix)) {
+        if(!match.isEmpty()) {
+          return;
+        }
+        match = item;
+      }
+    }
+    if(match.isEmpty()) {
+      return;
+    }
+    ids.removeAll(match);
   }
   byProfile.insert(activeProfileId(), ids);
   setIntegrationField(providerId, QStringLiteral("dismissedTasks"), byProfile);
@@ -14600,8 +16630,7 @@ void AppController::restoreExternalTask(const QString& providerId, const QString
 
 int AppController::mergeExternalContacts(const QString& providerId, const QVector<heap::integrations::ExternalContact>& contacts) {
   // Auto-sync fires wherever the user happens to be, so a background import
-  // must only ever touch the profile the card was connected from. A manual
-  // sync rebinds it — that is what "sync this here" means.
+  // must only ever touch the profile selected in Settings.
   const QString boundProfile = integrationConfig(providerId).value(QStringLiteral("profileId")).toString();
   if(boundProfile.isEmpty()) {
     setIntegrationField(providerId, QStringLiteral("profileId"), activeProfileId());
@@ -14616,6 +16645,12 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
   // Index what is already there. Match on the external id first; fall back to
   // the Mattermost handle so contacts typed by hand before the integration
   // existed get adopted instead of duplicated.
+  const auto endpoint = [](const QString& host, const QString& accountId, const QString& user) {
+    return QString::fromUtf8(QJsonDocument(QJsonArray{host, accountId, user}).toJson(QJsonDocument::Compact));
+  };
+  const auto remember = [](QHash<QString, int>& index, const QString& key, int row) {
+    index.insert(key, index.contains(key) ? -2 : row);
+  };
   QHash<QString, int> byExternalId;
   QHash<QString, int> byHandle;
   for(int i = 0; i < list.size(); ++i) {
@@ -14624,7 +16659,9 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
     if(!ext.isEmpty()) {
       // Already claimed by an external id; another user's handle must not be
       // able to take this row over.
-      byExternalId.insert(ext, i);
+      if(c.value("source").toString(providerId) == providerId) {
+        remember(byExternalId, endpoint(c.value("mmHost").toString(), c.value("mmOwner").toString(), ext), i);
+      }
       continue;
     }
     QString handle = c.value(QStringLiteral("mattermost")).toString().trimmed();
@@ -14632,7 +16669,7 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
       handle.remove(0, 1);
     }
     if(!handle.isEmpty()) {
-      byHandle.insert(handle.toLower(), i);
+      remember(byHandle, handle.toLower(), i);
     }
   }
 
@@ -14656,12 +16693,18 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
     // with the same handle is treated as the different person they are instead
     // of overwriting the first one's row.
     const QString handleKey = ext.username.toLower();
-    int existing = -1;
-    if(byExternalId.contains(ext.externalId)) {
-      existing = byExternalId.value(ext.externalId);
-    } else if(byHandle.contains(handleKey)) {
-      // take(), not value(): QHash::take on a missing key would hand back 0 and
-      // silently claim the first row.
+    const auto key = endpoint(ext.host, ext.accountId, ext.externalId);
+    int existing = byExternalId.value(key, -1);
+    // Migrate an old address only on a unique stable external ID within the
+    // bound profile. A different known server or account always gets a new row.
+    const auto legacy = endpoint({}, {}, ext.externalId);
+    if(existing == -1 && byExternalId.contains(legacy)) {
+      existing = byExternalId.take(legacy);
+    }
+    if(existing == -2) {
+      continue;
+    }
+    if(existing < 0 && byHandle.value(handleKey, -1) >= 0) {
       existing = byHandle.take(handleKey);
     }
     QJsonObject c = existing >= 0 ? list.at(existing).toObject() : QJsonObject{};
@@ -14690,6 +16733,12 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
 
     c.insert(QStringLiteral("mm"), shadow);
     c.insert(QStringLiteral("mmId"), ext.externalId);
+    if(!ext.host.isEmpty() && !ext.accountId.isEmpty()) {
+      c.insert("mmHost", ext.host);
+      c.insert("mmOwner", ext.accountId);
+      c.insert("mmChannels", ext.channels);
+    }
+    byExternalId.insert(key, existing >= 0 ? existing : static_cast<int>(list.size()));
     c.insert(QStringLiteral("source"), providerId);
     if(!c.contains(QStringLiteral("color"))) {
       // Stable across runs: qHash(QString) is seeded per process, so it would
@@ -14700,7 +16749,7 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
 
     // People the user actually talks to are worth having in the rail and in
     // @-autocomplete; a channel roster is not.
-    if(ext.channelLabel == QLatin1String("direct message")) {
+    if(ext.channelLabel == QLatin1String("direct message") && !c.value("personDismissed").toBool()) {
       const QString personId = c.value(QStringLiteral("personId")).toString();
       if(personId.isEmpty() || m_people.indexOfId(personId) < 0) {
         const QString linked = upsertImportedPerson(ext, personId);
@@ -14710,6 +16759,14 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
       }
     }
 
+    const int linkedRow = m_people.indexOfId(c.value("personId").toString());
+    if(linkedRow >= 0) {
+      auto linked = m_people.items().at(linkedRow);
+      if(linked.extra.value("mmLogin").toString() != ext.username) {
+        linked.extra.insert("mmLogin", ext.username);
+        m_people.upsert(linked);
+      }
+    }
     if(c == before) {
       continue;
     }
@@ -14721,7 +16778,6 @@ int AppController::mergeExternalContacts(const QString& providerId, const QVecto
       // under an open editor would retarget the row being edited.
       // Both indexes, or a second server user with the same handle would match
       // this new row by handle and overwrite it, losing the first one.
-      byExternalId.insert(ext.externalId, static_cast<int>(list.size()));
       list.append(c);
     }
   }
@@ -14787,6 +16843,9 @@ QString AppController::upsertImportedPerson(const heap::integrations::ExternalCo
 }
 
 void AppController::retireDirectoryClient(const QString& providerId) {
+  if(m_directoryClients.contains(providerId) && providerId == QLatin1String("mattermost")) {
+    closeMattermost();
+  }
   m_directoryConfigHash.remove(providerId);
   heap::integrations::MattermostClient* client = m_directoryClients.take(providerId);
   if(client == nullptr) {
@@ -14802,21 +16861,18 @@ void AppController::retireDirectoryClient(const QString& providerId) {
   client->deleteLater();
 }
 
-void AppController::fetchDirectory(const QString& providerId, bool rebindProfile) {
-  if(rebindProfile) {
-    // "Sync now" means "sync this, here". Auto-sync gets no say: it fires
-    // wherever the user happens to be.
-    setIntegrationField(providerId, QStringLiteral("profileId"), activeProfileId());
+void AppController::fetchDirectory(const QString& providerId, bool byHand) {
+  if(!trackerInWorkspace(providerId) || m_syncInFlight.contains(providerId) || !trackerEnabled(providerId)) {
+    return;
+  }
+  const QString feature = heap::net::features::sync(providerId);
+  if(byHand) {
+    heap::net::FeatureGate::instance().retryOnce(feature);
+  }
+  if(!heap::net::FeatureGate::instance().allow(feature, /*backoff=*/true) || !bindTrackerHere(providerId)) {
+    return;
   }
   if(heap::integrations::MattermostClient* client = directoryClient(providerId)) {
-    // The same rule as a tracker's pull: back-off, pause, by hand once.
-    const QString feature = heap::net::features::sync(providerId);
-    if(rebindProfile) {
-      heap::net::FeatureGate::instance().retryOnce(feature);
-    }
-    if(!heap::net::FeatureGate::instance().allow(feature, /*backoff=*/true)) {
-      return;
-    }
     setSyncInFlight(providerId, true);
     client->fetchContacts();
   }
@@ -14854,7 +16910,7 @@ void AppController::connectWithCredentials(const QString& providerId, const QVar
               return;
             }
             if(m_secretStore) {
-              m_secretStore->setValue(providerId, QStringLiteral("token"), token);
+              m_secretStore->setValue(providerId, trackerCredentialField(providerId, QStringLiteral("token")), token);
             }
             // authMode=session is what makes Disconnect end the server-side
             // session and drop the token, the way it does for a browser one.
@@ -14926,17 +16982,27 @@ QStringList AppController::missingRequiredFields(const QString& providerId, bool
 
 QVariantMap AppController::integrationConfig(const QString& providerId) const {
   QVariantMap cfg = settingsMap().value("integrations").toMap().value(providerId).toMap();
+  cfg.remove(QStringLiteral("savedConnections"));
+  const auto slot = cfg.value(QStringLiteral("connectionId"), QStringLiteral("primary")).toString();
+  if(heap::integrations::connections::supported(providerId) && !heap::integrations::connections::valid(slot)) {
+    return {};
+  }
   const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(providerId);
   if(d && m_secretStore) {
+    const auto held = cfg.value(QStringLiteral("heldSecrets")).toStringList();
     for(const QString& field : d->secretKeys) {
-      cfg.insert(field, m_secretStore->value(providerId, field));
+      cfg.insert(field,
+                 held.contains(field) ? QString() : m_secretStore->value(providerId, heap::integrations::connections::secret(slot, field)));
     }
     // The refresh token is a secret no card ever shows, so it is not one of the
     // descriptor's secretKeys — and without this it never reached the config,
     // leaving ensureFreshToken / refreshOAuthToken / the 401 retry with nothing
     // to spend: an OAuth session went quiet as soon as its access token expired.
     if(d->oauth.supported) {
-      cfg.insert(QStringLiteral("refreshToken"), m_secretStore->value(providerId, QStringLiteral("refreshToken")));
+      const auto refresh = QStringLiteral("refreshToken");
+      cfg.insert(
+          refresh,
+          held.contains(refresh) ? QString() : m_secretStore->value(providerId, heap::integrations::connections::secret(slot, refresh)));
     }
   }
   return cfg;
@@ -14957,7 +17023,7 @@ void AppController::migrateLegacySecrets() {
     for(const QString& field : d.secretKeys) {
       const QString existing = cfg.value(field).toString();
       if(!existing.isEmpty()) {
-        m_secretStore->setValue(d.id, field, existing);
+        m_secretStore->setValue(d.id, trackerCredentialField(d.id, field), existing);
         cfg.remove(field);
         changed = true;
       }
@@ -14973,6 +17039,12 @@ void AppController::migrateLegacySecrets() {
 }
 
 void AppController::syncProvider(const QString& providerId) {
+  if(const auto* d = heap::integrations::findDescriptor(providerId); d && d->archiveOnly) {
+    const auto message = tr_(d->descKey);
+    emit toast(message);
+    emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
+    return;
+  }
   // One card's "Sync now" is a run of its own: its new cards are what
   // `is:new` shows next (APP-180).
   ++m_syncRunSerial;
@@ -14983,15 +17055,17 @@ void AppController::syncProvider(const QString& providerId) {
     emit integrationActionFinished(providerId, QStringLiteral("sync"), false, message);
     return;
   }
+  if(!trackerInWorkspace(providerId)) {
+    noteSkippedProfiles({providerId});
+    emit integrationActionFinished(providerId, QStringLiteral("sync"), false, tr_("trackerProfile.other"));
+    return;
+  }
   if(m_directoryClients.contains(providerId)) {
-    fetchDirectory(providerId, /*rebindProfile=*/true);
+    fetchDirectory(providerId, /*byHand=*/true);
     return;
   }
   for(const auto& provider : m_syncProviders) {
     if(provider->id() == providerId) {
-      // "Sync now" means "sync this, here" — the same rebind the directory
-      // path does, so the tracker follows a deliberate click to this profile.
-      setIntegrationField(providerId, QStringLiteral("profileId"), activeProfileId());
       syncProviderNow(providerId, /*byHand=*/true);
       return;
     }
@@ -15001,6 +17075,14 @@ void AppController::syncProvider(const QString& providerId) {
 }
 
 void AppController::testIntegration(const QString& providerId) {
+  if(const auto* d = heap::integrations::findDescriptor(providerId); d && d->archiveOnly) {
+    emit integrationActionFinished(providerId, QStringLiteral("test"), false, tr_(d->descKey));
+    return;
+  }
+  if(!trackerEnabled(providerId)) {
+    emit integrationActionFinished(providerId, QStringLiteral("test"), false, tr_("int.disabledSync").arg(providerDisplayName(providerId)));
+    return;
+  }
   const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(providerId);
   if(!d) {
     emit toast(tr_("int.unknown"));
@@ -15035,7 +17117,12 @@ void AppController::testIntegration(const QString& providerId) {
   connect(provider,
           &heap::integrations::IntegrationProvider::connectionTested,
           this,
-          [this, provider, providerId, label](bool ok, const QString& error) {
+          [this, provider, providerId, label, epoch = m_accessEpoch.value(providerId)](bool ok, const QString& error) {
+            if(epoch != m_accessEpoch.value(providerId)) {
+              provider->deleteLater();
+              emit integrationActionFinished(providerId, QStringLiteral("test"), false, tr_("ticketForm.changed"));
+              return;
+            }
             const QString message = ok ? tr_("int.connected").arg(label) : tr_("int.connectFailed").arg(label, providerReason(error));
             emit toast(message, ok ? QStringLiteral("success") : QStringLiteral("error"));
             emit integrationActionFinished(providerId, QStringLiteral("test"), ok, ok ? QString() : message);
@@ -15090,79 +17177,103 @@ bool AppController::openTaskExternal(const QString& taskId) {
   return true;
 }
 
-void AppController::fetchTicketComments(const QString& taskId) {
+void AppController::fetchTicketComments(const QString& taskId, int cursor) {
+  const auto fail = [this, taskId, cursor](const QString& message) {
+    if(cursor > 0) {
+      emit ticketCommentPageLoaded(taskId, cursor, {}, message);
+    } else {
+      emit ticketCommentsLoaded(taskId, {}, message);
+    }
+  };
   const int row = m_tasks.indexOfId(taskId);
-  if(row < 0) {
-    emit ticketCommentsLoaded(taskId, {}, QStringLiteral("unknown task"));
+  if(row < 0 || cursor < 0) {
+    fail(QStringLiteral("unknown task"));
     return;
   }
-  const Task& t = m_tasks.items().at(row);
-  if(t.externalProvider.isEmpty() || t.externalId.isEmpty()) {
-    emit ticketCommentsLoaded(taskId, {}, QStringLiteral("not a ticket"));
+  const auto& t = m_tasks.items().at(row);
+  const auto providerId = t.externalProvider;
+  const auto externalId = t.externalId;
+  const auto project = t.externalMeta.project;
+  if(providerId.isEmpty() || externalId.isEmpty()) {
+    fail(QStringLiteral("not a ticket"));
     return;
   }
-  const QString providerId = t.externalProvider;
-  const QString externalId = t.externalId;
-  // The issue's own repo, which after a cross-project pull is not the one in
-  // the settings card.
-  const QString project = t.externalMeta.project;
-  const QString issueUrl = t.externalUrl;
-
-  ensureFreshToken(providerId, [this, taskId, providerId, externalId, project, issueUrl]() {
-    for(const auto& provider : m_syncProviders) {
-      if(provider->id() != providerId) {
-        continue;
-      }
-      // One connection per fetch, dropped as soon as it answers: the reply
-      // belongs to this request and nothing keeps the comments afterwards.
-      auto* guard = new QObject(this);
-      connect(provider.get(),
-              &heap::integrations::IntegrationProvider::commentsFetched,
-              guard,
-              [this, guard, provider = provider.get(), taskId, externalId, issueUrl](
-                  const QString& id, const QVector<heap::integrations::ExternalComment>& comments, const QString& error) {
-                if(id != externalId) {
-                  return;  // another ticket's reply on the same provider
-                }
-                guard->deleteLater();
-                const int at = m_tasks.indexOfId(taskId);
-                if(error.isEmpty() && at >= 0) {
-                  // Kept for reading offline, and counted on the card.
-                  const int total = provider->lastCommentTotal();
-                  Task t = m_tasks.items().at(at);
-                  storeTicketComments(t, comments, total);
-                  const int count = total >= 0 ? total : static_cast<int>(comments.size());
-                  if(t.externalMeta.commentCount != count) {
-                    t.externalMeta.commentCount = count;
-                    const QScopedValueRollback<bool> fromTracker(m_historySync, true);
-                    m_tasks.upsert(t);
-                    scheduleSave();
-                  }
-                }
-                QVariantList out;
-                out.reserve(comments.size());
-                for(const heap::integrations::ExternalComment& c : comments) {
-                  // Every comment links somewhere: its own URL, an anchor on
-                  // the issue page, or at worst the issue itself.
-                  QString url = c.url;
-                  if(url.isEmpty() && !issueUrl.isEmpty()) {
-                    url = issueUrl + c.anchor;
-                  }
-                  out.append(QVariantMap{{QStringLiteral("author"), c.author},
-                                         {QStringLiteral("login"), c.login},
-                                         {QStringLiteral("email"), c.email},
-                                         {QStringLiteral("mine"), c.mine},
-                                         {QStringLiteral("body"), at >= 0 ? trackerTextAsMarkdown(m_tasks.items().at(at), c.body) : c.body},
-                                         {QStringLiteral("createdAt"), c.createdAt},
-                                         {QStringLiteral("url"), url}});
-                }
-                emit ticketCommentsLoaded(taskId, out, providerReason(error));
-              });
-      provider->fetchComments(externalId, project);
+  if(!matchesCommentAddress(t)) {
+    fail(tr_("ticket.notConnected"));
+    return;
+  }
+  const auto key = commentCacheKey(t);
+  const auto ticket = taskId + QChar('\n') + QString::number(cursor);
+  if(m_commentReads.contains(ticket)) {
+    return;
+  }
+  const auto sequence = ++m_commentSequence;
+  m_commentReads.insert(ticket, sequence);
+  const auto current = [this, key, taskId, ticket, sequence]() {
+    const auto at = m_tasks.indexOfId(taskId);
+    if(at < 0 || m_commentReads.value(ticket) != sequence) {
+      return false;
+    }
+    const auto& now = m_tasks.items().at(at);
+    return commentCacheKey(now) == key && matchesCommentAddress(now);
+  };
+  const auto done = [this, current, taskId, ticket, cursor, sequence, fail](
+                        const QVector<heap::integrations::ExternalComment>& comments, int total, int older, const QString& error) {
+    if(m_commentReads.value(ticket) != sequence) {
       return;
     }
-    emit ticketCommentsLoaded(taskId, {}, tr_("ticket.notConnected"));
-  });
+    const auto valid = current();
+    m_commentReads.remove(ticket);
+    if(!valid || !error.isEmpty()) {
+      fail(valid ? providerReason(error) : tr_("ticket.notConnected"));
+      return;
+    }
+    Task task = m_tasks.items().at(m_tasks.indexOfId(taskId));
+    const auto page = commentPage(task, comments, total, older);
+    if(cursor > 0) {
+      emit ticketCommentPageLoaded(taskId, cursor, renderTicketComments(task, page), {});
+      return;
+    }
+    // Only the newest page goes into the persistent offline cache.
+    storeTicketComments(task, page);
+    const int count = total >= 0  ? total
+                      : older > 0 ? qMax(task.externalMeta.commentCount, static_cast<int>(comments.size()))
+                                  : static_cast<int>(comments.size());
+    if(task.externalMeta.commentCount != count) {
+      task.externalMeta.commentCount = count;
+      const QScopedValueRollback<bool> fromTracker(m_historySync, true);
+      m_tasks.upsert(task);
+      scheduleSave();
+    }
+    QVariantList out;
+    out.reserve(comments.size());
+    for(const auto& c : comments) {
+      out.append(QVariantMap{{QStringLiteral("author"), c.author},
+                             {QStringLiteral("login"), c.login},
+                             {QStringLiteral("email"), c.email},
+                             {QStringLiteral("mine"), c.mine},
+                             {QStringLiteral("body"), trackerTextAsMarkdown(task, c.body)},
+                             {QStringLiteral("createdAt"), c.createdAt},
+                             {QStringLiteral("url"), c.url.isEmpty() ? task.externalUrl + c.anchor : c.url}});
+    }
+    emit ticketCommentsLoaded(taskId, out, {});
+  };
+  ensureFreshToken(
+      providerId,
+      [this, providerId, externalId, project, cursor, current, done]() {
+        if(current()) {
+          for(const auto& provider : m_syncProviders) {
+            if(provider->id() == providerId) {
+              provider->fetchComments(externalId, project, cursor, done);
+              return;
+            }
+          }
+        }
+        done({}, -1, 0, QStringLiteral("not configured"));
+      },
+      [done]() {
+        done({}, -1, 0, QStringLiteral("token refresh failed"));
+      });
 }
 
 bool AppController::isCiErrorLine(const QString& line) const {
@@ -15178,6 +17289,7 @@ QVariantList AppController::integrationCatalog() const {
     m.insert(QStringLiteral("color"), d.color);
     m.insert(QStringLiteral("icon"), d.icon);
     m.insert(QStringLiteral("descKey"), d.descKey);
+    m.insert(QStringLiteral("archiveOnly"), d.archiveOnly);
     m.insert(QStringLiteral("oauth"), d.oauth.supported);
     // oauthReady = this build can run the flow with no help from the user, so
     // "Connect with browser" is truly one-click. That needs a baked-in client
@@ -15193,6 +17305,7 @@ QVariantList AppController::integrationCatalog() const {
     for(const heap::integrations::FieldSpec& f : d.uiFields) {
       QVariantMap fm;
       fm.insert(QStringLiteral("key"), f.key);
+      fm.insert(QStringLiteral("required"), d.requiredKeys.contains(f.key) || d.manualRequiredKeys.contains(f.key));
       fm.insert(QStringLiteral("label"), f.label);
       fm.insert(QStringLiteral("placeholder"), f.placeholder);
       fm.insert(QStringLiteral("mono"), f.mono);
@@ -15232,16 +17345,42 @@ QVariantList AppController::integrationCatalog() const {
 }
 
 QString AppController::integrationSecret(const QString& providerId, const QString& field) const {
-  return m_secretStore ? m_secretStore->value(providerId, field) : QString();
+  return hasIntegrationSecret(providerId, field) ? m_secretStore->value(providerId, trackerCredentialField(providerId, field)) : QString();
 }
 
 bool AppController::hasIntegrationSecret(const QString& providerId, const QString& field) const {
-  return m_secretStore && m_secretStore->has(providerId, field);
+  const auto cfg = settingsMap().value(QStringLiteral("integrations")).toMap().value(providerId).toMap();
+  const auto key = trackerCredentialField(providerId, field);
+  return m_secretStore && !key.isEmpty() && !cfg.value(QStringLiteral("heldSecrets")).toStringList().contains(field) &&
+         m_secretStore->has(providerId, key);
 }
 
 void AppController::setIntegrationSecret(const QString& providerId, const QString& field, const QString& value) {
+  const auto key = trackerCredentialField(providerId, field);
+  if(key.isEmpty()) {
+    return;
+  }
+  const auto cfg = integrationConfig(providerId);
+  auto held = cfg.value(QStringLiteral("heldSecrets")).toStringList();
+  QVariantMap fields;
+  const bool replacement = cfg.value(field).toString() != value;
+  if(held.removeAll(field)) {
+    fields.insert(QStringLiteral("heldSecrets"), held);
+  }
+  if(replacement) {
+    invalidateTrackerAccess(providerId);
+    if(cfg.value(QStringLiteral("connected")).toBool() || !cfg.value(field).toString().isEmpty()) {
+      fields.insert(QStringLiteral("accountId"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+      if(value.isEmpty() && field == QLatin1String("token")) {
+        fields.insert(QStringLiteral("connected"), false);
+      }
+    }
+  }
+  if(replacement && providerId == QLatin1String("mattermost")) {
+    closeMattermost();
+  }
   if(m_secretStore) {
-    m_secretStore->setValue(providerId, field, value);
+    m_secretStore->setValue(providerId, key, value);
   }
   // Pasting a personal access token over a browser session ends that session.
   // Leaving authMode=oauth behind would send the new token as a Bearer, which
@@ -15249,16 +17388,25 @@ void AppController::setIntegrationSecret(const QString& providerId, const QStrin
   if(field == QStringLiteral("token") &&
      integrationConfig(providerId).value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth")) {
     if(m_secretStore) {
-      m_secretStore->remove(providerId, QStringLiteral("refreshToken"));
+      m_secretStore->remove(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")));
     }
-    setIntegrationFields(providerId, {{QStringLiteral("authMode"), QString()}, {QStringLiteral("tokenExpiresAt"), QString()}});
+    fields.insert(QStringLiteral("authMode"), QString());
+    fields.insert(QStringLiteral("tokenExpiresAt"), QString());
   }
-  applyIntegrationSettings();
+  if(fields.isEmpty()) {
+    applyIntegrationSettings();
+  } else {
+    setIntegrationFields(providerId, fields);
+  }
   emit integrationSecretsChanged();
 }
 
 void AppController::connectIntegrationManually(const QString& providerId) {
   const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(providerId);
+  if(d && d->archiveOnly) {
+    emit toast(tr_(d->descKey));
+    return;
+  }
   if(d == nullptr) {
     emit toast(tr_("int.unknown"));
     return;
@@ -15282,7 +17430,7 @@ void AppController::connectIntegrationManually(const QString& providerId) {
   // base URL typed right here would never be used.
   if(integrationConfig(providerId).value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth")) {
     if(m_secretStore) {
-      m_secretStore->remove(providerId, QStringLiteral("refreshToken"));
+      m_secretStore->remove(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")));
     }
     fields.insert(QStringLiteral("authMode"), QString());
     fields.insert(QStringLiteral("tokenExpiresAt"), QString());
@@ -15293,6 +17441,7 @@ void AppController::connectIntegrationManually(const QString& providerId) {
 }
 
 void AppController::disconnectIntegration(const QString& providerId) {
+  invalidateTrackerAccess(providerId);
   const QVariantMap cfg = integrationConfig(providerId);
   const QString authMode = cfg.value(QStringLiteral("authMode")).toString();
   // End the server-side session before dropping the token, or it stays alive
@@ -15302,19 +17451,41 @@ void AppController::disconnectIntegration(const QString& providerId) {
       client->logout();
     }
   }
-  QVariantMap fields{{QStringLiteral("connected"), false}};
+  QVariantMap fields{{QStringLiteral("connected"), false}, {QStringLiteral("enabled"), true}};
+  for(auto it = cfg.constBegin(); it != cfg.constEnd(); ++it) {
+    if(it.key().startsWith(QStringLiteral("write"))) {
+      fields.insert(it.key(), false);
+    }
+  }
   // A PAT is the user's own credential and is left where it is, so "disconnect,
   // reconnect" doesn't mean "paste the token again". Tokens this app obtained
   // are ours to drop.
   if(!authMode.isEmpty()) {
     if(m_secretStore) {
-      m_secretStore->remove(providerId, QStringLiteral("token"));
-      m_secretStore->remove(providerId, QStringLiteral("refreshToken"));
+      m_secretStore->remove(providerId, trackerCredentialField(providerId, QStringLiteral("token")));
+      m_secretStore->remove(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")));
     }
     fields.insert(QStringLiteral("authMode"), QString());
     fields.insert(QStringLiteral("tokenExpiresAt"), QString());
   }
   setIntegrationFields(providerId, fields);
+  emit integrationSecretsChanged();
+}
+
+void AppController::forgetIntegration(const QString& providerId) {
+  const auto* d = heap::integrations::findDescriptor(providerId);
+  if(!d || !m_secretStore) {
+    return;
+  }
+  disconnectIntegration(providerId);
+  for(const auto& field : d->secretKeys) {
+    m_secretStore->remove(providerId, trackerCredentialField(providerId, field));
+  }
+  m_secretStore->remove(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")));
+  setIntegrationFields(providerId,
+                       {{QStringLiteral("accountId"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                        {QStringLiteral("heldSecrets"), QString()},
+                        {QStringLiteral("profileId"), QString()}});
   emit integrationSecretsChanged();
 }
 
@@ -15337,9 +17508,13 @@ void AppController::setIntegrationFields(const QString& providerId, const QVaria
   }
   integrations.insert(providerId, cfg);
   settings.insert(QStringLiteral("integrations"), integrations);
-  m_appSettingsJson = QJsonDocument(QJsonObject::fromVariantMap(settings)).toJson(QJsonDocument::Compact);
-  emit appSettingsJsonChanged();  // rebuilds providers + refreshes the QML settings copy
-  scheduleSave();
+  const auto json = QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(settings)).toJson(QJsonDocument::Compact));
+  if(json == m_appSettingsJson) {
+    // A keychain credential can change without altering a visible field.
+    applyIntegrationSettings();
+    return;
+  }
+  setAppSettingsJson(json);
 }
 
 void AppController::ensureFreshToken(const QString& providerId, std::function<void()> then, std::function<void()> onFail) {
@@ -15370,6 +17545,9 @@ void AppController::ensureFreshToken(const QString& providerId, std::function<vo
 }
 
 QString AppController::providerReason(const QString& reason) const {
+  if(reason.startsWith(QStringLiteral("ci."))) {
+    return tr_(reason);
+  }
   return heap::integrations::translateProviderReason(reason, m_language == QStringLiteral("ru"));
 }
 
@@ -15425,6 +17603,7 @@ void AppController::recordTaskChange(const Task* before, const Task& after) {
 
 int AppController::applyTrackerStatusChanges(const QString& providerId, const QVector<heap::integrations::ExternalStatusChange>& changes) {
   namespace st = heap::integrations::statustime;
+  const auto scope = scopeFingerprintFor(providerId);
   const QString pid = activeProfileId();
   const QDateTime now = QDateTime::currentDateTime();
   int changed = 0;
@@ -15438,7 +17617,8 @@ int AppController::applyTrackerStatusChanges(const QString& providerId, const QV
     const QDateTime at = qMin(c.at, now);
     for(int row = 0; row < m_tasks.items().size(); ++row) {
       const Task& cur = m_tasks.items().at(row);
-      if(cur.externalProvider != providerId || cur.externalId != c.externalId) {
+      if(cur.externalProvider != providerId || cur.externalId != c.externalId ||
+         !heap::integrations::connections::sameSlot(cur.externalMeta.scope, scope)) {
         continue;
       }
       // Moved again since the pull that asked: the next one asks again.
@@ -15482,6 +17662,7 @@ void AppController::countStatusTimeTries(const QString& providerId,
   if(asked.isEmpty() || answered.isEmpty()) {
     return;
   }
+  const auto scope = scopeFingerprintFor(providerId);
   QSet<QString> got;
   for(const heap::integrations::ExternalStatusChange& c : answered) {
     got.insert(c.externalId);
@@ -15489,7 +17670,8 @@ void AppController::countStatusTimeTries(const QString& providerId,
   bool changed = false;
   for(int row = 0; row < m_tasks.items().size(); ++row) {
     const Task& cur = m_tasks.items().at(row);
-    if(cur.externalProvider != providerId || !asked.contains(cur.externalId) || got.contains(cur.externalId)) {
+    if(cur.externalProvider != providerId || !asked.contains(cur.externalId) || got.contains(cur.externalId) ||
+       !heap::integrations::connections::sameSlot(cur.externalMeta.scope, scope)) {
       continue;
     }
     const QString status = cur.externalMeta.status;
@@ -15550,15 +17732,19 @@ QVariantList AppController::integrationHealthAt(const QDateTime& now) const {
   QVariantList out;
   for(const ProviderDescriptor& d : providerCatalog()) {
     const QVariantMap cfg = integrations.value(d.id).toMap();
-    if(!cfg.value(QStringLiteral("connected"), false).toBool()) {
+    if(d.archiveOnly || !cfg.value(QStringLiteral("connected"), false).toBool()) {
       continue;
     }
     const ProviderHealth h = m_syncHealth.value(d.id);
+    const auto bound = cfg.value(QStringLiteral("profileId")).toString();
     const bool failing = h.failing();
     static const char* const kKinds[] = {"", "auth", "forbidden", "notFound", "rateLimited", "server", "network", "other"};
     out.append(QVariantMap{
         {QStringLiteral("id"), d.id},
         {QStringLiteral("name"), d.displayName},
+        {QStringLiteral("profileId"), bound},
+        {QStringLiteral("profileName"), trackerProfileName(bound)},
+        {QStringLiteral("elsewhere"), !bound.isEmpty() && bound != activeProfileId()},
         {QStringLiteral("lastOk"), relativeAge(h.lastOk, now, ru)},
         {QStringLiteral("items"), h.lastItems},
         {QStringLiteral("failing"), failing},
@@ -15613,9 +17799,13 @@ void AppController::scheduleRefreshRetry(const QString& providerId) {
     return;
   }
   m_refreshRetryArmed.insert(providerId);
-  QTimer::singleShot(heap::net::retryDelayMs(failures), this, [this, providerId]() {
+  const auto epoch = m_accessEpoch.value(providerId);
+  QTimer::singleShot(heap::net::retryDelayMs(failures), this, [this, providerId, epoch]() {
+    if(m_accessEpoch.value(providerId) != epoch) {
+      return;
+    }
     m_refreshRetryArmed.remove(providerId);
-    if(!m_offlineProviders.contains(providerId)) {
+    if(!m_offlineProviders.contains(providerId) || !trackerInWorkspace(providerId)) {
       return;  // back already, or signed out meanwhile
     }
     // The tracker's sync is paused: its daily probe renews the token, nothing
@@ -15647,6 +17837,11 @@ QString AppController::scopeFingerprintFor(const QString& providerId) const {
   return heap::integrations::scopeFingerprint(*d, integrationConfig(providerId));
 }
 
+bool AppController::trackerMatchesScope(const QString& providerId, const QString& scope) const {
+  const auto current = scopeFingerprintFor(providerId);
+  return scope.isEmpty() ? heap::integrations::connections::sameSlot(scope, current) : current == scope;
+}
+
 void AppController::queueTrackerPush(const QString& taskId, const QString& status) {
   const int row = m_tasks.indexOfId(taskId);
   if(row < 0) {
@@ -15676,9 +17871,18 @@ void AppController::flushQueuedPushes(const QString& providerId) {
     return;
   }
   QStringList ids;
+  const auto scope = scopeFingerprintFor(providerId);
   for(const Task& t : m_tasks.items()) {
     // A move held by a status conflict waits for the user, not for a sync.
-    if(t.externalProvider == providerId && t.externalMeta.pushQueued && !t.externalMeta.conflicts.contains(QStringLiteral("status"))) {
+    const auto& meta = t.externalMeta;
+    if(t.externalProvider != providerId || !meta.pushQueued || meta.conflicts.contains(QStringLiteral("status")) ||
+       !heap::integrations::connections::sameSlot(meta.scope, scope)) {
+      continue;
+    }
+    // A changed filter can leave a card from this account outside its new
+    // scope. Dequeue it so Auto can mark the move held locally, without
+    // sending a request. Another account's queue must stay untouched.
+    if(meta.outOfScope || meta.goneUpstream || meta.scope.isEmpty() || meta.scope == scope) {
       ids.append(t.id);
     }
   }
@@ -15853,60 +18057,52 @@ void AppController::keepGoneTicketLocally(const QString& taskId) {
 }
 
 QVariantMap AppController::runningTimer() const {
+  const auto row = [](const Task& t, const QString& profileId) {
+    const auto elapsed = qMax<qint64>(0, t.timerStartedAt.secsTo(QDateTime::currentDateTime()));
+    return QVariantMap{{"id", t.id},
+                       {"title", t.title},
+                       {"key", t.externalProvider.isEmpty() ? t.id : externalKeyOf(t)},
+                       {"profileId", profileId},
+                       {"startedAt", t.timerStartedAt},
+                       {"trackedSeconds", t.trackedSeconds},
+                       {"seconds", t.trackedSeconds + elapsed}};
+  };
   for(const Task& t : m_tasks.items()) {
     if(t.timerStartedAt.isValid()) {
-      int secs = t.trackedSeconds + static_cast<int>(t.timerStartedAt.secsTo(QDateTime::currentDateTime()));
-      return QVariantMap{
-          {QStringLiteral("id"), t.id},
-          {QStringLiteral("title"), t.title},
-          {QStringLiteral("key"), t.externalProvider.isEmpty() ? t.id : externalKeyOf(t)},
-          {QStringLiteral("seconds"), qMax(0, secs)},
-      };
+      return row(t, m_activeProfileId);
     }
   }
-  // A timer started before a profile switch keeps running there; show it with
-  // the profile's name instead of nothing (IDIOT-CAL-6).
-  for(const Profile& p : m_profiles) {
+  for(const auto& p : m_profiles) {
     if(p.id == m_activeProfileId) {
       continue;
     }
-    for(const Task& t : p.tasks) {
-      if(t.timerStartedAt.isValid()) {
-        const int secs = t.trackedSeconds + static_cast<int>(t.timerStartedAt.secsTo(QDateTime::currentDateTime()));
-        return QVariantMap{
-            {QStringLiteral("id"), t.id},
-            {QStringLiteral("title"), t.title},
-            {QStringLiteral("key"), t.externalProvider.isEmpty() ? t.id : externalKeyOf(t)},
-            {QStringLiteral("seconds"), qMax(0, secs)},
-            {QStringLiteral("profile"), p.name},
-        };
+    for(const auto& t : p.tasks) {
+      if(!t.timerStartedAt.isValid()) {
+        continue;
       }
+      auto data = row(t, p.id);
+      data["profile"] = p.name;
+      return data;
     }
   }
   return {};
 }
 
-void AppController::keepSecretsInFile() {
-  const QString providerId = m_keychainProblem.value(QStringLiteral("provider")).toString();
-  if(m_secretStore && !providerId.isEmpty()) {
-    m_secretStore->keepInFile(providerId);
-  }
-  dismissKeychainProblem();
-}
-
 void AppController::retryKeychain() {
-  const QString providerId = m_keychainProblem.value(QStringLiteral("provider")).toString();
-  dismissKeychainProblem();
-  if(m_secretStore && !providerId.isEmpty()) {
-    m_secretStore->retryKeychain(providerId);
-  }
-}
-
-void AppController::dismissKeychainProblem() {
-  if(m_keychainProblem.isEmpty()) {
+  const auto ids = m_keychainProblem.value("services").toMap().keys();
+  if(!m_secretStore || ids.isEmpty()) {
     return;
   }
   m_keychainProblem.clear();
+  emit keychainProblemChanged();
+  m_secretStore->retryProviders(ids);
+}
+
+void AppController::dismissKeychainProblem() {
+  if(m_keychainProblem.isEmpty() || m_keychainProblem.value("dismissed").toBool()) {
+    return;
+  }
+  m_keychainProblem.insert("dismissed", true);
   emit keychainProblemChanged();
 }
 
@@ -15922,15 +18118,17 @@ QString AppController::keychainName() const {
 
 void AppController::archiveOutOfScope(const QString& providerId) {
   QStringList ids;
+  const auto scope = scopeFingerprintFor(providerId);
   for(const Task& t : m_tasks.items()) {
-    if(t.externalProvider == providerId && t.externalMeta.outOfScope && !t.archived) {
+    if(t.externalProvider == providerId && t.externalMeta.outOfScope && !t.archived &&
+       heap::integrations::connections::sameSlot(t.externalMeta.scope, scope)) {
       ids.append(t.id);
     }
   }
   if(ids.isEmpty()) {
     return;
   }
-  const UndoScope scope(this, tr_("int.outOfScopeArchived").arg(ids.size()));
+  const UndoScope undo(this, tr_("int.outOfScopeArchived").arg(ids.size()));
   for(const QString& id : ids) {
     m_tasks.setArchived(id, true);
   }
@@ -15954,6 +18152,7 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
     return;
   }
   m_refreshing.insert(providerId);
+  const auto epoch = m_accessEpoch.value(providerId);
 
   QString host = cfg.value(QStringLiteral("host")).toString().trimmed();
   if(host.isEmpty()) {
@@ -15985,8 +18184,12 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
   }
   const QString label = d->displayName;
   heap::integrations::refreshAccessToken(
-      m_oauthNam, p, [this, providerId, label, done = std::move(done)](const heap::integrations::OAuthResult& r) {
+      m_oauthNam, p, [this, providerId, label, epoch, done = std::move(done)](const heap::integrations::OAuthResult& r) {
         m_refreshing.remove(providerId);
+        if(m_accessEpoch.value(providerId) != epoch || !trackerEnabled(providerId)) {
+          done(false);
+          return;
+        }
         if(!r.ok) {
           qWarning() << providerId << "token refresh failed:" << r.httpStatus << r.error;
           if(!r.grantRejected) {
@@ -16004,7 +18207,7 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
           m_offlineProviders.remove(providerId);
           m_refreshFailures.remove(providerId);
           emit integrationStatesChanged();
-          setIntegrationField(providerId, QStringLiteral("connected"), false);
+          disconnectIntegration(providerId);
           emit toast(tr_("int.sessionExpired").arg(label), QStringLiteral("warning"));
           done(false);
           return;
@@ -16015,9 +18218,9 @@ void AppController::refreshOAuthToken(const QString& providerId, std::function<v
           // dead. Dying between the two writes must not leave a live access
           // token paired with a refresh token that can never be spent.
           if(!r.refreshToken.isEmpty()) {
-            m_secretStore->setValue(providerId, QStringLiteral("refreshToken"), r.refreshToken);
+            m_secretStore->setValue(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")), r.refreshToken);
           }
-          m_secretStore->setValue(providerId, QStringLiteral("token"), r.accessToken);
+          m_secretStore->setValue(providerId, trackerCredentialField(providerId, QStringLiteral("token")), r.accessToken);
         }
         setIntegrationField(providerId, QStringLiteral("tokenExpiresAt"), heap::integrations::expiryToString(r.expiresAt));
         done(true);
@@ -16041,8 +18244,12 @@ void AppController::resolveJiraSite(const QString& accessToken, const QString& l
   req.setRawHeader("User-Agent", "tabless-sync");
 
   QNetworkReply* reply = m_oauthNam->get(req);
-  connect(reply, &QNetworkReply::finished, this, [this, reply, label]() {
+  const auto epoch = m_accessEpoch.value(kProviderId);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, label, epoch]() {
     reply->deleteLater();
+    if(m_accessEpoch.value(kProviderId) != epoch || !trackerEnabled(kProviderId)) {
+      return;
+    }
     const QByteArray body = reply->readAll();
     if(reply->error() != QNetworkReply::NoError) {
       emit toast(
@@ -16076,6 +18283,11 @@ void AppController::resolveJiraSite(const QString& accessToken, const QString& l
 }
 
 void AppController::connectOAuth(const QString& providerId) {
+  if(!trackerEnabled(providerId)) {
+    emit integrationActionFinished(
+        providerId, QStringLiteral("oauth"), false, tr_("int.disabledSync").arg(providerDisplayName(providerId)));
+    return;
+  }
   const heap::integrations::ProviderDescriptor* d = heap::integrations::findDescriptor(providerId);
   if(!d || !d->oauth.supported) {
     emit toast(tr_("int.noBrowser"), QStringLiteral("error"));
@@ -16153,61 +18365,86 @@ void AppController::connectOAuth(const QString& providerId) {
   const QString label = d->displayName;
   // Device flow surfaces a user code the person types in the browser — relay it
   // to the Integrations card as a banner.
-  connect(mgr, &heap::integrations::OAuthManager::userCode, this, [this, providerId, label](const QString& code, const QString& uri) {
-    emit oauthDeviceCode(providerId, code, uri);
-    emit toast(tr_("int.deviceCode").arg(label, uri, code));
-  });
-  connect(mgr, &heap::integrations::OAuthManager::finished, this, [this, providerId, label, mgr](const heap::integrations::OAuthResult& r) {
-    mgr->deleteLater();
-    emit oauthDeviceCode(providerId, QString(), QString());  // clear the banner
-    if(!r.ok) {
-      const QString message = tr_("int.signInFailed").arg(label, providerReason(r.error));
-      emit toast(message, QStringLiteral("error"));
-      emit integrationActionFinished(providerId, QStringLiteral("oauth"), false, message);
-      return;
-    }
-    emit integrationActionFinished(providerId, QStringLiteral("oauth"), true, QString());
-    if(m_secretStore) {
-      // Same order as refreshOAuthToken: the refresh token goes in first.
-      if(!r.refreshToken.isEmpty()) {
-        m_secretStore->setValue(providerId, QStringLiteral("refreshToken"), r.refreshToken);
-      }
-      m_secretStore->setValue(providerId, QStringLiteral("token"), r.accessToken);
-    }
-    // Atlassian's token is not bound to a site: the API base is
-    // api.atlassian.com/ex/jira/{cloudId}, and the cloudId has to be asked for.
-    // Until that answer arrives the card cannot say "connected" — without a
-    // cloudId JiraProvider has no API base at all, so a card marked connected
-    // here built no provider and synced nothing while claiming to work. That is
-    // exactly what a self-hosted Jira hits: the gateway has never heard of it.
-    const bool needsSite = providerId == QStringLiteral("jira");
-    // One write: each one rebuilds every provider, and doing that three times
-    // in a row could tear down a request already in flight.
-    setIntegrationFields(providerId,
-                         {
-                             {QStringLiteral("authMode"), QStringLiteral("oauth")},
-                             // When the token expires. Without it the access token was
-                             // used until the provider started refusing it, which read
-                             // as an empty sync.
-                             {QStringLiteral("tokenExpiresAt"), heap::integrations::expiryToString(r.expiresAt)},
-                             {QStringLiteral("connected"), !needsSite},
-                         });
-    if(needsSite) {
-      resolveJiraSite(r.accessToken, label);
-      return;
-    }
-    // Signing in says who you are, not what to sync. Asana still needs a
-    // workspace, ClickUp a list, Sentry an org and project, Bitbucket a repo —
-    // and those live under Advanced, so the card used to read "connected" and
-    // then quietly sync nothing.
-    const QStringList missing = missingRequiredFields(providerId);
-    if(missing.isEmpty()) {
-      emit toast(tr_("int.browserConnected").arg(label));
-    } else {
-      emit toast(tr_("int.signedInNeeds").arg(label, missing.join(QStringLiteral(", "))));
-      emit integrationNeedsFields(providerId, missing);
-    }
-  });
+  invalidateTrackerAccess(providerId);
+  const auto epoch = m_accessEpoch.value(providerId);
+  m_browserSignIns.insert(providerId, mgr);
+  connect(
+      mgr, &heap::integrations::OAuthManager::userCode, this, [this, providerId, label, epoch](const QString& code, const QString& uri) {
+        if(epoch != m_accessEpoch.value(providerId)) {
+          return;
+        }
+        emit oauthDeviceCode(providerId, code, uri);
+        emit toast(tr_("int.deviceCode").arg(label, uri, code));
+      });
+  connect(mgr,
+          &heap::integrations::OAuthManager::finished,
+          this,
+          [this, providerId, label, mgr, epoch](const heap::integrations::OAuthResult& r) {
+            mgr->deleteLater();
+            if(m_browserSignIns.value(providerId) == mgr) {
+              m_browserSignIns.remove(providerId);
+            }
+            if(epoch != m_accessEpoch.value(providerId) || !trackerEnabled(providerId)) {
+              return;
+            }
+            emit oauthDeviceCode(providerId, QString(), QString());  // clear the banner
+            if(!r.ok) {
+              const QString message = tr_("int.signInFailed").arg(label, providerReason(r.error));
+              emit toast(message, QStringLiteral("error"));
+              emit integrationActionFinished(providerId, QStringLiteral("oauth"), false, message);
+              return;
+            }
+            emit integrationActionFinished(providerId, QStringLiteral("oauth"), true, QString());
+            if(m_secretStore) {
+              // Same order as refreshOAuthToken: the refresh token goes in first.
+              if(!r.refreshToken.isEmpty()) {
+                m_secretStore->setValue(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")), r.refreshToken);
+              }
+              m_secretStore->setValue(providerId, trackerCredentialField(providerId, QStringLiteral("token")), r.accessToken);
+            }
+            // Atlassian's token is not bound to a site: the API base is
+            // api.atlassian.com/ex/jira/{cloudId}, and the cloudId has to be asked for.
+            // Until that answer arrives the card cannot say "connected" — without a
+            // cloudId JiraProvider has no API base at all, so a card marked connected
+            // here built no provider and synced nothing while claiming to work. That is
+            // exactly what a self-hosted Jira hits: the gateway has never heard of it.
+            const bool needsSite = providerId == QStringLiteral("jira");
+            // One write: each one rebuilds every provider, and doing that three times
+            // in a row could tear down a request already in flight.
+            auto held = integrationConfig(providerId).value(QStringLiteral("heldSecrets")).toStringList();
+            held.removeAll(QStringLiteral("token"));
+            if(!r.refreshToken.isEmpty()) {
+              held.removeAll(QStringLiteral("refreshToken"));
+            } else if(m_secretStore) {
+              m_secretStore->remove(providerId, trackerCredentialField(providerId, QStringLiteral("refreshToken")));
+            }
+            setIntegrationFields(providerId,
+                                 {
+                                     {QStringLiteral("authMode"), QStringLiteral("oauth")},
+                                     {QStringLiteral("accountId"), QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                                     {QStringLiteral("heldSecrets"), held},
+                                     // When the token expires. Without it the access token was
+                                     // used until the provider started refusing it, which read
+                                     // as an empty sync.
+                                     {QStringLiteral("tokenExpiresAt"), heap::integrations::expiryToString(r.expiresAt)},
+                                     {QStringLiteral("connected"), !needsSite},
+                                 });
+            if(needsSite) {
+              resolveJiraSite(r.accessToken, label);
+              return;
+            }
+            // Signing in says who you are, not what to sync. Asana still needs a
+            // workspace, ClickUp a list, Sentry an org and project, Bitbucket a repo —
+            // and those live under Advanced, so the card used to read "connected" and
+            // then quietly sync nothing.
+            const QStringList missing = missingRequiredFields(providerId);
+            if(missing.isEmpty()) {
+              emit toast(tr_("int.browserConnected").arg(label));
+            } else {
+              emit toast(tr_("int.signedInNeeds").arg(label, missing.join(QStringLiteral(", "))));
+              emit integrationNeedsFields(providerId, missing);
+            }
+          });
   if(deviceFlow) {
     emit toast(tr_("int.browserStarting").arg(label));
   } else {
@@ -16285,7 +18522,7 @@ void AppController::snapshotActiveProfile() {
     return;
   }
   Profile& p = m_profiles[i];
-  p.tasks = m_tasks.items();
+  p.tasks = committedTrackerTasks();
   p.people = m_people.items();
   p.statuses = m_statuses;
   p.docsState = m_docsState;
@@ -16315,6 +18552,11 @@ void AppController::snapshotActiveProfile() {
 }
 
 void AppController::applyProfileToModels(const Profile& p) {
+  if(!m_blockedStuckIds.isEmpty()) {
+    m_blockedStuckIds.clear();
+    m_tasks.setBlockedStuckIds({});
+    emit blockedStuckChanged();
+  }
   m_statusLog = p.statusLog;
   m_waitingOn = p.waitingOn;
   emit waitingOnChanged();
@@ -16456,6 +18698,7 @@ const QStringList& knownRootKeys() {
                                    QStringLiteral("settings"),
                                    QStringLiteral("taskSeq"),
                                    QStringLiteral("taskHistory"),
+                                   QStringLiteral("calendarReads"),
                                    QStringLiteral("mrThreadIgnores"),
                                    QStringLiteral("mrWaitSnoozes"),
                                    QStringLiteral("mrWaitsDay"),
@@ -16510,6 +18753,7 @@ const QStringList& knownSettingsKeys() {
                                    QStringLiteral("installId"),
                                    QStringLiteral("shortcuts"),
                                    QStringLiteral("shortcutsSchema"),
+                                   QStringLiteral("shortcutChoices"),
                                    QStringLiteral("sectionViews"),
                                    QStringLiteral("app")};
   return keys;
@@ -16659,6 +18903,8 @@ bool AppController::recoverFromNewestBackup(QJsonObject& out, QString& fromPath)
     bf.close();
     if(!doc.isNull() && doc.isObject() && heap::storage::validateShape(doc.object())) {
       out = doc.object();
+      heap::sync::resetRestoredScope(out);
+      heap::profiles::freezeStateTimers(out, QDateTime::fromString(fi.fileName().mid(6, 15), QStringLiteral("yyyyMMdd-HHmmss")));
       fromPath = fi.absoluteFilePath();
       return true;
     }
@@ -16729,13 +18975,19 @@ QJsonObject AppController::buildStateHead() {
   // reached nobody who had ever launched the app. A cleared binding is still
   // stored: an empty string differs from its default, which is the point.
   QJsonObject shortcutsObj;
+  QJsonArray choices;
   for(const QVariant& v : m_shortcuts) {
     const QVariantMap m = v.toMap();
-    if(m.value("sequence").toString() != m.value("defaultSequence").toString()) {
-      shortcutsObj[m.value("id").toString()] = m.value("sequence").toString();
+    const QString id = m.value("id").toString();
+    if(m_shortcutChoices.contains(id)) {
+      choices.append(id);
+    }
+    if(m_shortcutChoices.contains(id) || m.value("sequence").toString() != m.value("defaultSequence").toString()) {
+      shortcutsObj[id] = m.value("sequence").toString();
     }
   }
   s["shortcuts"] = shortcutsObj;
+  s["shortcutChoices"] = choices;
   s["shortcutsSchema"] = kShortcutsSchema;
   s["keymapScheme"] = m_keymapScheme;
 
@@ -16756,6 +19008,9 @@ QJsonObject AppController::buildStateHead() {
   head["activeProfileId"] = m_activeProfileId;
   head["settings"] = s;
   head["taskSeq"] = seq;
+  if(!m_calendarReads.isEmpty()) {
+    head["calendarReads"] = m_calendarReads;
+  }
   if(!m_threadIgnores.isEmpty()) {
     head["mrThreadIgnores"] = m_threadIgnores;
   }
@@ -16825,7 +19080,9 @@ void AppController::saveStateNow() {
   const QString historyDir = heap::history::dirFor(heap::paths::dataDir());
   const heap::history::Policy historyPolicy = heap::history::policyFrom(settingsMap().value("data").toMap());
 
-  auto job = [head, profiles, events, history, path, backups, backupDue, writer, historyDir, historyPolicy]() {
+  const bool forUpdate = m_exitStage == ExitStage::SavingForUpdate;
+  const bool forImport = m_profileTransfer && m_profileTransfer->awaitingSnapshot();
+  auto job = [head, profiles, events, history, path, backups, backupDue, writer, historyDir, historyPolicy, forUpdate, forImport]() {
     QJsonObject root = head;
     QJsonArray profilesArr;
     for(const Profile& p : profiles) {
@@ -16855,6 +19112,14 @@ void AppController::saveStateNow() {
       heap::recovery::append(
           QString::fromLatin1(heap::recovery::kWriteFailed),
           {{QStringLiteral("path"), path}, {QStringLiteral("bytes"), bytes.size()}, {QStringLiteral("error"), outcome.error}});
+    } else if(forUpdate) {
+      outcome.updateSnapshot =
+          !heap::history::write(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), QStringLiteral("update"))
+               .isEmpty();
+    } else if(forImport) {
+      outcome.importSnapshot =
+          !heap::history::write(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), QStringLiteral("import"))
+               .isEmpty();
     } else {
       heap::history::maybeSnapshot(historyDir, bytes, heap::history::summarize(root), QDateTime::currentDateTime(), historyPolicy);
     }
@@ -16864,6 +19129,10 @@ void AppController::saveStateNow() {
 }
 
 void AppController::onSaveFinished(const heap::storage::SaveOutcome& outcome) {
+  personalSyncSaved(outcome);
+  if(m_profileTransfer) {
+    m_profileTransfer->afterSave(outcome);
+  }
   if(outcome.ok) {
     m_saveRetryStep = 0;
     if(m_saveRetryTimer) {
@@ -16873,6 +19142,7 @@ void AppController::onSaveFinished(const heap::storage::SaveOutcome& outcome) {
       setStorageState(QStringLiteral("ok"), QString());
       emit toast(tr_("storage.savedAgain"));
     }
+    finishExitSave(outcome);
     return;
   }
   // A newer save already landed: this failure is stale.
@@ -16890,6 +19160,7 @@ void AppController::onSaveFinished(const heap::storage::SaveOutcome& outcome) {
   if(m_saveRetryTimer && !m_saveBlocked) {
     m_saveRetryTimer->start(kRetryMs[step]);
   }
+  finishExitSave(outcome);
 }
 
 void AppController::setStorageStateT(const QString& state, const QVector<QPair<QString, QStringList>>& spec) {
@@ -17004,6 +19275,8 @@ void AppController::reloadStateFromDisk() {
   m_profiles.clear();
   m_activeProfileId.clear();
   m_rootExtra = {};
+  m_calendarReads = {};
+  m_calSubState.clear();
   m_history.clear();
   m_threadIgnores = {};
   m_waitSnoozes = {};
@@ -17196,6 +19469,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
   // Task history (APP-165): a root key with no schema rung — absent means
   // none, and a build that does not know it carries it through untouched.
   m_history = heap::history::TaskHistory::fromJson(root.value(QStringLiteral("taskHistory")).toObject());
+  m_calendarReads = root.value(QStringLiteral("calendarReads")).toObject();
   // Threads set aside (dogfood 2026-10-22): the same, a root key without a
   // rung; an older build keeps it as an unknown key.
   m_threadIgnores = root.value(QStringLiteral("mrThreadIgnores")).toObject();
@@ -17327,12 +19601,38 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
         }
         overrides.insert(it.key(), it.value().toString());
       }
+      m_shortcutChoices.clear();
+      if(storedSchema >= 7 && s.value("shortcutChoices").isArray()) {
+        for(const auto& key : s.value("shortcutChoices").toArray()) {
+          if(overrides.contains(key.toString())) {
+            m_shortcutChoices.insert(key.toString());
+          }
+        }
+      } else {
+        // Older files also wrote empty values for keys another action took.
+        // Recover those conflicts from the bindings instead of pinning them.
+        QVariantMap assigned;
+        for(auto it = overrides.cbegin(); it != overrides.cend(); ++it) {
+          if(!it.value().toString().isEmpty()) {
+            assigned.insert(it.key(), it.value());
+          }
+        }
+        static_cast<void>(yieldDefaultsTo(assigned));
+        for(auto it = overrides.cbegin(); it != overrides.cend(); ++it) {
+          if(!it.value().toString().isEmpty() || !assigned.contains(it.key())) {
+            m_shortcutChoices.insert(it.key());
+          }
+        }
+      }
       if(storedSchema < kShortcutsSchema) {
         applyKeymapMigration(overrides, storedSchema);
       }
       applyShortcutOverrides(overrides);
     }
     QJsonObject app = s.value("app").toObject();
+    if(heap::sync::discardUnsafeRemote(app)) {
+      m_gitSyncLastError = tr_("settings.sync.credentials");
+    }
     // APP-167's completion-sound switch is the Sound switch now (APP-177).
     bool appChanged = s.contains("app") && s["app"].isObject();
     heap::platform::migrateLegacySoundSetting(app);
@@ -17459,6 +19759,17 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
   if(!m_profiles.isEmpty()) {
     const int ai = qMax(0, profileIndexOf(m_activeProfileId));
     applyProfileToModels(m_profiles[ai]);
+    // The old single draft belongs to the profile active at migration.
+    if(m_settingsExtra.contains("quickNoteDraft") || m_settingsExtra.contains("noteChain")) {
+      auto local = quickNotesFor(m_settingsExtra, m_activeProfileId);
+      if(m_settingsExtra.contains("quickNoteDraft")) {
+        local["draft"] = m_settingsExtra.take("quickNoteDraft");
+      }
+      if(m_settingsExtra.contains("noteChain")) {
+        local["chain"] = m_settingsExtra.take("noteChain");
+      }
+      putQuickNotes(m_settingsExtra, m_activeProfileId, local);
+    }
   }
 
   m_loading = false;
@@ -17519,7 +19830,8 @@ QVariantList AppController::profiles() const {
     const bool live = p.id == m_activeProfileId;
     m["tasks"] = live ? m_tasks.items().size() : p.tasks.size();
     m["notes"] = live ? m_notes.items().size() : p.notes.size();
-    m["docs"] = p.docsState.size() > 2 ? 1 : 0;
+    m["docs"] = live ? m_docPages.items().size() : p.docPages.size();
+    m["people"] = live ? m_people.items().size() : p.people.size();
     m["createdAt"] = p.createdAt.isValid() ? p.createdAt.toString(Qt::ISODate) : QString();
     out.append(m);
   }
@@ -17585,6 +19897,7 @@ QString AppController::createProfile(const QString& rawName, const QString& colo
     return QString();
   }
   // Snapshot current active before creating so we don't lose unsaved edits.
+  emit aboutToChangeActiveNote();
   snapshotActiveProfile();
   parkWorkspaceUndo(m_activeProfileId);
   clearWorkspaceUndo();  // undo is scoped to the active workspace
@@ -17644,10 +19957,14 @@ void AppController::deleteProfile(const QString& id) {
   if(i < 0 || m_profiles.size() <= 1) {
     return;  // never let the app run out of profiles
   }
+  emit aboutToChangeActiveNote();
   snapshotActiveProfile();
   // The dialog promises a snapshot to restore from (IDIOT-SHELL-2): the
   // in-memory undo is only good until the app closes.
-  takeSnapshotNow(QStringLiteral("profile"));
+  if(takeSnapshotNow(QStringLiteral("profile")).isEmpty()) {
+    emit toast(tr_("backup.snapshotFailed"), QStringLiteral("warning"));
+    return;
+  }
   // The history of the workspace being deleted must not be replayed onto the
   // one that takes its place (PLAT-15); only the deletion itself stays undoable.
   if(id == m_activeProfileId) {
@@ -17658,10 +19975,16 @@ void AppController::deleteProfile(const QString& id) {
   // (still visible in the calendar, but with no feature dot). Their ids go
   // into the entry so the undo can give them back.
   QStringList detached;
-  for(int r = 0; r < m_events.rowCount(); ++r) {
+  heap::undo::Edits<CalEvent> sampleEvents;
+  for(int r = m_events.rowCount() - 1; r >= 0; --r) {
     const QModelIndex mi = m_events.index(r, 0);
     if(m_events.data(mi, EventModel::ProfileIdRole).toString() == id) {
       const CalEvent& e = m_events.items().at(r);
+      if(id == QLatin1String(kExampleProfileId) && isSampleEvent(e)) {
+        sampleEvents.append(heap::undo::Edit<CalEvent>{e.id, r, -1, true, false, e, CalEvent{}});
+        m_events.removeById(sampleEvents.constLast().id);
+        continue;
+      }
       CalEvent copy = e;
       detached.append(copy.id);
       copy.profileId.clear();
@@ -17675,10 +19998,14 @@ void AppController::deleteProfile(const QString& id) {
   heap::undo::Entry entry;
   entry.profileRemoved = true;
   entry.profile = m_profiles[i];
+  entry.quickNotes = quickNotesFor(m_settingsExtra, id);
+  putQuickNotes(m_settingsExtra, id, {});
   entry.profileRow = i;
   entry.profileEventIds = detached;
+  entry.events = std::move(sampleEvents);
   entry.label = tr_("profile.restored").arg(m_profiles[i].name);
   entry.at = QDateTime::currentDateTime();
+  entry.serial = ++m_undoSerialCounter;
   m_undo.pushProfileRemoval(std::move(entry));
   emit pendingUndoChanged();
   const QString name = m_profiles[i].name;
@@ -17724,15 +20051,14 @@ QHash<QString, QString> AppController::reissueSharedTaskIds(Profile& p, QVector<
       taken.insert(t.id);
     }
   }
-  // The ids that stay are claimed first, so no fresh one lands on them.
-  for(const Task& t : p.tasks) {
-    if(!taken.contains(t.id)) {
-      noteTaskIdUsed(t.id);
-    }
-  }
+  // Seed the same sequence once for the whole import. Calling mintTaskId
+  // per collision rescanned every profile for every task in a duplicate.
   QSet<QString> used = taken;
-  for(const Task& t : p.tasks) {
+  for(const Task& t : std::as_const(p.tasks)) {
     used.insert(t.id);
+  }
+  for(const auto& id : std::as_const(used)) {
+    noteTaskIdUsed(id);
   }
   QHash<QString, QString> remap;
   for(Task& t : p.tasks) {
@@ -17744,10 +20070,8 @@ QHash<QString, QString> AppController::reissueSharedTaskIds(Profile& p, QVector<
     QString fresh;
     if(t.externalId.isEmpty() && splitTaskId(t.id, stem, n)) {
       // The next number under the same prefix, the way a new task gets one.
-      do {
-        fresh = mintTaskId(stem);
-        noteTaskIdUsed(fresh);
-      } while(used.contains(fresh));
+      fresh = availableTaskId(stem, m_taskSeq.value(stem, 1), used);
+      noteTaskIdUsed(fresh);
     } else {
       // A mirrored issue's id spells its tracker key (jira-LUX-1), and
       // renumbering it would name another issue: suffix it instead, the way
@@ -17768,33 +20092,11 @@ QHash<QString, QString> AppController::reissueSharedTaskIds(Profile& p, QVector<
   // Everything inside the profile that names a task by id follows it: the
   // dependency links, and the #KEY-1 references of descriptions, notes and
   // pages (the same pattern the markdown renderer turns into a task link).
-  static const QRegularExpression kTicketRef(QStringLiteral("(?<![A-Za-z0-9_])#([A-Z][A-Z0-9]*-\\d+)"));
   const auto rewrite = [&remap](QString& text) {
-    if(!text.contains(QLatin1Char('#'))) {
-      return;
-    }
-    QString out;
-    qsizetype last = 0;
-    for(auto it = kTicketRef.globalMatch(text); it.hasNext();) {
-      const QRegularExpressionMatch m = it.next();
-      const auto hit = remap.constFind(m.captured(1));
-      if(hit == remap.constEnd()) {
-        continue;
-      }
-      out += QStringView(text).mid(last, m.capturedStart(1) - last);
-      out += hit.value();
-      last = m.capturedEnd(1);
-    }
-    if(last > 0) {
-      out += QStringView(text).mid(last);
-      text = out;
-    }
+    text = heap::notes::remapTaskLinks(text, remap);
   };
   for(Task& t : p.tasks) {
-    for(TaskLink& l : t.links) {
-      l.targetId = remap.value(l.targetId, l.targetId);
-    }
-    rewrite(t.desc);
+    remapLocalTaskLinks(t, p.id, remap);
   }
   for(Note& n : p.notes) {
     rewrite(n.body);
@@ -17803,40 +20105,84 @@ QHash<QString, QString> AppController::reissueSharedTaskIds(Profile& p, QVector<
   for(DocPage& d : p.docPages) {
     rewrite(d.body);
   }
+  for(auto& change : p.statusLog) {
+    change.taskId = remap.value(change.taskId, change.taskId);
+  }
+  for(auto& waiting : p.waitingOn) {
+    waiting.taskId = remap.value(waiting.taskId, waiting.taskId);
+  }
   if(events) {
     for(CalEvent& e : *events) {
+      const bool managed = ownedFocusBlock(e, e.profileId);
       e.taskId = remap.value(e.taskId, e.taskId);
+      if(e.invitation.isEmpty() && !heap::cal::isSubscriptionEventId(e.id)) {
+        rewrite(e.notes);
+      }
+      if(managed) {
+        e.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(e));
+      }
     }
   }
   return remap;
 }
 
-void AppController::addEventsAsCopies(const QVector<CalEvent>& events, const QString& profileId) {
+int AppController::addProfileEvents(Profile& target, const Profile& source, const QVector<CalEvent>& events, QStringList* kept) {
+  // A copy needs new identities. A merge keeps the exact local records the
+  // preview promised to skip. An external feed id never creates a writable
+  // subscription or attaches a local row to a future refresh on this device.
+  QSet<QString> existing;
+  if(kept) {
+    for(const auto& event : m_events.items()) {
+      existing.insert(event.id);
+    }
+  }
   QHash<QString, QString> eventIds;
   for(const CalEvent& e : events) {
-    eventIds.insert(e.id, mintEventId());
+    const bool copy = !kept || (heap::cal::isSubscriptionEventId(e.id) && !existing.contains(e.id));
+    eventIds.insert(e.id, copy ? mintEventId() : e.id);
   }
+  heap::notes::transferMeetingNotes(target, source, eventIds);
+  auto calendar = m_events.items();
+  const auto initial = calendar.size();
   for(CalEvent e : events) {
+    if(kept && existing.contains(e.id)) {
+      kept->append(e.title);
+      continue;
+    }
+    const bool managed = ownedFocusBlock(e, e.profileId);
     e.id = eventIds.value(e.id);
-    // An override stands in for an occurrence of its own copy's series. Left
-    // on the original's, it hid the original's own override for that day.
-    e.masterId = eventIds.value(e.masterId, e.masterId);
-    e.profileId = profileId;
-    m_events.upsert(e);
+    if(!e.masterId.isEmpty()) {
+      e.masterId = eventIds.value(e.masterId);
+      if(e.masterId.isEmpty()) {
+        e.originalDate = {};
+      }
+    }
+    e.profileId = target.id;
+    if(managed) {
+      e.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(e));
+    }
+    calendar.append(std::move(e));
   }
+  const int added = static_cast<int>(calendar.size() - initial);
+  if(added) {
+    m_events.reset(std::move(calendar));
+  }
+  return added;
 }
 
 QString AppController::duplicateProfile(const QString& id, const QString& newName) {
+  // The new copy becomes active even when the source was a different
+  // profile. Flush the outgoing editor before reading or replacing models.
+  emit aboutToChangeActiveNote();
+  snapshotActiveProfile();
   const int i = profileIndexOf(id);
   if(i < 0) {
     return QString();
   }
-  if(id == m_activeProfileId) {
-    snapshotActiveProfile();
-  }
   Profile copy = m_profiles[i];
   copy.name = uniqueProfileName(newName.trimmed().isEmpty() ? (m_profiles[i].name + " copy") : newName.trimmed().left(kMaxProfileName));
-  copy.id = makeProfileId(copy.name);
+  heap::profiles::retarget(copy, makeProfileId(copy.name));
+  heap::profiles::freezeTimers(copy, QDateTime::currentDateTime());
   copy.createdAt = QDateTime::currentDateTime();
   // Events live in the global pool, attributed to a profile by id: the copy
   // gets its own of each, the way an export carries them (PLAT-10).
@@ -17847,7 +20193,7 @@ QString AppController::duplicateProfile(const QString& id, const QString& newNam
     }
   }
   reissueSharedTaskIds(copy, &events);  // the copy's tasks are new tasks (PLAT-9)
-  addEventsAsCopies(events, copy.id);
+  addProfileEvents(copy, copy, events);
   parkWorkspaceUndo(m_activeProfileId);
   clearPendingUndo();  // undo is scoped to the active workspace
   m_profiles.push_back(copy);
@@ -17892,6 +20238,7 @@ int AppController::renameTaskIdPrefix(const QString& oldPrefix, const QString& n
     if(kept.contains(next)) {
       taken << next;
     }
+    kept.insert(next);
   }
   if(!taken.isEmpty()) {
     taken.sort();
@@ -17899,37 +20246,22 @@ int AppController::renameTaskIdPrefix(const QString& oldPrefix, const QString& n
     return 0;
   }
 
-  // One undo step, links included (IDIOT-TASKS-2).
+  // One undo step, including references in the document still being typed.
+  flushNotesForUndo();
   const UndoScope scope(this, tr_("tasks.renamed").arg(remap.size()));
-  const auto mapped = [&remap](const QString& id) {
-    return remap.value(id, id);
-  };
   QVector<Task> tasks = m_tasks.items();
-  for(Task& t : tasks) {
-    t.id = mapped(t.id);
-    for(TaskLink& l : t.links) {
-      l.targetId = mapped(l.targetId);
+  for(Task& task : tasks) {
+    if(remap.contains(task.id) && !task.formerIds.contains(task.id)) {
+      task.formerIds.append(task.id);
     }
-    for(LocalLink& l : t.local.related) {
-      if(l.profileId.isEmpty() || l.profileId == m_activeProfileId) {
-        l.target = mapped(l.target);
-      }
-    }
-    for(LocalCheckItem& c : t.local.checklist) {
-      if(!c.cardId.isEmpty()) {
-        c.cardId = mapped(c.cardId);
-      }
-    }
-    noteTaskIdUsed(t.id);
+    task.id = remap.value(task.id, task.id);
+    task.formerIds.removeAll(task.id);
+    remapLocalTaskLinks(task, m_activeProfileId, remap);
+    noteTaskIdUsed(task.id);
   }
   m_tasks.reset(tasks);
-  for(const CalEvent& event : m_events.items()) {
-    if(remap.contains(event.taskId)) {
-      CalEvent copy = event;
-      copy.taskId = remap.value(event.taskId);
-      m_events.upsert(copy);
-    }
-  }
+  remapDocumentTasks(remap);
+  remapEventTasks(m_events, m_profiles, m_activeProfileId, remap);
   snapshotActiveProfile();
   scheduleSave();
   emit toast(tr_("tasks.renamed").arg(remap.size()));
@@ -17977,17 +20309,27 @@ bool AppController::restoreFromBackup(const QString& fileName) {
   // since it for good. A read-only session writes nothing of its own, but the
   // file it could not save over is still copied aside — and if even that is
   // impossible (it is locked), the restore does not go ahead.
+  emit flushEditorsRequested();
   if(!m_saveBlocked) {
     if(m_saveTimer) {
       m_saveTimer->stop();
     }
     saveStateNow();
+    flushSave();
+    if(m_storageState == QLatin1String("writeFailed")) {
+      emit toast(tr_("backup.snapshotFailed"), QStringLiteral("warning"));
+      return false;
+    }
   }
   if(QFile::exists(stateFilePath()) && snapshotStateToBackups(QStringLiteral("-prerestore")).isEmpty()) {
     emit toast(tr_("backup.snapshotFailed"));
     return false;
   }
-  if(!replaceStateFile(bytes)) {
+  auto root = doc.object();
+  const auto at = QDateTime::fromString(fileName.mid(6, 15), QStringLiteral("yyyyMMdd-HHmmss"));
+  heap::profiles::freezeStateTimers(root, at);
+  heap::sync::resetRestoredScope(root);
+  if(!replaceStateFile(QJsonDocument(root).toJson(QJsonDocument::Compact))) {
     return false;
   }
   emit toast(tr_("backup.restored").arg(fileName));
@@ -18080,6 +20422,49 @@ QStringList AppController::notesMatching(const QString& query) const {
   return out;
 }
 
+QVariantList AppController::noteListRows(const QString& query) const {
+  // Avoid thousands of individual model calls from QML. Only search results
+  // need an excerpt, and it should show the matching line, not the first one.
+  const QStringList words = query.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+  const QStringList ids = words.isEmpty() ? QStringList() : notesMatching(query);
+  const QSet<QString> matches(ids.cbegin(), ids.cend());
+  const QSettings roots(dataDir() + QStringLiteral("/vault-roots.ini"), QSettings::IniFormat);
+  QHash<QString, QString> paths;
+  QVariantList rows;
+  for(const Note& n : m_notes.items()) {
+    if(!words.isEmpty() && !matches.contains(n.id)) {
+      continue;
+    }
+    QVariantMap row{
+        {"id", n.id}, {"title", n.title}, {"folder", n.folder}, {"pinned", n.pinned}, {"created", n.created.toMSecsSinceEpoch()}};
+    if(!n.vaultSource.isEmpty()) {
+      if(!paths.contains(n.vaultSource)) {
+        paths.insert(n.vaultSource, roots.value(n.vaultSource).toString());
+      }
+      const QString root = paths.value(n.vaultSource);
+      row["path"] = root.isEmpty() ? n.vaultSource.left(8) + QLatin1Char('/') + n.vaultPath
+                                   : QDir::toNativeSeparators(QDir(root).filePath(n.vaultPath));
+    }
+    for(const QString& word : words) {
+      if(n.title.contains(word, Qt::CaseInsensitive) || n.folder.contains(word, Qt::CaseInsensitive)) {
+        continue;
+      }
+      const qsizetype pos = n.body.indexOf(word, 0, Qt::CaseInsensitive);
+      if(pos < 0) {
+        continue;
+      }
+      const qsizetype start = std::max<qsizetype>(0, pos - 30);
+      const QString window = n.body.mid(start, pos - start + 110);
+      const qsizetype line = window.left(pos - start).lastIndexOf(QLatin1Char('\n')) + 1;
+      row["excerpt"] = window.mid(line).section(QLatin1Char('\n'), 0, 0).simplified();
+      row["offset"] = pos;
+      break;
+    }
+    rows.append(row);
+  }
+  return rows;
+}
+
 QStringList AppController::notesMatchingExactly_(const QString& query) const {
   // Title, folder and the whole body, every word required. The list filter
   // used to look at the title and a one-line excerpt only, so a word from the
@@ -18094,7 +20479,7 @@ QStringList AppController::notesMatchingExactly_(const QString& query) const {
       // "#hr" (a label chip, a tag clicked in a note): that tag exactly.
       if(t.size() > 1 && t.startsWith(QLatin1Char('#'))) {
         if(!tagsRead) {
-          tags = heap::notes::noteTags(n.id == m_activeNoteId ? m_notesState : n.body);
+          tags = m_noteReadCache->tags(n.id, n.id == m_activeNoteId ? m_notesState : n.body);
           tagsRead = true;
         }
         if(!tags.contains(t.mid(1))) {
@@ -18313,11 +20698,15 @@ QVariantList AppController::commandPaletteEntries() const {
   // in. Events are global with a profile attribution rather than owned by a
   // profile, so this is one pass, not one per profile.
   //
-  // Stored events only. Expanding every series over every horizon would make
-  // the palette's cost depend on how far ahead people plan, and a master's
-  // entry lands the reader on the series anyway.
-  for(const CalEvent& e : m_events.items()) {
-    if(e.title.trimmed().isEmpty()) {
+  // One hit per stored row. Activation expands the chosen series over
+  // just the month the user is browsing, on the calendar's local clock.
+  const auto display = QTimeZone::systemTimeZone();
+  for(const CalEvent& event : m_events.items()) {
+    if(event.title.trimmed().isEmpty() || event.invitation.value("cancelled").toBool()) {
+      continue;
+    }
+    const auto e = heap::cal::localized(event, display);
+    if(!e.date.isValid()) {
       continue;
     }
     QString profileName;
@@ -18347,7 +20736,7 @@ QVariantList AppController::commandPaletteEntries() const {
       sub << tr_("palette.repeats");
     }
     m["sub"] = sub.join(QStringLiteral(" · "));
-    m["body"] = cap(e.attendees + QLatin1Char(' ') + e.context);
+    m["body"] = cap(QStringList{e.attendees, e.context, e.location, e.notes}.join(QLatin1Char(' ')));
     m["profileId"] = e.profileId;
     m["eventId"] = e.id;
     m["eventDate"] = e.date;
@@ -18356,351 +20745,6 @@ QVariantList AppController::commandPaletteEntries() const {
   }
 
   return out;
-}
-
-// ───────────────────────────────────── JSON import / export of profile ──
-
-QString AppController::exportActiveProfileJson() const {
-  const int i = profileIndexOf(m_activeProfileId);
-  if(i < 0) {
-    return QString();
-  }
-  // The editors debounce their writes: ask them to hand over what is still
-  // only in a text field, then take the same snapshot a save would. Copying
-  // just notesState here left the note list and the doc pages as of the last
-  // save, so a note written a moment ago was missing from the export.
-  auto* self = const_cast<AppController*>(this);
-  emit self->flushEditorsRequested();
-  self->snapshotActiveProfile();
-  Profile p = m_profiles[i];
-  QJsonObject profObj = heap::state::profileToJson(p);
-
-  // Events live in the global pool, so profileToJson() cannot see them — a
-  // profile export used to silently drop the whole calendar. Include the
-  // events attributed to this profile so the export is a complete snapshot;
-  // import re-attributes them to the (possibly re-slugged) imported profile.
-  QVector<CalEvent> profileEvents;
-  for(const CalEvent& e : m_events.items()) {
-    if(e.profileId == m_activeProfileId) {
-      profileEvents.append(e);
-    }
-  }
-  profObj["events"] = heap::state::eventsToJson(profileEvents);
-
-  QJsonObject root;
-  root["schemaVersion"] = heap::state::kSchemaVersion;
-  root["kind"] = "todocpp.profile";
-  // Which build wrote it, for the import preview (R3-080).
-  root["appVersion"] = QString::fromLatin1(HEAP_VERSION);
-  root["exportedAt"] = QDateTime::currentDateTime().toString(Qt::ISODate);
-  root["profile"] = profObj;
-  // The files the profile's tasks and notes use, so the export stands on its
-  // own on another machine. Next to "profile", not in it: they are not part
-  // of the profile's state. Past the cap the export still carries every task
-  // and note, and says what it left out.
-  qint64 omittedBytes = 0;
-  int omittedCount = 0;
-  const QJsonArray files = attachmentsForExport(p, &omittedBytes, &omittedCount);
-  if(!files.isEmpty()) {
-    root["attachments"] = files;
-  }
-  if(omittedCount > 0) {
-    root["attachmentsOmitted"] = omittedCount;
-    emit self->toast(
-        attText("export.omitted")
-            .arg(omittedCount)
-            .arg(formatBytes(static_cast<double>(omittedBytes)), formatBytes(static_cast<double>(heap::attachments::kMaxExportBytes))),
-        QStringLiteral("warning"));
-  }
-  return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
-}
-
-bool AppController::exportActiveProfileToFile(const QUrl& fileUrl) const {
-  const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
-  if(path.isEmpty()) {
-    return false;
-  }
-  const QString json = exportActiveProfileJson();
-  if(json.isEmpty()) {
-    return false;
-  }
-  QSaveFile f(path);
-  if(!f.open(QIODevice::WriteOnly)) {
-    qWarning("todocpp: cannot open %s for writing: %s", qUtf8Printable(path), qUtf8Printable(f.errorString()));
-    return false;
-  }
-  f.write(json.toUtf8());
-  if(!f.commit()) {
-    return false;
-  }
-  const_cast<AppController*>(this)->emit toast(tr_("profile.exported").arg(QFileInfo(path).fileName()));
-  return true;
-}
-
-QString AppController::importProfileFromJson(const QString& jsonText, bool activate) {
-  if(jsonText.trimmed().isEmpty()) {
-    return tr_("import.emptyJson");
-  }
-  snapshotBeforeChange(QStringLiteral("import"));
-  const QJsonDocument doc = QJsonDocument::fromJson(jsonText.toUtf8());
-  if(doc.isNull() || !doc.isObject()) {
-    return tr_("import.invalidJson");
-  }
-  const QJsonObject root = doc.object();
-
-  // Accept either { "profile": {...} } wrapper or a bare profile object.
-  QJsonObject profileObj;
-  if(root.contains("profile") && root["profile"].isObject()) {
-    profileObj = root["profile"].toObject();
-  } else if(root.contains("id") && root.contains("name")) {
-    profileObj = root;
-  } else {
-    return tr_("import.missingProfile");
-  }
-
-  QVector<CalEvent> importedEvents;
-  Profile imported = heap::state::profileFromJson(profileObj, &importedEvents);
-  // The export's files go into the store first. One whose bytes do not match
-  // its id is stored under the right id and every reference follows it.
-  QStringList attachmentProblems;
-  heap::attachments::remapProfile(imported, importAttachmentBlobs(root.value("attachments").toArray(), &attachmentProblems));
-  if(!attachmentProblems.isEmpty()) {
-    emit toast(attText("import.problems").arg(attachmentProblems.join(QStringLiteral("; "))), QStringLiteral("warning"));
-  }
-  if(imported.name.trimmed().isEmpty()) {
-    imported.name = QStringLiteral("Imported");
-  }
-  // An import of a profile that is already here arrives as "Name (2)".
-  imported.name = uniqueProfileName(imported.name.trimmed());
-
-  // Resolve id collisions — re-slug so we never overwrite an existing profile.
-  if(imported.id.isEmpty() || profileIndexOf(imported.id) >= 0) {
-    imported.id = makeProfileId(imported.name);
-  }
-  imported.createdAt = QDateTime::currentDateTime();
-  if(imported.color.isEmpty()) {
-    imported.color = QStringLiteral("#5cc2dd");
-  }
-  if(imported.statuses.isEmpty()) {
-    for(const auto& m : SampleData::statuses(m_language == QStringLiteral("ru") ? SampleData::Lang::Ru : SampleData::Lang::En)) {
-      imported.statuses.append(m);
-    }
-  }
-
-  if(activate) {
-    snapshotActiveProfile();
-  }
-  // Before the profile joins the list, and with the events it brought, whose
-  // task links follow the renamed tasks (PLAT-9).
-  reissueSharedTaskIds(imported, &importedEvents);
-  m_profiles.push_back(imported);
-
-  // Hoist the imported calendar events into the global pool, re-attributed to
-  // the (possibly re-slugged) imported profile and given fresh ids so they can
-  // never collide with existing events — including on a same-instance
-  // round-trip where the source ids are already present. A series' moved
-  // occurrence follows its own copy of the series: left on the source id it
-  // took over the source profile's occurrence (DATA-3).
-  addEventsAsCopies(importedEvents, imported.id);
-
-  if(activate) {
-    parkWorkspaceUndo(m_activeProfileId);
-    clearPendingUndo();  // undo is scoped to the active workspace
-    m_activeProfileId = imported.id;
-    applyProfileToModels(imported);
-    emit activeProfileChanged();
-  }
-  emit profilesChanged();
-  emit toast(tr_("profile.imported").arg(imported.name));
-  scheduleSave();
-  return QString();
-}
-
-QString AppController::importProfileFromFile(const QUrl& fileUrl, bool activate) {
-  const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
-  if(path.isEmpty()) {
-    return tr_("import.emptyPath");
-  }
-  QFile f(path);
-  if(!f.open(QIODevice::ReadOnly)) {
-    return tr_("import.openFail") + f.errorString();
-  }
-  const QString text = QString::fromUtf8(f.readAll());
-  return importProfileFromJson(text, activate);
-}
-
-namespace {
-
-// A profile export's root and its profile object, or an error text.
-QString readProfileExport(
-    const QUrl& fileUrl, QJsonObject* root, QJsonObject* profileObj, QString* fileName, const std::function<QString(const char*)>& tr) {
-  const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
-  if(path.isEmpty()) {
-    return tr("import.emptyPath");
-  }
-  QFile f(path);
-  if(!f.open(QIODevice::ReadOnly)) {
-    return tr("import.openFail") + f.errorString();
-  }
-  *fileName = QFileInfo(path).fileName();
-  const QByteArray bytes = f.readAll();
-  if(bytes.trimmed().isEmpty()) {
-    return tr("import.emptyJson");
-  }
-  const QJsonDocument doc = QJsonDocument::fromJson(bytes);
-  if(doc.isNull() || !doc.isObject()) {
-    return tr("import.invalidJson");
-  }
-  *root = doc.object();
-  if(root->contains("profile") && (*root)["profile"].isObject()) {
-    *profileObj = (*root)["profile"].toObject();
-  } else if(root->contains("id") && root->contains("name")) {
-    *profileObj = *root;
-  } else {
-    return tr("import.missingProfile");
-  }
-  return {};
-}
-
-}  // namespace
-
-QVariantMap AppController::previewProfileImport(const QUrl& fileUrl) {
-  QJsonObject root;
-  QJsonObject profileObj;
-  QString fileName;
-  const QString err = readProfileExport(fileUrl, &root, &profileObj, &fileName, [this](const char* k) {
-    return tr_(QString::fromLatin1(k));
-  });
-  QVariantMap out;
-  if(!err.isEmpty()) {
-    out["error"] = err;
-    return out;
-  }
-  QVector<CalEvent> events;
-  const Profile p = heap::state::profileFromJson(profileObj, &events);
-  out["file"] = fileName;
-  out["name"] = p.name.trimmed().isEmpty() ? QStringLiteral("Imported") : p.name.trimmed();
-  out["version"] = root.value("appVersion").toString();
-  out["schema"] = root.value("schemaVersion").toInt();
-  out["tasks"] = static_cast<int>(p.tasks.size());
-  out["notes"] = static_cast<int>(p.notes.size());
-  out["views"] = static_cast<int>(p.savedViews.size());
-  out["events"] = static_cast<int>(events.size());
-  const int ai = profileIndexOf(m_activeProfileId);
-  out["activeName"] = ai >= 0 ? m_profiles[ai].name : QString();
-  return out;
-}
-
-QString AppController::mergeProfileFromFile(const QUrl& fileUrl) {
-  QJsonObject root;
-  QJsonObject profileObj;
-  QString fileName;
-  const QString err = readProfileExport(fileUrl, &root, &profileObj, &fileName, [this](const char* k) {
-    return tr_(QString::fromLatin1(k));
-  });
-  if(!err.isEmpty()) {
-    return err;
-  }
-  const int ai = profileIndexOf(m_activeProfileId);
-  if(ai < 0) {
-    return importProfileFromFile(fileUrl, true);
-  }
-  snapshotBeforeChange(QStringLiteral("import"));
-  emit flushEditorsRequested();
-  snapshotActiveProfile();
-
-  QVector<CalEvent> importedEvents;
-  Profile in = heap::state::profileFromJson(profileObj, &importedEvents);
-  QStringList attachmentProblems;
-  heap::attachments::remapProfile(in, importAttachmentBlobs(root.value("attachments").toArray(), &attachmentProblems));
-  if(!attachmentProblems.isEmpty()) {
-    emit toast(attText("import.problems").arg(attachmentProblems.join(QStringLiteral("; "))), QStringLiteral("warning"));
-  }
-  Profile& target = m_profiles[ai];
-
-  // Matching ids are never overwritten: they stay as they are and are listed.
-  QStringList kept;
-  int added = 0;
-  const auto idsOf = [](const auto& items) {
-    QSet<QString> s;
-    for(const auto& x : items) {
-      s.insert(x.id);
-    }
-    return s;
-  };
-  const QSet<QString> haveTasks = idsOf(target.tasks);
-  QVector<Task> newTasks;
-  for(const Task& t : in.tasks) {
-    if(haveTasks.contains(t.id)) {
-      kept << t.id;
-    } else {
-      newTasks.append(t);
-    }
-  }
-  in.tasks = newTasks;
-  // A task id another profile holds gets a fresh one (PLAT-9).
-  reissueSharedTaskIds(in, &importedEvents);
-  // A column the profile does not have comes with its tasks.
-  QSet<QString> haveStatuses;
-  for(const QVariant& v : target.statuses) {
-    haveStatuses.insert(v.toMap().value("id").toString());
-  }
-  for(const QVariant& v : in.statuses) {
-    const QString sid = v.toMap().value("id").toString();
-    if(!sid.isEmpty() && !haveStatuses.contains(sid)) {
-      bool used = false;
-      for(const Task& t : in.tasks) {
-        used = used || t.status == sid;
-      }
-      if(used) {
-        target.statuses.append(v);
-        haveStatuses.insert(sid);
-      }
-    }
-  }
-  for(const Task& t : in.tasks) {
-    target.tasks.append(t);
-    ++added;
-  }
-  const auto mergeById = [&kept, &added](auto& into, const auto& from) {
-    QSet<QString> have;
-    for(const auto& x : into) {
-      have.insert(x.id);
-    }
-    for(const auto& x : from) {
-      if(have.contains(x.id)) {
-        kept << x.id;
-      } else {
-        into.append(x);
-        ++added;
-      }
-    }
-  };
-  mergeById(target.notes, in.notes);
-  mergeById(target.docPages, in.docPages);
-  mergeById(target.people, in.people);
-  mergeById(target.savedViews, in.savedViews);
-  QSet<QString> haveEvents;
-  for(const CalEvent& e : m_events.items()) {
-    haveEvents.insert(e.id);
-  }
-  for(CalEvent& e : importedEvents) {
-    if(haveEvents.contains(e.id)) {
-      kept << e.title;
-      continue;
-    }
-    e.profileId = target.id;
-    m_events.upsert(e);
-    ++added;
-  }
-
-  clearPendingUndo();
-  applyProfileToModels(target);
-  emit profilesChanged();
-  emit toast(kept.isEmpty() ? tr_("profile.merged").arg(target.name).arg(added)
-                            : tr_("profile.mergedKept").arg(target.name).arg(added).arg(kept.join(QStringLiteral(", "))));
-  scheduleSave();
-  return {};
 }
 
 // ─────────────────────────────────────────────── Shortcuts catalog ──
@@ -18819,6 +20863,9 @@ void AppController::seedShortcutCatalog() {
   add("devtools.open", "Ctrl+Alt+U", "Ctrl+Alt+U");
   add("theme.toggle", "Ctrl+Shift+T", "Ctrl+Shift+T");
   add("workspace.customize", "Ctrl+Alt+C", "Ctrl+Alt+C");
+  add("profile.open", "", "");
+  add("app.report", "", "");
+  add("app.quit", "Ctrl+Q", "Ctrl+Q");
   // The legacy right panel is gone (DG-002); its people have a dialog.
   add("people.open", "", "");
   add("rail.toggle", "Ctrl+Shift+B", "Ctrl+Shift+B");
@@ -18907,6 +20954,7 @@ void AppController::seedShortcutCatalog() {
   add("cal.next.alt", "N", "N");
   add("cal.today.alt", "T", "T");
   add("cal.goToDate", "", "Ctrl+G");
+  add("cal.findMeeting", "Ctrl+Alt+F", "Ctrl+Alt+F");
   // Notes, live only in the Notes view. Ctrl+PgUp/PgDn is how every tabbed
   // editor steps between documents; F2 renames, as in a file manager.
   add("notes.new", "Ctrl+Alt+N", "Ctrl+Alt+N");
@@ -19090,15 +21138,15 @@ void AppController::setKeymapScheme(const QString& scheme) {
   if((scheme != QLatin1String("classic") && scheme != QLatin1String("vim")) || scheme == m_keymapScheme) {
     return;
   }
-  // The keys the user gave actions. A key taken off an action is not carried
-  // over: it was the old scheme's key (often freed by a swap), and the new
-  // scheme gives that action a key of its own.
+  // Carry deliberate choices even when the new scheme has the same default.
+  // A default temporarily displaced by another shortcut is recomputed below.
   QVariantMap overrides;
   for(const QVariant& v : std::as_const(m_shortcuts)) {
     const QVariantMap m = v.toMap();
     const QString seq = m.value(QStringLiteral("sequence")).toString();
-    if(!seq.isEmpty() && seq != m.value(QStringLiteral("defaultSequence")).toString()) {
-      overrides.insert(m.value(QStringLiteral("id")).toString(), m.value(QStringLiteral("sequence")));
+    const QString id = m.value(QStringLiteral("id")).toString();
+    if(m_shortcutChoices.contains(id)) {
+      overrides.insert(id, seq);
     }
   }
   m_keymapScheme = scheme;
@@ -19665,11 +21713,13 @@ bool AppController::setShortcut(const QString& id, const QString& sequence) {
     QVariantMap o = m_shortcuts[j].toMap();
     const QString freedLabel = o.value("label").toString();
     o["sequence"] = QString();
+    m_shortcutChoices.remove(conflictId);
     m_shortcuts[j] = o;
     emit toast(tr_("slot.freed").arg(freedLabel));
   }
 
   m["sequence"] = seq;
+  m_shortcutChoices.insert(id);
   m_shortcuts[i] = m;
   emit shortcutsChanged();
   // Re-arm both capture hotkeys — the change may have retargeted a capture
@@ -19686,7 +21736,11 @@ void AppController::resetShortcut(const QString& id) {
   }
   QVariantMap m = m_shortcuts[i].toMap();
   const QString def = m.value("defaultSequence").toString();
+  const bool wasChosen = m_shortcutChoices.remove(id);
   if(m.value("sequence").toString() == def) {
+    if(wasChosen) {
+      scheduleSave();
+    }
     return;
   }
   // If the default would conflict with another action, swap it out — each
@@ -19700,6 +21754,7 @@ void AppController::resetShortcut(const QString& id) {
     }
     QVariantMap o = m_shortcuts[j].toMap();
     o["sequence"] = QString();
+    m_shortcutChoices.remove(conflictId);
     m_shortcuts[j] = o;
   }
   m["sequence"] = def;
@@ -19710,7 +21765,8 @@ void AppController::resetShortcut(const QString& id) {
 }
 
 void AppController::resetAllShortcuts() {
-  bool changed = false;
+  bool changed = !m_shortcutChoices.isEmpty();
+  m_shortcutChoices.clear();
   for(auto& m_shortcut : m_shortcuts) {
     QVariantMap m = m_shortcut.toMap();
     const QString def = m.value("defaultSequence").toString();
@@ -19783,10 +21839,13 @@ bool AppController::canTransitionStatus(const QString& taskId, const QString& ne
     return false;
   }
   const Task& t = m_tasks.items().at(row);
-  if(newStatus == QStringLiteral("review")) {
+  if(statusCategory(newStatus) == QStringLiteral("review")) {
     const QVariantMap s = settingsMap();
     const QVariantMap tasks = s.value("tasks").toMap();
     if(tasks.value("requireBranchOnReview", false).toBool() && t.branch.trimmed().isEmpty()) {
+      if(offerReviewLink(t, newStatus)) {
+        return false;
+      }
       emit toast(tr_("branch.required"), QStringLiteral("warning"));
       playSound_(static_cast<int>(heap::platform::SoundCue::Refuse));
       return false;
@@ -19922,7 +21981,7 @@ void AppController::rebuildSelectionList_() {
 }
 
 void AppController::toggleTaskSelection(const QString& id) {
-  if(id.isEmpty()) {
+  if(id.isEmpty() || (!m_selectedTaskIds.contains(id) && !canSelectForEdit_())) {
     return;
   }
   if(m_selectedTaskIds.contains(id)) {
@@ -19935,7 +21994,7 @@ void AppController::toggleTaskSelection(const QString& id) {
 }
 
 void AppController::setTaskSelected(const QString& id, bool selected) {
-  if(id.isEmpty()) {
+  if(id.isEmpty() || (selected && !canSelectForEdit_())) {
     return;
   }
   const bool had = m_selectedTaskIds.contains(id);
@@ -19952,6 +22011,9 @@ void AppController::setTaskSelected(const QString& id, bool selected) {
 }
 
 void AppController::setSelectedTaskIds(const QStringList& ids) {
+  if(!ids.isEmpty() && !canSelectForEdit_()) {
+    return;
+  }
   const QSet<QString> next(ids.constBegin(), ids.constEnd());
   if(next == m_selectedTaskIds) {
     return;
@@ -19968,6 +22030,69 @@ void AppController::clearSelection() {
   m_selectedTaskIds.clear();
   m_selectedTaskIdsList.clear();
   emit selectedTaskIdsChanged();
+}
+
+QVariantMap AppController::beginTaskDeletion() {
+  pruneSelectionToFilter_();
+  m_taskDeletion = {};
+  if(m_selectedTaskIdsList.isEmpty()) {
+    return {};
+  }
+  // Keep the actual records, not only their count. A background pull
+  // or another window may replace a row while the question is open.
+  TaskDeletion pending;
+  pending.profile = m_activeProfileId;
+  pending.tasks.reserve(m_selectedTaskIdsList.size());
+  QSet<QString> providers;
+  int tracked = 0;
+  for(const auto& id : std::as_const(m_selectedTaskIdsList)) {
+    const int row = m_tasks.indexOfId(id);
+    if(row < 0) {
+      return {};
+    }
+    const auto& task = m_tasks.items().at(row);
+    pending.tasks.append(task);
+    if(!task.externalProvider.isEmpty()) {
+      ++tracked;
+      providers.insert(task.externalProvider);
+    }
+  }
+  pending.key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  pending.events = taskEventChanges(m_selectedTaskIds);
+  m_taskDeletion = std::move(pending);
+  return {{"key", m_taskDeletion.key},
+          {"profile", m_activeProfileId},
+          {"count", static_cast<int>(m_taskDeletion.tasks.size())},
+          {"tracked", tracked},
+          {"provider", providers.size() == 1 ? *providers.cbegin() : QString()},
+          {"events", static_cast<int>(m_taskDeletion.events.remove.size())},
+          {"detached", static_cast<int>(m_taskDeletion.events.detach.size())}};
+}
+
+bool AppController::finishTaskDeletion(const QString& key, bool confirmed) {
+  if(key.isEmpty() || key != m_taskDeletion.key) {
+    if(confirmed) {
+      emit toast(tr_("selection.deleteChanged"), QStringLiteral("warning"));
+    }
+    return false;
+  }
+  auto pending = std::move(m_taskDeletion);
+  m_taskDeletion = {};
+  if(!confirmed) {
+    return false;
+  }
+  pruneSelectionToFilter_();
+  const auto unchanged = [this](const Task& task) {
+    const int row = m_tasks.indexOfId(task.id);
+    return row >= 0 && m_selectedTaskIds.contains(task.id) && m_tasks.items().at(row) == task;
+  };
+  if(pending.profile != m_activeProfileId || pending.tasks.size() != m_selectedTaskIds.size() ||
+     !std::all_of(pending.tasks.cbegin(), pending.tasks.cend(), unchanged) || pending.events != taskEventChanges(m_selectedTaskIds)) {
+    emit toast(tr_("selection.deleteChanged"), QStringLiteral("warning"));
+    return false;
+  }
+  deleteSelectedTasks();
+  return true;
 }
 
 void AppController::deleteSelectedTasks() {
@@ -20001,21 +22126,11 @@ void AppController::deleteSelectedTasks() {
   for(const auto& p : snap) {
     ids.insert(p.second.id);
   }
-  QStringList linkedEventIds;
-  for(const CalEvent& e : m_events.items()) {
-    if(ids.contains(e.taskId)) {
-      linkedEventIds << e.id;
-    }
-  }
-  // Remove the linked events with their tasks (HEAP-104), then the tasks.
-  // Removal order does not matter: the scope records each row for undo.
-  for(const QString& eventId : linkedEventIds) {
-    m_events.removeById(eventId);
-  }
+  releaseTaskEvents(ids);
   for(const auto& p : snap) {
     // Same "not mine" note a single delete records, so a bulk delete of
     // mirrored issues is not undone by the next pull.
-    dismissExternalTask(p.second.externalProvider, p.second.externalId);
+    setExternalTaskDismissed(p.second, true);
     m_tasks.removeById(p.second.id);
   }
 
@@ -20071,6 +22186,15 @@ void AppController::moveSelectedTasksToStatus(const QString& statusId) {
   }
 }
 
+int AppController::selectedArchivedCount() const {
+  int count = 0;
+  for(const auto& id : m_selectedTaskIdsList) {
+    const int row = m_tasks.indexOfId(id);
+    count += row >= 0 && m_tasks.items().at(row).archived;
+  }
+  return count;
+}
+
 void AppController::setSelectedTasksArchived(bool archived) {
   pruneSelectionToFilter_();
   if(m_selectedTaskIdsList.isEmpty()) {
@@ -20079,24 +22203,27 @@ void AppController::setSelectedTasksArchived(bool archived) {
   // Same as the bulk move above: this recorded nothing before, so archiving
   // the wrong selection meant restoring each ticket by hand.
   UndoScope scope(this, tr_(archived ? "selection.toast.archived" : "selection.toast.unarchived").arg(m_selectedTaskIdsList.size()));
-  int n = 0;
-  for(const QString& id : m_selectedTaskIdsList) {
-    if(m_tasks.indexOfId(id) < 0) {
+  QSet<QString> changed;
+  const auto selected = m_selectedTaskIdsList;
+  for(const QString& id : selected) {
+    const int row = m_tasks.indexOfId(id);
+    if(row < 0 || m_tasks.items().at(row).archived == archived) {
       continue;
     }
     m_tasks.setArchived(id, archived);
     if(archived) {
       dropFutureFocusBlocks(id);
     }
-    ++n;
+    changed.insert(id);
   }
-  if(n > 0) {
-    scope.setLabel(tr_(archived ? "selection.toast.archived" : "selection.toast.unarchived").arg(n));
-    emit undoableToast(tr_(archived ? "selection.toast.archived" : "selection.toast.unarchived").arg(n), 5);
-    // Drop the selection after a bulk archive/restore. Tickets just left
-    // the current view (archive view loses unarchived ones; board loses
-    // archived ones), so keeping the prior selection is confusing.
-    clearSelection();
+  if(!changed.isEmpty()) {
+    const auto message = tr_(archived ? "selection.toast.archived" : "selection.toast.unarchived").arg(changed.size());
+    scope.setLabel(message);
+    emit undoableToast(message, 5);
+    // Keep an unrelated active card selected in a mixed archive search.
+    m_selectedTaskIds.subtract(changed);
+    rebuildSelectionList_();
+    emit selectedTaskIdsChanged();
     scheduleSave();
   }
 }
@@ -20130,7 +22257,11 @@ double AppController::nextQuarterHour(const QDateTime& when) {
 }
 
 bool AppController::isDoingStatus(const QString& statusId) const {
-  if(statusId == QStringLiteral("prog")) {
+  const auto category = statusCategory(statusId);
+  if(category == QStringLiteral("done")) {
+    return false;
+  }
+  if(category == QStringLiteral("prog")) {
     return true;
   }
   for(const QVariant& v : m_statuses) {
@@ -20183,10 +22314,14 @@ void AppController::scheduleFocusBlockFor(const QString& taskId) {
   }
   const Task& t = m_tasks.items().at(row);
   const QDateTime now = QDateTime::currentDateTime();
+  if(t.archived || t.someday || (t.scheduledHasTime && t.scheduledAt > now)) {
+    return;
+  }
   // One planned block per task is enough: a card dragged back and forth
   // through In Progress must not stack them up.
   for(const CalEvent& e : m_events.items()) {
-    if(e.taskId == taskId && e.type == QStringLiteral("focus") && QDateTime(e.date, heap::cal::hourToTime(qMin(e.end, 23.99))) > now) {
+    if(e.profileId == m_activeProfileId && e.taskId == taskId && e.type == QStringLiteral("focus") &&
+       QDateTime(e.date, heap::cal::hourToTime(qMin(e.end, 23.99))) > now) {
       return;
     }
   }
@@ -20216,7 +22351,7 @@ void AppController::scheduleFocusBlockFor(const QString& taskId) {
       });
   if(day.isValid()) {
     CalEvent e;
-    e.id = QStringLiteral("ev-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    e.id = mintEventId();
     const QString focusWord = m_language == QLatin1String("ru") ? QString::fromUtf8("Фокус") : QStringLiteral("Focus");
     e.title = QStringLiteral("%1 · %2").arg(focusWord, t.title);
     e.type = QStringLiteral("focus");
@@ -20225,6 +22360,7 @@ void AppController::scheduleFocusBlockFor(const QString& taskId) {
     e.date = day;
     e.taskId = taskId;
     e.profileId = m_activeProfileId;
+    e.extra.insert(QStringLiteral("taskFocusBlock"), focusReceipt(e));
     m_events.upsert(e);
     // The task is scheduled for the block, unless it already has a time of
     // its own. Otherwise the week and the rail still said "needs a slot".
@@ -20243,7 +22379,7 @@ void AppController::dropFutureFocusBlocks(const QString& taskId) {
   const QDateTime now = QDateTime::currentDateTime();
   QVector<CalEvent> doomed;
   for(const CalEvent& e : m_events.items()) {
-    if(e.taskId == taskId && e.type == QStringLiteral("focus") && QDateTime(e.date, heap::cal::hourToTime(e.start)) > now) {
+    if(e.taskId == taskId && ownedFocusBlock(e, m_activeProfileId) && QDateTime(e.date, heap::cal::hourToTime(e.start)) > now) {
       doomed.append(e);
     }
   }
@@ -20264,6 +22400,7 @@ void AppController::runAutomation() {
 
 void AppController::runAutomationAt(const QDateTime& now) {
   const heap::frame::Span span("runAutomation");
+  const QScopedValueRollback<QDateTime> automationClock(m_automationNow, now);
   // Reminders sent during this tick reach reminders.json once, at its end.
   ++m_reminderBatchDepth;
   const auto flushReminders = qScopeGuard([this]() {
@@ -20280,58 +22417,46 @@ void AppController::runAutomationAt(const QDateTime& now) {
   const QVariantMap tasksCfg = s.value("tasks").toMap();
   const QVariantMap notif = s.value("notifications").toMap();
 
-  // 1. Re-compute blocked-stuck (status=blocked older than threshold).
+  // The same category and defer rules drive badges and the optional digest.
   const int stuckDays = qMax(0, tasksCfg.value("autoMoveBlockedAfterDays", 3).toInt());
-  QSet<QString> stuck;
-  for(const Task& t : m_tasks.items()) {
-    if(t.archived) {
+  const bool digest = notif.value("blockedDailyDigest", false).toBool() && !immersion() && !inQuietHours(now);
+  for(const Profile& profile : std::as_const(m_profiles)) {
+    const bool own = profile.id == m_activeProfileId;
+    const auto key = profile.id + QStringLiteral("/digest:") + today.toString(Qt::ISODate);
+    const bool send = digest && !reminderSent(key);
+    if(!own && !send) {
       continue;
     }
-    if(t.status != QStringLiteral("blocked")) {
-      continue;
-    }
-    if(!t.statusChangedAt.isValid()) {
-      continue;
-    }
-    if(t.statusChangedAt.daysTo(now) >= stuckDays) {
-      stuck.insert(t.id);
-    }
-  }
-  if(stuck != m_blockedStuckIds) {
-    m_blockedStuckIds = stuck;
-    m_tasks.setBlockedStuckIds(m_blockedStuckIds);
-    emit blockedStuckChanged();
-  }
-
-  // Automation covers every profile, not only the one on screen (PLAT-9): a
-  // task in a workspace the user has not opened today is still due today.
-  // The active profile's rows live in the models, the others' in m_profiles.
-  QSet<QString> stuckEverywhere = m_blockedStuckIds;
-  for(const Profile& p : m_profiles) {
-    if(p.id == m_activeProfileId) {
-      continue;
-    }
-    for(const Task& t : p.tasks) {
-      if(!t.archived && t.status == QStringLiteral("blocked") && t.statusChangedAt.isValid() &&
-         t.statusChangedAt.daysTo(now) >= stuckDays) {
-        stuckEverywhere.insert(t.id);
+    const auto& statuses = own ? m_statuses : profile.statuses;
+    QSet<QString> blocked;
+    for(const auto& item : statuses) {
+      const auto status = item.toMap();
+      const auto id = status.value("id").toString();
+      const auto stage = status.value("category").toString();
+      if((heap::board::isColumnCategory(stage) ? stage : heap::board::defaultCategoryFor(id)) == "blocked") {
+        blocked.insert(id);
       }
     }
-  }
-
-  // 1b. Daily digest of blocked-stuck tasks — one notification per day.
-  if(notif.value("blockedDailyDigest", false).toBool() && !stuckEverywhere.isEmpty()) {
-    const QString sentinel = QStringLiteral("digest:") + today.toString(Qt::ISODate);
-    if(!reminderSent(sentinel)) {
-      markReminderSent(sentinel, now);
-      QStringList ids;
-      ids.reserve(stuckEverywhere.size());
-      for(const QString& id : stuckEverywhere) {
-        ids << id;
+    const auto& tasks = own ? m_tasks.items() : profile.tasks;
+    QSet<QString> stuck;
+    for(const auto& t : tasks) {
+      if(t.archived || t.someday || t.scheduledAt.date() > today || !blocked.contains(t.status) || !t.statusChangedAt.isValid()) {
+        continue;
       }
+      if(t.statusChangedAt.daysTo(now) >= stuckDays) {
+        stuck.insert(t.id);
+      }
+    }
+    if(own && stuck != m_blockedStuckIds) {
+      m_blockedStuckIds = stuck;
+      m_tasks.setBlockedStuckIds(stuck);
+      emit blockedStuckChanged();
+    }
+    if(send && !stuck.isEmpty()) {
+      markReminderSent(key, now);
+      QStringList ids = stuck.values();
       std::sort(ids.begin(), ids.end());
-      const QString body = QStringLiteral("Stuck: %1").arg(ids.join(QStringLiteral(", ")));
-      notify(QStringLiteral("Blocked daily digest (%1)").arg(ids.size()), body, QStringLiteral("digest"));
+      safetyNotify("digest", tr_("safety.blocked").arg(ids.size()), ids.join(QStringLiteral(", ")), ids, now, profile.id);
     }
   }
 
@@ -20384,6 +22509,14 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // through the same quiet-hours rule as a fresh one.
   fireDueSnoozes(now);
 
+  // Old sent keys named only the task. Honour them when the address is
+  // unique, never infer which profile a collision referred to.
+  const auto sentHere = [this](const QString& profile, const QString& id, QString& key) {
+    const auto legacy = key;
+    key = profile + QLatin1Char('/') + key;
+    return reminderSent(key) || (reminderSent(legacy) && reminderTask(id).profileId == profile);
+  };
+
   // 3. Deadline reminders — once when the deadline comes inside the lead, once
   // more when it has passed.
   if(notif.value("deadlineReminders", true).toBool() && !quiet) {
@@ -20397,6 +22530,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
       QString id;
       QString title;
       QDate dueDay;
+      QDateTime deadline;
       heap::cal::DeadlineCall call;
     };
 
@@ -20422,8 +22556,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
       // old end-of-day horizon.
       const QDateTime deadlineAt = heap::local::effectiveDueHasTime(t) ? dueAt : QDateTime(dueAt.date(), QTime(23, 59));
       heap::cal::DeadlineCall call = heap::cal::deadlineReminder(t.id, deadlineAt, now, leadHours);
-      if(call.due && !reminderSent(call.key)) {
-        dueTasks.append({profileId, t.id, t.title, dueAt.date(), std::move(call)});
+      if(call.due && !sentHere(profileId, t.id, call.key)) {
+        dueTasks.append({profileId, t.id, t.title, dueAt.date(), deadlineAt, std::move(call)});
       }
     };
     for(const Task& t : m_tasks.items()) {
@@ -20440,7 +22574,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
     for(const DueTask& t : dueTasks) {
       const heap::cal::DeadlineCall& call = t.call;
       if(reminderSent(call.key)) {
-        continue;  // the same id in two profiles is one reminder
+        continue;
       }
       markReminderSent(call.key, now);
       const QString when = call.overdue
@@ -20465,7 +22599,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
           }
         }
       }
-      notifyTaskAt(heap::notify::taskRef(t.profileId, t.id), title, body, QStringLiteral("deadline"), now);
+      notifyTaskAt(heap::notify::occurrenceRef(t.profileId, t.id, t.deadline), title, body, QStringLiteral("deadline"), now);
     }
   }
 
@@ -20474,19 +22608,19 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // no timer starts and the task stays in its column.
   if(notif.value("taskBlockReminders", false).toBool() && !quiet) {
     const int lead = qBound(0, notif.value("taskBlockLead", 0).toInt(), 60);
-    const auto consider = [&](const QString& profileId, const Task& t, bool own) {
+    auto doneIds = heap::board::doneColumnIds(m_statuses);
+    const auto consider = [&](const QString& profileId, const Task& t) {
       if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid()) {
         return;
       }
       if(qAbs(today.daysTo(t.scheduledAt.date())) > 1) {
         return;
       }
-      const QString cat = own ? statusCategory(t.status) : heap::board::defaultCategoryFor(t.status);
-      if(cat == QLatin1String("done")) {
+      if(doneIds.contains(t.status)) {
         return;
       }
-      const heap::cal::BlockCall call = heap::cal::taskBlockReminder(t.id, t.scheduledAt, now, lead);
-      if(!call.due || reminderSent(call.key)) {
+      heap::cal::BlockCall call = heap::cal::taskBlockReminder(t.id, t.scheduledAt, now, lead);
+      if(!call.due || sentHere(profileId, t.id, call.key)) {
         return;
       }
       markReminderSent(call.key, now);
@@ -20496,7 +22630,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
       const QString title =
           call.minutesLeft <= 0 ? tr_("notify.blockNow").arg(t.title) : tr_("notify.blockSoon").arg(t.title).arg(call.minutesLeft);
       notifyTaskAt(
-          heap::notify::taskRef(profileId, t.id),
+          heap::notify::occurrenceRef(profileId, t.id, t.scheduledAt),
           title,
           tr_("notify.blockBody")
               .arg(heap::text::formatTime(t.scheduledAt.time(), twelveHourClock()), heap::text::formatTime(end.time(), twelveHourClock())),
@@ -20504,12 +22638,13 @@ void AppController::runAutomationAt(const QDateTime& now) {
           now);
     };
     for(const Task& t : m_tasks.items()) {
-      consider(m_activeProfileId, t, true);
+      consider(m_activeProfileId, t);
     }
     for(const Profile& p : m_profiles) {
       if(p.id != m_activeProfileId) {
+        doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
-          consider(p.id, t, false);
+          consider(p.id, t);
         }
       }
     }
@@ -20519,12 +22654,12 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // quiet hours like the rest; one whose minute passed while the app was
   // closed still comes, once, and says so.
   if(!quiet) {
-    const auto remind = [&](const QString& profileId, const Task& t, bool own) {
+    auto doneIds = heap::board::doneColumnIds(m_statuses);
+    const auto remind = [&](const QString& profileId, const Task& t) {
       if(t.archived || (!t.local.remindAt.isValid() && t.local.remindLead < 0)) {
         return;
       }
-      const QString cat = own ? statusCategory(t.status) : heap::board::defaultCategoryFor(t.status);
-      if(cat == QLatin1String("done")) {
+      if(doneIds.contains(t.status)) {
         return;
       }
       const QDateTime fireAt = heap::cal::taskReminderFireAt(t.local.remindAt,
@@ -20533,35 +22668,44 @@ void AppController::runAutomationAt(const QDateTime& now) {
                                                              t.scheduledHasTime,
                                                              heap::local::effectiveDueAt(t),
                                                              heap::local::effectiveDueHasTime(t));
-      const heap::cal::TaskRemindCall call = heap::cal::taskReminder(t.id, fireAt, now);
-      if(!call.due || reminderSent(call.key)) {
+      heap::cal::TaskRemindCall call = heap::cal::taskReminder(t.id, fireAt, now);
+      if(!call.due || sentHere(profileId, t.id, call.key)) {
         return;
       }
-      markReminderSent(call.key, now);
-      const QString at = heap::text::formatTime(fireAt.time(), twelveHourClock());
+      const auto address = heap::notify::occurrenceRef(profileId, t.id, fireAt);
+      const auto pending = [&](const HeldNotification& h) {
+        return h.taskId == address;
+      };
+      if(std::any_of(m_immersionHeld.cbegin(), m_immersionHeld.cend(), pending) ||
+         std::any_of(m_heldNotifications.cbegin(), m_heldNotifications.cend(), pending)) {
+        return;
+      }
+      const QString at = (today != fireAt.date() ? fireAt.date().toString(Qt::ISODate) + " " : QString()) +
+                         heap::text::formatTime(fireAt.time(), twelveHourClock());
       // A reminder to self says only what it is about; its buttons are Done,
       // +15 min and Tomorrow (dogfood 2026-10-22).
       if(t.local.reminder) {
-        notifyTaskAt(heap::notify::taskRef(profileId, t.id),
+        notifyTaskAt(address,
                      t.title,
                      call.late ? tr_("notify.selfRemindLate").arg(at) : tr_("notify.selfRemindBody").arg(at),
                      QStringLiteral("selfRemind"),
                      now);
         return;
       }
-      notifyTaskAt(heap::notify::taskRef(profileId, t.id),
+      notifyTaskAt(address,
                    tr_("notify.remindTitle").arg(t.title),
                    call.late ? tr_("notify.remindLate").arg(at) : tr_("notify.remindBody").arg(at),
                    QStringLiteral("remind"),
                    now);
     };
     for(const Task& t : m_tasks.items()) {
-      remind(m_activeProfileId, t, true);
+      remind(m_activeProfileId, t);
     }
     for(const Profile& p : m_profiles) {
       if(p.id != m_activeProfileId) {
+        doneIds = heap::board::doneColumnIds(p.statuses);
         for(const Task& t : p.tasks) {
-          remind(p.id, t, false);
+          remind(p.id, t);
         }
       }
     }
@@ -20577,7 +22721,7 @@ void AppController::runAutomationAt(const QDateTime& now) {
   // and tomorrow is included, for a 00:05 call and a 23:55 reminder.
   if(notif.value("meetingReminders", true).toBool()) {
     const int lead = qMax(0, notif.value("meetingLead", 5).toInt());
-    const QVector<CalEvent> occurrences = heap::cal::expandedEvents(m_events.items(), today.addDays(-1), today.addDays(1));
+    const QVector<CalEvent> occurrences = reminderOccurrences(today);
     for(const heap::cal::DueReminder& due : heap::cal::dueMeetingReminders(occurrences, now, lead, sentReminderKeys())) {
       markReminderSent(due.key, now);
       // N/X-Ntf-OS (R3-025): "1:1 с Олегом через 5 мин" / "11:00–11:30 · Zoom".
@@ -20589,9 +22733,9 @@ void AppController::runAutomationAt(const QDateTime& now) {
       if(!due.location.trimmed().isEmpty()) {
         body += QStringLiteral(" · ") + reminderPlace(due.location);
       }
-      // The key ends in the occurrence's start: "Open" goes to that day.
-      const QString routeId = heap::notify::routingId(QStringLiteral("meeting"), due.eventId);
-      m_shownReminders[routeId].date = QDateTime::fromString(due.key.section(QChar('@'), -1), Qt::ISODate).date();
+      const auto ref = heap::notify::meetingRef(due.eventId, due.sourceDay, due.startsAt, due.url);
+      const QString routeId = heap::notify::routingId(QStringLiteral("meeting"), ref);
+      m_shownReminders[routeId].date = due.startsAt.date();
       emit notification(title, body, QStringLiteral("meeting"), routeId);
     }
   }
@@ -20623,7 +22767,8 @@ void AppController::runAutomationAt(const QDateTime& now) {
       st.end = st.start + 0.25;
       for(const heap::cal::DueReminder& due : heap::cal::dueMeetingReminders({st}, now, lead, sentReminderKeys())) {
         markReminderSent(due.key, now);
-        const QString routeId = heap::notify::routingId(QStringLiteral("standup"), QStringLiteral("standup"));
+        const auto ref = heap::notify::occurrenceRef(m_activeProfileId, QStringLiteral("standup"), due.startsAt);
+        const auto routeId = heap::notify::routingId(QStringLiteral("standup"), ref);
         m_shownReminders[routeId].date = today;
         emit notification(tr_("notify.standupTitle"),
                           due.minutesLeft <= 0 ? tr_("notify.meetingNow") : tr_("notify.standupBody").arg(due.minutesLeft),
@@ -20724,7 +22869,11 @@ void AppController::liveTickAt(const QDateTime& now) {
   // Ids first: a pull or a token refresh may rebuild m_syncProviders.
   QStringList probeable;
   for(const auto& provider : m_syncProviders) {
-    if(provider->canProbeChanges() && trackerAutoSync(provider->id())) {
+    const auto* rest = qobject_cast<heap::integrations::RestIssueProvider*>(provider.get());
+    if(rest && rest->throttledUntil().isValid()) {
+      continue;
+    }
+    if(provider->canProbeChanges() && trackerLiveHere(provider->id())) {
       probeable.append(provider->id());
     }
   }
@@ -20738,24 +22887,40 @@ void AppController::liveTickAt(const QDateTime& now) {
         break;
       case live::Action::Probe: {
         // Live updates paused after failing: no probe (FeatureGate).
-        if(!heap::net::FeatureGate::instance().allow(heap::net::features::live(id))) {
+        if(!heap::net::FeatureGate::instance().allow(heap::net::features::live(id)) || !bindTrackerHere(id)) {
           break;
         }
         live::probeSent(s, now);
         const int minutes = live::probeWindowMinutes(s.lastPull, now);
+        const auto current = [this, id, epoch = m_accessEpoch.value(id), profile = activeProfileId()]() {
+          if(m_accessEpoch.value(id) != epoch) {
+            return false;
+          }
+          if(profile != activeProfileId() || !trackerLiveHere(id)) {
+            m_liveProbe[id].inFlight = false;
+            return false;
+          }
+          return true;
+        };
         ensureFreshToken(
             id,
-            [this, id, minutes]() {
+            [this, id, minutes, current]() {
+              if(!current()) {
+                return;
+              }
               for(const auto& provider : m_syncProviders) {
                 if(provider->id() == id) {
+                  m_liveProbe[id].inFlight = true;
                   provider->probeChanges(minutes);
                   return;
                 }
               }
               m_liveProbe[id].inFlight = false;
             },
-            [this, id]() {
-              onChangesProbed(id, false, 0, 0, QDateTime());
+            [this, id, current]() {
+              if(current()) {
+                onChangesProbed(id, false, 0, 0, QDateTime());
+              }
             });
         break;
       }
@@ -20774,7 +22939,7 @@ void AppController::liveCatchUpAt(const QDateTime& now) {
   m_liveLastCatchUp = now;
   QStringList ids;
   for(const auto& provider : m_syncProviders) {
-    if(trackerAutoSync(provider->id())) {
+    if(trackerLiveHere(provider->id())) {
       ids.append(provider->id());
     }
   }
@@ -20786,6 +22951,9 @@ void AppController::liveCatchUpAt(const QDateTime& now) {
 }
 
 void AppController::livePull(const QString& providerId, const QDateTime& now, bool afterRunningPull) {
+  if(!trackerLiveHere(providerId)) {
+    return;
+  }
   heap::integrations::live::ProbeState& s = m_liveProbe[providerId];
   // A 429 or a run of failures asked for a pause, catch-up or not.
   if(!heap::integrations::live::mayPull(s, now)) {
@@ -20807,11 +22975,26 @@ void AppController::livePull(const QString& providerId, const QDateTime& now, bo
 }
 
 void AppController::onChangesProbed(const QString& providerId, bool ok, int httpStatus, int retryAfter, const QDateTime& newest) {
+  if(!trackerLiveHere(providerId)) {
+    m_liveProbe[providerId].inFlight = false;
+    return;
+  }
   const QDateTime now = QDateTime::currentDateTime();
   heap::net::FeatureGate::instance().report(
       heap::net::features::live(providerId), ok ? 200 : httpStatus, featureHostOf(providerId), retryAfter);
+  const bool recovering = m_liveProbe.value(providerId).failures > 0;
   if(heap::integrations::live::probeAnswered(m_liveProbe[providerId], ok, httpStatus, retryAfter, newest, now)) {
     livePull(providerId, now, /*afterRunningPull=*/true);
+  }
+  if(!ok || recovering) {
+    notifyReviewPolling();
+  }
+  // An unchanged issue list can still have a new pipeline. Recheck the
+  // active profile after the probe instead of starting this from its reply.
+  if(ok && trackerLiveHere(providerId) && !m_syncInFlight.contains(providerId)) {
+    if(auto* forge = reviewProvider(providerId)) {
+      forge->probeReview();
+    }
   }
 }
 
@@ -20885,7 +23068,7 @@ void AppController::holdNotification(const HeldNotification& n) {
   // A night of git branch switches is not worth fifty toasts in the morning:
   // the newest few are kept, and one of each is enough.
   for(const HeldNotification& h : m_heldNotifications) {
-    if(h.title == n.title && h.body == n.body && h.kind == n.kind && h.taskId == n.taskId) {
+    if(h.title == n.title && h.body == n.body && h.kind == n.kind && h.taskId == n.taskId && h.routeId == n.routeId) {
       return;
     }
   }
@@ -20900,7 +23083,9 @@ void AppController::flushHeldNotifications(const QDateTime& now) {
   const QVector<HeldNotification> held = std::exchange(m_heldNotifications, {});
   for(const HeldNotification& h : held) {
     if(h.taskId.isEmpty()) {
-      emit notification(h.title, h.body, h.kind);
+      if(h.routeId.isEmpty() || currentTaskSignal(h.kind, heap::notify::parseRoutingId(h.routeId).second)) {
+        emit notification(h.title, h.body, h.kind, h.routeId);
+      }
     } else {
       notifyTaskAt(h.taskId, h.title, h.body, h.kind, now);
     }
@@ -20937,11 +23122,55 @@ void AppController::applyGitSettingsFromMap(const QVariantMap& g) {
     }
   }
   m_gitWatcher->setPrefixes(collectPrefixes());
-  m_gitWatcher->setWatchedRepos(repos);
-  m_gitWatcher->setPrFetchEnabled(g.value("watchPrState", true).toBool());
+  const auto watchPr = g.value("watchPrState", true).toBool();
+  if(!watchPr) {
+    m_gitWatcher->setPrFetchEnabled(false);
+  }
   const bool owners = g.value("codeOwners", true).toBool();
   m_gitWatcher->setCodeOwnersEnabled(owners);
-  if(!owners && !m_codeOwners.isEmpty()) {
+  m_gitWatcher->setWatchedRepos(repos);
+  if(watchPr) {
+    m_gitWatcher->setPrFetchEnabled(true);
+  }
+  const auto current = m_gitWatcher->watchedRepos();
+  if(m_gitCommitReports.removeIf([&current](const auto& entry) {
+       return !current.contains(entry.key());
+     })) {
+    rebuildGitCommits();
+  }
+  for(const auto& id : m_todoScans.keys()) {
+    if(!current.contains(m_todoScans.value(id).value("repo").toString())) {
+      m_todoScans.remove(id);
+      emit branchTodosReady(id, {}, tr_("git.work.stale"), true);
+    }
+  }
+  const auto pending = m_pendingBranches.keys();
+  for(const QString& repo : pending) {
+    if(!current.contains(repo)) {
+      m_pendingBranches.remove(repo);
+      emit toast(tr_("git.work.unknown").arg(repo), QStringLiteral("warning"));
+    }
+  }
+  const auto inspecting = m_gitReview.value("repo").toString();
+  if(!inspecting.isEmpty() && !current.contains(inspecting)) {
+    const auto token = m_gitReview.value("token").toString();
+    m_gitReview.clear();
+    emit gitTreeReviewed(token, inspecting, {});
+  }
+  m_gitReposReported.intersect(QSet<QString>(current.cbegin(), current.cend()));
+  if(!m_focusedRepo.isEmpty() && !current.contains(m_focusedRepo)) {
+    m_focusedRepo.clear();
+    m_focusedTaskId.clear();
+    m_focusedBranch.clear();
+    m_focusedRepoState.clear();
+    m_gitPrompt.clear();
+    if(current.size() == 1) {
+      selectGitRepo(current.first());
+    }
+    emit focusedGitChanged();
+  }
+  if((!owners || !watchPr) && !m_codeOwners.isEmpty()) {
+    m_trackerOwnersAt.clear();
     m_codeOwners.clear();
     emit codeOwnersChanged();
   }
@@ -20955,14 +23184,12 @@ void AppController::refreshFocusedTaskId() {
   if(m_focusedBranch.isEmpty() || m_focusedBranch == QStringLiteral("(detached HEAD)")) {
     return;
   }
-  const heap::git::BranchTaskMatcher m(collectPrefixes());
-  const auto mr = m.extract(m_focusedBranch);
-  const QString newId = mr.matched && gitLinksBranches() ? taskIdForBranchMatch(mr.taskId) : QString();
+  const auto newId = gitTaskForTree(m_focusedRepo, m_focusedBranch);
   if(newId == m_focusedTaskId) {
     return;
   }
   m_focusedTaskId = newId;
-  m_dismissedBranches.remove(m_focusedBranch);  // re-arm banner for a now-matching branch
+  m_dismissedBranches.remove(m_focusedRepo + QLatin1Char('\n') + m_focusedBranch);
   emit focusedGitChanged();
 }
 
@@ -20972,21 +23199,28 @@ void AppController::onGitBranchChanged(const QString& repo, const QString& branc
   // resolve it the way the banner refresh and the git badges do (PLAT-14).
   // Settings → Git "link a branch to its task" off (DG-099): the branch is
   // shown, no task is picked from its name.
-  const QString taskId = gitLinksBranches() ? taskIdForBranchMatch(matchedId) : QString();
+  const bool launchReport = !m_gitReposReported.contains(repo);
+  m_gitReposReported.insert(repo);
+  if(launchReport && !m_focusedRepo.isEmpty() && m_focusedRepo != repo) {
+    return;
+  }
+  if(m_focusedRepo == repo && m_focusedBranch == branch) {
+    return;
+  }
+  m_gitPrompt.clear();
+  Q_UNUSED(matchedId);
+  const auto taskId = gitTaskForTree(repo, branch);
   m_focusedRepo = repo;
   m_focusedBranch = branch;
   m_focusedTaskId = taskId;
   if(m_gitWatcher) {
     m_focusedRepoState = m_gitWatcher->snapshot().value(repo).toMap();
   }
-  m_dismissedBranches.remove(branch);  // re-arm banner on every branch change
+  m_dismissedBranches.remove(repo + QLatin1Char('\n') + branch);
   emit focusedGitChanged();
   // The watcher reports each repo's branch once at launch: that is not a
   // switch the user just made, and no coach mark comes on startup.
-  const bool launchReport = !m_gitReposReported.contains(repo);
-  m_gitReposReported.insert(repo);
-
-  if(taskId.isEmpty() || branch == QStringLiteral("(detached HEAD)")) {
+  if(launchReport || taskId.isEmpty() || branch == QStringLiteral("(detached HEAD)")) {
     return;
   }
   const QVariantMap g = settingsMap().value("git").toMap();
@@ -20995,43 +23229,89 @@ void AppController::onGitBranchChanged(const QString& repo, const QString& branc
     return;
   }
 
-  // Checking out a branch means work is starting — never that finished work
-  // is starting again (PLAT-6). The watcher reports the current branch on
-  // every launch, so moving a Done or In-review card back to In Progress
-  // undid the user's own move (and told the tracker) each time the app
-  // opened. Only a card in a column before In Progress moves forward; an
-  // archived, done or in-review one is left alone, with no focus block.
   const Task& task = m_tasks.items().at(row);
-  const int at = statusIndexOf(task.status);
-  const int prog = statusIndexOf(QStringLiteral("prog"));
-  const QString cat = statusCategory(task.status);
-  const bool finished =
-      task.archived || cat == QLatin1String("done") || cat == QLatin1String("review") || (at >= 0 && at == m_statuses.size() - 1);
-  if(finished) {
+  const auto cat = statusCategory(task.status);
+  if(task.archived || (cat != QLatin1String("todo") && cat != QLatin1String("backlog")) ||
+     !g.value("promptOnBranchSwitch", true).toBool() || !g.value("autoMoveToInProgress", true).toBool()) {
     return;
   }
-  const bool move = g.value("autoMoveToInProgress", true).toBool() && prog >= 0 && at >= 0 && at < prog;
-  if(!launchReport && g.value("promptOnBranchSwitch", false).toBool()) {
-    emit gitBranchSwitchPrompt(taskId, task.externalId.isEmpty() ? matchedId : task.externalId, branch);
+  for(const auto& item : std::as_const(m_statuses)) {
+    const auto column = item.toMap().value(QStringLiteral("id")).toString();
+    if(statusCategory(column) != QLatin1String("prog")) {
+      continue;
+    }
+    const auto token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_gitPrompt = {{"token", token},
+                   {"owner", m_activeProfileId},
+                   {"repo", repo},
+                   {"branch", branch},
+                   {"id", task.id},
+                   {"status", task.status},
+                   {"column", column}};
+    emit gitBranchSwitchPrompt(task.id, displayKey(task.id), branch, token, item.toMap().value(QStringLiteral("name"), column).toString());
+    break;
+  }
+}
+
+void AppController::acceptGitBranchPrompt(const QString& token, bool startTimer) {
+  if(token.isEmpty() || m_gitPrompt.value("token").toString() != token) {
     return;
   }
-  // A switch made while heap runs: the first one says, once, why the task
-  // was picked and where that is turned off (coach mark). Offered before the
-  // move, which may want a coach mark of its own (trackerMove).
-  if(!launchReport) {
-    offerCoachMark(QStringLiteral("branchLink"),
-                   {{QStringLiteral("taskId"), taskId},
-                    {QStringLiteral("key"), task.externalId.isEmpty() ? matchedId : task.externalId},
-                    {QStringLiteral("branch"), branch},
-                    {QStringLiteral("moved"), move}});
+  const auto pending = std::exchange(m_gitPrompt, QVariantMap{});
+  const auto id = pending.value("id").toString();
+  const auto column = pending.value("column").toString();
+  const int row = m_tasks.indexOfId(id);
+  const auto git = settingsMap().value("git").toMap();
+  if(pending.value("owner").toString() != m_activeProfileId || id != m_focusedTaskId ||
+     id != gitTaskForTree(m_focusedRepo, m_focusedBranch) || row < 0 || pending.value("repo").toString() != m_focusedRepo ||
+     pending.value("branch").toString() != m_focusedBranch || !m_gitWatcher || !m_gitWatcher->watchedRepos().contains(m_focusedRepo) ||
+     statusCategory(column) != QLatin1String("prog") || statusIndexOf(column) < 0 ||
+     m_tasks.items().at(row).status != pending.value("status").toString() || m_tasks.items().at(row).archived ||
+     !git.value("autoMoveToInProgress", true).toBool() || !git.value("promptOnBranchSwitch", true).toBool()) {
+    return;
   }
-  if(move) {
-    moveTask(taskId, QStringLiteral("prog"));
+  moveTask(id, column);
+  const int updated = m_tasks.indexOfId(id);
+  if(updated < 0 || m_tasks.items().at(updated).status != column || m_activeProfileId != pending.value("owner").toString()) {
+    return;
   }
-  if(g.value("autoCreateFocusBlock", false).toBool()) {
-    scheduleFocusBlockFor(taskId);
+  if(startTimer) {
+    startTaskTimer(id);
   }
-  emit notification(QStringLiteral("Working on ") + taskId, QStringLiteral("Branch ") + branch, QStringLiteral("git"));
+  if(git.value("autoCreateFocusBlock", false).toBool()) {
+    scheduleFocusBlockFor(id);
+  }
+}
+
+QVariantList AppController::gitRepoChoices() const {
+  QVariantList rows;
+  if(!m_gitWatcher) {
+    return rows;
+  }
+  const auto state = m_gitWatcher->snapshot();
+  for(auto it = state.cbegin(); it != state.cend(); ++it) {
+    rows.append(it.value());
+  }
+  return rows;
+}
+
+bool AppController::selectGitRepo(const QString& repo) {
+  if(!m_gitWatcher) {
+    return false;
+  }
+  const auto state = m_gitWatcher->snapshot().value(repo).toMap();
+  if(state.isEmpty()) {
+    return false;
+  }
+  m_gitPrompt.clear();
+  m_focusedRepo = repo;
+  m_focusedRepoState = state;
+  m_focusedBranch = state.value("branch").toString();
+  m_focusedTaskId.clear();
+  m_dismissedBranches.remove(m_focusedRepo + QLatin1Char('\n') + m_focusedBranch);
+  refreshFocusedTaskId();
+  emit focusedGitChanged();
+  return true;
 }
 
 void AppController::onGitRepoState(const QString& repo, const QVariantMap& state) {
@@ -21042,8 +23322,7 @@ void AppController::onGitRepoState(const QString& repo, const QVariantMap& state
     m_focusedRepoState = state;
     emit focusedGitChanged();
   }
-  const heap::git::BranchTaskMatcher m(collectPrefixes());
-  const auto mr = m.extract(state.value("branch").toString());
+  const auto linked = gitTaskForTree(repo, state.value("branch").toString());
   const QVariantMap pr = state.value("pr").toMap();
   // CI of the merge request of my branch, from the facts the watcher already
   // fetched (dogfood 2026-10-20).
@@ -21052,18 +23331,25 @@ void AppController::onGitRepoState(const QString& repo, const QVariantMap& state
   if(prState == QLatin1String("open") && !prUrl.isEmpty()) {
     heap::ci::Observation o;
     o.key = heap::ci::keyOf(prUrl);
-    o.run = pr.value(QStringLiteral("checksSha")).toString();
+    o.observedAt = pr.value(QStringLiteral("fetchedAt")).toDateTime();
+    o.run = pr.value(QStringLiteral("checksHead")).toString();
+    if(o.run.isEmpty()) {
+      o.run = pr.value(QStringLiteral("checksSha")).toString();
+    }
     o.state = heap::ci::normalState(pr.value(QStringLiteral("checks")).toString());
+    const auto head = pr.value(QStringLiteral("headSha")).toString();
+    if(!head.isEmpty() && !o.run.isEmpty() && o.run != head) {
+      o.state.clear();
+    }
     const int number = pr.value(QStringLiteral("number")).toInt();
     o.title = (prUrl.contains(QStringLiteral("/merge_requests/")) ? QStringLiteral("!") : QStringLiteral("#")) + QString::number(number) +
               QChar(' ') + pr.value(QStringLiteral("title")).toString();
-    if(mr.matched) {
-      const QString id = taskIdForBranchMatch(mr.taskId);
-      o.taskId = m_tasks.indexOfId(id) >= 0 ? id : QString();
+    if(m_tasks.indexOfId(linked) >= 0) {
+      o.taskId = linked;
     }
     observeCiAt({o}, QStringLiteral("git"), QDateTime::currentDateTime());
   }
-  if(!mr.matched) {
+  if(linked.isEmpty()) {
     return;
   }
   QVariantMap entry;
@@ -21079,20 +23365,23 @@ void AppController::onGitRepoState(const QString& repo, const QVariantMap& state
   entry["prHeadSha"] = pr.value("headSha");
   entry["prSeenAt"] = pr.value("fetchedAt");
   putPrReviewFacts(entry, pr);
-  m_tasks.setGitInfoForId(taskIdForBranchMatch(mr.taskId), entry);
+  m_tasks.setGitInfoForId(linked, entry);
 }
 
 void AppController::dismissGitBanner() {
   if(m_focusedBranch.isEmpty()) {
     return;
   }
-  m_dismissedBranches.insert(m_focusedBranch);
+  m_dismissedBranches.insert(m_focusedRepo + QLatin1Char('\n') + m_focusedBranch);
   emit focusedGitChanged();
 }
 
 void AppController::openFocusedTask() {
-  if(!m_focusedTaskId.isEmpty()) {
+  refreshFocusedTaskId();
+  if(!m_focusedTaskId.isEmpty() && m_tasks.indexOfId(m_focusedTaskId) >= 0) {
     emit openTaskRequested(m_focusedTaskId, m_activeProfileId);
+  } else {
+    showGitContext();
   }
 }
 
@@ -21118,8 +23407,8 @@ void AppController::refreshGitForTaskBranch(const QString& taskId) {
       br = m_focusedBranch;
     }
     if(!br.isEmpty()) {
-      const QStringList repos = m_gitWatcher->snapshot().keys();
-      for(const QString& repo : repos) {
+      const auto repo = knownTaskRepo(m_tasks.items().at(row));
+      if(!repo.isEmpty()) {
         m_gitWatcher->requestPrFetch(repo, br);
       }
     }
@@ -21138,17 +23427,6 @@ void AppController::createBranchForTask(const QString& taskId) {
   }
   const Task t = m_tasks.items().at(row);  // copy — mutated below on success
 
-  // Prefer the currently focused repo; otherwise the first watched repo.
-  QString repo = m_focusedRepo;
-  const QStringList repos = m_gitWatcher->snapshot().keys();
-  if(repo.isEmpty() && !repos.isEmpty()) {
-    repo = repos.first();
-  }
-  if(repo.isEmpty()) {
-    emit toast(tr_("git.noRepo"), QStringLiteral("warning"));
-    return;
-  }
-
   const QVariantMap sm = settingsMap();
   QString templ = sm.value("git").toMap().value("branchTemplate").toString().trimmed();
   if(templ.isEmpty()) {
@@ -21166,65 +23444,90 @@ void AppController::createBranchForTask(const QString& taskId) {
     return;
   }
 
-  // The checkout runs asynchronously, so the task is only marked once git
-  // says it worked. Recording it up front would leave a branch on the card
-  // that does not exist if the checkout fails.
-  const QString pendingTaskId = t.id;
-  auto* connection = new QMetaObject::Connection;
-  *connection = connect(m_gitWatcher.get(),
-                        &heap::git::GitWatcher::branchCreated,
-                        this,
-                        [this, connection, pendingTaskId, branch](const QString&, const QString& created, bool ok, const QString& error) {
-                          if(created != branch) {
-                            return;  // a different request
-                          }
-                          disconnect(*connection);
-                          delete connection;
-
-                          if(!ok) {
-                            emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
-                            return;
-                          }
-                          const int taskRow = m_tasks.indexOfId(pendingTaskId);
-                          if(taskRow >= 0) {
-                            Task updated = m_tasks.items().at(taskRow);
-                            updated.branch = branch;
-                            m_tasks.upsert(updated);
-                            scheduleSave();
-                          }
-                          emit toast(tr_("git.branchCreated").arg(branch));
-                        });
-
-  QString err;
-  if(!m_gitWatcher->createBranch(repo, branch, &err)) {
-    // createBranch() emits branchCreated() itself on a refused request, so
-    // the handler above has already reported it.
-    return;
-  }
+  requestGitWork(t, branch);
 }
 
 void AppController::onGitCommits(const QString& repo, const QVariantMap& commitsByTask) {
-  Q_UNUSED(repo);
-  for(auto it = commitsByTask.constBegin(); it != commitsByTask.constEnd(); ++it) {
-    // The newest commit naming a task is a sign of life (APP-157), and its
-    // commits are part of the standup draft (APP-170).
-    m_taskCommits.insert(taskIdForBranchMatch(it.key()), it.value().toList());
-    for(const QVariant& c : it.value().toList()) {
-      const QDateTime at = c.toMap().value(QStringLiteral("at")).toDateTime();
-      if(!at.isValid()) {
-        continue;
-      }
-      QDateTime& last = m_lastCommitAt[taskIdForBranchMatch(it.key())];
-      if(!last.isValid() || at > last) {
-        last = at;
-      }
+  if(!m_gitWatcher || !m_gitWatcher->watchedRepos().contains(repo)) {
+    return;
+  }
+  if(m_gitCommitReports.value(repo) == commitsByTask) {
+    return;
+  }
+  m_gitCommitReports.insert(repo, commitsByTask);
+  rebuildGitCommits();
+}
+
+void AppController::rebuildGitCommits() {
+  // Resolve each distinct key once, rather than scanning thousands of tasks
+  // separately for each commit. Ambiguous keys never enter a personal report.
+  QHash<QString, QString> index;
+  const auto add = [&index](const QString& name, const QString& id) {
+    if(name.isEmpty()) {
+      return;
     }
-    if(m_tasks.indexOfId(it.key()) < 0) {
+    const auto key = name.toUpper();
+    if(index.contains(key) && index.value(key) != id) {
+      index[key].clear();
+    } else {
+      index[key] = id;
+    }
+  };
+  for(const auto& task : m_tasks.items()) {
+    add(task.id, task.id);
+    for(const auto& old : task.formerIds) {
+      add(old, task.id);
+    }
+    if(!task.externalId.isEmpty()) {
+      add(externalKeyOf(task), task.id);
+    }
+  }
+  for(const auto& profile : m_profiles) {
+    if(profile.id == m_activeProfileId) {
       continue;
     }
-    QVariantMap entry;
-    entry["recentCommits"] = it.value();
-    m_tasks.setGitInfoForId(it.key(), entry);
+    for(const auto& task : profile.tasks) {
+      for(const auto& key : {task.id.toUpper(), externalKeyOf(task).toUpper()}) {
+        if(index.contains(key)) {
+          index[key].clear();
+        }
+      }
+    }
+  }
+  QHash<QString, QVariantList> linked;
+  for(const auto& report : std::as_const(m_gitCommitReports)) {
+    for(auto it = report.cbegin(); it != report.cend(); ++it) {
+      const auto id = index.value(it.key().toUpper());
+      if(!id.isEmpty()) {
+        linked[id] += it.value().toList();
+      }
+    }
+  }
+  for(const auto& old : std::as_const(m_gitHistoryTasks)) {
+    if(!linked.contains(old)) {
+      m_tasks.setGitInfoForId(old, {{QStringLiteral("recentCommits"), QVariantList{}}});
+    }
+  }
+  m_gitHistoryTasks.clear();
+  m_taskCommits.clear();
+  m_lastCommitAt.clear();
+  for(auto it = linked.cbegin(); it != linked.cend(); ++it) {
+    const auto id = it.key();
+    const auto address = heap::notify::taskRef(m_activeProfileId, id);
+    const auto all = heap::git::BranchTaskMatcher::distinctCommits(it.value());
+    for(const auto& entry : all) {
+      const auto row = entry.toMap();
+      if(!row.value("mine").toBool()) {
+        continue;
+      }
+      m_taskCommits[address].append(entry);
+      const auto at = row.value("at").toDateTime();
+      if(at.isValid() && (!m_lastCommitAt.contains(address) || at > m_lastCommitAt.value(address))) {
+        m_lastCommitAt[address] = at;
+      }
+    }
+    m_gitHistoryTasks.insert(id);
+    m_tasks.setGitInfoForId(id, {{QStringLiteral("recentCommits"), all.mid(0, 20)}});
   }
 }
 
@@ -21236,6 +23539,9 @@ void AppController::notifyTask(const QString& taskId, const QString& title, cons
 
 void AppController::notifyTaskAt(
     const QString& taskId, const QString& title, const QString& body, const QString& kind, const QDateTime& now) {
+  if(!currentTaskSignal(kind, taskId)) {
+    return;
+  }
   if(holdForImmersion({.title = title, .body = body, .kind = kind, .taskId = taskId})) {
     return;
   }
@@ -21243,13 +23549,43 @@ void AppController::notifyTaskAt(
     holdNotification({title, body, kind, taskId});
     return;
   }
+  if(kind == QLatin1String("ping")) {
+    const auto [profile, person] = reminderPerson(taskId);
+    auto key = heap::people::pingReminderKey(heap::notify::taskRef(profile, person.id), person.remindAt);
+    const auto generation = person.extra.value("askGeneration").toString();
+    if(!generation.isEmpty()) {
+      key += QLatin1Char('.') + generation;
+    }
+    if(!reminderSent(key)) {
+      markReminderSent(key, now);
+    }
+  }
+  if(kind == QLatin1String("remind") || kind == QLatin1String("selfRemind")) {
+    // A held reminder is not delivered yet. If the process exits during
+    // immersion, the next tick can still pick it up in its catch-up window.
+    const auto [ref, stamp] = heap::notify::splitOccurrence(taskId);
+    if(!stamp.isEmpty()) {
+      const auto target = reminderTask(ref);
+      const auto& t = target.task;
+      const auto fire = heap::cal::taskReminderFireAt(t.local.remindAt,
+                                                      t.local.remindLead,
+                                                      t.scheduledAt,
+                                                      t.scheduledHasTime,
+                                                      heap::local::effectiveDueAt(t),
+                                                      heap::local::effectiveDueHasTime(t));
+      const auto key = target.profileId + QLatin1Char('/') + heap::cal::taskReminderKey(t.id, fire);
+      if(!reminderSent(key)) {
+        markReminderSent(key, now);
+      }
+    }
+  }
   const QString inApp = title.isEmpty() ? body : title + QStringLiteral(" · ") + body;
   const QVariantMap notif = settingsMap().value("notifications").toMap();
   // The start of a task block (APP-256) carries its buttons in the window too:
   // open, in 15 minutes, the next free window.
   const auto inAppToast = [&]() {
     if(kind == QLatin1String("taskBlock") || kind == QLatin1String("remind") || kind == QLatin1String("selfRemind") ||
-       kind == QLatin1String("ping")) {
+       kind == QLatin1String("ping") || kind == QLatin1String("deadline")) {
       const QString id = heap::notify::routingId(kind, taskId);
       ShownReminder& shown = m_shownReminders[id];
       shown.title = title;
@@ -21295,19 +23631,31 @@ void AppController::notifyTaskAt(
   inAppToast();
 }
 
-void AppController::notifyCapture(const QString& taskId, const QString& title, const QString& body) {
+void AppController::notifyCapture(const QString& taskId, const QString& title, const QString& body, const QVariantMap& note) {
+  const QString profile = note.value("profileId").toString();
+  const QString id = note.value("id").toString();
+  const int line = note.value("line", -1).toInt();
   const QVariantMap notif = settingsMap().value("notifications").toMap();
   if(!notif.value("desktopNotif", true).toBool() || !m_notifier) {
+    if(!id.isEmpty()) {
+      emit quickNoteSaved(title, profile, id, line);
+      return;
+    }
     emit toast(title + QStringLiteral(" — ") + QString(body).replace(QChar('\n'), QStringLiteral(" · ")));
     return;
   }
   heap::notify::Notification n;
   n.id = heap::notify::routingId(QStringLiteral("capture"),
                                  taskId.isEmpty() ? QStringLiteral("-") : heap::notify::taskRef(m_activeProfileId, taskId));
-  n.title = title;
-  n.body = body;
+  // This can be visible on a locked or shared desktop. Keep the work
+  // profile, draft and ticket out of the system notification.
+  n.title = tr_("capture.private");
   n.iconPath = QStringLiteral(":/brand/tabless/tabless-icon.svg");
   n.category = QStringLiteral("capture");
+  if(!id.isEmpty()) {
+    n.id =
+        heap::notify::routingId(QStringLiteral("quickNote"), heap::notify::taskRef(profile, id) + QLatin1Char('/') + QString::number(line));
+  }
   m_notifier->post(n);
 }
 
@@ -21342,6 +23690,13 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
   if(taskId.isEmpty()) {
     return;
   }
+  if(actionId != QLatin1String(heap::notify::kOpen) && !currentTaskSignal(kind, taskId)) {
+    if(m_notifier) {
+      m_notifier->dismiss(notificationId);
+    }
+    emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+    return;
+  }
   // A snooze puts the reminder off and leaves the task as it is (APP-155):
   // the deadline is the user's, a button on a toast does not move it.
   const QVariantMap notif = settingsMap().value(QStringLiteral("notifications")).toMap();
@@ -21354,10 +23709,7 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
     return;
   }
   if(kind == QLatin1String("ping") && actionId == QLatin1String(heap::notify::kWrote)) {
-    const auto [profileId, personId] = heap::notify::parseTaskRef(taskId);
-    if(profileId.isEmpty() || profileId == m_activeProfileId) {
-      setPersonState(personId, QStringLiteral("pinged"));
-    }
+    markReminderWritten(taskId);
     if(m_notifier) {
       m_notifier->dismiss(notificationId);
     }
@@ -21368,7 +23720,12 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
     return;
   }
   if(actionId == QLatin1String(heap::notify::kJoin)) {
-    const QUrl url = QUrl::fromUserInput(meetingJoinUrl(taskId));
+    const auto target = heap::notify::parseMeetingRef(taskId);
+    if(kind != QLatin1String("meeting") || !target.start.isValid()) {
+      openReminder(notificationId);
+      return;
+    }
+    const QUrl url = QUrl::fromUserInput(meetingJoinUrl(target.id));
     if(url.isValid() && (url.scheme() == QLatin1String("https") || url.scheme() == QLatin1String("http"))) {
       QDesktopServices::openUrl(url);
     } else {
@@ -21408,7 +23765,14 @@ void AppController::onNotifierAction(const QString& notificationId, const QStrin
   }
   const QString current = m_activeProfileId;
   setActiveProfileId(target.profileId);
-  moveTask(target.task.id, QStringLiteral("done"));
+  if(m_activeProfileId == target.profileId && statusCategory(target.task.status) != QLatin1String("done")) {
+    const auto done = doneColumn();
+    if(done.isEmpty()) {
+      emit doneColumnMissing();
+    } else {
+      moveTask(target.task.id, done);
+    }
+  }
   setActiveProfileId(current);
 }
 
@@ -21449,8 +23813,23 @@ void AppController::reminderAction(const QString& notificationId, const QString&
 void AppController::onNotifierActivated(const QString& notificationId) {
   // The end-of-day notice is about several tasks at once (APP-157).
   const auto [kind, taskId] = heap::notify::parseRoutingId(notificationId);
-  if(kind == QLatin1String("endOfDay")) {
-    emit safetyOpenTasksRequested(taskId == QLatin1String("-") ? QStringList() : taskId.split(QLatin1Char(',')));
+  if(kind == "endOfDay" || kind == "waiting" || kind == "digest") {
+    if(taskId.startsWith("v2.")) {
+      const auto data = QJsonDocument::fromJson(QByteArray::fromBase64(taskId.mid(3).toLatin1(), QByteArray::Base64UrlEncoding)).object();
+      const auto profile = data.value("profile").toString();
+      if(profileIndexOf(profile) < 0) {
+        return;
+      }
+      QStringList ids;
+      for(const auto& item : data.value("tasks").toArray()) {
+        if(item.isString()) {
+          ids << item.toString();
+        }
+      }
+      emit safetyOpenTasksRequested(ids, profile, kind);
+    } else {
+      emit safetyOpenTasksRequested(taskId == QLatin1String("-") ? QStringList() : taskId.split(QLatin1Char(',')), m_activeProfileId, kind);
+    }
     return;
   }
   openReminder(notificationId);

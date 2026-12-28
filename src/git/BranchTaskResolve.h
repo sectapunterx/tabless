@@ -24,4 +24,17 @@ QString taskIdForBranchMatch(const QString& matchedId, const QVector<Task>& task
 // The id of the task `branch` names, or "" when it names none that exists.
 QString taskIdForBranch(const QString& branch, const QString& idPrefix, const QVector<Task>& tasks);
 
+// Worktree choices are machine-local and keyed by profile, tree and branch.
+// The CLI and the foreground window both use these keys, never a process's
+// incidental working directory.
+QString worktreeForTaskKey(const QString& profile, const QString& id, const QString& branch);
+QString worktreeLinkKey(const QString& profile, const QString& tree, const QString& branch);
+QString worktreeTicketFingerprint(const Task& task);
+QString taskIdForWorktree(const QString& dataDir,
+                          const QString& profile,
+                          const QString& tree,
+                          const QString& branch,
+                          const QString& idPrefix,
+                          const QVector<Task>& tasks);
+
 }  // namespace heap::git

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QObject>
 #include <QString>
 #include <QVector>
@@ -51,6 +53,51 @@ inline std::pair<QString, QString> parseTaskRef(const QString& ref) {
   return {ref.left(sep), ref.mid(sep + 1)};
 }
 
+// New task notifications name one occurrence. Slashes are excluded
+// from task keys. Older refs without this suffix still open normally.
+inline QString occurrenceRef(const QString& profile, const QString& id, const QDateTime& when) {
+  return taskRef(profile, id) + QStringLiteral("/@") + QString::number(when.toMSecsSinceEpoch());
+}
+
+inline std::pair<QString, QString> splitOccurrence(const QString& ref) {
+  const auto pos = ref.lastIndexOf(QStringLiteral("/@"));
+  return pos <= 0 ? std::make_pair(ref, QString()) : std::make_pair(ref.left(pos), ref.mid(pos + 2));
+}
+
+// A meeting id can include slashes, email addresses and imported UIDs.
+// Keep it as the unparsed tail. Neither a URL nor its query belongs in a
+// native notification action, but a replaced link requires a new decision.
+struct MeetingTarget {
+  QString id;
+  QDate sourceDay;
+  QDateTime start;
+  QString linkTag;
+};
+
+inline QString meetingLinkTag(const QString& url) {
+  return QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+}
+
+inline QString meetingRef(const QString& id, const QDate& sourceDay, const QDateTime& start, const QString& joinUrl) {
+  return QStringLiteral("occ2/") + sourceDay.toString(Qt::ISODate) + "/" + QString::number(start.toMSecsSinceEpoch()) + "/" +
+         meetingLinkTag(joinUrl) + "/" + id;
+}
+
+inline MeetingTarget parseMeetingRef(const QString& ref) {
+  if(!ref.startsWith("occ2/")) {
+    return {ref, {}, {}, {}};
+  }
+  const auto day = QDate::fromString(ref.section('/', 1, 1), Qt::ISODate);
+  bool ok = false;
+  const auto instant = ref.section('/', 2, 2).toLongLong(&ok);
+  const auto tag = ref.section('/', 3, 3);
+  const auto id = ref.section('/', 4);
+  if(!day.isValid() || !ok || tag.isEmpty() || id.isEmpty()) {
+    return {};
+  }
+  return {id, day, QDateTime::fromMSecsSinceEpoch(instant), tag};
+}
+
 struct NotificationAction {
   QString id;     // stable identifier — "snooze1h" / "done" / "open"
   QString label;  // user-visible button text
@@ -74,9 +121,8 @@ struct Notification {
 //             URIs (protocol activation) and reach handleActivationUri().
 //   macOS  → UNUserNotificationCenter with a category of buttons
 //             (NotificationCenter_mac.mm); needs a real .app bundle.
-// Windows and macOS keep the tray icon for presence, and fall back to its
-// balloon (no buttons) when the native path is unavailable — always so in
-// Qt's test mode, so a test run never registers anything with the OS.
+// Where a status area exists the desktop backends keep its menu available.
+// Qt test mode never registers an icon or contacts a notification daemon.
 class NotificationCenter : public QObject {
   Q_OBJECT
  public:
@@ -108,13 +154,20 @@ class NotificationCenter : public QObject {
     bool enabled = true;
   };
 
+  virtual bool trayAvailable() const {
+    return m_fallback && m_fallback->trayAvailable();
+  }
+
   virtual void setTrayMenu(const QString& header, const QVector<TrayItem>& items) {
-    Q_UNUSED(header);
-    Q_UNUSED(items);
+    if(m_fallback) {
+      m_fallback->setTrayMenu(header, items);
+    }
   }
 
   virtual void setTrayToolTip(const QString& text) {
-    Q_UNUSED(text);
+    if(m_fallback) {
+      m_fallback->setTrayToolTip(text);
+    }
   }
 
  signals:
@@ -135,6 +188,10 @@ class NotificationCenter : public QObject {
 
  protected:
   using QObject::QObject;
+
+  // Native notification delivery does not replace the status-area controls.
+  void attachTray(std::unique_ptr<NotificationCenter> fallback);
+  std::unique_ptr<NotificationCenter> m_fallback;
 };
 
 }  // namespace heap::notify

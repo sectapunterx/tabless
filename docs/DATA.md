@@ -143,38 +143,73 @@ the settings blob under `settings.app.filters` (`search`, `priorities`, `sort`,
 `archived`, `showDone`, and `savedView`, the id of the view they were last set
 from).
 
-`reminders.json`, next to `state.json`, remembers which reminders were already
-shown in the last three days, so a restart does not show them again. Deleting
-it is harmless.
+`reminders.json`, next to `state.json`, records recently delivered reminders
+for three days. Removing it can bring reminders back after a restart.
+`snoozes.json` holds the destination, title, body and next delivery time of
+each snooze. Treat it as private. New entries use UTC so a time zone change
+preserves the intended delay. A snoozed task due during quiet hours stays
+pending across a restart. Meetings and the scheduled standup can still alert
+during quiet hours.
 
-### Calendars from a CalDAV server
+Quick Capture keeps an unfinished draft under the profile where you started
+it. When reviewing pasted lines, put the text cursor on a timed task and
+press **Ctrl+M** to include a meeting. **Esc** keeps these choices for the
+same destinations. Reopen the draft to check the times before saving.
 
-Settings → Integrations → Calendars → **CalDAV** reads a CalDAV server the way
-a calendar link is read: read-only, on the same timer, its events kept apart
-from yours. The address may be a calendar, a calendar home, a principal or the
-server's DAV root (`https://cloud.corp.local/remote.php/dav`); every calendar
-under it that holds events is read, task lists are left out. The window is two
-weeks back and three months ahead. The entry in `calendars.subscriptions` is
-`{ "kind": "caldav", "url": …, "user": … }`; the password is in the keychain
-(`calsub/<id>`) and is sent only when the server asks, only over https or
-to this computer, and only to the scheme, host and port of the address
-entered: a principal, calendar home or calendar the server names on another
-host is not followed, and the read stops with "the server pointed to another
-address".
+### Calendar data and time blocks
 
-### My answer to a meeting
+A task keeps its estimate in `estimateMinutes`. Moving or resizing a calendar
+block changes the scheduled time and `scheduledMinutes`. A zero duration on
+an older timed task uses the existing estimate or the calendar default until
+a duration is set. Logged work comes from the task timer and work sessions.
+Removing the block keeps the estimate, the deadline and logged work.
 
-An event read from a calendar may carry `response`: `accepted`, `tentative`,
-`declined` or `needsAction` — my answer to the invitation, as that calendar
-says it. Outlook on this computer gives it by itself; a calendar link or a
-CalDAV server gives it when one of **Settings → Calendar → My addresses** (or
-the CalDAV user, when it is an address) is among the meeting's attendees, and
-a meeting I organize counts as accepted. Meetings I declined are left out on
-import while **Hide meetings I declined** is on (the default): they do not
-show, ring or take a slot. A declined meeting shown anyway never rings. A
-"maybe" or an unanswered one is drawn fainter in the week and says so on
-Today. Tabless never answers an invitation. An older build keeps the key as
-an unknown one.
+A meeting can contain names, addresses, notes, a location, a conference link,
+an organizer and invitation metadata. Treat state files, backups and exports
+as private. On ICS import Tabless previews changes for the active profile.
+An event UID identifies the series. The original occurrence identifies an
+exception, even if it was moved. Tabless retains cancellations and sequence
+numbers so an older invitation cannot bring a cancelled date back to life.
+Import accepts invitations and cancellations, including a cancellation
+identified by the calendar's `METHOD:CANCEL` alone. Responses and counterproposals
+cannot replace a meeting. If an occurrence identifier is invalid or requests
+a change to this and all future occurrences, the preview flags the series and
+leaves it unchanged.
+
+The export dialog starts with local meetings for this profile in the
+selected month. A date range exports individual occurrences. To keep repeat
+rules and exceptions, select the whole calendar. Other profiles and each
+subscription require explicit selection. By default Tabless removes
+participants, notes, locations, reminders and links, replaces source IDs and
+masks addresses and URLs it recognizes in titles. **Check the titles before
+sharing.** They can contain project or customer names. Including details can
+also expose invitation addresses and private conference links.
+
+### Connected calendars and reminders
+
+In **Settings → Calendar**, sources are shared across profiles. An ICS feed
+URL may grant access to the whole calendar. Tabless keeps it in the secret
+store under `calsub/<id>`. For CalDAV, `calendars.subscriptions` contains
+the server URL and username. The password goes in the same secret store.
+Authentication requires HTTPS or loopback. Discovery stays within the
+original scheme, host and port.
+
+Subscription meetings are cached separately from local meetings. The
+`calendarReads` entry in `state.json` records the last successful read and,
+for bounded sources, its date range. It also stores personal alert overrides
+by occurrence on this device. Removing a source clears its cached meetings
+and local overrides. Enabling calendar changes lasts for this session and
+profile only. See [calendar actions](INTEGRATIONS.md#calendars).
+An incomplete download or an invitation message keeps the previous snapshot
+and shows a read error. A complete empty calendar clears that source's meetings.
+
+Outlook supplies your response to an invitation. For ICS and CalDAV, enter
+your invitation addresses in **Settings → Calendar → My addresses**.
+A CalDAV login that is an email address can also match a guest. An event
+may carry `response` with `accepted`, `tentative`, `declined` or
+`needsAction`. **Hide meetings I declined** is on by default. Declined
+meetings take no time in availability and never trigger alerts, even when
+visible. Events marked free also leave that time available.
 
 ### Network settings
 
@@ -207,10 +242,19 @@ settings blob:
   certificate's SHA-256, issuer and the reason. **Trust** adds it to `trusted`
   for that host; a different certificate on the same host is asked about again.
 
+### Disable background update checks
+
+Use `tabless --no-update-check` or set `TABLESS_NO_UPDATE_CHECK=1` before
+launching the first window. This also covers the first launch after installing.
+A manual check remains available in Settings → About. Opening About by itself
+does not fetch preview builds. The flag leaves configured trackers, calendars
+and user-initiated network actions available.
+
 ### Using a different directory
 
-`--data-dir <dir>` puts `state.json`, `backups/`, `logs/` and the keychain-less
-`secrets.json` fallback somewhere else for that run:
+`--data-dir <dir>` redirects local data such as `state.json`, attachments,
+backups and logs. New sign-ins stay in memory until you quit. This run does
+not open the regular profile's keychain.
 
 ```bash
 tabless --data-dir /path/to/throwaway-profile
@@ -283,31 +327,40 @@ cannot even be copied (it is locked), the restore does not go ahead.
 
 ## Move one profile between machines
 
-Each profile can be exported and re-imported independently:
+Use **Settings → Data → Export profile**. Keep the JSON private. It contains
+your work, including any sensitive material in notes, drafts or attached files.
 
-1. **Export.** Top-bar profile menu → *Export* (or **Settings → Data → Export
-   profile**) writes a `<profile>.todocpp.json` file.
-2. **Import.** On the other machine, **Settings → Data → Import profile** (or the
-   profile menu) reads that file and adds it as a new profile.
-3. For a quick text snapshot instead, `Ctrl+Shift+E` copies a Markdown summary
-   of the active profile to the clipboard.
+On the other machine, choose **Import profile** and check the preview. Confirm
+the destination and any omitted files before proceeding.
 
-Export/import is content-only — it never carries settings or other profiles, so
-importing is always non-destructive.
+- **As a new profile** keeps the original profile separate.
+- **Add to an existing profile** adds missing entries. Existing entries with
+  matching IDs keep their current contents. Use a new profile to compare
+  versions if you need both. A changed file or destination requires a fresh
+  review before import.
 
-A task id is unique across all profiles (reminders, notification actions and
-event links find a task by id alone). An imported task whose id another profile
-already holds gets the next free one under its prefix — `TASK-1` becomes, say,
-`TASK-8` — and its dependency links, `#TASK-1` mentions in descriptions, notes
-and pages, and the imported events follow it. **Duplicate profile** does the
-same for every task of the copy.
+The preview counts pages, links, snippets, contacts, events and attachments.
+The catalogue keeps your local label when the incoming URL already exists.
+A running timer in an archive becomes a stopped timer at the export time.
+If the archive has no export date, only previously recorded sessions carry over.
+Importing a copy does not stop the original timer.
+
+If an existing ID would attach an imported task, page or meeting to a
+different local item, the preview offers a separate profile. A moved meeting
+whose series is missing in the file becomes a standalone event. Check the
+reported count before continuing.
+
+Tabless reassigns conflicting local task IDs from another profile and updates
+their references during import. The visible issue key can occur on different
+tracker sites. Verify the source and profile when following a key.
 
 The export carries the profile's attached files too, base64-encoded in a
 top-level `attachments` array next to `profile`, so the file stands on its own
-on another machine. Up to 64 MB of files are included; past that the export
-still writes every task and note, leaves the files out (`attachmentsOmitted`
-says how many) and says so — copy the `attachments/` folder alongside, or use
-the notes-folder export. On import every file is re-hashed: its id is
+on another machine. Up to 64 MiB of files are included. Above this limit the export
+keeps the task and note text and omits the files. Tabless also reports missing
+or damaged files. Check the `attachmentsOmitted` count before moving devices.
+Use the notes-folder export or move the relevant `attachments/` files alongside
+the data. During import Tabless computes each file ID again. The ID is
 recomputed from its bytes, never taken from the file, and the references follow
 if the two disagree.
 
@@ -319,15 +372,58 @@ other file a note links by a relative path inside the folder (an Obsidian
 `attachments/<id>`. Links to other notes, to the web, or outside the folder are
 left as written.
 
-## Multi-device sync (roadmap)
+## Watch a Markdown file
 
-Continuous multi-device sync — pointing Tabless at your own **private git remote**
-as canonical storage, with one human-readable file per profile and git history
-for free — is on the roadmap. The serialization layer that produces those
-stable, diff-friendly per-entity files already exists
-(`src/sync/SyncSerializer`); the git backend, scheduler and conflict resolver
-land in a later release. Until then, the export/import flow above is the
-supported way to move work between machines.
+Import a Markdown folder in Notes, review the file list and select the notes
+to bring in. You can import the folder separately or locate a previously moved
+folder. A scan covers up to 12 directory levels, 20,000 files, 4 MiB per
+Markdown file and 256 MiB of Markdown in total. Check skipped files in the result.
+
+Open **Linked .md** on an imported note. **Watch file** lets Tabless reload
+changes from disk. If file notifications are unavailable, it checks again after
+a minute. **Save to file** requires confirmation and leaves a backup.
+If both versions changed, **Keep both** preserves the original file and
+puts your local edits in a separate note. You can undo a reload.
+
+## Sync all profiles with a private Git repository
+
+Git sync is optional. Every computer needs Git and access to a dedicated
+private repository. Use a destination approved for **all** the data in your
+profiles. To transfer a single work profile, use profile export instead.
+
+1. Go to **Settings → Data → Git sync between machines**. Enter an SSH or
+   HTTPS address or a local bare repository path. Use SSH or a Git credential
+   manager for authentication. Start with an empty repository or an existing
+   Tabless sync repository on `main` or `master`.
+2. **Test connection** checks remote references. It does not publish your
+   profiles or establish that your account can push.
+3. Choose whether to sync attachment files. This is off by default. Names
+   and references in your content can still appear in Git.
+4. Choose **Sync now**. Review the destination, profile list and attachment
+   choice before the first transfer. The repository receives one JSON file
+   per profile under `profiles/` and an `events.json` calendar. This includes
+   tasks, drafts, notes, pages, saved views, contacts and history. Treat
+   everything you write or paste into the app as part of this data.
+5. On another computer, update Tabless to the same version and repeat setup.
+   Keep the first device's local data until you verify the result there.
+   **Auto-sync** runs every ten minutes while the app is open.
+
+As of 0.14.1 the complete notebook and Docs are included. Previous automatic
+permissions pause until you review this scope. Adding, removing or replacing a
+profile, restoring a backup or changing the attachment setting also requires
+review. Changing the repository turns off
+automatic transfers and attachments. A manual sync does not resume a paused
+schedule. Turning file sync off leaves existing copies on disk and in Git.
+
+Tabless compares both copies with the last common version. If the same field
+changed on both computers, inspect the two values in Settings, choose a
+version for each conflict and sync again. When two new local tasks share an
+ID, Git sync shows both tasks and their profiles. To keep both, switch to
+the indicated profile, choose **Change local ID** and sync again.
+If you edit during a sync, keep
+your changes on this computer and sync again to reconcile them. Check for
+missing files on the source device if the result reports skipped attachments.
+For scripts see [Git sync from the command line](CLI.md#git-sync).
 
 ## File format versions
 

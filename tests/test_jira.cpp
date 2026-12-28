@@ -1173,6 +1173,7 @@ TEST(JiraSprint, TheActiveOneWins_AClosedOneIsNeverShown) {
   ])")
                              .array();
   const QJsonObject s = jiraCurrentSprint(two);
+  EXPECT_EQ(s.value(QStringLiteral("id")).toString(), QStringLiteral("2"));
   EXPECT_EQ(s.value(QStringLiteral("name")).toString(), QStringLiteral("S 14"));
   EXPECT_EQ(s.value(QStringLiteral("state")).toString(), QStringLiteral("active"));
   EXPECT_EQ(s.value(QStringLiteral("end")).toString(), QStringLiteral("2026-10-16T17:00:00.000Z"));
@@ -1194,6 +1195,7 @@ TEST(JiraSprint, ServerStringsAreRead) {
       QStringLiteral("com.atlassian.greenhopper.service.sprint.Sprint@1a2b[id=7,rapidViewId=3,state=ACTIVE,name=Team, sprint 7,"
                      "startDate=2026-10-05T09:00:00.000+03:00,endDate=2026-10-16T18:00:00.000+03:00,completeDate=<null>,sequence=7]")};
   const QJsonObject s = heap::integrations::jiraCurrentSprint(server);
+  EXPECT_EQ(s.value(QStringLiteral("id")).toString(), QStringLiteral("7"));
   EXPECT_EQ(s.value(QStringLiteral("name")).toString(), QStringLiteral("Team, sprint 7"));
   EXPECT_EQ(s.value(QStringLiteral("state")).toString(), QStringLiteral("active"));
   EXPECT_EQ(s.value(QStringLiteral("end")).toString(), QStringLiteral("2026-10-16T18:00:00.000+03:00"));

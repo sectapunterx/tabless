@@ -20,6 +20,7 @@ Item {
     // The first run draws the name alone (H2-First, R4-006).
     property bool hideProfileDot: false
 
+    property var profileRoute: null
     signal syncStatusRequested()
     signal newProfileRequested()
     signal renameProfileRequested()
@@ -75,7 +76,10 @@ Item {
         }
     }
 
-    function openMenu() { picker.openAt(root); }
+    function openMenu() {
+        // A palette command can open this even when the sidebar is collapsed.
+        picker.openAt(root.visible ? root : QQC.Overlay.overlay);
+    }
     // The active profile's last good sync, as the health line words it.
     function _syncNote() {
         const h = AppController.integrationHealth();
@@ -222,6 +226,32 @@ Item {
     }
 
     // "Удалить профиль…" asks first (DG-151).
+    // Deleting a profile can also switch profiles. Resolve the outgoing
+    // editors before counting the records the user is about to remove.
+    function requestDeletion(id) {
+        if (id === "tabless-example") {
+            root.removeExampleRequested();
+            return;
+        }
+        const owner = AppController.activeProfileId;
+        const target = AppController.profiles.find((p) => p.id === id);
+        if (!target || AppController.profiles.length < 2) return;
+        const originalName = target.name;
+        const originalCreated = target.createdAt;
+        const show = function () {
+            const now = AppController.profiles.find((p) => p.id === id);
+            if (owner !== AppController.activeProfileId || !now || now.name !== originalName
+                    || now.createdAt !== originalCreated || AppController.profiles.length < 2) {
+                AppController.showToast(I18n.t("profile.err.changed"));
+                return;
+            }
+            deleteDialog.openFor(id);
+        };
+        const route = root.profileRoute;
+        if (typeof route === "function") route(owner, show);
+        else show();
+    }
+
     ProfileDeleteDialog { id: deleteDialog }
 
     // The switcher: a search field over the list, the actions under it.
@@ -232,7 +262,9 @@ Item {
         padding: Theme.spXs
         margins: Theme.spSm
         width: Theme.popupWidth(Theme.px(272), QQC.Overlay.overlay)
-        height: Math.min(Theme.px(480), pickCol.implicitHeight + 2 * Theme.spXs)
+        height: Math.min(Theme.px(480), pickCol.implicitHeight + 2 * Theme.spXs,
+                         QQC.Overlay.overlay ? Math.max(0, QQC.Overlay.overlay.height - 2 * margins) : Theme.px(480))
+        focus: true
         property string syncNote: ""
         background: PopupSurface {}
         property string filter: ""
@@ -243,8 +275,8 @@ Item {
         }
         function openAt(anchor) {
             picker.parent = anchor;
-            picker.x = 0;
-            picker.y = anchor.height + Theme.spXs;
+            picker.x = anchor === root ? 0 : Theme.spSm;
+            picker.y = anchor === root ? anchor.height + Theme.spXs : Theme.spSm;
             picker.filter = "";
             search.text = "";
             picker.syncNote = root._syncNote();
@@ -255,8 +287,11 @@ Item {
         function choose(i) {
             const p = picker.matches[i];
             if (!p) return;
-            AppController.activeProfileId = p.id;
             picker.close();
+            if (p.id === AppController.activeProfileId) return;
+            const route = root.profileRoute;
+            if (typeof route === "function") route(p.id, null);
+            else AppController.activeProfileId = p.id;
         }
         ColumnLayout {
             id: pickCol
@@ -274,20 +309,36 @@ Item {
                 leftPadding: Theme.spMd
                 background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border; border.width: 1 }
                 onTextChanged: { picker.filter = text; pickList.currentIndex = 0; }
-                Keys.onDownPressed: pickList.currentIndex = Math.min(pickList.count - 1, pickList.currentIndex + 1)
-                Keys.onUpPressed: pickList.currentIndex = Math.max(0, pickList.currentIndex - 1)
-                Keys.onReturnPressed: picker.choose(pickList.currentIndex)
-                Keys.onEnterPressed: picker.choose(pickList.currentIndex)
-                Keys.onEscapePressed: picker.close()
+                Keys.onDownPressed: (e) => {
+                    if (search.inputMethodComposing) { e.accepted = false; return; }
+                    pickList.currentIndex = Math.min(pickList.count - 1, pickList.currentIndex + 1);
+                }
+                Keys.onUpPressed: (e) => {
+                    if (search.inputMethodComposing) { e.accepted = false; return; }
+                    pickList.currentIndex = Math.max(0, pickList.currentIndex - 1);
+                }
+                Keys.onReturnPressed: (e) => {
+                    if (search.inputMethodComposing) { e.accepted = false; return; }
+                    if (!e.isAutoRepeat) picker.choose(pickList.currentIndex);
+                }
+                Keys.onEnterPressed: (e) => {
+                    if (search.inputMethodComposing) { e.accepted = false; return; }
+                    if (!e.isAutoRepeat) picker.choose(pickList.currentIndex);
+                }
+                Keys.onEscapePressed: (e) => {
+                    if (search.inputMethodComposing) { e.accepted = false; return; }
+                    picker.close();
+                }
                 // Shift+Del on the highlighted profile: "Delete profile…",
                 // which asks first (the field keeps Del for its text).
                 Keys.onPressed: (e) => {
                     if (e.key !== Qt.Key_Delete || (e.modifiers & ~Qt.KeypadModifier) !== Qt.ShiftModifier) return;
+                    if (search.inputMethodComposing || search.selectedText.length) { e.accepted = false; return; }
                     e.accepted = true;
                     const p = picker.matches[pickList.currentIndex];
                     if (!p || e.isAutoRepeat) return;
                     picker.close();
-                    deleteDialog.openFor(p.id);
+                    root.requestDeletion(p.id);
                 }
             }
             ListView {
@@ -339,12 +390,6 @@ Item {
                 onTriggered: { picker.close(); root.renameProfileRequested(); }
             }
             AppMenuItem {
-                objectName: "sidebar-profile-debug"
-                Layout.fillWidth: true
-                text: AppController.hasDebugProfile ? I18n.t("debug.menu.open") : I18n.t("debug.menu.create")
-                onTriggered: { picker.close(); AppController.openDebugProfile("light"); }
-            }
-            AppMenuItem {
                 objectName: "sidebar-profile-remove-example"
                 Layout.fillWidth: true
                 visible: AppController.activeProfileId === "tabless-example"
@@ -353,21 +398,13 @@ Item {
                 onTriggered: { picker.close(); root.removeExampleRequested(); }
             }
             AppMenuItem {
-                objectName: "sidebar-profile-remove-debug"
-                Layout.fillWidth: true
-                visible: AppController.activeProfileId === "tabless-debug"
-                text: I18n.t("debug.remove")
-                danger: true
-                onTriggered: { picker.close(); AppController.removeDebugProfile(); }
-            }
-            AppMenuItem {
                 objectName: "sidebar-profile-delete"
                 Layout.fillWidth: true
-                visible: AppController.activeProfileId !== "tabless-example" && AppController.activeProfileId !== "tabless-debug"
+                visible: AppController.activeProfileId !== "tabless-example"
                 text: I18n.t("sidebar.profile.delete")
                 danger: true
                 enabled: AppController.profiles.length > 1
-                onTriggered: { picker.close(); deleteDialog.openFor(AppController.activeProfileId); }
+                onTriggered: { picker.close(); root.requestDeletion(AppController.activeProfileId); }
             }
         }
     }

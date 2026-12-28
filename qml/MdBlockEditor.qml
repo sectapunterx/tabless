@@ -28,6 +28,7 @@ Item {
     property bool headingRules: true
     // The Knowledge document type (MdView.noteType).
     property bool noteType: false
+    property bool fromNote: false
     // The drawn note's text column and code / table column (MdView), in
     // pixels; 0 keeps MdView's own.
     property int textColumn: 0
@@ -90,9 +91,29 @@ Item {
     signal blockKey(var event)
     // Ctrl+V with a file or an image on the clipboard stores and links it.
     property bool attachOnPaste: false
+    AttachmentImport {
+        id: blockImport
+        onRejected: {
+            slashMenu.slashAt = -1;
+            if (root.editing) field.forceActiveFocus();
+        }
+    }
     function pasteBlock() {
         if (!root.attachOnPaste || root.readOnly) return false;
         if (AppController.clipboardHasAttachment()) {
+            const urls = AppController.clipboardAttachmentUrls();
+            if (urls.length > 0) {
+                const body = field.text, line = view.editFirst;
+                const start = field.selectionStart, end = field.selectionEnd;
+                blockImport.read(urls, true, false, added => {
+                    if (root.readOnly || line !== view.editFirst || body !== field.text) return false;
+                    field.select(start, end);
+                    field.forceActiveFocus();
+                    root.insertRefs(added.map(a => a.ref).join("\n\n"));
+                    return true;
+                });
+                return true;
+            }
             const added = AppController.importClipboardAttachments();
             root.insertRefs((added || []).map(a => a.ref).join("\n\n"));
             return true;
@@ -195,10 +216,10 @@ Item {
 
     readonly property bool finding: findLoader.active && !!findLoader.item && (findLoader.item as NoteFindBar).visible
     function openFind() : void {
-        if (!root.visible || root.readOnly) return;
+        if (!root.visible) return;
         if (!root.finding) {
             root._commit();
-            const start = root.editing ? root._lineStart(src.text, view.editFirst) : 0;
+            const start = root.editing ? doc.positionForLine(view.editFirst) : 0;
             if (root.editing) src.select(start + field.selectionStart, start + field.selectionEnd);
             else src.cursorPosition = 0;
         }
@@ -223,18 +244,29 @@ Item {
             onVisibleChanged: if (!visible && view) view.findRow = -1
             onRevealMatch: offset => {
                 if (offset < 0) { view.findRow = -1; return; }
-                const line = src.text.substring(0, offset).split("\n").length - 1;
+                const line = doc.lineForPosition(offset);
                 view.findRow = doc.rowForLine(line);
                 if (view.findRow >= 0) view.positionViewAtIndex(view.findRow, ListView.Center);
             }
-            onReturnToMatch: (offset, size) => {
-                if (offset < 0) { root.focusDocument(); return; }
-                const line = src.text.substring(0, offset).split("\n").length - 1;
-                root.editLine(line, true);
-                const start = offset - root._lineStart(src.text, view.editFirst);
-                if (start >= 0 && start + size <= field.length) field.select(start, start + size);
-            }
+            onReturnToMatch: (offset, size) => root.revealPosition(offset, size)
         }
+    }
+    function revealSourceMatch(line, hit) {
+        root.revealPosition(DesktopKeys.matchPosition(src.text, doc.positionForLine(line), hit), 0);
+    }
+    function revealHeading(offset) {
+        root.editLine(doc.lineForPosition(offset), false);
+    }
+    function revealPosition(offset, size) {
+        if (offset < 0 || root.readOnly) { root.focusDocument(); return; }
+        const line = doc.lineForPosition(offset);
+        const row = doc.rowForLine(line);
+        if (root.scrolls && row >= 0) view.positionViewAtIndex(row, ListView.Center);
+        root.editLine(line, true);
+        const start = offset - doc.positionForLine(view.editFirst);
+        if (start < 0 || start > field.length) return;
+        if (size > 0 && start + size <= field.length) field.select(start, start + size);
+        else field.cursorPosition = start;
     }
     // The caret into the document: the block it was last in, else the
     // first block, or a new one if empty. Not into a hidden editor: Return
@@ -402,9 +434,10 @@ Item {
         const qEnd = closeAt >= 0 ? pos + closeAt : pos;
         const query = t.substring(qStart, qEnd).trim();
         let name = query;
-        if (query.length > 0 && AppController.resolveNoteLink(query).kind === "missing") {
-            const hit = AppController.matchTasks(query, 1);
-            if (hit.length > 0) name = hit[0].id;
+        if (query.length > 0 && AppController.resolveNoteLink(query, root.fromNote).kind === "missing"
+                && !AppController.noteTaskTargets([query]).length) {
+            const hit = AppController.matchTasks(query, 2);
+            if (hit.length === 1) name = hit[0].id;
         }
         field.remove(qStart, closeAt >= 0 ? qEnd + 2 : qEnd);
         field.insert(qStart, name + "]]");
@@ -612,10 +645,11 @@ Item {
     function _reveal() {
         // Not scrolling itself: the scroll around it keeps the caret in view.
         if (!root.scrolls) return;
-        const y = field._contentY;
-        if (y < view.contentY) view.contentY = Math.max(0, y - Theme.spLg);
-        else if (y + field.height > view.contentY + view.height)
-            view.contentY = y + field.height - view.height + Theme.spLg;
+        const rect = field.positionToRectangle(field.cursorPosition);
+        const y = field._contentY + rect.y;
+        if (y < view.contentY) view.contentY = Math.max(view.originY, y - Theme.spLg);
+        else if (y + rect.height > view.contentY + view.height)
+            view.contentY = y + rect.height - view.height + Theme.spLg;
     }
     // The "/" typed at the caret and the insert menu over it.
     function openSlashMenu() {
@@ -629,13 +663,13 @@ Item {
         if (root.readOnly || refs.length === 0) return;
         if (!root.editing) root.appendBlock();
         if (!root.editing) return;
-        const pos = field.cursorPosition;
+        const pos = field.selectionStart, end = field.selectionEnd;
         const t = field.text;
         let before = "";
         if (pos > 0 && t.charAt(pos - 1) !== "\n") before = "\n\n";
         else if (pos > 1 && t.charAt(pos - 2) !== "\n") before = "\n";
-        const after = pos < t.length && t.charAt(pos) !== "\n" ? "\n\n" : "";
-        field.insert(pos, before + refs + after);
+        const after = end < t.length && t.charAt(end) !== "\n" ? "\n\n" : "";
+        mdEditor.replaceRange(pos, end, before + refs + after);
         field.cursorPosition = pos + before.length + refs.length;
     }
     // A new block after the last one (a click below the text).
@@ -846,7 +880,7 @@ Item {
             // nowhere. ScrollFeel reads this name.
             readonly property Item wheelScrollTarget: root.wholeDocument ? view : null
             // Not while the "/" menu or its file picker holds the keyboard.
-            onActiveFocusChanged: if (!activeFocus && !slashMenu.opened && slashMenu.slashAt < 0) root._leave(true)
+            onActiveFocusChanged: if (!activeFocus && !blockImport.pending && !slashMenu.opened && slashMenu.slashAt < 0) root._leave(true)
 
             Keys.priority: Keys.BeforeItem
             Keys.onShortcutOverride: (event) => {
@@ -1092,6 +1126,7 @@ Item {
         sourceComponent: Component {
             MdLivePreview {
                 editor: field
+                viewport: root
                 readOnly: root.readOnly
                 imageTaskId: root.imageTaskId
                 imageOrder: root.imageOrder
@@ -1159,7 +1194,7 @@ Item {
         id: slashMenu
         field: field
         live: root.editing
-        holding: fileDialog.visible
+        holding: fileDialog.visible || blockImport.pending
         onFileRequested: {
             fileDialog.line = view.editFirst;
             fileDialog.at = slashMenu.slashAt;
@@ -1177,13 +1212,15 @@ Item {
         onAccepted: {
             const list = [];
             for (let i = 0; i < selectedFiles.length; ++i) list.push(selectedFiles[i]);
-            const added = AppController.importAttachments(list, true);
-            if (!root.editing && fileDialog.line >= 0) root.editLine(fileDialog.line, false);
-            slashMenu.slashAt = fileDialog.at;
-            if (added && added.length > 0) {
+            const source = root.rawText;
+            blockImport.read(list, true, false, added => {
+                if (root.readOnly || source !== root.rawText) return false;
+                if (!root.editing && fileDialog.line >= 0) root.editLine(fileDialog.line, false);
+                slashMenu.slashAt = fileDialog.at;
                 field.cursorPosition = Math.min(Math.max(0, fileDialog.at + 1), field.length);
                 slashMenu.put(added.map(a => a.ref).join("\n\n"));
-            }
+                return true;
+            });
         }
         onRejected: {
             slashMenu.slashAt = -1;

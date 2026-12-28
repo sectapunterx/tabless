@@ -274,6 +274,11 @@ TEST(SeenSignature, NothingForProse) {
   EXPECT_TRUE(signatureOf(QStringLiteral("remember to water the plants")).isEmpty());
 }
 
+static qsizetype bestSeenMatch(const ErrorSignature& sig, const QVector<SeenCandidate>& candidates) {
+  const auto matches = rankIncidents(sig, {}, candidates, true);
+  return matches.isEmpty() ? -1 : matches.first().candidate;
+}
+
 TEST(SeenMatch, FindsTheNoteThatMentionsIt) {
   const ErrorSignature sig = signatureOf(QStringLiteral("TypeError: Cannot read properties of undefined (reading 'userId')"));
   QVector<SeenCandidate> c;

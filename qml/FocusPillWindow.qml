@@ -14,74 +14,33 @@ Window {
     transientParent: null
     color: "transparent"
     width: Math.max(Theme.px(360), Math.min(Theme.px(640), pillRow.implicitWidth + 2 * Theme.spLg))
-    height: root.checklistOpen && root.checklist.length > 0
-            ? Theme.px(44) + pillCkCol.implicitHeight + Theme.spMd
-            : Theme.px(44)
+    height: Theme.px(44) + (pillCkCol.visible ? pillCkCol.implicitHeight + Theme.spMd : 0)
+          + (pillStatus.visible ? pillStatus.implicitHeight + Theme.spSm : 0)
     visible: false
     title: Brand.name
 
     property var hostScreen: null
-    property int _tick: 0
-    property int timeboxMinutes: 0
-    property double timeboxStartedMs: 0
-    property bool timeboxAlerted: false
+    // Main supplies the same session as the full view. The default is
+    // used when the floating window is created on its own.
+    property FocusState session: FocusState {
+        enabled: root.visible && root.visibility !== Window.Minimized
+    }
     property bool checklistOpen: false
     signal expandRequested()
     signal exitRequested()
 
-    Timer {
-        interval: 1000; repeat: true; running: root.visible
-        onTriggered: {
-            root._tick++;
-            if (root.timeboxFinished && !root.timeboxAlerted) {
-                root.timeboxAlerted = true;
-                AppController.showToast(I18n.t("focus.timebox.done"));
-            }
-        }
-    }
-
-    readonly property var _comp: {
-        void(root._tick);
-        return root.visible ? AppController.companionData() : ({});
-    }
-    readonly property var nextMeeting: root._comp.nextMeeting || null
+    onClosing: root.exitRequested()
+    readonly property var nextMeeting: root.session.meeting
     readonly property bool nextSoon: !!root.nextMeeting && (!!root.nextMeeting.ongoing || Number(root.nextMeeting.inMinutes || 999) <= 15)
-    readonly property int timeboxElapsedSec: {
-        void(root._tick);
-        if (root.timeboxMinutes <= 0 || root.timeboxStartedMs <= 0) return 0;
-        return Math.max(0, Math.round((Date.now() - root.timeboxStartedMs) / 1000));
-    }
-    readonly property real timeboxProgress: root.timeboxMinutes > 0
-                                            ? Math.min(1.0, Math.max(0.0, root.timeboxElapsedSec / (root.timeboxMinutes * 60.0)))
-                                            : 0.0
-    readonly property bool timeboxFinished: root.timeboxMinutes > 0 && root.timeboxElapsedSec >= root.timeboxMinutes * 60
+    readonly property int timeboxMinutes: root.session.timeboxMinutes
+    readonly property bool timeboxFinished: root.session.timeboxFinished
+    readonly property real timeboxProgress: root.session.timeboxProgress
 
-    readonly property string taskId: {
-        root._tick;
-        const imm = String(AppController.immersionTaskId || "");
-        if (imm.length > 0) return imm;
-        const rt = AppController.runningTimer();
-        return rt && rt.id ? String(rt.id) : "";
-    }
-    readonly property var task: root._tick >= 0 && root.taskId.length > 0 ? AppController.taskById(root.taskId) : ({})
-    readonly property bool hasTask: !!(root.task && root.task.id)
-    readonly property var checklist: root._tick >= 0 && root.hasTask ? AppController.taskChecklist(root.taskId) : []
+    readonly property string taskId: root.session.taskId
+    readonly property var task: root.session.task
+    readonly property bool hasTask: !!root.taskId
+    readonly property var checklist: root.session.nextSteps
     readonly property int ckDone: root.checklist.filter(x => !!x.done).length
-
-    function elapsedText() {
-        root._tick;
-        let secs = 0;
-        if (root.hasTask) {
-            secs = Number(AppController.elapsedSecondsFor(root.taskId)) || 0;
-        } else if (AppController.immersionStartedAt && AppController.immersionStartedAt.getTime) {
-            const ms = AppController.immersionStartedAt.getTime();
-            if (isFinite(ms)) secs = Math.max(0, Math.round((Date.now() - ms) / 1000));
-        }
-        secs = Math.max(0, Math.floor(secs));
-        const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
-        const p2 = (n) => (n < 10 ? "0" : "") + n;
-        return h > 0 ? h + ":" + p2(m) + ":" + p2(s) : m + ":" + p2(s);
-    }
 
     function showNearTop() {
         let g = Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height);
@@ -101,6 +60,17 @@ Window {
         color: Theme.bg
         border.width: 1
         border.color: root.timeboxFinished ? Theme.signalNow : Theme.borderStrong
+
+        focus: true
+        Keys.onPressed: (e) => {
+            if (e.key === Qt.Key_Escape) root.exitRequested();
+            else if (AppController.keyMatches("task.timer", e.key, e.modifiers, e.text, e.nativeScanCode))
+                root.session.toggleTimer();
+            else if (AppController.keyMatches("task.done", e.key, e.modifiers, e.text, e.nativeScanCode) && root.hasTask)
+                root.session.act("done");
+            else return;
+            e.accepted = true;
+        }
 
         // Draggable pill background
         DragHandler {
@@ -122,13 +92,14 @@ Window {
                     anchors.rightMargin: Theme.spMd
                     spacing: Theme.spMd
 
-                    StatusRing { category: "prog" }
+                    StatusRing { category: root.task.category || "todo" }
 
                     Text {
                         Layout.maximumWidth: Theme.px(200)
                         textFormat: Text.PlainText
                         text: {
-                            if (root.hasTask) return root.task.title || root.task.id;
+                            if (root.hasTask) return (root.task.profileId !== AppController.activeProfileId
+                                ? root.task.profile + " · " : "") + (root.task.title || root.task.id);
                             const h = I18n.t("immersion.head");
                             return h.length > 0 ? h.charAt(0).toUpperCase() + h.slice(1) : h;
                         }
@@ -155,9 +126,13 @@ Window {
                     }
 
                     Text {
-                        visible: !!root.nextMeeting && !root.nextSoon
+                        visible: !!root.nextMeeting && (!root.nextSoon || !root.nextMeeting.url)
                         textFormat: Text.PlainText
-                        text: root.nextMeeting ? I18n.t("focus.pill.nextIn").arg(I18n.fmtMinutes(Number(root.nextMeeting.inMinutes || 0))) : ""
+                        text: !root.nextMeeting ? "" : root.nextSoon
+                            ? root.nextMeeting.time + " · " + (root.nextMeeting.location || root.nextMeeting.title)
+                            : I18n.t("focus.pill.nextIn").arg(I18n.fmtMinutes(Number(root.nextMeeting.inMinutes || 0)))
+                        Layout.maximumWidth: Theme.px(160)
+                        elide: Text.ElideRight
                         color: Theme.textDim
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsXs
@@ -175,7 +150,7 @@ Window {
                     Text {
                         objectName: "focus-pill-clock"
                         textFormat: Text.PlainText
-                        text: root.elapsedText()
+                        text: (root.hasTask && !root.task.isTiming ? I18n.t("focus.paused") + " · " : "") + root.session.clockText
                         color: Theme.signalNow
                         font.family: Theme.fontMono
                         font.features: Theme.tabularNums
@@ -186,28 +161,41 @@ Window {
                         objectName: "focus-pill-timer"
                         visible: root.hasTask
                         text: root.task.isTiming ? "⏸" : "▶"
-                        onClicked: {
-                            if (!root.hasTask) return;
-                            if (root.task.isTiming) AppController.stopTaskTimer(root.taskId);
-                            else AppController.startTaskTimer(root.taskId);
-                            root._tick++;
-                        }
+                        actionHint: I18n.t(root.task.isTiming ? "today.stopTimer" : "today.startTimer")
+                        shortcutId: "task.timer"
+                        onClicked: root.session.toggleTimer()
                     }
 
                     PillButton {
                         objectName: "focus-pill-expand"
                         text: "⤢"
+                        actionHint: I18n.t("focus.expand")
                         onClicked: root.expandRequested()
                     }
 
                     PillButton {
                         objectName: "focus-pill-exit"
                         text: "×"
+                        actionHint: I18n.t("immersion.exit")
                         onClicked: root.exitRequested()
                     }
                 }
             }
 
+            Text {
+                id: pillStatus
+                objectName: "focus-pill-status"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spLg; Layout.rightMargin: Theme.spLg
+                Layout.bottomMargin: Theme.spSm
+                visible: root.timeboxFinished || !!root.session.breadcrumb
+                text: [root.timeboxFinished ? I18n.t("focus.intervalEnded") : "", root.session.breadcrumb].filter(Boolean).join(" · ")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: root.timeboxFinished ? Theme.signalNow : Theme.textMuted
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
             // Optional expandable inline checklist inside floating pill
             ColumnLayout {
                 id: pillCkCol
@@ -247,8 +235,7 @@ Window {
                         ClickArea {
                             label: pCk.modelData.text || ""
                             onActivated: {
-                                AppController.toggleChecklistItem(root.taskId, pCk.modelData.id);
-                                root._tick++;
+                                root.session.act("check", pCk.modelData.id);
                             }
                         }
                     }

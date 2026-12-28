@@ -13,8 +13,29 @@ import TodoCpp
 Rectangle {
     id: bar
     objectName: "selection-bar"
-    // The list under "is:archived" (DG-161): the bulk action restores.
-    property bool restoring: false
+    property int foldedCount: 0
+    signal revealSelected()
+    readonly property int room: parent && parent.width > 0 ? parent.width : Theme.px(1200)
+    readonly property bool compact: bar.room < Theme.px(bar.foldedCount ? 936 : 816)
+    readonly property bool tiny: bar.room < Theme.px(bar.foldedCount ? 604 : 494)
+    readonly property bool showHints: Style.keyHints && bar.room >= Theme.px(bar.foldedCount ? 1420 : 1280)
+    property int _archiveRevision: 0
+    readonly property int archivedCount: {
+        void bar._archiveRevision;
+        void AppController.selectedTaskIds;
+        return AppController.selectionCount > 0 ? AppController.selectedArchivedCount() : 0;
+    }
+    readonly property bool restoring: bar.archivedCount > 0
+    readonly property string archiveTitle: bar.restoring
+        ? I18n.t("selection.bar.unarchive") + (bar.archivedCount !== AppController.selectionCount ? " · " + bar.archivedCount : "")
+        : I18n.t("selection.bar.archive")
+    function refreshArchiveCount() { ++bar._archiveRevision; }
+    Connections {
+        target: AppController.tasks
+        enabled: bar.visible
+        function onDataChanged() { Qt.callLater(bar.refreshArchiveCount); }
+        function onModelReset() { Qt.callLater(bar.refreshArchiveCount); }
+    }
     // Done and Schedule run the window's own commands, as d and s do.
     signal commandRequested(string id)
     visible: AppController.selectionCount > 0
@@ -33,13 +54,14 @@ Rectangle {
     border.color: Theme.border
     border.width: 1
     implicitHeight: Theme.px(42)
-    implicitWidth: row.implicitWidth + 2 * Theme.spXl
+    implicitWidth: row.implicitWidth + 2 * (bar.compact ? Theme.spMd : Theme.spXl)
 
     RowLayout {
         id: row
         anchors.fill: parent
-        anchors.leftMargin: Theme.spXl; anchors.rightMargin: Theme.spXl
-        spacing: Theme.sp2xl
+        anchors.leftMargin: bar.compact ? Theme.spMd : Theme.spXl
+        anchors.rightMargin: anchors.leftMargin
+        spacing: bar.showHints ? Theme.spXl : Theme.spMd
 
         Text {
             objectName: "selection-count"
@@ -50,6 +72,12 @@ Rectangle {
             font.pixelSize: Theme.fsMd
             font.weight: Theme.fwTitle
         }
+        BarAction {
+            objectName: "sel-reveal"
+            visible: bar.foldedCount > 0
+            text: I18n.t("selection.hidden").arg(bar.foldedCount)
+            onActivated: bar.revealSelected()
+        }
         // The selection's estimates added up (APP-246): "~6 h · 3 without
         // an estimate". A fact; nothing is asked for.
         Text {
@@ -57,7 +85,7 @@ Rectangle {
             objectName: "selection-estimate"
             readonly property var sum: AppController.selectionCount > 0
                 ? AppController.estimateSummary(AppController.selectedTaskIds) : ({ minutes: 0, without: 0 })
-            visible: estSum.sum.minutes > 0
+            visible: bar.foldedCount === 0 && bar.room >= Theme.px(1120) && estSum.sum.minutes > 0
             textFormat: Text.PlainText
             text: "~" + I18n.fmtMinutes(estSum.sum.minutes)
                 + (estSum.sum.without > 0 ? " · " + I18n.count(estSum.sum.without, "estimate.without") : "")
@@ -68,12 +96,14 @@ Rectangle {
         }
         BarAction {
             objectName: "sel-done"
+            visible: !bar.tiny
             text: I18n.t("selection.bar.done")
             keys: AppController.shortcutText("task.done")
             onActivated: bar.commandRequested("task.done")
         }
         BarAction {
             objectName: "sel-schedule"
+            visible: !bar.tiny
             text: I18n.t("selection.bar.schedule")
             keys: AppController.shortcutText("task.schedule")
             onActivated: bar.commandRequested("task.schedule")
@@ -82,6 +112,7 @@ Rectangle {
         BarAction {
             id: priBtn
             objectName: "sel-priority"
+            visible: !bar.compact
             text: I18n.t("selection.bar.priority")
             keys: AppController.shortcutText("task.priority0") + "–" + AppController.shortcutText("task.priority3")
             onActivated: priorityMenu.popup(priBtn, 0, -priorityMenu.implicitHeight - Theme.spSm)
@@ -89,6 +120,7 @@ Rectangle {
         BarAction {
             id: moveBtn
             objectName: "sel-move"
+            visible: !bar.compact
             text: I18n.t("selection.bar.move")
             keys: AppController.shortcutText("board.moveLeft") + " / " + AppController.shortcutText("board.moveRight").replace(/^Shift\s+/, "")
             onActivated: moveMenu.popup(moveBtn, 0, -moveMenu.implicitHeight - Theme.spSm)
@@ -96,7 +128,7 @@ Rectangle {
         // To another profile (A5-14); with one profile there is nowhere to go.
         BarAction {
             objectName: "sel-profile"
-            visible: (AppController.profiles || []).length > 1
+            visible: !bar.compact && (AppController.profiles || []).length > 1
             text: I18n.t("selection.bar.profile")
             keys: AppController.shortcutText("task.moveProfile")
             onActivated: bar.commandRequested("task.moveProfile")
@@ -105,15 +137,24 @@ Rectangle {
             // The archive holds already-archived tasks — the bulk action
             // there restores them.
             objectName: "sel-archive"
-            text: I18n.t(bar.restoring ? "selection.bar.unarchive" : "selection.bar.archive")
-            keys: bar.restoring ? "" : AppController.shortcutText("board.archive")
+            visible: !bar.tiny
+            text: bar.archiveTitle
+            keys: AppController.shortcutText("board.archive")
             onActivated: AppController.setSelectedTasksArchived(!bar.restoring)
         }
         BarAction {
             objectName: "sel-delete"
+            visible: !bar.tiny
             text: I18n.t("selection.bar.delete")
             keys: AppController.shortcutText("selection.deleteSel")
             onActivated: bar.commandRequested("selection.deleteSel")
+        }
+        BarAction {
+            id: more
+            objectName: "sel-more"
+            visible: bar.compact
+            text: I18n.t("sidebar.more")
+            onActivated: overflow.popup(more, 0, -overflow.implicitHeight - Theme.spSm)
         }
         BarAction {
             objectName: "sel-clear"
@@ -147,7 +188,7 @@ Rectangle {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            visible: Style.keyHints && act.keys.length > 0
+            visible: bar.showHints && act.keys.length > 0
             textFormat: Text.PlainText
             text: act.keys
             color: Theme.textDim
@@ -162,6 +203,55 @@ Rectangle {
             label: act.text
             showTip: false
             onActivated: act.activated()
+        }
+    }
+
+    AppMenu {
+        id: overflow
+        objectName: "selection-overflow"
+        AppMenuItem {
+            visible: bar.tiny
+            height: visible ? implicitHeight : 0
+            text: I18n.t("selection.bar.done")
+            shortcutId: "task.done"
+            onTriggered: bar.commandRequested("task.done")
+        }
+        AppMenuItem {
+            visible: bar.tiny
+            height: visible ? implicitHeight : 0
+            text: I18n.t("selection.bar.schedule")
+            shortcutId: "task.schedule"
+            onTriggered: bar.commandRequested("task.schedule")
+        }
+        AppMenuItem {
+            text: I18n.t("selection.bar.priority")
+            listProvider: () => priorityMenu
+        }
+        AppMenuItem {
+            text: I18n.t("selection.bar.move")
+            listProvider: () => moveMenu
+        }
+        AppMenuItem {
+            visible: (AppController.profiles || []).length > 1
+            height: visible ? implicitHeight : 0
+            text: I18n.t("selection.bar.profile")
+            shortcutId: "task.moveProfile"
+            onTriggered: bar.commandRequested("task.moveProfile")
+        }
+        AppMenuItem {
+            visible: bar.tiny
+            height: visible ? implicitHeight : 0
+            text: bar.archiveTitle
+            shortcutId: "board.archive"
+            onTriggered: AppController.setSelectedTasksArchived(!bar.restoring)
+        }
+        AppMenuItem {
+            visible: bar.tiny
+            height: visible ? implicitHeight : 0
+            text: I18n.t("selection.bar.delete")
+            shortcutId: "selection.deleteSel"
+            danger: true
+            onTriggered: bar.commandRequested("selection.deleteSel")
         }
     }
 

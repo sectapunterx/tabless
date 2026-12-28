@@ -368,6 +368,12 @@ TEST(MdHtml, InlineHtml_FileImageEvenWithRemoteAllowed_RendersAsLink) {
   EXPECT_FALSE(html.contains(QStringLiteral("<img")));
 }
 
+TEST(MdHtml, BareAddressedNoteIsClickableButCodeRemainsLiteral) {
+  const QString address = QStringLiteral("tabless://note/note-4?profile=work&line=23");
+  EXPECT_TRUE(renderParagraph(address).contains(QStringLiteral("href=\"tabless://note/note-4?profile=work&amp;line=23\"")));
+  EXPECT_FALSE(renderParagraph(QStringLiteral("`") + address + QStringLiteral("`")).contains(QStringLiteral("href=")));
+}
+
 TEST(MdHtml, IsSafeLink_WebAndMail_AreSafe) {
   EXPECT_TRUE(isSafeLink(QStringLiteral("https://example.com")));
   EXPECT_TRUE(isSafeLink(QStringLiteral("HTTP://example.com")));

@@ -349,6 +349,18 @@ TestCase {
         });
     }
 
+    function test_snippet_filter_matches_language_title_and_code() {
+        withDocs(tc.catalogue, function () {
+            const pane = makePane();
+            pane.mode = "docs";
+            pane.docTab = "snippet";
+            pane.setFilter("sh stand make");
+            const snippets = kindsOf(pane, "snippet");
+            compare(snippets.length, 1);
+            compare(snippets[0].snippetLine, "make up");
+        });
+    }
+
     function test_a_search_reaches_the_whole_catalogue() {
         withDocs(tc.catalogue, function () {
             const pane = makePane();

@@ -10,12 +10,17 @@
 #include "integrations/SmartChecklist.h"
 #include "local/Checklist.h"
 #include "local/Effective.h"
+#include "local/IssueIndex.h"
+#include "local/SessionLog.h"
 #include "local/Sessions.h"
 #include "query/TaskQuery.h"
+#include "recur/FreshTask.h"
 
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QMap>
 #include <QMimeData>
 #include <QSet>
@@ -53,14 +58,6 @@ QString tagId(const QString& raw) {
     s.remove(0, 1);
   }
   return s.trimmed();
-}
-
-QString normalUrl(QString u) {
-  u = u.trimmed();
-  while(u.endsWith(QLatin1Char('/'))) {
-    u.chop(1);
-  }
-  return u;
 }
 
 bool looksLikeUrl(const QString& s) {
@@ -194,13 +191,30 @@ void AppController::editChecklist_(const QString& id, const std::function<void(Q
   scheduleSave();
 }
 
-QVariantList AppController::taskChecklist(const QString& id) const {
+QVariantList AppController::taskChecklist(const QString& id, const QString& profileId) const {
   QVariantList out;
-  const int row = m_tasks.indexOfId(id);
-  if(row < 0) {
-    return out;
+  const bool own = profileId.isEmpty() || profileId == m_activeProfileId;
+  const int profile = own ? -1 : profileIndexOf(profileId);
+  if(!own && profile < 0) {
+    return {};
   }
-  const QVector<LocalCheckItem>& items = m_tasks.items().at(row).local.checklist;
+  const auto& tasks = own ? m_tasks.items() : m_profiles.at(profile).tasks;
+  const auto indexOf = [&](const QString& key) {
+    if(own) {
+      return m_tasks.indexOfId(key);
+    }
+    for(int i = 0; i < tasks.size(); ++i) {
+      if(tasks.at(i).id == key) {
+        return i;
+      }
+    }
+    return -1;
+  };
+  const int row = indexOf(id);
+  if(row < 0) {
+    return {};
+  }
+  const QVector<LocalCheckItem>& items = tasks.at(row).local.checklist;
   for(int i = 0; i < items.size(); ++i) {
     const LocalCheckItem& c = items.at(i);
     out.append(QVariantMap{{QStringLiteral("id"), c.id},
@@ -209,7 +223,7 @@ QVariantList AppController::taskChecklist(const QString& id) const {
                            {QStringLiteral("done"), c.done},
                            {QStringLiteral("autoDone"), c.autoDone},
                            {QStringLiteral("cardId"), c.cardId},
-                           {QStringLiteral("cardExists"), !c.cardId.isEmpty() && m_tasks.indexOfId(c.cardId) >= 0},
+                           {QStringLiteral("cardExists"), !c.cardId.isEmpty() && indexOf(c.cardId) >= 0},
                            {QStringLiteral("hasChildren"), cl::hasChildren(items, i)}});
   }
   return out;
@@ -314,6 +328,60 @@ void AppController::removeChecklistItem(const QString& id, const QString& itemId
   });
 }
 
+QString AppController::repeatPersonalTask(const QString& profileId, const QString& id, const QString& title, const QVariantMap& options) {
+  const int row = m_tasks.indexOfId(id);
+  if(profileId != m_activeProfileId || row < 0 || title.trimmed().isEmpty() || title.trimmed().size() > 500) {
+    return {};
+  }
+  auto fresh = heap::recur::freshPlan(m_tasks.items().at(row));
+  auto draft = newTaskDraft({});
+  const auto newId = draft.value(QStringLiteral("id")).toString();
+  if(newId.isEmpty() || m_tasks.indexOfId(newId) >= 0) {
+    return {};
+  }
+  draft[QStringLiteral("title")] = title.trimmed();
+  if(options.value(QStringLiteral("description")).toBool()) {
+    draft[QStringLiteral("desc")] = fresh.desc;
+  }
+  if(options.value(QStringLiteral("priority")).toBool()) {
+    draft[QStringLiteral("priority")] = fresh.priority;
+  }
+  if(options.value(QStringLiteral("estimate")).toBool()) {
+    draft[QStringLiteral("estimateMinutes")] = fresh.estimateMinutes;
+  }
+  // An old default column can be absent, or its role changed to Done.
+  const auto status = draft.value(QStringLiteral("status")).toString();
+  if(statusIndexOf(status) < 0 || statusCategory(status) == QStringLiteral("done")) {
+    for(const auto& item : std::as_const(m_statuses)) {
+      const auto candidate = item.toMap().value(QStringLiteral("id")).toString();
+      if(statusCategory(candidate) != QStringLiteral("done")) {
+        draft[QStringLiteral("status")] = candidate;
+        break;
+      }
+    }
+  }
+  const UndoScope scope(this, tr_("task.createUndone").arg(newId));
+  if(!saveTask(draft)) {
+    return {};
+  }
+  const int created = m_tasks.indexOfId(newId);
+  if(created < 0) {
+    return {};
+  }
+  auto card = m_tasks.items().at(created);
+  if(options.value(QStringLiteral("plan")).toBool()) {
+    card.local.checklist = std::move(fresh.local.checklist);
+  }
+  if(options.value(QStringLiteral("tags")).toBool()) {
+    card.labels = std::move(fresh.labels);
+    card.local.tags = std::move(fresh.local.tags);
+  }
+  m_tasks.upsert(card);
+  scheduleSave();
+  emit undoableToast(tr_("task.created").arg(newId), 6);
+  return newId;
+}
+
 QString AppController::checklistItemToCard(const QString& id, const QString& itemId) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0) {
@@ -360,7 +428,7 @@ QString AppController::checklistItemToCard(const QString& id, const QString& ite
   noteTaskIdUsed(card.id);
   m_tasks.upsert(parent);
   scheduleSave();
-  emit toast(tr_("local.itemToCard").arg(card.id));
+  emit undoableToast(tr_("local.itemToCard").arg(card.id), 6);
   return card.id;
 }
 
@@ -382,7 +450,7 @@ bool AppController::checklistCardBack(const QString& id, const QString& itemId) 
     const Task& card = m_tasks.items().at(cardRow);
     // Time on the card is a history of its own: not thrown away by this. Said
     // so, not refused in silence (IDIOT-TASKS-4).
-    if(card.trackedSeconds > 0 || card.timerStartedAt.isValid() || !card.local.sessions.isEmpty()) {
+    if(card.trackedSeconds > 0 || card.timerStartedAt.isValid() || !card.local.sessions.isEmpty() || !card.local.worklogs.isEmpty()) {
       emit toast(tr_("local.cardBackTimed").arg(cardId));
       return false;
     }
@@ -392,8 +460,9 @@ bool AppController::checklistCardBack(const QString& id, const QString& itemId) 
     const bool ownLinks = std::ranges::any_of(card.local.related, [](const LocalLink& l) {
       return l.kind != QStringLiteral("partOf");
     });
-    if(!card.desc.trimmed().isEmpty() || !card.local.notes.trimmed().isEmpty() || !card.local.commentDraft.trimmed().isEmpty() ||
-       !card.labels.isEmpty() || !card.local.tags.isEmpty() || !card.links.isEmpty() || !card.attachments.isEmpty() || ownLinks) {
+    if(!card.desc.trimmed().isEmpty() || !card.local.notes.trimmed().isEmpty() || heap::local::hasDraft(card.local) ||
+       !card.local.reviewLinks.isEmpty() || !card.labels.isEmpty() || !card.local.tags.isEmpty() || !card.links.isEmpty() ||
+       !card.attachments.isEmpty() || ownLinks) {
       emit toast(tr_("local.cardBackRefused").arg(cardId));
       return false;
     }
@@ -660,33 +729,22 @@ void AppController::setLocalTagColor(const QString& tag, const QString& color) {
 // ── APP-240: links drawn by hand ──
 
 int AppController::resolveTaskRef_(const QString& ref) const {
-  const QString r = ref.trimmed();
-  if(r.isEmpty()) {
+  const auto address = ref.trimmed();
+  if(address.isEmpty()) {
     return -1;
   }
-  const int direct = m_tasks.indexOfId(r);
-  if(direct >= 0) {
-    return direct;
-  }
-  const QString url = normalUrl(r);
-  const QString bare = r.startsWith(QLatin1Char('#')) ? r.mid(1) : r;
-  const QVector<Task>& items = m_tasks.items();
-  for(int i = 0; i < items.size(); ++i) {
-    const Task& t = items.at(i);
-    if(t.id.compare(r, Qt::CaseInsensitive) == 0) {
-      return i;
+  int row = -1;
+  const auto& tasks = m_tasks.items();
+  for(int i = 0; i < tasks.size(); ++i) {
+    if(!matchesTaskAddress(tasks.at(i), address)) {
+      continue;
     }
-    if(!t.externalId.isEmpty()) {
-      const QString key = externalKeyOf(t);
-      if(key.compare(r, Qt::CaseInsensitive) == 0 || (key.startsWith(QLatin1Char('#')) && key.mid(1) == bare)) {
-        return i;
-      }
-      if(looksLikeUrl(r) && !t.externalUrl.isEmpty() && normalUrl(t.externalUrl).compare(url, Qt::CaseInsensitive) == 0) {
-        return i;
-      }
+    if(row >= 0) {
+      return -2;
     }
+    row = i;
   }
-  return -1;
+  return row;
 }
 
 QVariantList AppController::taskRelations(const QString& id) const {
@@ -765,26 +823,17 @@ QVariantMap AppController::trackerRelations(const QString& id) const {
      !details.contains(QStringLiteral("links")) && !selfIsEpic) {
     return {};  // the common case: nothing to look up
   }
-  // The same tracker's cards by key, so a linked issue that is here opens here.
-  QHash<QString, int> byKey;
-  for(int i = 0; i < items.size(); ++i) {
-    const Task& t = items.at(i);
-    if(t.externalProvider == self.externalProvider && !t.externalId.isEmpty()) {
-      byKey.insert(externalKeyOf(t), i);
-    }
-  }
-  const QString selfKey = externalKeyOf(self);
+  const heap::local::IssueIndex byKey(items);
   const auto isEpic = [](const QJsonObject& issue) {
     const QString type = issue.value(QStringLiteral("issueType")).toString();
     return type.compare(QStringLiteral("epic"), Qt::CaseInsensitive) == 0 || type.compare(QStringLiteral("эпик"), Qt::CaseInsensitive) == 0;
   };
   const auto describe = [&](const QJsonObject& issue) {
     QVariantMap m = issue.toVariantMap();
-    const QString key = issue.value(QStringLiteral("key")).toString();
-    const int r = byKey.value(key, -1);
+    const int r = byKey.resolve(self, issue);
     m[QStringLiteral("localId")] = r >= 0 ? items.at(r).id : QString();
     m[QStringLiteral("done")] = issue.value(QStringLiteral("statusCategory")).toString() == QLatin1String("done");
-    m[QStringLiteral("self")] = key == selfKey;
+    m[QStringLiteral("self")] = r == row;
     return m;
   };
   // A list of issues, and how many of them are done.
@@ -809,7 +858,7 @@ QVariantMap AppController::trackerRelations(const QString& id) const {
       out[QStringLiteral("epic")] = describe(parent);
     } else {
       out[QStringLiteral("parent")] = describe(parent);
-      const int pr = byKey.value(parent.value(QStringLiteral("key")).toString(), -1);
+      const int pr = byKey.resolve(self, parent);
       if(pr >= 0) {
         const QJsonObject& pd = items.at(pr).externalMeta.details;
         const QJsonObject grand = pd.value(QStringLiteral("parent")).toObject();
@@ -843,7 +892,7 @@ QVariantMap AppController::trackerRelations(const QString& id) const {
     int done = 0;
     for(const Task& t : items) {
       if(t.externalProvider != self.externalProvider || t.id == self.id ||
-         t.externalMeta.details.value(QStringLiteral("parent")).toObject().value(QStringLiteral("key")).toString() != selfKey) {
+         byKey.resolve(t, t.externalMeta.details.value(QStringLiteral("parent")).toObject()) != row) {
         continue;
       }
       const bool finished = statusCategory(t.status) == QStringLiteral("done") || t.archived;
@@ -906,10 +955,10 @@ bool AppController::addRelatedLink(const QString& id, const QString& ref) {
   QString target;
   if(other >= 0) {
     target = m_tasks.items().at(other).id;
-  } else if(looksLikeUrl(ref.trimmed())) {
+  } else if(other == -1 && looksLikeUrl(ref.trimmed()) && isSafeLink(ref.trimmed())) {
     target = ref.trimmed();
   } else {
-    emit toast(tr_("local.relatedNotFound").arg(ref.trimmed()), QStringLiteral("warning"));
+    emit toast(tr_(other == -2 ? "local.relatedAmbiguous" : "local.relatedNotFound").arg(ref.trimmed()), QStringLiteral("warning"));
     return false;
   }
   if(target == id) {
@@ -1002,7 +1051,7 @@ bool AppController::addBlockLink(const QString& id, const QString& ref, bool blo
   const int other = resolveTaskRef_(ref);
   if(row < 0 || other < 0 || other == row) {
     if(row >= 0 && other < 0) {
-      emit toast(tr_("local.relatedNotFound").arg(ref.trimmed()), QStringLiteral("warning"));
+      emit toast(tr_(other == -2 ? "local.relatedAmbiguous" : "local.relatedNotFound").arg(ref.trimmed()), QStringLiteral("warning"));
     }
     return false;
   }
@@ -1079,6 +1128,151 @@ void AppController::noteOpenBlockers_(const QString& taskId) {
 }
 
 // ── APP-241: the comment draft ──
+
+namespace {
+// A partially typed step and competing drafts share the existing private,
+// per-address draft journal. They never become a note, a public Markdown
+// export or the body of a tracker request on their own.
+const auto kStep = QStringLiteral("local/step");
+
+QString recoveryPrefix(const QString& field) {
+  return QStringLiteral("local/recovery/") + field + QChar('/');
+}
+
+void applyInput(Task& task, const QString& field, const QString& text) {
+  auto& local = task.local;
+  if(field == QLatin1String("comment")) {
+    local.commentDraft = text;
+  } else if(field == QLatin1String("plan")) {
+    local.checklist = cl::parse(text, local.checklist);
+  } else if(text.isEmpty()) {
+    local.trackerDrafts.remove(kStep);
+  } else {
+    local.trackerDrafts.insert(kStep, QJsonObject{{QStringLiteral("value"), text}});
+  }
+}
+}  // namespace
+
+QVariantMap AppController::taskInput(const QString& id, const QString& field) const {
+  const int row = m_tasks.indexOfId(id);
+  if(row < 0) {
+    return {};
+  }
+  const auto& task = m_tasks.items().at(row);
+  const auto& local = task.local;
+  const auto& drafts = local.trackerDrafts;
+  QVariantMap input{{QStringLiteral("field"), field},
+                    {QStringLiteral("taskId"), id},
+                    {QStringLiteral("address"), commentCacheKey(task)},
+                    {QStringLiteral("kind"), task.externalMeta.details.value(QStringLiteral("kind")).toString()}};
+  if(field == QLatin1String("comment")) {
+    input.insert(QStringLiteral("value"), local.commentDraft);
+  } else if(field == QLatin1String("plan")) {
+    input.insert(QStringLiteral("value"), cl::serialize(local.checklist));
+    // Two plans can have the same visible lines but link different cards.
+    QJsonArray rows;
+    for(const auto& item : local.checklist) {
+      rows.append(QJsonArray{item.id, item.cardId});
+    }
+    input.insert(QStringLiteral("rows"), QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact)));
+  } else if(field == QLatin1String("step")) {
+    input.insert(QStringLiteral("value"), drafts.value(kStep).toObject().value(QStringLiteral("value")).toString());
+  } else {
+    return {};
+  }
+  const auto prefix = recoveryPrefix(field);
+  for(auto it = drafts.constBegin(); it != drafts.constEnd(); ++it) {
+    if(it.key().startsWith(prefix)) {
+      input.insert(QStringLiteral("conflict"), it.key());
+      input.insert(QStringLiteral("other"), it.value().toObject().value(QStringLiteral("value")).toString());
+      break;
+    }
+  }
+  return input;
+}
+
+bool AppController::saveTaskInput(const QString& id, const QVariantMap& original, const QString& text) {
+  const auto field = original.value(QStringLiteral("field")).toString();
+  const auto current = taskInput(id, field);
+  if(current.isEmpty() || original.value("taskId") != id || current.value("address") != original.value("address") ||
+     current.value("kind") != original.value("kind")) {
+    emit toast(tr_("local.input.changed"), QStringLiteral("warning"));
+    return false;
+  }
+  Task task = m_tasks.items().at(m_tasks.indexOfId(id));
+  const auto recover = [&](const QString& name, const QString& alternative) {
+    const auto live = name == field ? current : taskInput(id, name);
+    if(alternative != live.value("other").toString() || !live.contains("conflict")) {
+      task.local.trackerDrafts.insert(recoveryPrefix(name) + QUuid::createUuid().toString(QUuid::WithoutBraces),
+                                      QJsonObject{{QStringLiteral("value"), alternative}});
+      m_tasks.upsert(task);
+      scheduleSave();
+    }
+    emit toast(tr_("local.input.both"), QStringLiteral("warning"));
+    return false;
+  };
+  const bool changed = current.value("value") != original.value("value") || current.value("rows") != original.value("rows");
+  const auto itemId = original.value("itemId").toString();
+  if(field == QLatin1String("plan") && !itemId.isEmpty()) {
+    const auto value = text.trimmed();
+    const auto previous = original.value("itemText").toString();
+    if(value == previous) {
+      return true;
+    }
+    auto alternative = task.local.checklist;
+    const auto at = itemIndex(alternative, itemId);
+    if(at < 0 || alternative.at(at).cardId != original.value("cardId").toString()) {
+      // Another edit deleted or relinked this line. Keep the text as an
+      // unsubmitted step, without bringing back a link to the wrong task.
+      return value.isEmpty() || recover(QStringLiteral("step"), value);
+    }
+    const auto liveText = alternative.at(at).text;
+    if(value == liveText) {
+      return true;
+    }
+    if(!changed || (!value.isEmpty() && liveText == previous)) {
+      editChecklistItem(id, itemId, value);
+      return true;
+    }
+    if(value.isEmpty()) {
+      cl::remove(alternative, at);
+    } else {
+      alternative[at].text = value;
+    }
+    return recover(field, cl::serialize(alternative));
+  }
+  if(text == original.value("value").toString() || text == current.value("value").toString()) {
+    return true;
+  }
+  if(changed) {
+    return recover(field, text);
+  }
+  if(field == QLatin1String("plan")) {
+    setTaskChecklistText(id, text);
+  } else {
+    applyInput(task, field, text);
+    m_tasks.upsert(task);
+    scheduleSave();
+  }
+  return true;
+}
+
+bool AppController::resolveTaskInput(const QString& id, const QVariantMap& shown, bool takeOther) {
+  const auto field = shown.value(QStringLiteral("field")).toString();
+  if(!shown.contains("conflict") || shown != taskInput(id, field)) {
+    emit toast(tr_("local.input.changed"), QStringLiteral("warning"));
+    return false;
+  }
+  const UndoScope scope(this, tr_("task.editUndone").arg(id));
+  Task task = m_tasks.items().at(m_tasks.indexOfId(id));
+  if(takeOther) {
+    applyInput(task, field, shown.value("other").toString());
+  }
+  task.local.trackerDrafts.remove(shown.value("conflict").toString());
+  m_tasks.upsert(task);
+  scheduleSave();
+  return true;
+}
 
 QString AppController::taskCommentDraft(const QString& id) const {
   const int row = m_tasks.indexOfId(id);
@@ -1164,7 +1358,7 @@ bool AppController::isStrictQuery_(const QString& text) const {
 }
 
 heap::query::TaskQuery AppController::compileTaskQuery_(const QString& text) const {
-  heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, isStrictQuery_(text));
+  heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, syncNewTaskIds(), isStrictQuery_(text));
   if(q.usesBlocked()) {
     q.setBlockedIds(heap::query::openlyBlockedIds(m_tasks.items(), [this](const Task& t) {
       return statusCategory(t.status) == QStringLiteral("done");
@@ -1175,7 +1369,30 @@ heap::query::TaskQuery AppController::compileTaskQuery_(const QString& text) con
 
 // ── APP-251: timer sessions ──
 
-QVariantList AppController::taskSessions(const QString& id) const {
+namespace {
+
+// An older task may still have a total without any session. Give that
+// synthetic row a stable address so a subsequent edit finds the same row.
+void materializeSessions(QVector<TimerSession>& entries, int tracked) {
+  const auto originalSize = entries.size();
+  heap::local::sessions::adoptTotal(entries, tracked);
+  if(entries.size() > originalSize) {
+    entries.first().id = QStringLiteral("legacy-undated-%1").arg(entries.first().seconds);
+  }
+}
+
+bool pendingWorklog(const Task& task, const QString& sessionId) {
+  for(const auto& entry : task.local.worklogs.value(sessionId).toArray()) {
+    if(entry.toObject().value(QStringLiteral("id")).toString().isEmpty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+QVariantList AppController::taskSessions(const QString& id, bool checkOverlaps) const {
   QVariantList out;
   const int row = m_tasks.indexOfId(id);
   if(row < 0) {
@@ -1184,7 +1401,16 @@ QVariantList AppController::taskSessions(const QString& id) const {
   const Task& t = m_tasks.items().at(row);
   QVector<TimerSession> xs = t.local.sessions;
   // What the task tracked before sessions shows as one undated line.
-  heap::local::sessions::adoptTotal(xs, t.trackedSeconds);
+  materializeSessions(xs, t.trackedSeconds);
+  QSet<QString> overlaps;
+  if(checkOverlaps && !xs.isEmpty()) {
+    const auto journal = heap::local::sessions::journal(m_tasks.items(), QDateTime::currentDateTime());
+    for(const auto& interval : journal.intervals) {
+      if(interval.taskId == id && interval.overlaps) {
+        overlaps.insert(interval.sessionId);
+      }
+    }
+  }
   std::stable_sort(xs.begin(), xs.end(), [](const TimerSession& a, const TimerSession& b) {
     if(a.start.isValid() != b.start.isValid()) {
       return a.start.isValid();  // dated first, the undated total last
@@ -1192,10 +1418,25 @@ QVariantList AppController::taskSessions(const QString& id) const {
     return a.start > b.start;
   });
   for(const TimerSession& s : xs) {
+    int posted = 0;
+    QStringList ids;
+    for(const auto& entry : t.local.worklogs.value(s.id).toArray()) {
+      const auto receipt = entry.toObject();
+      const auto number = receipt.value(QStringLiteral("id")).toString();
+      if(number.isEmpty() || ids.contains(number)) {
+        continue;
+      }
+      ids.append(number);
+      posted += receipt.value(QStringLiteral("seconds")).toInt();
+    }
     out.append(QVariantMap{{QStringLiteral("id"), s.id},
+                           {QStringLiteral("worklogPending"), pendingWorklog(t, s.id)},
+                           {QStringLiteral("worklogSeconds"), posted},
+                           {QStringLiteral("worklogIds"), ids},
                            {QStringLiteral("start"), s.start},
                            {QStringLiteral("end"), s.end},
                            {QStringLiteral("seconds"), heap::local::sessions::lengthOf(s)},
+                           {QStringLiteral("overlaps"), overlaps.contains(s.id)},
                            {QStringLiteral("undated"), !s.start.isValid()}});
   }
   return out;
@@ -1208,7 +1449,7 @@ bool AppController::addTaskSession(const QString& id, const QDateTime& start, co
   }
   const UndoScope scope(this, tr_("undo.timer").arg(id));
   Task t = m_tasks.items().at(row);
-  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
+  materializeSessions(t.local.sessions, t.trackedSeconds);
   heap::local::sessions::record(t.local.sessions, start, end);
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
   m_tasks.upsert(t);
@@ -1222,18 +1463,23 @@ bool AppController::updateTaskSession(const QString& id, const QString& sessionI
     return false;
   }
   Task t = m_tasks.items().at(row);
-  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
-  bool found = false;
-  for(TimerSession& s : t.local.sessions) {
-    if(s.id == sessionId) {
-      s.start = start;
-      s.end = end;
-      s.seconds = 0;
-      found = true;
-    }
-  }
-  if(!found) {
+  if(pendingWorklog(t, sessionId) || (m_worklog.task == id && m_worklog.session == sessionId && !m_worklog.running.isEmpty())) {
+    emit toast(tr_("worklog.pending"), QStringLiteral("warning"));
     return false;
+  }
+  materializeSessions(t.local.sessions, t.trackedSeconds);
+  if(sessionId.isEmpty() || std::count_if(t.local.sessions.cbegin(), t.local.sessions.cend(), [&](const TimerSession& s) {
+                              return s.id == sessionId;
+                            }) != 1) {
+    return false;
+  }
+  for(auto& session : t.local.sessions) {
+    if(session.id == sessionId) {
+      session.start = start;
+      session.end = end;
+      session.seconds = 0;
+      break;
+    }
   }
   const UndoScope scope(this, tr_("undo.timer").arg(id));
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
@@ -1248,15 +1494,20 @@ void AppController::removeTaskSession(const QString& id, const QString& sessionI
     return;
   }
   Task t = m_tasks.items().at(row);
-  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
+  if(pendingWorklog(t, sessionId) || (m_worklog.task == id && m_worklog.session == sessionId && !m_worklog.running.isEmpty())) {
+    emit toast(tr_("worklog.pending"), QStringLiteral("warning"));
+    return;
+  }
+  materializeSessions(t.local.sessions, t.trackedSeconds);
   const auto before = t.local.sessions.size();
   t.local.sessions.removeIf([&](const TimerSession& s) {
     return s.id == sessionId;
   });
-  if(t.local.sessions.size() == before) {
+  if(sessionId.isEmpty() || before - t.local.sessions.size() != 1) {
     return;
   }
   const UndoScope scope(this, tr_("undo.timer").arg(id));
+  t.local.worklogs.remove(sessionId);
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
   m_tasks.upsert(t);
   scheduleSave();

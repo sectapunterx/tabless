@@ -41,6 +41,14 @@ Item {
         const dlg = conflictLoader.item as SyncConflictDialog;
         if (dlg) dlg.showFor(t);
     }
+    Component { id: repeatTask; RepeatTaskDialog {} }
+    function repeatPlan() {
+        const id = host._t && host._t.id ? host._t.id : host.taskId;
+        if (!id || !host.Window.window) return;
+        const dialog = repeatTask.createObject(host.Window.window.contentItem,
+                                             { taskId: id, owner: AppController.activeProfileId }) as RepeatTaskDialog;
+        if (dialog) Qt.callLater(dialog.start);
+    }
     signal statusPicked(string statusId)
 
     readonly property var _t: host.task ? host.task : (host.taskId ? AppController.taskById(host.taskId) : null)
@@ -50,8 +58,10 @@ Item {
     readonly property var _badge: host._isTicket
         ? (AppController.providerBadges[host._ticket.provider] || ({}))
         : ({})
-    readonly property bool _writeOn: host._isTicket
-        && AppController.trackerWriteProviders.indexOf(host._ticket.provider) >= 0
+    readonly property bool _writeOn: IntegrationActivity.canPublishStatus(host._ticket)
+    readonly property string _lock: IntegrationActivity.columnLock(host._ticket)
+    readonly property string _moveNote: !host._isTicket ? "" : host._lock.length > 0
+        ? I18n.t("ticket.fixedColumn") : host._writeOn ? I18n.t("ticket.withReview") : I18n.t("taskmenu.localOnly")
     readonly property bool _isDone: !!(host._t && AppController.statusCategory(host._t.status) === "done")
     // The menu header's key: "APP-109" for a task of our own, "GitHub #482"
     // for a tracker's — the tracker's name before its key (b-15).
@@ -199,8 +209,9 @@ Item {
             objectName: "tc-menu-done"
             text: host._isDone ? I18n.t("taskmenu.reopen") : I18n.t("taskmenu.done")
             shortcutId: "task.done"
-            note: host._isTicket && !host._writeOn && !host._isDone ? I18n.t("taskmenu.localOnly") : ""
-            noteTip: note.length > 0 ? I18n.t("taskmenu.localOnly.tip") : ""
+            enabled: !host._lock
+            note: host._moveNote
+            noteTip: IntegrationActivity.columnHint(host._ticket)
             onTriggered: Qt.callLater(host.markDone)
         }
         AppMenuSeparator {}
@@ -266,20 +277,19 @@ Item {
             listProvider: () => host.priorityMenu()
             onTriggered: taskMenu._openNext = "priority"
         }
-        // A tracker's column follows the tracker; its sheet has no move or
-        // timer rows (the board's drag and the t key still do both).
+        // A personal move and time tracking are available wherever the
+        // same card opens, including issues on read-only sources.
         AppMenuItem {
             objectName: "tc-menu-status"
-            visible: !host._isTicket
-            height: visible ? implicitHeight : 0
-            text: I18n.t("taskmenu.move")
+            enabled: !host._lock
+            text: I18n.t(host._isTicket ? "ticket.myColumn" : "taskmenu.move")
+            note: host._moveNote
+            noteTip: IntegrationActivity.columnHint(host._ticket)
             listProvider: () => host.statusMenu()
             onTriggered: taskMenu._openNext = "status"
         }
         AppMenuItem {
             objectName: "tc-menu-timer"
-            visible: !host._isTicket
-            height: visible ? implicitHeight : 0
             shortcutId: "task.timer"
             text: host._t && host._t.isTiming ? I18n.t("taskcard.stopTimer") : I18n.t("taskcard.startTimer")
             onTriggered: {
@@ -338,8 +348,15 @@ Item {
             onTriggered: if (host._t && host._t.id) AppController.copyTaskKey(host._t.id)
         }
         AppMenuItem {
+            objectName: "tc-menu-git-context"
+            visible: !!AppController.focusedRepo
+            height: visible ? implicitHeight : 0
+            text: I18n.t("git.context.title")
+            onTriggered: AppController.showGitContext()
+        }
+        AppMenuItem {
             objectName: "tc-menu-branch"
-            visible: !host._isTicket
+            visible: !!(host._t && host._t.id)
             height: visible ? implicitHeight : 0
             shortcutId: "task.createBranch"
             text: I18n.t("taskmenu.createBranch")
@@ -347,7 +364,7 @@ Item {
         }
         AppMenuItem {
             objectName: "tc-menu-copybranch"
-            visible: !host._isTicket
+            visible: !!(host._t && host._t.id)
             height: visible ? implicitHeight : 0
             readonly property bool _has: !!(host._t && host._t.branch && String(host._t.branch).length > 0)
             shortcutId: _has ? "task.copyBranch" : ""
@@ -357,6 +374,11 @@ Item {
             onTriggered: if (_has) { AppController.copyToClipboard(host._t.branch); AppController.showToast(I18n.t("settings.theme.copied")); }
         }
         AppMenuSeparator {}
+        AppMenuItem {
+            objectName: "tc-menu-repeat"
+            text: I18n.t("repeatTask.action")
+            onTriggered: host.repeatPlan()
+        }
         // To another profile (A5-14). A tracker card stays in the profile
         // whose integration pulled it: its sheet has no such row, and Shift M
         // on one says why.

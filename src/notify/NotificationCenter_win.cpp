@@ -40,8 +40,6 @@
 // the notification goes out as the old tray balloon instead.
 namespace heap::notify {
 
-std::unique_ptr<NotificationCenter> createTrayFallback(QObject* parent);
-
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -140,23 +138,7 @@ QString ensureToastIcon() {
 
 class WinToastBackend : public NotificationCenter {
  public:
-  explicit WinToastBackend(QObject* parent) : NotificationCenter(parent), m_tray(createTrayFallback(this)) {
-    // The tray icon stays: it is heap's presence while the window is hidden,
-    // and the balloon is the fallback when a toast cannot be shown.
-    connect(m_tray.get(), &NotificationCenter::showWindowRequested, this, &NotificationCenter::showWindowRequested);
-    connect(m_tray.get(), &NotificationCenter::quitRequested, this, &NotificationCenter::quitRequested);
-    connect(m_tray.get(), &NotificationCenter::activated, this, &NotificationCenter::activated);
-    connect(m_tray.get(), &NotificationCenter::trayMenuAboutToShow, this, &NotificationCenter::trayMenuAboutToShow);
-    connect(m_tray.get(), &NotificationCenter::trayItemTriggered, this, &NotificationCenter::trayItemTriggered);
-  }
-
-  // The tray's menu and tooltip live on the tray fallback this backend keeps.
-  void setTrayMenu(const QString& header, const QVector<TrayItem>& items) override {
-    m_tray->setTrayMenu(header, items);
-  }
-
-  void setTrayToolTip(const QString& text) override {
-    m_tray->setTrayToolTip(text);
+  explicit WinToastBackend(QObject* parent) : NotificationCenter(parent) {
   }
 
   // False when WinRT toasts are not available here.
@@ -193,7 +175,7 @@ class WinToastBackend : public NotificationCenter {
   void post(const Notification& n) override {
     if(!showToast(n)) {
       qWarning("notify: toast failed, showing a tray balloon instead");
-      m_tray->post(n);
+      m_fallback->post(n);
     }
   }
 
@@ -235,7 +217,6 @@ class WinToastBackend : public NotificationCenter {
     return true;
   }
 
-  std::unique_ptr<NotificationCenter> m_tray;
   ComPtr<wun::IToastNotifier> m_notifier;
   ComPtr<wun::IToastNotificationFactory> m_factory;
   QHash<QString, ComPtr<wun::IToastNotification>> m_shown;

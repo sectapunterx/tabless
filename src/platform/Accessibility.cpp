@@ -33,7 +33,7 @@ AccessibilityPrefs systemAccessibilityPrefs() {
 QString firstRunAppearanceJson(const AccessibilityPrefs& prefs) {
   QJsonObject appearance{
       {QStringLiteral("darkPreset"), QStringLiteral("heap-ink")},
-      {QStringLiteral("lightPreset"), QStringLiteral("heap-light")},
+      {QStringLiteral("lightPreset"), QStringLiteral("porcelain")},
       {QStringLiteral("contrast"), prefs.high_contrast ? QStringLiteral("high") : QStringLiteral("normal")},
   };
   if(prefs.high_contrast) {

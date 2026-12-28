@@ -72,7 +72,23 @@ TEST(ForgeHost, HostsAndApiBases) {
   EXPECT_EQ(forgeApiBase(false, QStringLiteral("https://ghe.corp")), QStringLiteral("https://ghe.corp/api/v3"));
 }
 
-TEST(ForgeHost, CandidatesByHostThenEveryOneForAnAlias) {
+TEST(ForgeHost, TicketAndIntegrationShareSchemePortAndServicePath) {
+  ForgeAuth lab;
+  lab.glab = true;
+  lab.host = QStringLiteral("corp.invalid");
+  lab.apiBase = QStringLiteral("https://corp.invalid:8443/dev/api/v4");
+  EXPECT_TRUE(forgeMatchesWebUrl(lab, "https://corp.invalid:8443/dev/app/f/-/merge_requests/1"));
+  EXPECT_FALSE(forgeMatchesWebUrl(lab, "https://corp.invalid/dev/app/f/-/merge_requests/1"));
+  EXPECT_FALSE(forgeMatchesWebUrl(lab, "http://corp.invalid:8443/dev/app/f/-/merge_requests/1"));
+  EXPECT_FALSE(forgeMatchesWebUrl(lab, "https://corp.invalid:8443/develop/app/f/-/merge_requests/1"));
+  const QString link = QStringLiteral("https://corp.invalid:8443/dev/app/f/-/merge_requests/1");
+  EXPECT_EQ(forgeProjectAt(lab, link, parseForgePrUrl(link).project), QStringLiteral("app/f"));
+  EXPECT_TRUE(forgeProjectAt(lab, "https://corp.invalid/dev/app/f/-/merge_requests/1", "dev/app/f").isEmpty());
+  EXPECT_TRUE(forgeProjectAt(lab, link, "dev/../app/f").isEmpty());
+  EXPECT_TRUE(forgeProjectAt(lab, link, "dev/app/g").isEmpty());
+}
+
+TEST(ForgeHost, CandidatesOnlyForAMatchingHost) {
   ForgeAuth lab;
   lab.glab = true;
   lab.host = QStringLiteral("gitlab.company.ru");
@@ -83,12 +99,36 @@ TEST(ForgeHost, CandidatesByHostThenEveryOneForAnAlias) {
   const QList<ForgeAuth> both{hub, lab};
   EXPECT_EQ(forgeAuthCandidates(both, QStringLiteral("gitlab.company.ru")), (QList<int>{1}));
   EXPECT_EQ(forgeAuthCandidates(both, QStringLiteral("GITHUB.com")), (QList<int>{0}));
-  // `git@gitlab:group/app.git` with `gitlab` an ssh alias: both, GitLab first.
-  EXPECT_EQ(forgeAuthCandidates(both, QStringLiteral("gitlab")), (QList<int>{1, 0}));
-  EXPECT_EQ(forgeAuthCandidates(both, QStringLiteral("devbox-git")), (QList<int>{0, 1}));
+  EXPECT_TRUE(forgeAuthCandidates(both, QStringLiteral("gitlab")).isEmpty());
+  EXPECT_TRUE(forgeAuthCandidates(both, QStringLiteral("devbox-git")).isEmpty());
   // gitlab.com is nobody's alias: a token for another host is not tried there.
   EXPECT_TRUE(forgeAuthCandidates({lab}, QStringLiteral("gitlab.com")).isEmpty());
   EXPECT_TRUE(forgeAuthCandidates({}, QStringLiteral("gitlab")).isEmpty());
+}
+
+TEST(ForgeHost, InactiveAccountsCannotResumeThroughTheCommandLine) {
+  const QString gl = QStringLiteral("gitlab");
+  const QString host = QStringLiteral("code.corp");
+  ForgeAuth auth;
+  auth.providerId = gl;
+  auth.glab = true;
+  auth.host = host;
+  auth.apiBase = forgeApiBase(true, QStringLiteral("https://code.corp"));
+  const QVariantMap saved{
+      {"primary", QVariantMap{{"host", "https://previous.corp/gitlab"}}},
+      {"same", QVariantMap{{"host", "https://CODE.corp"}}},
+      {"public", QVariantMap{{"host", ""}}},
+  };
+  QVariantMap cfg{{"host", "https://code.corp"}, {"connected", true}, {"savedConnections", saved}};
+  const auto inactive = inactiveForgeHosts(gl, cfg, true, {auth});
+  EXPECT_TRUE(inactive.contains("previous.corp"));
+  EXPECT_TRUE(inactive.contains("gitlab.com"));
+  EXPECT_FALSE(inactive.contains(host));
+  EXPECT_TRUE(inactiveForgeHosts(gl, cfg, false, {auth}).contains(host));
+  EXPECT_TRUE(inactiveForgeHosts(gl, cfg, true, {}).contains(host));
+  cfg.insert("enabled", false);
+  EXPECT_TRUE(inactiveForgeHosts(gl, cfg, true, {auth}).contains(host));
+  EXPECT_TRUE(inactiveForgeHosts(gl, {}, true, {}).isEmpty());
 }
 
 TEST(ForgeHost, PrUrls) {
@@ -104,6 +144,9 @@ TEST(ForgeHost, PrUrls) {
   EXPECT_EQ(r.project, QStringLiteral("o/r"));
   EXPECT_EQ(r.number, 12);
   EXPECT_FALSE(parseForgePrUrl(QStringLiteral("https://github.com/o/r/issues/12")).valid());
+  EXPECT_FALSE(parseForgePrUrl(QStringLiteral("https://github.com/o/r/pull/12other")).valid());
+  EXPECT_FALSE(parseForgePrUrl(QStringLiteral("https://lab.invalid/o/r/-/merge_requests/21xyz")).valid());
+  EXPECT_EQ(parseForgePrUrl(QStringLiteral("https://hub.invalid/team/o/r/pull/7")).project, QStringLiteral("team/o/r"));
   EXPECT_FALSE(parseForgePrUrl(QString()).valid());
 }
 

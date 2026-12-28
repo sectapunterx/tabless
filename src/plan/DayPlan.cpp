@@ -1,5 +1,8 @@
 #include "plan/DayPlan.h"
 
+#include <QHash>
+#include <QSet>
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -77,7 +80,8 @@ Day buildDay(const QDate& date,
     nowHour = 48.0;
   }
 
-  QStringList linkedTasks;
+  QHash<int, QSet<QPair<QString, QString>>> linkedTasks;
+  bool blocksWholeDay = false;
   for(const EventIn& e : events) {
     const QDate last = e.endDate.isValid() && e.endDate > e.date ? e.endDate : e.date;
     if(date < e.date || date > last) {
@@ -89,6 +93,8 @@ Day buildDay(const QDate& date,
     b.title = e.title;
     b.eventType = e.type;
     b.response = e.response;
+    b.busy = e.response != QLatin1String("declined") && e.transparency != QLatin1String("TRANSPARENT") &&
+             (!e.allDay || e.transparency == QLatin1String("OPAQUE"));
     b.attendees = e.attendees;
     b.occurrence = e.occurrence;
     b.srcTz = e.srcTz;
@@ -103,6 +109,7 @@ Day buildDay(const QDate& date,
       b.dayCount = static_cast<int>(e.date.daysTo(last)) + 1;
     }
     if(e.allDay || (last > e.date && date > e.date && date < last)) {
+      blocksWholeDay |= b.busy;
       d.allDay.append(b);
       continue;
     }
@@ -124,13 +131,14 @@ Day buildDay(const QDate& date,
     }
     b.past = b.end <= nowHour;
     b.ongoing = b.start <= nowHour && nowHour < b.end;
-    if(!e.taskId.isEmpty()) {
-      linkedTasks << e.taskId;
+    if(b.busy && date == e.date && !e.taskId.isEmpty()) {
+      linkedTasks[minutes(e.start)].insert({e.profileId, e.taskId});
     }
     d.blocks.append(b);
   }
   for(const TaskIn& t : tasks) {
-    if(!t.scheduledAt.isValid() || t.scheduledAt.date() != date || linkedTasks.contains(t.id)) {
+    if(!t.scheduledAt.isValid() || t.scheduledAt.date() != date ||
+       linkedTasks.value(t.scheduledAt.time().msecsSinceStartOfDay() / 60000).contains({t.profileId, t.id})) {
       continue;  // a task with a block of its own is drawn as that block
     }
     Block b;
@@ -152,7 +160,8 @@ Day buildDay(const QDate& date,
   // Overlaps: each block names what shares its time.
   for(int i = 0; i < d.blocks.size(); ++i) {
     for(int j = 0; j < d.blocks.size(); ++j) {
-      if(i != j && d.blocks[i].start < d.blocks[j].end && d.blocks[j].start < d.blocks[i].end) {
+      if(i != j && d.blocks.at(i).busy && d.blocks.at(j).busy && d.blocks[i].start < d.blocks[j].end &&
+         d.blocks[j].start < d.blocks[i].end) {
         d.blocks[i].overlapsWith << d.blocks[j].title;
       }
     }
@@ -173,7 +182,14 @@ Day buildDay(const QDate& date,
   // Load, every minute once.
   QVector<Span> meetingSpans;
   QVector<Span> allSpans;
+  if(blocksWholeDay && workday) {
+    meetingSpans.append({workStart, workEnd});
+    allSpans.append({workStart, workEnd});
+  }
   for(const Block& b : std::as_const(d.blocks)) {
+    if(!b.busy) {
+      continue;
+    }
     allSpans.append({b.start, b.end});
     if(b.kind == QLatin1String("meeting")) {
       meetingSpans.append({b.start, b.end});

@@ -18,11 +18,11 @@ Popup {
     padding: 0
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
-    width: Math.min(460, (parent ? parent.width : 460) - 2 * Theme.sp2xl)
+    width: Theme.popupWidth(Theme.px(510), Overlay.overlay)
     // Never taller than the window: the sections scroll between the title and
     // Got it, which stays on screen (0.9.4: eight sections ran it off a short
     // window).
-    height: Math.min(implicitHeight, (parent ? parent.height : implicitHeight) - 2 * Theme.sp2xl)
+    height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(610)), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
@@ -46,7 +46,10 @@ Popup {
         root.open();
         return true;
     }
-    onOpened: okBtn.forceActiveFocus(Qt.TabFocusReason)
+    onOpened: {
+        notesFlick.contentY = 0;
+        okBtn.forceActiveFocus(Qt.TabFocusReason);
+    }
 
     contentItem: ColumnLayout {
         spacing: 0
@@ -126,6 +129,7 @@ Popup {
                     Text {
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
                         text: sec.modelData.title[root.lang]
                         color: Theme.text
                         font.family: Theme.fontUi
@@ -183,6 +187,19 @@ Popup {
                 primary: true
                 // Filled in bold, outlined in quiet (a-28, N-Ntf-OS).
                 solid: Style.fills
+                Keys.onPressed: event => {
+                    let y = notesFlick.contentY;
+                    const bottom = Math.max(0, notesFlick.contentHeight - notesFlick.height);
+                    if (event.key === Qt.Key_PageDown) y += notesFlick.height * 0.9;
+                    else if (event.key === Qt.Key_PageUp) y -= notesFlick.height * 0.9;
+                    else if (event.key === Qt.Key_Down) y += Theme.px(36);
+                    else if (event.key === Qt.Key_Up) y -= Theme.px(36);
+                    else if (event.key === Qt.Key_End) y = bottom;
+                    else if (event.key === Qt.Key_Home) y = 0;
+                    else return;
+                    notesFlick.contentY = Math.min(bottom, Math.max(0, y));
+                    event.accepted = true;
+                }
                 Keys.onReturnPressed: root.close()
                 Keys.onEnterPressed: root.close()
                 onClicked: root.close()

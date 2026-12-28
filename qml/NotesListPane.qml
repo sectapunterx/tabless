@@ -28,6 +28,7 @@ Rectangle {
     readonly property bool links: root.docs && root.docTab === "ref"
     readonly property bool fullList: root.links || (root.docs && root.docTab === "contact")
     signal createPageRequested(string parentId)
+    signal editPageRequested(string id)
     property var collapsedPages: []
     property var pages: []
     property int linkCount: 0
@@ -49,18 +50,19 @@ Rectangle {
             children[p.parentId].push(p);
         }
         for (const id in children) children[id].sort((a, b) => a.rank - b.rank);
-        function visit(p, depth) {
+        function visit(p, depth, ancestors) {
             if (seen[p.id]) return;
             seen[p.id] = true;
             p.depth = depth;
+            p.path = ancestors ? ancestors + " / " + p.name : p.name;
             const subtree = children[p.id] || [];
             p.hasChildren = subtree.length > 0;
             out.push(p);
-            for (const c of subtree) visit(c, depth + 1);
+            for (const c of subtree) visit(c, depth + 1, p.path);
         }
-        for (const p of children[""] || []) visit(p, 0);
+        for (const p of children[""] || []) visit(p, 0, "");
         // An imported page with a missing parent must still be reachable.
-        for (const p of all) if (!seen[p.id]) visit(p, 0);
+        for (const p of all) if (!seen[p.id]) visit(p, 0, "");
         return out;
     }
     function ancestors(id) {
@@ -78,7 +80,7 @@ Rectangle {
         const ids = root.ancestors(id).map(p => p.id);
         if (root.collapsedPages.some(k => ids.includes(k)))
             root.collapsedPages = root.collapsedPages.filter(k => !ids.includes(k));
-        Qt.callLater(root._activeRowItem);
+        root._activeRowItem();
     }
     function togglePage(id) {
         root.collapsedPages = root.collapsedPages.includes(id)
@@ -114,6 +116,7 @@ Rectangle {
     property int rev: 0
 
     signal noteActivated(string id)
+    signal noteMatchActivated(string id, int offset)
     // A note's "Экспорт в .md" (R2-062): where to, then one file.
     function exportNote(id, title) {
         noteExportDialog.noteId = id;
@@ -127,8 +130,7 @@ Rectangle {
         nameFilters: ["Markdown (*.md)", "All files (*)"]
         defaultSuffix: "md"
         title: I18n.t("notes.menu.export")
-        onAccepted: AppController.showToast(AppController.exportNoteToFile(noteExportDialog.noteId, selectedFile)
-                                         ? I18n.t("notes.export.done") : I18n.t("notes.export.fail"))
+        onAccepted: if (noteExportDialog.noteId) AppController.requestNotesExport(selectedFile, "", noteExportDialog.noteId)
     }
     // After "+": the view puts the cursor in the new note.
     signal noteCreated(string id)
@@ -247,6 +249,11 @@ Rectangle {
         if (sec >= 0 && d.sections[sec] && (d.sections[sec].items || [])[item]) {
             it = d.sections[sec].items[item];
         } else {
+            if (d.sections.some(s => s && (s.items || []).some(i => i && i.url === url
+                    && i.title === title && String(i.ref || "") === ref))) {
+                AppController.showToast(I18n.t("docs.linkExists"));
+                return true;
+            }
             if (d.sections.length === 0)
                 d.sections.push({ id: "links", title: I18n.t("knowledge.refs"), items: [] });
             if (!Array.isArray(d.sections[0].items)) d.sections[0].items = [];
@@ -313,6 +320,13 @@ Rectangle {
     function resetDrafts() {
         discard.close();
         docDialog.close();
+        removeBranch.close();
+        renamePopup.close();
+        pageRenamePopup.close();
+        folderPopup.close();
+        // A native Save As panel can outlive a profile switch. Never
+        // resolve an old id against the newly active workspace.
+        noteExportDialog.noteId = "";
         root.closeLinkForm();
     }
     function cancelLink() {
@@ -335,17 +349,20 @@ Rectangle {
         const match = /^https?:\/\/(?:[^\/?#\s]*@)?(\[[^\]]+\]|[^@\/:?#\s]+)(?::\d+)?(?:[\/?#]|$)/i.exec(url);
         return match ? match[1].toLowerCase().replace(/^www\./, "") : "";
     }
+    function linkAddress(text) {
+        const raw = text.trim();
+        const url = /^(?:[a-z][a-z0-9+.-]*:|#\/wiki\/)/i.test(raw) ? raw : "https://" + raw;
+        return root.hostName(url) && !/[\s\\<>]/.test(url) ? url : "";
+    }
     function addLink() {
         if (!root.addingLink) return;
-        const raw = address.text.trim();
-        const url = /^(?:[a-z][a-z0-9+.-]*:|#\/wiki\/)/i.test(raw) ? raw : "https://" + raw;
-        const domain = root.hostName(url);
-        if (!domain || /\s/.test(url) || /[\\<>]/.test(url)) {
+        const url = root.linkAddress(address.text);
+        if (!url) {
             linkForm.invalid = true;
             address.forceActiveFocus();
             return;
         }
-        if (!root.saveRef(-1, -1, linkTitle.text.trim() || domain, "", url)) return;
+        if (!root.saveRef(-1, -1, linkTitle.text.trim() || root.hostName(url), "", url)) return;
         root.closeLinkForm();
         root.setFilter("");
         root.rebuildNow();
@@ -357,60 +374,52 @@ Rectangle {
     color: root.docs && !root.fullList ? Theme.surfaceNav : Theme.bg
     implicitWidth: 260
 
-    function _data(idx, name) {
-        const m = AppController.notes;
-        const r = m.roleOf(name);
-        return r < 0 ? undefined : m.data(idx, r);
-    }
-
-    // Flat rows with a `kind`, so one ListView can draw both headers and notes
-    // and the keyboard can walk them without a second structure to keep in step.
-    function buildRows() {
-        const m = AppController.notes;
-        const needle = root.filter.trim();
-        // The whole body, not the excerpt: a word from the middle of a note
-        // has to find it. Asked of the controller, which holds the bodies.
-        const hits = needle.length > 0 ? AppController.notesMatching(needle) : null;
-        const allowed = ({});
-        if (hits) for (let h = 0; h < hits.length; h++) allowed[hits[h]] = true;
-
-        const pinned = [];
-        const byFolder = ({});
-        const loose = [];
-        const rId = m.roleOf("id"), rTitle = m.roleOf("title"), rFolder = m.roleOf("folder");
-        const rPinned = m.roleOf("pinned"), rExcerpt = m.roleOf("excerpt"), rCreated = m.roleOf("created");
-        for (let i = 0; i < m.rowCount(); i++) {
-            const idx = m.index(i, 0);
-            const id = String(m.data(idx, rId));
-            if (hits && !allowed[id]) continue;
-            const note = {
-                id:      id,
-                title:   String(m.data(idx, rTitle) || ""),
-                folder:  String(m.data(idx, rFolder) || ""),
-                pinned:  !!m.data(idx, rPinned),
-                excerpt: String(m.data(idx, rExcerpt) || ""),
-                created: new Date(m.data(idx, rCreated) || 0).getTime() || 0
-            };
+    function noteRows(needle) {
+        const pinned = [], loose = [], rows = [];
+        const byFolder = Object.create(null);
+        for (const note of AppController.noteListRows(needle)) {
             if (note.pinned) pinned.push(note);
             else if (note.folder.length > 0) {
                 if (!byFolder[note.folder]) byFolder[note.folder] = [];
                 byFolder[note.folder].push(note);
             } else loose.push(note);
         }
-
-        const byTitle = function (a, b) {
-            return a.title.toLowerCase() < b.title.toLowerCase() ? -1
-                 : a.title.toLowerCase() > b.title.toLowerCase() ? 1 : 0;
-        };
-        // Notes newest first (sheet H2-Knowledge, DG-073): by when they were
-        // made, so a note being typed in does not jump to the top.
-        const newest = function (a, b) { return b.created - a.created || byTitle(a, b); };
+        const byTitle = (a, b) => a.title.toLowerCase() < b.title.toLowerCase() ? -1
+                                : a.title.toLowerCase() > b.title.toLowerCase() ? 1 : 0;
+        const newest = (a, b) => b.created - a.created || byTitle(a, b);
         pinned.sort(byTitle);
         loose.sort(newest);
+        if (pinned.length > 0) {
+            rows.push({ kind: "header", label: I18n.t("notes.pinned") });
+            for (const n of pinned) rows.push({ kind: "note", note: n, inPinnedSection: true });
+        }
+        const folders = Object.keys(byFolder).sort();
+        for (const f of folders) {
+            rows.push({ kind: "header", label: f, folder: f });
+            byFolder[f].sort(newest);
+            for (const n of byFolder[f]) rows.push({ kind: "note", note: n });
+        }
+        if (loose.length > 0) {
+            rows.push({ kind: "header", label: I18n.t("notes.other") });
+            for (const n of loose) rows.push({ kind: "note", note: n });
+        }
+        if (rows.length > 0) rows[0].first = true;
+        return rows;
+    }
 
+    // Only build the catalogue currently on screen. Updating a note should
+    // not parse all links and snippets or walk every page.
+    function buildRows() {
+        const needle = root.filter.trim();
+        if (root.mode !== "docs") return root.noteRows(needle);
         // Docs: the reference links, the pages, the snippets (APP-269).
         const q = needle.toLowerCase();
-        const has = (s) => q.length === 0 || String(s || "").toLowerCase().indexOf(q) >= 0;
+        const words = q.split(/\s+/).filter(w => !!w);
+        const has = (...fields) => {
+            if (!words.length) return true;
+            const hay = fields.join(" ").toLowerCase();
+            return words.every(w => hay.indexOf(w) >= 0);
+        };
         const docs = root._docs();
         // Pinned references stand in Закреплено (DG-073), the others under
         // Ссылки.
@@ -424,7 +433,7 @@ Rectangle {
                 if (!it || !(it.url || "").length) continue;
                 count++;
                 const pinnedRef = it.pinned === true;
-                if (!has(it.title) && !has(it.ref) && !has(it.desc) && !has(it.url)) continue;
+                if (!has(it.title, it.ref, it.desc, it.url)) continue;
                 const r = root._splitRef(it.ref);
                 const title = String(it.title || it.ref || it.url);
                 (pinnedRef ? refs : otherRefs).push({
@@ -441,7 +450,7 @@ Rectangle {
         const cs = docs.contacts || [];
         for (let ci = 0; ci < cs.length; ci++) {
             const c = cs[ci];
-            if (!c || (!has(c.name) && !has(c.role) && !has(c.channel) && !has(c.mattermost))) continue;
+            if (!c || !has(c.name, c.role, c.channel, c.mattermost)) continue;
             const handle = String(c.mattermost || c.channel || c.name || "");
             contacts.push({ kind: "contact", tag: "", idx: ci, title: String(c.name || "") + (c.role ? " · " + c.role : ""),
                             handle: handle, name: String(c.name || ""), role: String(c.role || ""),
@@ -453,7 +462,7 @@ Rectangle {
             if (JSON.stringify(root.pages) !== JSON.stringify(tree)) root.pages = tree;
             const pageHits = needle.length ? new Set(AppController.docPagesMatching(needle)) : null;
             for (const p of tree) {
-                if (pageHits && !pageHits.has(p.id)) continue;
+                if (pageHits && !pageHits.has(p.id) && !has(p.path)) continue;
                 pages.push(Object.assign({ kind: "page", title: p.name }, p));
             }
         }
@@ -461,31 +470,14 @@ Rectangle {
         const allSnippets = docs.snippets || [];
         for (let si = 0; si < allSnippets.length; si++) {
             const sn = allSnippets[si];
-            if (!sn || (!has(sn.title) && !has(sn.code))) continue;
+            if (!sn || !has(sn.title, sn.lang, sn.code)) continue;
+            const line = words.length && sn.code ? String(sn.code).split("\n").find(
+                l => words.some(w => l.toLowerCase().includes(w))) : "";
             snippets.push({ kind: "snippet", idx: si, tag: String(sn.lang || "txt"), lang: String(sn.lang || ""),
-                            title: String(sn.title || ""), code: String(sn.code || "") });
+                            title: String(sn.title || ""), code: String(sn.code || ""), snippetLine: line || "" });
         }
 
         const rows = [];
-        // mode, not docs: this runs from onModeChanged, before docs is new.
-        if (root.mode !== "docs") {
-            if (pinned.length > 0) {
-                rows.push({ kind: "header", label: I18n.t("notes.pinned") });
-                for (const n of pinned) rows.push({ kind: "note", note: n, inPinnedSection: true });
-            }
-            const folders = Object.keys(byFolder).sort();
-            for (const f of folders) {
-                rows.push({ kind: "header", label: f, folder: f });
-                byFolder[f].sort(newest);
-                for (const n of byFolder[f]) rows.push({ kind: "note", note: n });
-            }
-            if (loose.length > 0) {
-                rows.push({ kind: "header", label: I18n.t("notes.other") });
-                for (const n of loose) rows.push({ kind: "note", note: n });
-            }
-            if (rows.length > 0) rows[0].first = true;
-            return rows;
-        }
         if (refs.length > 0) {
             rows.push({ kind: "header", label: I18n.t("notes.pinned") });
             for (const r of refs) rows.push(r);
@@ -524,12 +516,16 @@ Rectangle {
     property bool _rebuildQueued: false
     function rebuildNow() {
         root._rebuildQueued = false;
+        if (filterTimer) filterTimer.stop();
         const next = root.buildRows();
         const key = JSON.stringify(next);
         if (key === root._rowsKey) return;
         const y = list.contentY;
+        const selected = root.docs && root.docTab === "page" ? root.displayRows[list.currentIndex] : null;
+        const selectedId = selected && selected.kind === "page" ? String(selected.id) : "";
         root._rowsKey = key;
         root.rows = next;
+        if (selectedId) list.currentIndex = root.displayRows.findIndex(r => r.id === selectedId);
         list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height));
     }
     function scheduleRebuild() {
@@ -537,7 +533,16 @@ Rectangle {
         root._rebuildQueued = true;
         Qt.callLater(root.rebuildNow);
     }
-    onFilterChanged: rebuildNow()
+    // Collapse bursts while filtering large libraries. Enter and arrows
+    // flush the pending search immediately, even before the next frame.
+    Timer { id: filterTimer; interval: 90; onTriggered: root.rebuildNow() }
+    onFilterChanged: {
+        if (filterField && filterField.activeFocus && root.filter.length &&
+                (root.docs ? AppController.docPages : AppController.notes).rowCount() >= 250) {
+            root._rebuildQueued = true;
+            filterTimer.restart();
+        } else root.rebuildNow();
+    }
     Component.onCompleted: rebuildNow()
     Connections {
         target: I18n
@@ -549,6 +554,7 @@ Rectangle {
     function setFilter(text) {
         filterField.text = text;
         root.filter = text;
+        if (filterTimer.running) root.rebuildNow();
     }
     // F2: the rename dialog for the open note, wherever the focus is.
     function renameActive() {
@@ -568,21 +574,61 @@ Rectangle {
         pageRenamePopup.openFor(id, String(m.data(m.index(row, 0), m.roleOf("title")) || ""));
     }
     function takeFocus() { list.forceActiveFocus(); }
-    // What the keyboard's delete would take: the doc page open in the
-    // document ("page"), else the open note ("note"), else nothing ("").
+    // Arrow keys move the ring in Docs without opening the page. A key
+    // issued here must act on that row, never the document behind it.
+    function listTarget() {
+        if (root._rebuildQueued) return null;
+        if (root.docs) {
+            const row = root.displayRows[list.currentIndex];
+            return root.docTab === "page" && row && row.kind === "page" && AppController.docPages.indexOfId(row.id) >= 0
+                ? {kind: "page", id: row.id} : null;
+        }
+        const id = AppController.activeNoteId;
+        if (id && AppController.notes.indexOfId(id) >= 0 && root.displayRows.some(row => row.kind === "note" && row.note.id === id))
+            return {kind: "note", id};
+        return null;
+    }
+    function renameFromList() {
+        if (!list.activeFocus) return false;
+        const target = root.listTarget();
+        if (target && target.kind === "page") root.renamePage(target.id);
+        else if (target) root.renameActive();
+        return true;
+    }
     function deleteTargetKind() {
-        if (root.docs && root.docTab !== "page") return "";
-        if (root.openPageId.length > 0) return AppController.docPages.indexOfId(root.openPageId) >= 0 ? "page" : "";
-        if (root.docs) return "";
-        return AppController.activeNoteId.length > 0 && AppController.notes.indexOfId(AppController.activeNoteId) >= 0 ? "note" : "";
+        const target = root.listTarget();
+        return target ? target.kind : "";
     }
     // Deletes it; the list keeps the keyboard on the row that takes its place.
     function deleteCurrent() {
-        const kind = root.deleteTargetKind();
-        if (kind === "") return;
+        const target = root.listTarget();
+        if (!target) return;
+        if (target.kind === "page") {
+            root.askRemovePage(target.id);
+            return;
+        }
         root._reclaim = true;
-        if (kind === "page") AppController.deleteDocPage(root.openPageId);
-        else AppController.deleteNote(AppController.activeNoteId);
+        AppController.deleteNote(target.id);
+        Qt.callLater(root.reclaimFocus);
+    }
+    function askRemovePage(id: string) {
+        if (!id || removeBranch.visible) return;
+        const model = AppController.docPages;
+        const ids = model.subtreeIds(id);
+        if (ids.length === 0) return;
+        if (ids.length === 1) {
+            root.removePage(id);
+            return;
+        }
+        removeBranch.profile = AppController.activeProfileId;
+        removeBranch.pageId = id;
+        removeBranch.name = String(model.data(model.index(model.indexOfId(id), 0), model.roleOf("title")) || "");
+        removeBranch.affected = ids.slice();
+        removeBranch.open();
+    }
+    function removePage(id: string) {
+        root._reclaim = true;
+        AppController.deleteDocPage(id);
         Qt.callLater(root.reclaimFocus);
     }
     // Set when a row's own action (delete) took the row the keyboard was
@@ -614,7 +660,12 @@ Rectangle {
         else if (r.kind === "contact") root.contactActivated(r.handle);
     }
     function openSelected() {
-        if (!root.docs) { root.editRequested(); return; }
+        if (!root.docs) {
+            const row = root.rows.find(r => r.kind === "note" && r.note.id === AppController.activeNoteId);
+            if (row) root.openNoteHit(row.note);
+            else root._openFirstHit();
+            return;
+        }
         const selected = root.displayRows[list.currentIndex];
         if (selected && selected.kind !== "header") root.openDocRow(selected);
         else root._openFirstHit();
@@ -655,15 +706,33 @@ Rectangle {
         return null;
     }
 
+    function openNoteHit(note) {
+        if (note.id !== AppController.activeNoteId || root.openPageId.length > 0) root.noteActivated(note.id);
+        if (root.filter.trim().length && note.offset !== undefined)
+            root.noteMatchActivated(note.id, note.offset);
+        else root.editRequested();
+    }
     function _openFirstHit() {
+        if (root._rebuildQueued) root.rebuildNow();
         if (root.docs) {
             root.openDocRow(root.displayRows.find(r => r.kind !== "header"));
             return;
         }
-        const ids = root.visibleIds();
-        if (ids.length === 0) return;
-        if (ids.indexOf(AppController.activeNoteId) < 0 || root.openPageId.length > 0) root.noteActivated(ids[0]);
-        root.editRequested();
+        const q = root.filter.trim().toLowerCase();
+        const match = root.rows.find(r => r.kind === "note" && r.note.title.toLowerCase() === q)
+                   || root.rows.find(r => r.kind === "note");
+        if (match) root.openNoteHit(match.note);
+    }
+    function enterResults(last) {
+        if (root._rebuildQueued) root.rebuildNow();
+        if (!root.displayRows.length) return;
+        const i = last ? root.displayRows.length - 1 : root.displayRows.findIndex(r => r.kind !== "header");
+        const row = root.displayRows[i];
+        if (!row) return;
+        if (row.kind === "note") root.noteActivated(row.note.id);
+        list.currentIndex = i;
+        list.forceActiveFocus(Qt.TabFocusReason);
+        list.positionViewAtIndex(i, ListView.Contain);
     }
 
     // The keys to the notes either side of the open one, drawn beside them
@@ -681,6 +750,7 @@ Rectangle {
     // because they are not somewhere the selection can land.
     function step(delta) {
         if (root.docs) {
+            if (root._rebuildQueued) root.rebuildNow();
             if (delta === 0) return;
             let i = list.currentIndex + delta;
             while (root.displayRows[i] && root.displayRows[i].kind === "header") i += delta;
@@ -698,10 +768,11 @@ Rectangle {
 
     Connections {
         target: AppController
-        function onDocsStateChanged() { root.scheduleRebuild() }
+        function onDocsStateChanged() { if (root.docs) root.scheduleRebuild() }
     }
     Connections {
         target: AppController.docPages
+        enabled: root.docs
         function onRowsInserted() { root.scheduleRebuild() }
         function onRowsRemoved()  { root.scheduleRebuild() }
         function onDataChanged()  { root.scheduleRebuild() }
@@ -725,9 +796,15 @@ Rectangle {
     }
     Connections {
         target: AppController.notes
+        enabled: !root.docs
         function onRowsInserted() { root.scheduleRebuild() }
         function onRowsRemoved()  { root.scheduleRebuild() }
-        function onDataChanged()  { root.scheduleRebuild() }
+        function onDataChanged(top, bottom, roles) {
+            if (!root.filter && roles && roles.length === 2
+                    && roles[0] === AppController.notes.roleOf("updated")
+                    && roles[1] === AppController.notes.roleOf("excerpt")) return;
+            root.scheduleRebuild();
+        }
         function onModelReset()   { root.scheduleRebuild() }
     }
     Rectangle {
@@ -990,9 +1067,14 @@ Rectangle {
                 else root.documentRequested();
                 event.accepted = true;
             }
+            Keys.onShortcutOverride: event => {
+                if ([Qt.Key_Return, Qt.Key_Enter, Qt.Key_Down, Qt.Key_Up, Qt.Key_Escape].includes(event.key)
+                        && !(event.modifiers & ~Qt.KeypadModifier)) event.accepted = true;
+            }
             Keys.onReturnPressed: (event) => { root._openFirstHit(); event.accepted = true; }
             Keys.onEnterPressed: (event) => { root._openFirstHit(); event.accepted = true; }
-            Keys.onDownPressed: (event) => { root.focusList(); event.accepted = true; }
+            Keys.onDownPressed: (event) => { root.enterResults(false); event.accepted = true; }
+            Keys.onUpPressed: (event) => { root.enterResults(true); event.accepted = true; }
         }
 
         // "#личное  #hr  #работа": a click shows the notes with that label,
@@ -1198,7 +1280,9 @@ Rectangle {
                     readonly property bool hasChildren: page && rowData.hasChildren && root.filter.trim().length === 0
                     readonly property bool folded: hasChildren && root.collapsedPages.includes(rowData.id)
                     objectName: "knowledge-" + (rowData.kind || "") + "-row"
-                    height: Theme.px(link ? 60 : 36)
+                    readonly property string detail: link ? root.hostName(rowData.url) || rowData.url || ""
+                        : page && root.filter.trim().length && rowData.depth ? rowData.path || "" : rowData.snippetLine || ""
+                    height: Theme.px(link || detail ? 60 : 36)
                     radius: Theme.radiusMd
                     color: current ? Theme.accentSoft : drowCA.hovered ? Theme.panel2 : "transparent"
                     function openMenu() { docMenu.popup(drow, Theme.spXl, drow.height / 2); }
@@ -1275,11 +1359,11 @@ Rectangle {
                             }
                             Text {
                                 objectName: "docs-link-host"
-                                visible: drow.link
+                                visible: drow.detail.length > 0
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 Layout.preferredWidth: 2
-                                text: drow.link ? root.hostName(drow.rowData.url) || drow.rowData.url : ""
+                                text: drow.detail
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 font.family: Theme.fontUi
@@ -1322,8 +1406,8 @@ Rectangle {
                         label: drow.rowData.title || ""
                         // The name is written on the row: a tip only when it is
                         // cut. It hung over "Pinned" on arrival (EYE-19).
-                        showTip: drowTitle.truncated || drow.link
-                        tip: drow.link ? drow.rowData.url : ""
+                        showTip: drowTitle.truncated || drow.link || drow.detail.length > 0
+                        tip: drow.link ? drow.rowData.url : drow.rowData.path || drow.detail
                         role: drow.link ? Accessible.Link : Accessible.ListItem
                         onActivated: {
                             const r = drow.rowData;
@@ -1380,6 +1464,13 @@ Rectangle {
                             onTriggered: root.createPageRequested(drow.rowData.id)
                         }
                         AppMenuItem {
+                            objectName: "docs-edit-location"
+                            visible: drow.page
+                            height: visible ? implicitHeight : 0
+                            text: I18n.t("docs.editPage")
+                            onTriggered: root.editPageRequested(drow.rowData.id)
+                        }
+                        AppMenuItem {
                             visible: drow.rowData.kind === "page"
                             height: visible ? implicitHeight : 0
                             text: I18n.t("notes.rename")
@@ -1390,7 +1481,7 @@ Rectangle {
                             height: visible ? implicitHeight : 0
                             text: I18n.t(drow.rowData.hasChildren ? "docs.deletePageTree" : "common.delete")
                             danger: true
-                            onTriggered: AppController.deleteDocPage(drow.rowData.id)
+                            onTriggered: root.askRemovePage(drow.rowData.id)
                         }
                         AppMenuItem {
                             objectName: "knowledge-item-edit"
@@ -1423,7 +1514,9 @@ Rectangle {
                     property var rowData: ({})
                     readonly property var note: rowData.note || ({})
                     objectName: "note-row-" + (row.note.id || "")
-                    height: Theme.px(30)
+                    readonly property string detail: row.note.excerpt || row.note.path
+                        || (row.note.pinned ? row.note.folder : "") || ""
+                    height: Theme.px(detail.length ? 48 : 30)
                     radius: Theme.radiusMd
                     // A doc page open in the document is the current row instead.
                     readonly property bool current: row.note.id === AppController.activeNoteId && root.openPageId.length === 0
@@ -1486,15 +1579,14 @@ Rectangle {
                         }
                         Text {
                             textFormat: Text.PlainText
-                            text: row.note.excerpt || ""
+                            text: row.detail
                             // textMuted on the selected row: textDim on the 14%
                             // accent tint fell to 3.3:1 (design audit DES-21).
                             color: row.current ? Theme.textMuted : Theme.textDim
                             font.pixelSize: Theme.fsXs
                             elide: Text.ElideRight
                             Layout.fillWidth: true
-                            // One line per note in Knowledge (sheet H2-Knowledge).
-                            visible: false
+                            visible: row.detail.length > 0
                         }
                     }
 
@@ -1504,6 +1596,9 @@ Rectangle {
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                        QQC.ToolTip.visible: containsMouse && !drag.active && !!row.note.path
+                        QQC.ToolTip.delay: 550
+                        QQC.ToolTip.text: row.note.path || ""
                         // APP-116: drag a note onto another to merge it in.
                         // The ghost moves, not the row, so the list stays put.
                         drag.target: dragGhost
@@ -1524,6 +1619,7 @@ Rectangle {
                         }
                         onClicked: (mouse) => {
                             if (mouse.button === Qt.RightButton) rowMenu.popup();
+                            else if (root.filter.trim().length) root.openNoteHit(row.note);
                             else root.noteActivated(row.note.id);
                         }
                     }
@@ -1681,6 +1777,7 @@ Rectangle {
         contentItem: QQC.TextField {
             id: folderName
             objectName: "note-folder-name"
+            QQC.ContextMenu.menu: TextEditMenu { editor: folderName }
             color: Theme.text
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsSm
@@ -1735,6 +1832,45 @@ Rectangle {
         }
     }
 
+    // A folder-like page can hide many pages behind a single row.
+    SmallDialog {
+        id: removeBranch
+        objectName: "docs-delete-tree"
+        property string pageId: ""
+        property string profile: ""
+        property string name: ""
+        property var affected: []
+        title: I18n.t("docs.deleteTreeQuestion").arg(removeBranch.name)
+        fact: I18n.count(removeBranch.affected.length - 1, "docs.deleteTreeFact")
+        onOpened: keepPages.forceActiveFocus(Qt.TabFocusReason)
+        function confirm() {
+            if (!removeBranch.opened) return;
+            const id = removeBranch.pageId;
+            const model = AppController.docPages;
+            const row = model.indexOfId(id);
+            const valid = removeBranch.profile === AppController.activeProfileId && row >= 0
+                && String(model.data(model.index(row, 0), model.roleOf("title")) || "") === removeBranch.name
+                && JSON.stringify(model.subtreeIds(id)) === JSON.stringify(removeBranch.affected);
+            removeBranch.close();
+            if (valid) root.removePage(id);
+            else AppController.showToast(I18n.t("docs.treeChanged"));
+        }
+        buttons: [
+            PillButton {
+                id: keepPages
+                objectName: "docs-delete-cancel"
+                text: I18n.t("common.cancel")
+                onClicked: removeBranch.close()
+            },
+            PillButton {
+                objectName: "docs-delete-accept"
+                text: I18n.t("common.delete")
+                danger: true
+                onClicked: removeBranch.confirm()
+            }
+        ]
+    }
+
     // F2 and the page menu rename the selected page.
     QQC.Dialog {
         PopupArrival { popup: pageRenamePopup }
@@ -1757,12 +1893,14 @@ Rectangle {
             pageName.selectAll();
         }
         function commit() {
-            if (pageName.text.trim().length > 0) AppController.renameDocPage(pageRenamePopup.pageId, pageName.text.trim());
+            if (!pageRenamePopup.opened || !pageName.text.trim()) return;
+            AppController.renameDocPage(pageRenamePopup.pageId, pageName.text.trim());
             pageRenamePopup.close();
         }
         background: ModalSurface {}
         contentItem: QQC.TextField {
             id: pageName
+            QQC.ContextMenu.menu: TextEditMenu { editor: pageName }
             color: Theme.text
             background: FieldFrame {}
             onAccepted: pageRenamePopup.commit()
@@ -1772,7 +1910,7 @@ Rectangle {
             Layout.margins: Theme.sp2xl
             Item { Layout.fillWidth: true }
             PillButton { text: I18n.t("common.cancel"); onClicked: pageRenamePopup.close() }
-            PillButton { text: I18n.t("editor.btn.save"); primary: true; onClicked: pageRenamePopup.commit() }
+            PillButton { text: I18n.t("editor.btn.save"); enabled: !!pageName.text.trim(); primary: true; onClicked: pageRenamePopup.commit() }
         }
     }
 
@@ -1808,6 +1946,8 @@ Rectangle {
         width: Theme.popupWidth(520, QQC.Overlay.overlay)
         title: I18n.t("knowledge." + docDialog.kind + (docDialog.isNew ? ".new" : ".edit"))
         function openFor(kind, data) {
+            docDialog.invalidAddress = false;
+            docDialog.saveCopy = false;
             docDialog.kind = kind;
             docDialog.at = data;
             const v = (k) => String(data[k] || "");
@@ -1823,22 +1963,53 @@ Rectangle {
             f1.forceActiveFocus();
             f1.selectAll();
         }
+        property bool invalidAddress: false
+        property bool saveCopy: false
+        // Old catalogues use array positions. A sync may change the item at
+        // that position while this draft is parked in another profile.
+        function sameEntry(d) {
+            const a = docDialog.at;
+            if (docDialog.kind === "snippet") {
+                const sn = d.snippets[a.idx];
+                return sn && (sn.title || "") === a.title && (sn.lang || "") === a.lang && (sn.code || "") === a.code;
+            }
+            if (docDialog.kind === "ref") {
+                const section = d.sections[a.sec];
+                const ref = section && (section.items || [])[a.item];
+                return ref && ref.url === a.url && (ref.title || "") === a.refTitle && (ref.ref || "") === a.ref;
+            }
+            const c = d.contacts[a.idx];
+            return c && (c.name || "") === a.name && (c.role || "") === a.role && (c.mattermost || c.channel || "") === a.mm;
+        }
         readonly property bool canSave: docDialog.kind === "snippet"
                                         ? f1.text.trim().length > 0 || codeArea.text.trim().length > 0
                                         : docDialog.kind === "ref" ? f3.text.trim().length > 0
                                         : f1.text.trim().length > 0
         function commit() {
-            if (!docDialog.opened || !docDialog.canSave || !root._docsForWrite()) return;
+            if (!docDialog.opened || !docDialog.canSave) return;
+            const d = root._docsForWrite();
+            if (!d) return;
+            const create = docDialog.isNew || docDialog.saveCopy;
+            if (!create && !docDialog.sameEntry(d)) {
+                docDialog.saveCopy = true;
+                return;
+            }
             const a = docDialog.at;
             if (docDialog.kind === "snippet") {
                 const title = f1.text.trim().length > 0 ? f1.text.trim()
                                                         : codeArea.text.trim().split("\n")[0].slice(0, 60);
-                root.saveSnippet(docDialog.isNew ? -1 : a.idx, title, f2.text.trim(), codeArea.text);
+                root.saveSnippet(create ? -1 : a.idx, title, f2.text.trim(), codeArea.text);
             } else if (docDialog.kind === "ref") {
-                root.saveRef(docDialog.isNew ? -1 : a.sec, docDialog.isNew ? -1 : a.item,
-                             f1.text.trim(), f2.text.trim(), f3.text.trim());
+                const url = root.linkAddress(f3.text);
+                if (!url) {
+                    docDialog.invalidAddress = true;
+                    f3.forceActiveFocus();
+                    return;
+                }
+                if (!root.saveRef(create ? -1 : a.sec, create ? -1 : a.item,
+                                  f1.text.trim() || root.hostName(url), f2.text.trim(), url)) return;
             } else {
-                root.saveContact(docDialog.isNew ? -1 : a.idx, f1.text.trim(), f2.text.trim(), f3.text.trim());
+                root.saveContact(create ? -1 : a.idx, f1.text.trim(), f2.text.trim(), f3.text.trim());
             }
             docDialog.close();
         }
@@ -1847,6 +2018,14 @@ Rectangle {
             Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
             Keys.onEscapePressed: docDialog.cancelDraft()
             spacing: Theme.spMd
+            Text {
+                visible: docDialog.saveCopy
+                text: I18n.t("docs.itemChanged")
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                color: Theme.danger
+                font.pixelSize: Theme.fsSm
+            }
             QQC.TextField {
                 id: f1
                 objectName: "knowledge-doc-f1"
@@ -1873,6 +2052,7 @@ Rectangle {
             }
             QQC.TextField {
                 id: f3
+                onTextChanged: docDialog.invalidAddress = false
                 objectName: "knowledge-doc-f3"
                 visible: docDialog.kind !== "snippet"
                 QQC.ContextMenu.menu: TextEditMenu { editor: f3 }
@@ -1882,6 +2062,14 @@ Rectangle {
                 color: Theme.text
                 background: FieldFrame {}
                 onAccepted: docDialog.commit()
+            }
+            Text {
+                visible: docDialog.invalidAddress
+                text: I18n.t("docs.addressError")
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                color: Theme.danger
+                font.pixelSize: Theme.fsSm
             }
             QQC.ScrollView {
                 visible: docDialog.kind === "snippet"
@@ -1911,13 +2099,15 @@ Rectangle {
             }
         }
         footer: RowLayout {
+            Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
+            Keys.onEscapePressed: docDialog.cancelDraft()
             spacing: Theme.spMd
             Layout.margins: Theme.sp2xl
             Item { Layout.fillWidth: true }
             PillButton { text: I18n.t("common.cancel"); onClicked: docDialog.cancelDraft() }
             PillButton {
                 objectName: "knowledge-doc-save"
-                text: I18n.t("editor.btn.save")
+                text: I18n.t(docDialog.saveCopy ? "docs.saveCopy" : "editor.btn.save")
                 primary: true
                 enabled: docDialog.canSave
                 onClicked: docDialog.commit()
@@ -1955,7 +2145,7 @@ Rectangle {
         property string error: ""
         // The same name in another folder is allowed, but [[name]] then has
         // two notes to open: said while it is typed, not found out later
-        // (A4-10). Which one a link opens: its own folder's, else the first.
+        // (A4-10). Already-resolved links will follow their original targets.
         readonly property string elsewhere: {
             const t = titleField.text.trim().toLowerCase();
             if (t.length === 0 || renamePopup.error.length > 0) return "";
@@ -1987,11 +2177,9 @@ Rectangle {
             const title = titleField.text.trim();
             if (title.length === 0) {
                 renamePopup.error = I18n.t("notes.rename.err.empty");
-            } else if (AppController.noteTitleTaken(title, folderField.text.trim(), renamePopup.noteId)) {
+            } else if (!AppController.renameAndMoveNote(renamePopup.noteId, title, folderField.text)) {
                 renamePopup.error = I18n.t("notes.rename.err.taken").arg(title);
             } else {
-                AppController.renameNote(renamePopup.noteId, title);
-                AppController.moveNoteToFolder(renamePopup.noteId, folderField.text);
                 renamePopup.close();
                 return;
             }

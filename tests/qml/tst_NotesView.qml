@@ -236,7 +236,37 @@ TestCase {
         wait(0);
     }
 
-    function test_dense_markdown_scroll_keeps_the_viewport_decorated() {
+    function test_extract_flushes_typing_and_ctrl_z_undoes_the_cards_with_the_links() {
+        AppController.clearPendingUndo();
+        const n = AppController.newNote("Actions");
+        tc.madeNotes.push(n);
+        const nv = make();
+        const ed = editorOf(nv);
+        const before = AppController.tasks.rowCount();
+        ed.forceActiveFocus();
+        ed.cursorPosition = ed.length;
+        ed.insert(ed.length, "- [ ] ship today\n- [ ] run tests");
+        const input = ed.text;
+        compare(AppController.extractNoteActionItems(n), 2);
+        const output = ed.text;
+        verify(output.indexOf("[[") !== -1);
+        compare(AppController.tasks.rowCount(), before + 2);
+        verify(!ed.canUndo);
+        keyClick(Qt.Key_Z, Qt.ControlModifier);
+        compare(ed.text, input);
+        compare(AppController.tasks.rowCount(), before);
+        keyClick(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier);
+        compare(ed.text, output);
+        compare(AppController.tasks.rowCount(), before + 2);
+        AppController.undo();
+        nv.destroy();
+        wait(0);
+    }
+
+    function test_dense_markdown_scroll_keeps_the_viewport_decorated_data() {
+        return [{ tag: "short dense note", rows: 240 }, { tag: "long dense note", rows: 500 }];
+    }
+    function test_dense_markdown_scroll_keeps_the_viewport_decorated(data) {
         const n = AppController.newNote("dense note");
         tc.madeNotes.push(n);
         AppController.activeNoteId = n;
@@ -245,13 +275,13 @@ TestCase {
         const live = findChild(nv, "md-live-preview");
         const scroll = live.flickable;
         const row = "- [ ] **Действие** `значение` [ссылка](https://example.org)\n";
-        const text = row.repeat(500);
+        const text = row.repeat(data.rows);
         ed.forceActiveFocus();
         ed.clear();
         ed.insert(0, text);
         tryVerify(() => live._windowed && live.decorations.length > 0 && scroll.height > 0);
         const has = (kind, at) => live.decorations.some(d => d.kind === kind && d.start === at);
-        for (const i of [0, 130, 320, 499, 12]) {
+        for (const i of [0, 130, Math.floor(data.rows * .7), data.rows - 1, 12]) {
             const at = i * row.length;
             const y = ed.positionToRectangle(at).y + ed.y;
             scroll.contentY = Math.max(0, Math.min(y - scroll.height / 2, scroll.contentHeight - scroll.height));

@@ -8,6 +8,7 @@
 #include "local/Sessions.h"
 
 #include <QRegularExpression>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
@@ -70,6 +71,59 @@ QString displayTicketKey(const Task& t) {
     }
   }
   return externalKeyOf(t);
+}
+
+bool matchesTaskAddress(const Task& t, const QString& address) {
+  const QString key = address.trimmed();
+  if(key.isEmpty()) {
+    return false;
+  }
+  if(key.contains(QStringLiteral("://"))) {
+    if(t.externalUrl.isEmpty()) {
+      return false;
+    }
+    const QUrl wanted(key, QUrl::StrictMode);
+    const QUrl actual(t.externalUrl, QUrl::StrictMode);
+    if(!wanted.isValid() || !actual.isValid() || wanted.host().isEmpty() || !wanted.userInfo().isEmpty() || !actual.userInfo().isEmpty() ||
+       (wanted.scheme() != QLatin1String("https") && wanted.scheme() != QLatin1String("http")) || wanted.scheme() != actual.scheme() ||
+       wanted.host() != actual.host()) {
+      return false;
+    }
+    const int port = wanted.scheme() == QLatin1String("https") ? 443 : 80;
+    if(wanted.port(port) != actual.port(port)) {
+      return false;
+    }
+    const auto path = [](const QUrl& url) {
+      QString value = url.path(QUrl::FullyEncoded);
+      if(value.endsWith(QLatin1Char('/'))) {
+        value.chop(1);
+      }
+      return value;
+    };
+    if(path(wanted).isEmpty() || path(wanted) != path(actual)) {
+      return false;
+    }
+    // Only the known path-addressed trackers have decorative queries.
+    // Other services can encode the ticket itself in the query/fragment.
+    return t.externalProvider == QLatin1String("jira") || t.externalProvider == QLatin1String("github") ||
+           t.externalProvider == QLatin1String("gitlab") ||
+           (wanted.query(QUrl::FullyEncoded) == actual.query(QUrl::FullyEncoded) &&
+            wanted.fragment(QUrl::FullyEncoded) == actual.fragment(QUrl::FullyEncoded));
+  }
+  if(key.compare(t.id, Qt::CaseInsensitive) == 0 || t.formerIds.contains(key, Qt::CaseInsensitive)) {
+    return true;
+  }
+  if(t.externalId.isEmpty()) {
+    return false;
+  }
+  const auto shortKey = externalKeyOf(t);
+  if(key.compare(shortKey, Qt::CaseInsensitive) == 0 || key.compare(displayTicketKey(t), Qt::CaseInsensitive) == 0) {
+    return true;
+  }
+  if(shortKey.startsWith(QLatin1Char('#')) && key == shortKey.mid(1)) {
+    return true;
+  }
+  return t.externalMeta.crossProject && key.startsWith(QLatin1Char('#')) && shortKey.endsWith(key);
 }
 
 QVariantMap ticketToVariant(const Task& t) {
@@ -174,8 +228,8 @@ QVariantMap checklistOf(const Task& t) {
 // nothing local, which is most of them.
 QVariantMap localMarksOf(const Task& t) {
   const TaskLocal& l = t.local;
-  if(l.notes.trimmed().isEmpty() && l.commentDraft.trimmed().isEmpty() && l.tags.isEmpty() && l.myPriority.isEmpty() &&
-     !l.myDueAt.isValid() && l.related.isEmpty()) {
+  const bool draft = heap::local::hasDraft(l);
+  if(l.notes.trimmed().isEmpty() && !draft && l.tags.isEmpty() && l.myPriority.isEmpty() && !l.myDueAt.isValid() && l.related.isEmpty()) {
     return {};
   }
   QVariantList tags;
@@ -184,7 +238,7 @@ QVariantMap localMarksOf(const Task& t) {
   }
   return {
       {QStringLiteral("notes"), !l.notes.trimmed().isEmpty()},
-      {QStringLiteral("draft"), !l.commentDraft.trimmed().isEmpty()},
+      {QStringLiteral("draft"), draft},
       {QStringLiteral("tags"), tags},
       {QStringLiteral("myPriority"), l.myPriority},
       {QStringLiteral("myDue"), l.myDueAt.isValid()},
@@ -222,9 +276,7 @@ QString TaskModel::searchTextOf(const Task& t) {
   for(const LocalCheckItem& c : t.local.checklist) {
     parts.append(c.text);
   }
-  if(!t.local.commentDraft.isEmpty()) {
-    parts.append(t.local.commentDraft);
-  }
+  parts.append(heap::local::draftTexts(t.local));
   // The search box promises branches (PERA-9). Also with its separators read
   // as spaces, so "rate limit" finds fix/login-rate-limit.
   if(!t.branch.isEmpty()) {
@@ -977,6 +1029,30 @@ int DocPageModel::indexOfId(const QString& id) const {
   return -1;
 }
 
+QStringList DocPageModel::subtreeIds(const QString& id) const {
+  if(id.isEmpty() || indexOfId(id) < 0) {
+    return {};
+  }
+  QHash<QString, QStringList> children;
+  for(const auto& page : m_items) {
+    if(!page.parentId.isEmpty()) {
+      children[page.parentId].append(page.id);
+    }
+  }
+  QStringList result{id};
+  QSet<QString> seen{id};
+  for(qsizetype i = 0; i < result.size(); ++i) {
+    const auto direct = children.value(result.at(i));
+    for(const auto& child : direct) {
+      if(!seen.contains(child)) {
+        seen.insert(child);
+        result.append(child);
+      }
+    }
+  }
+  return result;
+}
+
 void DocPageModel::upsert(const DocPage& p) {
   const int row = indexOfId(p.id);
   if(row >= 0) {
@@ -1085,9 +1161,16 @@ int NoteModel::indexOfId(const QString& id) const {
 void NoteModel::upsert(const Note& n) {
   const int row = indexOfId(n.id);
   if(row >= 0) {
+    const Note& old = m_items.at(row);
+    const bool bodyOnly = old.title == n.title && old.folder == n.folder && old.pinned == n.pinned && old.created == n.created &&
+                          old.vaultSource == n.vaultSource && old.vaultPath == n.vaultPath;
     m_items[row] = n;
     const QModelIndex mi = index(row, 0);
-    emit dataChanged(mi, mi);
+    if(bodyOnly) {
+      emit dataChanged(mi, mi, {UpdatedRole, ExcerptRole});
+    } else {
+      emit dataChanged(mi, mi);
+    }
   } else {
     beginInsertRows({}, m_items.size(), m_items.size());
     m_items.push_back(n);
@@ -1255,9 +1338,7 @@ void PersonModel::cycleState(const QString& id) {
   } else if(cur == "replied") {
     next = "idle";
   }
-  m_items[row].state = next;
-  const QModelIndex mi = index(row, 0);
-  emit dataChanged(mi, mi, {StateRole});
+  setState(id, next);
 }
 
 void PersonModel::setState(const QString& id, const QString& state) {

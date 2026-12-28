@@ -190,6 +190,162 @@ TestCase {
 
     // The person dialog opens on the person asked for and says the true
     // state: a wait, never "replied".
+    function test_reply_requires_a_verified_route_and_never_uses_the_local_question() {
+        const id = person("Pingprobe Chat", "private local question");
+        const dialog = createTemporaryQmlObject('import TodoCpp; MattermostConversation { }', host);
+        const offline = {id: "local", personId: id, peer: "u", owner: "me", login: "test",
+                         host: "https://example.invalid", type: "D", channel: "d", reason: "offline"};
+        dialog.showFor(offline, "first");
+        tryVerify(() => dialog.opened);
+        const composer = findChild(dialog, "mattermost-composer");
+        const permission = findChild(dialog, "mattermost-permission");
+        const send = findChild(dialog, "mattermost-send");
+        compare(dialog.replyCode, "offline");
+        compare(composer.text, "");
+        verify(!permission.visible);
+        dialog.action = "read";
+        dialog.received("local", {code: "read", account: "me", posts: []});
+        composer.text = "draft to first thread";
+        verify(!send.enabled);
+        permission.checked = true;
+        verify(send.enabled);
+        send.clicked();
+        verify(dialog.confirm);
+        compare(dialog.action, "");
+        dialog.reviewedAt = Date.now() + 100;
+        send.clicked();
+        verify(dialog.confirm, "a double click must not send");
+        compare(dialog.action, "");
+        composer.text += "!";
+        verify(!dialog.confirm, "changing a draft invalidates its confirmation");
+        verify(!permission.checked, "permission applies to a single message");
+        permission.checked = true;
+        dialog.action = "send";
+        dialog.received("local", {code: "uncertain"});
+        verify(!dialog.ready && !permission.checked);
+        compare(composer.text, "draft to first thread!");
+        dialog.action = "read";
+        dialog.received("local", {code: "read", account: "me", posts: []});
+        verify(dialog.ready && !send.enabled);
+        compare(composer.text, "draft to first thread!");
+        dialog.saveDraft();
+        dialog.chooseThread("second");
+        compare(composer.text, "");
+        verify(!permission.checked);
+        dialog.chooseThread("first");
+        compare(composer.text, "draft to first thread!");
+        compare(AppController.personById(id).question, "private local question");
+        compare(AppController.personById(id).state, "todo");
+        dialog.close();
+    }
+
+    function test_keyboard_thread_round_trip_and_separate_question_drafts() {
+        const first = person("Pingprobe Build", "When will CI finish?");
+        const other = person("Pingprobe Review", "Review?");
+        const dialog = createTemporaryQmlObject('import TodoCpp; MattermostConversation { }', host);
+        // Supply in-memory reads, even when crossing a thread. No account or transport.
+        const route = {id: "local", personId: first, peer: "u", owner: "me", login: "test",
+                       host: "https://example.invalid", type: "D", channel: "d", reason: "offline"};
+        const posts = ["a", "b", "c"].map(id => ({id, root: id, date: new Date(), message: id, author: "test", attachments: 0}));
+        const receive = data => {
+            dialog.action = "read";
+            dialog.received("local", {code: "read", account: "me", posts: data});
+        };
+        dialog.showFor(route, "");
+        tryVerify(() => dialog.opened);
+        const list = findChild(dialog, "mattermost-posts");
+        const composer = findChild(dialog, "mattermost-composer");
+        receive(posts);
+        tryCompare(list, "currentIndex", 2);
+        composer.text = "just the build";
+        list.forceActiveFocus();
+        tryVerify(() => list.activeFocus);
+        keyClick(Qt.Key_Up);
+        compare(list.currentIndex, 1);
+        keyClick(Qt.Key_Return);
+        compare(dialog.thread, "b");
+        receive([posts[1]]);
+        compare(composer.text, "");
+        composer.text = "a separate thread";
+        keyClick(Qt.Key_Left, Qt.AltModifier);
+        compare(dialog.thread, "");
+        receive(posts);
+        tryCompare(list, "currentIndex", 1);
+        compare(composer.text, "just the build");
+        dialog.showFor(Object.assign({}, route, {personId: other}), "");
+        compare(composer.text, "");
+        dialog.showFor(route, "b");
+        compare(composer.text, "a separate thread");
+        verify(!findChild(dialog, "mattermost-permission").checked);
+        dialog.close();
+    }
+
+    function test_open_an_imported_channel_contact_without_creating_a_question() {
+        const previous = AppController.docsState;
+        const activeId = person("Pingprobe Existing", "Do not replace");
+        const picker = createTemporaryQmlObject('import TodoCpp; PersonPicker { }', host);
+        const dlg = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
+        try {
+            AppController.docsState = JSON.stringify({contacts: [{
+                name: "Zeta Unique", source: "mattermost", mmId: "peer", mattermost: "@zeta.unique",
+                mm: {mattermost: "@zeta.unique"}, mmHost: "https://example.invalid", mmOwner: "owner",
+                mmChannels: [{name: "support", channel: "channel", type: "O", team: "team"}]
+            }]});
+            const before = AppController.openPings().length;
+            picker.personPicked.connect(id => { tc.made.push(id); dlg.showFor(id); });
+            picker.open_();
+            tryVerify(() => picker.opened);
+            const field = findChild(picker, "person-picker-search");
+            field.text = "zeta.unique";
+            field.forceActiveFocus();
+            tryVerify(() => field.activeFocus && picker.matches.length === 1);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            tryVerify(() => dlg.opened && dlg.current.name === "Zeta Unique");
+            compare(dlg.current.state, "idle");
+            compare(AppController.openPings().length, before);
+            compare(dlg.conversations.length, 2);
+            verify(dlg.conversations.every(t => !!t.reason), "offline contacts must never start a request");
+            compare(findChild(dlg, "people-dialog-list").currentIndex, -1);
+            compare(AppController.personById(activeId).question, "Do not replace");
+        } finally {
+            picker.close();
+            dlg.close();
+            AppController.docsState = previous;
+        }
+    }
+
+    function test_answer_just_the_selected_question() {
+        const id = person("Pingprobe Reviewer", "");
+        AppController.setPersonState(id, "pinged");
+        const tasks = [];
+        const dlg = createTemporaryQmlObject('import TodoCpp; PeopleDialog { }', host);
+        try {
+            for (const title of ["schema", "deadline"]) {
+                const d = AppController.newTaskDraft("todo");
+                d.title = title;
+                verify(AppController.saveTask(d));
+                tasks.push(d.id);
+                AppController.setWaitingOn(d.id, id);
+            }
+            dlg.showFor(id);
+            tryVerify(() => dlg.opened && dlg.linkedTasks.length === 2);
+            verify(!findChild(dlg, "people-dialog-replied").visible);
+            const chosen = findChild(dlg.contentItem, "people-answer-" + tasks[0]);
+            verify(!!chosen);
+            chosen.clicked();
+            tryCompare(dlg, "currentId", id);
+            compare(dlg.linkedTasks.length, 1);
+            compare(dlg.linkedTasks[0].id, tasks[1]);
+            compare(dlg.history[0].taskId, tasks[0]);
+            AppController.undo();
+            compare(dlg.linkedTasks.length, 2);
+            compare(dlg.history.length, 0);
+        } finally {
+            dlg.close();
+            for (const taskId of tasks) AppController.deleteTask(taskId);
+        }
+    }
+
     function test_people_dialog_shows_the_person_and_the_wait() {
         const first = person("Pingprobe Aaa", "");
         const id = person("Pingprobe Zed", "");

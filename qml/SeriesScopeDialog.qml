@@ -45,14 +45,40 @@ Popup {
     property var _onCancel: null
     property bool _answered: false
 
-    readonly property string title: root.mode === "delete" ? I18n.t("repeat.scope.deleteTitle")
+    readonly property string title: root.mode === "conflict" ? I18n.t("calendar.conflict.title")
+         : root.mode === "delete" ? I18n.t("repeat.scope.deleteTitle")
          : root.mode === "move" ? I18n.t("repeat.scope.moveTitle")
          : I18n.t("repeat.scope.saveTitle")
+
+    // Shared by pointer, keyboard, duration menu and the event editor.
+    // The conflict check sees hidden meetings and occupied all-day events.
+    function review(event, day, start, end, mode, onAnswer, onCancel, fact) {
+        const impact = AppController.calendarChangePreview(event, day, start, end);
+        const series = !!event.masterId;
+        const names = impact.conflicts || [];
+        if (!series && !names.length) {
+            onAnswer("this");
+            return false;
+        }
+        let lines = [fact || ((event.title || "") + " · " + I18n.fmtDate(day, "dayMonthYear")
+                     + " " + Theme.fmtHour(start) + "–" + Theme.fmtHour(end))];
+        if (impact.foreign) lines.push(impact.foreign);
+        if (impact.dst) lines.push(I18n.t("calendar.change.dst").arg(impact.dst));
+        if (impact.overrides || impact.excluded) {
+            lines.push(I18n.t("calendar.change.exceptions").arg(impact.overrides).arg(impact.excluded)
+                       + (impact.firstOverride ? " · " + impact.firstOverride : ""));
+            lines.push(I18n.t(mode === "save" ? "calendar.change.rule" : "calendar.change.shift"));
+        }
+        if (names.length) lines.push(I18n.t("calendar.conflict.busy").arg(names.slice(0, 3).join(", "))
+                                    + (names.length > 3 ? " +" + (names.length - 3) : ""));
+        ask(series ? mode : "conflict", onAnswer, onCancel, lines.join("\n"));
+        return true;
+    }
 
     function ask(mode, onAnswer, onCancel, fact) {
         root.mode = mode;
         root.fact = fact || "";
-        root.choice = "this";
+        root.choice = root.mode === "save" ? "following" : "this";
         root._onAnswer = onAnswer || null;
         root._onCancel = onCancel || null;
         root._answered = false;
@@ -77,8 +103,8 @@ Popup {
         enabled: root.opened
         onActivated: root.answer(root.choice)
     }
-    Shortcut { sequence: "Up"; enabled: root.opened; onActivated: root.choice = root.choice === "all" ? "following" : "this" }
-    Shortcut { sequence: "Down"; enabled: root.opened; onActivated: root.choice = root.choice === "this" ? "following" : "all" }
+    Shortcut { sequence: "Up"; enabled: root.opened && root.mode !== "conflict"; onActivated: root.choice = root.choice === "all" || root.mode === "save" ? "following" : "this" }
+    Shortcut { sequence: "Down"; enabled: root.opened && root.mode !== "conflict"; onActivated: root.choice = root.choice === "this" ? "following" : "all" }
 
     background: ModalSurface {}
 
@@ -109,12 +135,13 @@ Popup {
             wrapMode: Text.Wrap
         }
         ColumnLayout {
+            visible: root.mode !== "conflict"
             Layout.topMargin: Theme.spLg
             Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
             // 32px rows, no gap between them (X-Dlg-Event, R4-051).
             spacing: 0
             Repeater {
-                model: ["this", "following", "all"]
+                model: root.mode === "save" ? ["following", "all"] : ["this", "following", "all"]
                 delegate: Item {
                     id: opt
                     required property string modelData
@@ -174,7 +201,8 @@ Popup {
                 danger: root.mode === "delete"
                 // The one filled button of the dialog in bold (R3-073).
                 solid: Style.fills && root.mode !== "delete"
-                text: root.mode === "delete" ? I18n.t("common.delete")
+                text: root.mode === "conflict" ? I18n.t("calendar.conflict.apply")
+                    : root.mode === "delete" ? I18n.t("common.delete")
                     : root.mode === "move" ? I18n.t("repeat.scope.moveBtn") : I18n.t("editor.btn.save")
                 keyHint: "↵"
                 onClicked: root.answer(root.choice)

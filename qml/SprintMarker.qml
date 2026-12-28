@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import TodoCpp
 
 // The end of a Jira sprint (APP-255), drawn where a day is: on the week and
@@ -17,6 +16,9 @@ Item {
     id: root
 
     property var sprint: ({})
+    signal openRequested(var anchor)
+    readonly property string source: [String(sprint.site || "").replace(/^https?:\/\//, ""),
+                                      sprint.sprintId ? "#" + sprint.sprintId : ""].filter(Boolean).join(" · ")
     property bool rule: false
     // The chip only, no rule and no name: for a cell too small for text.
     property bool compact: false
@@ -27,6 +29,7 @@ Item {
         const end = sprint.end ? I18n.fmtDate(new Date(sprint.end), "weekdayDay") : "";
         let s = I18n.t("sprint.tip").replace("%1", sprintName).replace("%2", end);
         if (sprint.tasks > 0) s += " · " + I18n.count(sprint.tasks, "sprint.cards");
+        if (root.source) s += "\n" + root.source;
         return s;
     }
 
@@ -34,6 +37,7 @@ Item {
     implicitWidth: compact ? Theme.spSm : chip.implicitWidth
     implicitHeight: compact ? Theme.spSm : Theme.chipHSmall
 
+    Accessible.ignored: hit.enabled
     Accessible.role: Accessible.StaticText
     Accessible.name: tipText
 
@@ -65,6 +69,7 @@ Item {
             width: parent.width - Theme.spMd * 2
             textFormat: Text.PlainText
             text: I18n.t("sprint.marker").replace("%1", root.sprintName)
+                  + (root.sprint.disambiguate && root.source ? " · " + root.source : "")
             color: Theme.text
             font.pixelSize: Theme.fsXs
             elide: Text.ElideRight
@@ -80,9 +85,11 @@ Item {
         color: Theme.accent
     }
 
-    HoverHandler { id: hover }
-
-    ToolTip.visible: hover.hovered && root.tipText.length > 0
-    ToolTip.delay: 400
-    ToolTip.text: root.tipText
+    ClickArea {
+        id: hit
+        objectName: "sprint-marker-open"
+        enabled: !!root.sprint.key && !root.compact
+        label: root.tipText
+        onActivated: root.openRequested(root)
+    }
 }

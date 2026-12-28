@@ -7,174 +7,172 @@
 
 <h3 align="center">Just makes your day easier.</h3>
 
-<p align="center">A developer’s workday in one window</p>
+<p align="center">Plan a task, leave a note and pick it up after an interruption. Your work stays on your computer.</p>
 
 <p align="center">
-  <a href="https://github.com/sectapunterx/tabless/releases/latest"><b>Download</b></a> ·
-  <a href="https://tabless.dev/">The tour on the website</a> ·
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#first-task">Try one task offline</a> ·
+  <a href="https://tabless.dev/">Tour</a> ·
+  <a href="https://tabless.dev/ru/">По-русски</a> ·
   <a href="#docs">Docs</a>
 </p>
 
 <p align="center">
-  <img src="docs/assets/img/readme/today.png" width="100%" alt="Today: the meetings and planned tasks of the day by the hour, with what is in progress and due">
+  <img src="docs/assets/img/readme/today.png" width="100%" alt="Today shows meetings, planned work, tasks in progress and upcoming deadlines">
 </p>
 
-<p align="center">
-  <a href="https://github.com/sectapunterx/tabless/releases"><img src="https://img.shields.io/github/v/release/sectapunterx/tabless?sort=semver" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Windows%20·%20macOS%20·%20Linux-grey" alt="Windows, macOS, Linux">
-</p>
+Tabless is a free, open-source desktop app for developers. Keep personal tasks, Markdown notes and a
+calendar together. Start offline without signing up. Connect a work account when you need its tickets.
 
-- **Your tracker tasks, one list** — GitHub, GitLab, Jira, Trello, Gitea, Forgejo, Redmine, Todoist, Asana,
-  ClickUp, Sentry, Bitbucket, plus Mattermost for @mentions. Read-only unless you switch writes on.
-- **Capture from any app** — `Ctrl+Shift+Space`, type `Review PR tomorrow 10:00 p1 #api`, done.
-- **Knows your branch** — check out `APP-112-…` and APP-112 is at the top of the window.
-- **Vim-style keys** — `j` `k`, `g b`, `d`, `/`; any layout, every key rebindable.
-- **Yours, on disk** — one readable `state.json`. No account, no analytics, works offline. Free, MIT.
+## Install
 
-<p align="center">
-  <img src="docs/assets/img/readme/capture.gif" width="100%" alt="From the keyboard: g b, j and l move around the board, g c, g n and g t switch views, then quick capture reads 'Review PR tomorrow 10:00 p1 #api' and the task lands on Friday at 10:00 in the week">
-  <br><sub>Moving around on <code>g</code> keys, then quick capture turns one line into a task on Friday at 10:00</sub>
-</p>
+Choose a package from [the latest stable release by sectapunterx](https://github.com/sectapunterx/tabless/releases/latest).
+Check the version in the filename against the release tag. The workflows below describe **0.14.1**.
+If the release page shows an earlier version, check its notes for available features.
 
-## Up and running in two minutes
+| System | Choose | Before opening |
+| --- | --- | --- |
+| Windows x64 | `windows-setup.exe` or `windows-portable.zip` | Windows packages are unsigned. Extract the entire ZIP before starting `tabless.exe`. |
+| macOS 12+ on Apple silicon | `macos.dmg` | The app lacks Apple notarization. If your policy allows it, drag Tabless to Applications. |
+| Linux x86_64 | `linux-x86_64.AppImage` | Allow execution in file properties and launch the AppImage. Qt is bundled. |
 
-1. **Install** — from [the latest release](https://github.com/sectapunterx/tabless/releases/latest): Windows
-   `setup.exe` or portable `.zip`, macOS `.dmg`, Linux `.AppImage` (Qt inside, nothing else to install).
-   Or `scoop bucket add tabless https://github.com/sectapunterx/tabless` then `scoop install tabless` on Windows,
-   `brew install --cask sectapunterx/tabless/tabless` on a Mac.
-2. **Connect a tracker** — Settings → Integrations → **Connect with browser**. A token works everywhere too.
-3. **Add your calendar** — paste an `.ics` link from Outlook, Google or iCloud, or the address of a CalDAV
-   server (Nextcloud, Radicale, SOGo, Zimbra) with your user and password. Read-only.
-4. **Press `?`** — every key on one screen.
+**On a managed machine**, check with IT before installing. If a security policy blocks the package,
+stop and request an approved build. [Build instructions](docs/BUILDING.md) cover Qt 6.9+ and C++20.
 
-**Coming from lowkey or heap?** Same app, new name. On the first start your data folder is copied over
-once — tasks, notes, settings, backups, snapshots and tracker tokens, so nothing needs signing in again.
-The old folder stays where it was, with a `MOVED-TO-TABLESS.txt` note inside.
+Compare the SHA-256 of your download with its entry in `SHA256SUMS` from the **same release**.
+Use [Get-FileHash](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/get-filehash)
+on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux, followed by the filename. A mismatch
+means you should discard the download. Your organization's publisher requirements still apply.
+
+For a first launch without the automatic GitHub update check, pass `--no-update-check` to the app
+or set `TABLESS_NO_UPDATE_CHECK=1` before starting it. [This option](docs/DATA.md#disable-background-update-checks)
+affects automatic update checks only. [Network options](docs/DATA.md#network-settings) cover proxy
+and certificate setup.
+
+## First task
+
+1. On **Today**, type `Review login tomorrow 10:00 p1 #api` in the first task field and press **Enter**.
+   In an existing profile, start a new task with **Ctrl+N**.
+2. Check the scheduled day and time. Open the task to adjust its plan and add a checklist item,
+   such as “Reproduce with an expired session”. Scheduling time and setting a deadline are separate.
+3. Switch away and return. Press **Ctrl+K**, search for `Review login`, and open the result.
+   The same task is on the board and in the calendar. No tracker or calendar connection is needed.
+
+To explore sample data in a separate profile, select **Open the example** on the welcome screen.
+To return to your own work, use **Ctrl+K → Switch profile** and select your profile.
 
 <details>
-<summary><b>Windows or macOS warns you on first launch?</b></summary>
-<br>
+<summary><b>Browse the keyboard demo</b></summary>
 
-The builds are not signed with a paid certificate yet: a free signing service for open-source projects
-turned the application down, and the Apple developer fee is not covered yet. The warning has nothing to do
-with the code itself.
+The animation uses the optional **Vim** keymap. New installations start with **Classic**.
 
-- **Windows** — SmartScreen says "Windows protected your PC": click **More info → Run anyway**. Installing
-  with Scoop skips the download prompt in the browser.
-- **macOS** — the app is ad-hoc signed but not notarized: right-click it in Applications → **Open**. On
-  macOS 15 and later, open it once, then go to **System Settings → Privacy & Security → Open Anyway**.
-
-Every release ships `SHA256SUMS` and an SBOM next to the files, the in-app updater refuses a file whose
-checksum does not match, and you can [build it yourself](docs/BUILDING.md).
+<p align="center">
+  <img src="docs/assets/img/readme/capture.gif" width="100%" alt="With Vim selected, letter shortcuts switch views. Quick capture schedules a task for Friday at 10:00.">
+</p>
 </details>
 
-## A day with it
+## Keyboard
 
-**Morning.** Today shows the meetings and tasks of the day by the hour, plus what is in progress and due.
-The week puts the meetings and the planned work side by side.
+Use **Settings → Hotkeys** to choose Classic or Vim and check custom bindings. An existing installation
+can keep its previous keymap. The table shows the default desktop shortcuts. On macOS, use the
+Command key for the Ctrl shortcuts shown by the app as ⌘.
+
+| Action | Classic (default) | Vim |
+| --- | --- | --- |
+| Today, Tasks, Notes, Calendar, Docs | `Ctrl+1` … `Ctrl+5` | `Ctrl+1` … `Ctrl+5` |
+| Board or list | `Alt+B` or `Alt+L` | `G B` or `G L` |
+| Move down or up the board | `↓` or `↑` | `J` or `K` |
+| Mark a selected task done | `Ctrl+D` | `D` |
+| Schedule the task | `Ctrl+Shift+S` | `S` |
+| Copy its ID | `Ctrl+Shift+C` | `Y Y` |
+| Find a task or command | `Ctrl+K` | `Ctrl+K` |
+| Filter tasks | `Ctrl+F` | `Ctrl+F` |
+| Show bindings | `Ctrl+/` | `Ctrl+/` |
+| Quit Tabless | `Ctrl+Q` | `Ctrl+Q` |
+
+For capture outside the window, try **Ctrl+Shift+Space** for a task or **Ctrl+Shift+N** for a note.
+Tabless must be running and your desktop must allow the shortcut. You can still capture in the app.
+Closing the window can leave Tabless in the tray. Quit the app to stop background work.
+
+## Add a work source
+
+- **Tracker.** In Settings → Integrations choose your provider. For a self-hosted GitLab or Jira,
+  check the server address first. Select an authentication method available for that server,
+  review the account and scope, and sync. Keep writes off for a first read. A token can allow
+  more than you enable in Tabless.
+- **Calendar.** In Settings → Calendar, an ICS URL adds a read-only feed. CalDAV and classic Outlook
+  on Windows support selected changes with permission. Check the last successful refresh, the
+  selected calendar and the recipient before confirming a response.
+- **Mattermost.** Sync contacts and open a conversation from **Who to message**. Your private
+  question and a message to the channel are separate. Review the destination before sending.
+- **Git.** Add a repository in Settings → Git. A matching branch such as `APP-112-fix-login` can
+  bring its task back into view. If prompted, review the proposed local move before accepting.
+  PR checks require access to the relevant repository and an authenticated tool or connection.
+
+Read access is the default for tracker issues. Available writes vary by provider and account.
+For example, Jira fields and publishing a comment have separate controls. A local change or pending
+request can still be refused by the server. Check the result in the task.
+[Integration guide](docs/INTEGRATIONS.md) · [Calendar actions](docs/INTEGRATIONS.md#calendars)
+
+## Data and privacy
+
+- Your tasks and notes live in `state.json`. File contents live separately in `attachments/`. Your
+  system credential store holds integration secrets when available. For session-only access,
+  sign in again after quitting. Treat exported work as private.
+- To move a profile use **Settings → Data**. Check any missing files and the size limit before
+  importing on the second computer. Open a file there to verify it. Copying `state.json` alone
+  leaves the attachments behind. [Git Sync](docs/DATA.md#sync-all-profiles-with-a-private-git-repository)
+  sends **all profiles and calendar data** to a private repository you choose. Review the
+  destination and file option before syncing.
+- Tabless sends no analytics. The automatic update check contacts GitHub unless disabled. Configured
+  accounts, remote repositories and calendar subscriptions can refresh in the background.
+  Inspect feedback and remove confidential details before sharing it.
+
+<details>
+<summary><b>Explore the desktop views</b></summary>
 
 <p align="center">
-  <img src="docs/assets/img/readme/calendar.png" width="100%" alt="Tasks as a week calendar">
-  <br><sub>Week — meetings and planned tasks side by side</sub>
+  <img src="docs/assets/img/readme/calendar.png" width="100%" alt="Week with tasks and meetings">
 </p>
-
-**A thought mid-call.** `Ctrl+Shift+Space` over any app. Date, time, priority and label are read from the
-words, in English or Russian. `Ctrl+Shift+N` does the same for a note.
-
-**Starting work.** Check out the ticket's branch — the task shows up top with its PR state from your own
-`gh` or `glab`, and moves to In Progress (one switch turns that off).
 
 <p align="center">
-  <img src="docs/assets/img/readme/board.png" width="100%" alt="Tasks as a board">
-  <br><sub>Board — your tasks by status, one keypress per move</sub>
+  <img src="docs/assets/img/readme/board.png" width="100%" alt="Personal board organized by status">
 </p>
-
-**Your own layer on every ticket.** Private notes, checklist, tags and dates on any tracker task. A sync
-never overwrites them, and none of it goes back to the tracker.
 
 <p align="center">
-  <img src="docs/assets/img/readme/task.png" width="100%" alt="A task open as a document">
-  <br><sub>A task opens as a document — plan, code, history</sub>
+  <img src="docs/assets/img/readme/task.png" width="100%" alt="Task details, plan and history">
 </p>
-
-**Notes that point at work.** `#APP-112` in a note becomes a link with the task's title. Bring an existing
-folder of `.md` files or an Obsidian vault — you see what comes in before anything is copied.
 
 <p align="center">
-  <img src="docs/assets/img/readme/knowledge.png" width="100%" alt="Notes with a note open">
-  <br><sub>Notes — Markdown linked to tasks</sub>
+  <img src="docs/assets/img/readme/knowledge.png" width="100%" alt="Markdown note linked to a task">
 </p>
-
-## It never does these without asking
-
-| | |
-| --- | --- |
-| **Write to your tracker** | Issues come in read-only. You can separately enable status changes, editing Jira fields, and comments in Jira, GitLab or GitHub. Tabless checks for conflicts before changing existing fields. Publishing a comment requires confirmation on the ticket. |
-| **Phone home** | No analytics. After a crash the app offers a report you read first and send yourself as a GitHub issue; it never sends one on its own. The update check on start can be turned off; updates install only on your click. |
-| **Run in the background** | Only while its window or tray icon is open. Start at login is off. |
-| **Lose your work** | Daily backups (newest 20 kept) and a time machine of snapshots you can step back through. |
 
 <p align="center">
   <img src="docs/assets/img/readme/quiet.png" width="100%" alt="Today in the Quiet style">
-  <br><sub>The Quiet style — the same day, less on screen</sub>
 </p>
-
-## Built for the keyboard
-
-| Key | Does |
-| --- | --- |
-| `Ctrl+K` | Find anything, run any command |
-| `Ctrl+1` `2` `3` | Today · Tasks · Notes |
-| `g b` · `g l` · `g c` | Board · list · calendar |
-| `j` `k` · `h` `l` | Move the cursor |
-| `d` · `s` | Done · schedule |
-| `y y` · `y b` | Copy task id · branch name |
-| `/` | Filter the section you are in |
-
-Keys are read by their place on the keyboard, so they work in any layout. Full map:
-[docs/HOTKEYS.md](docs/HOTKEYS.md).
-
-The filter is a small query language — same in board, list and calendar:
-
-```
-status:blocked  due:week  is:overdue  priority:p0,p1  branch:login  estimate:>2h  -status:done  bug OR crash
-```
 
 <p align="center">
-  <img src="docs/assets/img/readme/command.png" width="100%" alt="The command line over Tasks">
+  <img src="docs/assets/img/readme/command.png" width="100%" alt="Search and commands over the task list">
 </p>
 
-## And from the terminal
+</details>
 
-See what you're on or note a task without leaving the shell. `tabless now` prints the task your branch names,
-or the one with a running timer, so it can sit in your prompt.
+## Terminal
 
-<p align="center">
-  <img src="docs/assets/img/readme/cli.gif" width="100%" alt="In a terminal: tabless today lists what is overdue and due today, tabless add captures a task from one line, and after checking out APP-112-flaky-sync-test the prompt and tabless now show APP-112">
-  <br><sub>Today's list, a task in one line, and the branch's task in the prompt</sub>
-</p>
-
-Changes show up in the open window at once. On Windows the command is `tabless-cli`. Starship snippet and
-the rest: [docs/CLI.md](docs/CLI.md).
-
-## Not for you if
-
-- you need a shared team board — this is your desk, the team's tracker stays the shared place;
-- you want something to plan your day for you — it shows the facts, the decisions stay yours;
-- you need live sync between machines — for now it is export and import;
-- you work from a phone — there is no mobile or web version.
+Use `tabless today` to see the day or `tabless now` to check the current task. On Windows the
+command is `tabless-cli`. See [CLI setup and examples](docs/CLI.md).
 
 ## Docs
 
-- [Keyboard](docs/HOTKEYS.md) — every key, and how to rebind them
-- [Trackers](docs/INTEGRATIONS.md) — connecting each one; what is read, what may be written ·
+- [Keyboard](docs/HOTKEYS.md) — presets and custom bindings
+- [Integrations](docs/INTEGRATIONS.md) — connections, read access and optional writes ·
   [Add your tracker](docs/ADD_A_TRACKER.md)
 - [Data and backups](docs/DATA.md) — where files live, restores, moving between machines
 - [Command line](docs/CLI.md) · [Tutorial](docs/TUTORIAL.md)
 - [Building from source](docs/BUILDING.md) — Qt 6.9+, C++20 · [Contributing](CONTRIBUTING.md)
 
-Bug reports and pull requests are welcome — please attach `logs/tabless.log`.
+Open **Ctrl+K → Report an issue** to prepare a report. Include the app version, operating system
+and steps to reproduce. Review the report and share only redacted log excerpts.
 
 MIT — see [LICENSE](LICENSE). Bundled fonts (Inter, Golos Text, JetBrains Mono) are under the SIL OFL 1.1, see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

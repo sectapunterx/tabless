@@ -65,7 +65,7 @@ Item {
     readonly property int hiddenByDefault: root.taskCount === 0 && !root._searching && !root._archive
                                            ? Number(AppController.statusCounts["_total"] || 0) : 0
     // The archive (X-Oth-Archive-People): the list under "is:archived".
-    readonly property bool _archive: /(^|\s)is:archived(\s|$)/i.test(root.searchText)
+    readonly property bool _archive: QueryWords.asksArchived(root.searchText)
 
     // ── Rows ─────────────────────────────────────────────────────────
     // Built in C++ (AppController.taskListRows, views/TaskListGroups) and
@@ -115,12 +115,42 @@ Item {
     function toggleGroup(groupId) {
         const next = Object.assign({}, root._folds);
         next[groupId] = !root.isFolded(groupId);
+        root._storeFolds(next);
+        root._layout();
+    }
+    function _storeFolds(next) {
         root._folds = next;
         let s = {};
         try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
         s.listFolds = next;
         AppController.appSettingsJson = JSON.stringify(s);
+    }
+    readonly property var foldedSelection: {
+        if (!root.activeView || AppController.selectionCount === 0)
+            return { rows: [], groups: {} };
+        const selection = new Set(AppController.selectedTaskIds);
+        const hidden = [], groups = {};
+        for (const r of root._all) {
+            if (r.kind !== "task" || !selection.has(r.id)) continue;
+            if (!root.isFolded(r.groupId) && !(r.parentId && root.collapsedParents[r.parentId] && !root._searching)) continue;
+            hidden.push(r);
+            groups[r.groupId] = (groups[r.groupId] || 0) + 1;
+        }
+        return { rows: hidden, groups: groups };
+    }
+    function revealSelected() {
+        const hidden = root.foldedSelection.rows;
+        if (!hidden.length) return;
+        const folds = Object.assign({}, root._folds);
+        const parents = Object.assign({}, root.collapsedParents);
+        for (const r of hidden) {
+            folds[r.groupId] = false;
+            if (r.parentId) delete parents[r.parentId];
+        }
+        root.collapsedParents = parents;
+        root._storeFolds(folds);
         root._layout();
+        root.revealTask(hidden[0].id);
     }
 
     function refresh() {
@@ -223,6 +253,9 @@ Item {
     property string _spotlightTaskId: ""
     property int _spotlightSeq: 0
     function revealTask(taskId) {
+        root.flushPendingSearch();
+        const match = root._all.find(r => r.kind === "task" && r.id === taskId);
+        if (match && root.isFolded(match.groupId)) root.toggleGroup(match.groupId);
         if (root.groupBy === "tickets") {
             const child = root._all.find(r => r.id === taskId && r.parentId);
             if (child && root.collapsedParents[child.parentId]) root.toggleParent(child.parentId);
@@ -297,15 +330,19 @@ Item {
     // board: Ctrl A took 60 of 1200 here and all 1200 there, and said nothing
     // about the folded rest (A3-16, A5-24). A big delete asks first (A1-28).
     function selectAllVisible() {
+        root.flushPendingSearch();
         const ids = [];
         for (let i = 0; i < root._all.length; i++)
             if (root._all[i].kind === "task") ids.push(root._all[i].id);
         AppController.setSelectedTaskIds(ids);
     }
     function archiveCursor() {
-        if (AppController.selectionCount > 0) { AppController.setSelectedTasksArchived(true); return; }
+        if (AppController.selectionCount > 0) {
+            AppController.setSelectedTasksArchived(AppController.selectedArchivedCount() === 0);
+            return;
+        }
         const id = root._actionCardId();
-        if (id) AppController.setArchived(id, true);
+        if (id) AppController.setArchived(id, !AppController.taskById(id).archived);
     }
     function openCursorMenu() {
         const id = root._actionCardId();
@@ -468,6 +505,8 @@ Item {
                                       : row.isGroup && row.modelData.key === "overdue" ? Theme.signalUrgent
                                       : Theme.text
                             note: !row.isGroup ? ""
+                                : root.foldedSelection.groups[row.modelData.groupId]
+                                    ? I18n.t("selection.hidden").arg(root.foldedSelection.groups[row.modelData.groupId])
                                 : groupHead.folded ? (Style.chipFill ? I18n.count(row.modelData.count, "list.tasks") + " — " + I18n.t("list.expand")
                                                                      : "· " + row.modelData.count)
                                 : root.groupNote(row.modelData)
@@ -659,7 +698,7 @@ Item {
                             taskId: row.taskId
                             ticket: row.ticket
                             trackerName: row.ticket.provider ? String((AppController.providerBadges[row.ticket.provider] || {}).name || "") : ""
-                            writeOn: !!row.ticket.provider && AppController.trackerWriteProviders.indexOf(row.ticket.provider) >= 0
+                            writeOn: IntegrationActivity.canPublishStatus(row.ticket)
                             onResolveRequested: root.openConflict(row.taskId)
                         }
                         Rectangle {

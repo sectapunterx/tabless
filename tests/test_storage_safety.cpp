@@ -10,6 +10,7 @@
 #include "StateSerializer.h"
 
 #include "git/BranchTaskMatcher.h"
+#include "git/BranchTaskResolve.h"
 #include "git/GitWatcher.h"
 #include "storage/StateIO.h"
 
@@ -21,6 +22,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -275,6 +277,73 @@ TEST_F(StorageSafety, AFailedSaveRaisesTheBannerAndRetryClearsIt) {
   app.retryStorage();
   EXPECT_EQ(app.storageState(), QStringLiteral("ok"));
   EXPECT_TRUE(QFile::exists(statePath()));
+}
+
+TEST_F(StorageSafety, ClosingWaitsForTheLatestEditAndRequiresAnExplicitDecisionAfterDiskFailure) {
+  AppController app;
+  app.flushSave();
+  QSignalSpy exits(&app, &AppController::exitPrepared);
+  auto draft = app.newTaskDraft("todo");
+  draft["title"] = "work that only exists in the editor";
+  ASSERT_TRUE(app.saveTask(draft));
+  AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
+    return false;
+  });
+  app.prepareExit(false);
+  app.prepareExit(false);
+  EXPECT_EQ(exits.size(), 0) << "closing must not wait on the writer";
+  ASSERT_TRUE(exits.wait(5000));
+  ASSERT_EQ(exits.size(), 1);
+  EXPECT_FALSE(exits.first().at(0).toBool());
+  EXPECT_TRUE(exits.first().at(1).toBool());
+  EXPECT_EQ(app.storageState(), "writeFailed");
+
+  exits.clear();
+  AppController::setStateWriterForTesting({});
+  app.prepareExit(false);
+  auto late = app.newTaskDraft("todo");
+  late["title"] = "arrived before the save finished";
+  ASSERT_TRUE(app.saveTask(late));
+  ASSERT_TRUE(exits.wait(5000));
+  ASSERT_EQ(exits.size(), 1);
+  EXPECT_TRUE(exits.first().at(0).toBool());
+  EXPECT_FALSE(exits.first().at(1).toBool());
+  EXPECT_EQ(app.storageState(), "ok");
+  const auto saved = readRaw(statePath());
+  EXPECT_TRUE(saved.contains("work that only exists in the editor"));
+  EXPECT_TRUE(saved.contains("arrived before the save finished"));
+
+  exits.clear();
+  // A stale install request cannot fall through to a normal quit.
+  app.prepareExit(true);
+  ASSERT_EQ(exits.size(), 1);
+  EXPECT_FALSE(exits.first().at(0).toBool());
+  EXPECT_FALSE(exits.first().at(1).toBool());
+}
+
+TEST_F(StorageSafety, AStaleStateFileCannotAuthorizeInstallImportOrRestoreAfterDiskFailure) {
+  const auto original = stateDoc({profileJson("work", {taskJson("WORK-1", "todo")})}, "work");
+  writeRaw(statePath(), original);
+  AppController app;
+  const QString before = app.takeSnapshotNow("pre");
+  ASSERT_FALSE(before.isEmpty());
+  const auto durable = readRaw(statePath());
+  AppController::setStateWriterForTesting([](const QString&, const QByteArray&) {
+    return false;
+  });
+  QVariantMap draft = app.newTaskDraft("todo");
+  draft["title"] = "Keep this unsaved edit";
+  ASSERT_TRUE(app.saveTask(draft));
+  EXPECT_FALSE(app.snapshotBeforeChange("update"));
+  EXPECT_EQ(app.storageState(), "writeFailed");
+  EXPECT_FALSE(app.restoreSnapshot(before));
+  EXPECT_EQ(app.importProfileFromJson(QStringLiteral(R"({"id":"other","name":"Other"})"), false), app.tr_("backup.snapshotFailed"));
+  EXPECT_TRUE(hasTask(app, draft["id"].toString()));
+  EXPECT_EQ(readRaw(statePath()), durable);
+  AppController::setStateWriterForTesting({});
+  app.retryStorage();
+  EXPECT_EQ(app.storageState(), "ok");
+  EXPECT_TRUE(app.snapshotBeforeChange("update"));
 }
 
 TEST_F(StorageSafety, AnUnwritableDirectoryIsReported) {
@@ -655,7 +724,26 @@ TEST_F(StorageSafety, CheckingOutTheBranchOfFinishedWorkLeavesItAlone) {
     return row >= 0 ? app.tasks()->items().at(row).status : QString();
   };
   EXPECT_EQ(statusOf("TASK-5"), QStringLiteral("done")) << "finished work must not be reopened";
-  EXPECT_EQ(statusOf("TASK-6"), QStringLiteral("prog")) << "work that is starting still moves";
+  EXPECT_EQ(statusOf("TASK-6"), QStringLiteral("todo")) << "the initial HEAD read is observation only";
+  app.setAppSettingsJson(QStringLiteral(R"({"git":{"watchedRepos":[]}})"));
+  EXPECT_TRUE(app.focusedRepo().isEmpty());
+  EXPECT_TRUE(app.focusedTaskId().isEmpty());
+  EXPECT_TRUE(app.gitRepoChoices().isEmpty());
+  EXPECT_EQ(app.addDiscoveredRepos({todoRepo, todoRepo, repos.path()}), 1);
+  EXPECT_EQ(app.gitRepoChoices().size(), 1);
+  EXPECT_EQ(statusOf("TASK-6"), QStringLiteral("todo"));
+  QVariantMap review;
+  QObject::connect(&app, &AppController::gitWorkRequested, [&](const QVariantMap& request) {
+    review = request;
+  });
+  app.createBranchForTask(QStringLiteral("TASK-6"));
+  EXPECT_EQ(review.value("taskId").toString(), "TASK-6");
+  EXPECT_EQ(review.value("owner").toString(), app.activeProfileId());
+  EXPECT_EQ(review.value("suggested").toString(), todoRepo);
+  EXPECT_TRUE(app.taskById("TASK-6").value("branch").toString().isEmpty());
+  app.cancelGitWork(review.value("token").toString());
+  app.confirmGitWork(review.value("token").toString(), todoRepo, QStringLiteral("feature/TASK-6"), true);
+  EXPECT_TRUE(app.taskById("TASK-6").value("branch").toString().isEmpty());
 }
 
 // ── PLAT-23: a save does not freeze the UI thread ──
@@ -928,7 +1016,130 @@ TEST_F(StorageSafety, AnImportedProfileNeverReusesATaskIdAndItsEventsFollow) {
 
 // ── PLAT-14 (2026-09-30-1): a branch named by a tracker key ──
 
-TEST_F(StorageSafety, ABranchNamedByATrackerKeyMovesTheMirroredTask) {
+TEST_F(StorageSafety, GitSearchChecksAllAddressesBeforeLimitingTheVisibleMatches) {
+  QTemporaryDir root;
+  const QString dir = root.path() + "/repo";
+  ASSERT_TRUE(QDir().mkpath(dir + "/.git/refs/heads"));
+  writeRaw(dir + "/.git/HEAD", "ref: refs/heads/main\n");
+  QJsonArray tasks;
+  for(int n = 1200; n < 1285; ++n) {
+    tasks.append(taskJson(QStringLiteral("APP-%1").arg(n), "todo"));
+  }
+  auto ticket = taskJson("jira-api", "todo");
+  ticket["externalId"] = QStringLiteral("APP-12");
+  ticket["externalProvider"] = QStringLiteral("jira");
+  ticket["externalUrl"] = QStringLiteral("https://corp.invalid/office/browse/APP-12");
+  tasks.append(ticket);
+  writeRaw(statePath(), stateDoc({profileJson("a", tasks)}, "a"));
+  AppController app;
+  const QJsonObject settings{{"git", QJsonObject{{"watchedRepos", QJsonArray{dir}}, {"watchPrState", false}}}};
+  app.setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+  QVariantMap context;
+  QObject::connect(&app, &AppController::gitContextRequested, [&](const QVariantMap& request) {
+    context = request;
+  });
+  app.showGitContext();
+  const auto token = context.value("token").toString();
+  ASSERT_FALSE(token.isEmpty());
+  const auto first = app.gitTaskOptions(token, dir, "app-12");
+  ASSERT_EQ(first.size(), 80);
+  EXPECT_EQ(first.first().toMap().value("id").toString(), QStringLiteral("jira-api"));
+  EXPECT_EQ(first.first().toMap().value("exactCount").toInt(), 1);
+  EXPECT_EQ(first.first().toMap().value("total").toInt(), 86);
+  EXPECT_EQ(app.gitTaskOptions(token, dir, "app-12", 160).size(), 86);
+  EXPECT_TRUE(app.gitTaskOptions(token, dir, "https://corp.invalid/other/browse/APP-12").isEmpty());
+  const auto url = app.gitTaskOptions(token, dir, "https://corp.invalid/office/browse/APP-12?focusedId=3#notes");
+  ASSERT_EQ(url.size(), 1);
+  EXPECT_EQ(url.first().toMap().value("id").toString(), QStringLiteral("jira-api"));
+  EXPECT_TRUE(app.taskById("jira-api").value("branch").toString().isEmpty());
+}
+
+TEST_F(StorageSafety, AmbiguousGitKeyOpensTheChooserAndPersistsOnlyTheExplicitLink) {
+  QTemporaryDir root;
+  const QString dir = root.path() + "/repo";
+  ASSERT_TRUE(QDir().mkpath(dir + "/.git/refs/heads"));
+  writeRaw(dir + "/.git/HEAD", "ref: refs/heads/fix/PAY-11\n");
+  auto a = taskJson("jira-api", "todo");
+  a["externalId"] = QStringLiteral("PAY-11");
+  a["externalProvider"] = QStringLiteral("jira");
+  a["externalUrl"] = QStringLiteral("https://api.invalid/browse/PAY-11");
+  auto b = a;
+  b["id"] = QStringLiteral("jira-worker");
+  b["externalUrl"] = QStringLiteral("https://worker.invalid/browse/PAY-11");
+  writeRaw(statePath(), stateDoc({profileJson("a", {a, b})}, "a"));
+  AppController app;
+  const QJsonObject settings{{"git", QJsonObject{{"watchedRepos", QJsonArray{dir}}, {"watchPrState", false}}}};
+  app.setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson(QJsonDocument::Compact)));
+  ASSERT_TRUE(app.focusedTaskId().isEmpty());
+  QVariantMap context;
+  QString opened;
+  QObject::connect(&app, &AppController::gitContextRequested, [&](const QVariantMap& request) {
+    context = request;
+  });
+  QObject::connect(&app, &AppController::openTaskRequested, [&](const QString& id) {
+    opened = id;
+  });
+  app.openFocusedTask();
+  EXPECT_TRUE(opened.isEmpty());
+  const auto token = context.value("token").toString();
+  ASSERT_FALSE(token.isEmpty());
+  EXPECT_EQ(app.gitTaskOptions(token, dir, {}).size(), 2);
+  const auto ambiguous = app.gitTaskOptions(token, dir, "PAY-11");
+  ASSERT_EQ(ambiguous.size(), 2);
+  EXPECT_EQ(ambiguous.first().toMap().value("exactCount").toInt(), 2);
+  const auto choices = app.gitTaskOptions(token, dir, "worker.invalid");
+  ASSERT_EQ(choices.size(), 1);
+  EXPECT_EQ(choices.first().toMap().value("id").toString(), QStringLiteral("jira-worker"));
+  EXPECT_TRUE(app.chooseGitTask(token, dir, "jira-worker", false));
+  EXPECT_FALSE(app.chooseGitTask(token, dir, "jira-api", false));
+  EXPECT_EQ(opened, QStringLiteral("jira-worker"));
+  ASSERT_TRUE(app.selectGitRepo(dir));
+  EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-worker"));
+  EXPECT_EQ(app.taskById("jira-worker").value("branch").toString(), QStringLiteral("fix/PAY-11"));
+  EXPECT_EQ(app.taskById("jira-worker").value("status").toString(), QStringLiteral("todo"));
+  EXPECT_TRUE(app.taskById("jira-api").value("branch").toString().isEmpty());
+
+  const auto branch = QStringLiteral("fix/PAY-11");
+  const auto key = heap::git::worktreeLinkKey("a", dir, branch);
+  const auto taskKey = heap::git::worktreeForTaskKey("a", "jira-worker", branch);
+  QSettings links(appDataDir() + QStringLiteral("/git-worktrees.ini"), QSettings::IniFormat);
+  ASSERT_EQ(links.value(taskKey).toString(), dir);
+  app.undo();
+  EXPECT_TRUE(app.focusedTaskId().isEmpty());
+  EXPECT_TRUE(app.taskById("jira-worker").value("branch").toString().isEmpty());
+  EXPECT_FALSE(links.contains(taskKey));
+  EXPECT_FALSE(links.contains(key));
+  app.redo();
+  EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-worker"));
+  EXPECT_EQ(links.value(taskKey).toString(), dir);
+
+  const auto choose = [&](const QString& id) {
+    app.showGitContext();
+    const auto pick = context.value("token").toString();
+    EXPECT_EQ(app.gitTaskOptions(pick, dir, {}).size(), 2);
+    return app.chooseGitTask(pick, dir, id, false);
+  };
+  ASSERT_TRUE(choose(QStringLiteral("jira-api")));
+  EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-api"));
+  // Both tasks now carry the same branch name. Changing just the explicit
+  // checkout choice is still an action and must be undoable in its own right.
+  ASSERT_TRUE(choose(QStringLiteral("jira-worker")));
+  EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-worker"));
+  EXPECT_FALSE(app.undoIsKnowledgeOnly());
+  app.undo();
+  EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-api"));
+  app.redo();
+  EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-worker"));
+
+  // A later operation outside this history owns the path now.
+  const QStringList later{QStringLiteral("unrelated"), QStringLiteral("changed")};
+  links.setValue(key, later);
+  links.sync();
+  EXPECT_FALSE(app.undoEntry(app.undoSerialForToast()));
+  EXPECT_EQ(links.value(key).toStringList(), later);
+}
+
+TEST_F(StorageSafety, ABranchNamedByATrackerKeyFindsTheMirroredTaskWithoutMovingIt) {
   QTemporaryDir repos;
   const QString dir = repos.path() + "/lux";
   QDir().mkpath(dir + "/.git/refs/heads");
@@ -945,7 +1156,7 @@ TEST_F(StorageSafety, ABranchNamedByATrackerKeyMovesTheMirroredTask) {
   QCoreApplication::processEvents();
   const int row = app.tasks()->indexOfId(QStringLiteral("jira-LUX-1"));
   ASSERT_GE(row, 0);
-  EXPECT_EQ(app.tasks()->items().at(row).status, QStringLiteral("prog"));
+  EXPECT_EQ(app.tasks()->items().at(row).status, QStringLiteral("todo"));
   EXPECT_EQ(app.focusedTaskId(), QStringLiteral("jira-LUX-1")) << "the banner's Open must open the mirrored task";
 }
 

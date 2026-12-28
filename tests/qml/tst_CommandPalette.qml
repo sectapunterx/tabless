@@ -140,6 +140,24 @@ TestCase {
         verify(!_has(cp._entries, function (e) { return e.commandId === "board.cursorDown"; }));
     }
 
+    function test_setting_and_provider_destinations_use_the_search_catalogue() {
+        const cp = make('import TodoCpp; CommandPalette { }');
+        cp._refresh();
+        compare(cp._settingIndex, null);
+        const first = cp._filterAndScore("Jira", {commandsOnly: true}).filter(e => e.settingsItem);
+        compare(first.length, 1);
+        compare(first[0].settingsItem.provider, "jira");
+        let landed = null;
+        cp.settingRequested.connect(item => { landed = item; });
+        cp._activate(first[0]);
+        tryVerify(() => !!landed && landed.objectName === "int-card-jira");
+        verify(cp._filterAndScore("прокси").some(e => e.settingsItem && e.settingsItem.key === "settings.net.proxyMode"));
+        verify(cp._filterAndScore("виджеты").some(e => e.commandId === "workspace.customize"));
+        const sso = cp._filterAndScore("SSO GitLab");
+        verify(sso.some(e => e.settingsItem && e.settingsItem.provider === "gitlab" && e.settingsItem.fieldKey === "host"));
+        verify(!cp._filterAndScore("widgets").some(e => e.settingsItem && e.settingsItem.kind === "action"));
+    }
+
     function test_command_activation_is_forwarded() {
         const cp = make('import TodoCpp; CommandPalette { }');
         let got = "";
@@ -239,9 +257,9 @@ TestCase {
             compare(hit.sub, AppController.keyText(c.sequence || ""), c.id + " shows its key");
             verify(String(hit.label).length > 0 && hit.label !== c.id, c.id + " has a name");
         }
-        for (const id of ["timeMachine.open", "standup.draft", "focus.immersion", "endOfDay.open", "log.open",
+        for (const id of ["app.report", "app.quit", "profile.open", "workspace.customize", "timeMachine.open", "standup.draft", "focus.immersion", "endOfDay.open", "log.open",
                           "recap.open", "welcome.replay"]) {
-            verify(cmds.some(e => e.commandId === id), id + " missing from the palette");
+            compare(cmds.filter(e => e.commandId === id).length, 1, id + " must have one command");
         }
     }
 
@@ -291,6 +309,21 @@ TestCase {
         cp.close();
         AppController.deleteTask(id);
         AppController.clearPendingUndo();
+    }
+
+    function test_utility_output_and_error_excerpts_never_enter_recents() {
+        const cp = make('import TodoCpp; CommandPalette { }');
+        const before = AppController.appSettingsJson;
+        cp._remember({kind: "devutil", label: "private token contents"});
+        cp._remember({kind: "seen", label: "private error"});
+        compare(AppController.appSettingsJson, before);
+        cp.openWith("17 * 13");
+        tryCompare(cp, "opened", true);
+        verify(cp._matches.some(row => row.kind === "devutil"));
+        verify(!cp._matches.some(row => row.kind === "create" || row.action === "create"));
+        cp.close();
+        tryCompare(cp, "opened", false);
+        tryCompare(cp, "_matches", []);
     }
 
     // SHELL-1: ":" and a date goes to that date.

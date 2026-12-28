@@ -56,6 +56,47 @@ TEST(JsonMerger, AddAddSameNoConflict) {
   EXPECT_EQ(m.merged.value("k").toString(), QString("v"));
 }
 
+TEST(JsonMerger, SameDraftAddressRequiresOneWholeVersionEvenWhenDifferentPropertiesChanged) {
+  const QJsonObject base = O(R"({"local":{"issueDrafts":{"jira/org":{"body":"A","pending":false}}}})");
+  const QJsonObject local = O(R"({"local":{"issueDrafts":{"jira/org":{"body":"B","pending":false},"github":{"body":"unrelated"}}}})");
+  const QJsonObject remote = O(R"({"local":{"issueDrafts":{"jira/org":{"body":"A","pending":true,"receipt":"OPS-1"}}}})");
+  const auto pending = JsonMerger::merge(base, local, remote);
+  ASSERT_FALSE(pending.ok);
+  ASSERT_EQ(pending.conflicts.size(), 1);
+  const auto conflict = pending.conflicts.first();
+  EXPECT_EQ(conflict.path, "/local/issueDrafts/jira~1org");
+  EXPECT_EQ(conflict.localValue.toObject().value("body").toString(), "B");
+  EXPECT_EQ(conflict.remoteValue.toObject().value("receipt").toString(), "OPS-1");
+  const auto keep = JsonMerger::merge(base, local, remote, {{conflict, false}});
+  ASSERT_TRUE(keep.ok);
+  EXPECT_EQ(keep.merged, local);
+  const auto take = JsonMerger::merge(base, local, remote, {{conflict, true}});
+  ASSERT_TRUE(take.ok);
+  const auto drafts = take.merged.value("local").toObject().value("issueDrafts").toObject();
+  EXPECT_EQ(drafts.value("jira/org"), conflict.remoteValue);
+  EXPECT_TRUE(drafts.contains("github"));
+  const auto next = O(R"({"local":{"issueDrafts":{"jira/org":{"body":"A","pending":true,"receipt":"OPS-2"}}}})");
+  EXPECT_FALSE(JsonMerger::merge(base, local, next, {{conflict, true}}).ok);
+}
+
+TEST(JsonMerger, RevisionAndReplyCannotBeCombinedAcrossDevicesOrWithAWorklogReceipt) {
+  const auto base = O(
+      R"({"local":{"reviewDrafts":{"a":{"head":"old","body":"A"}},"trackerDrafts":{"b":{"version":"1","value":"B"}},"worklogs":{"s":[{"id":"100","seconds":30}]}}})");
+  const auto local = O(
+      R"({"local":{"reviewDrafts":{"a":{"head":"old","body":"L"}},"trackerDrafts":{"b":{"version":"1","value":"L"}},"worklogs":{"s":[{"id":"100","seconds":90}]}}})");
+  const auto remote = O(
+      R"({"local":{"reviewDrafts":{"a":{"head":"new","body":"A"}},"trackerDrafts":{"b":{"version":"2","value":"B"}},"worklogs":{"s":[{"id":"100","seconds":30},{"id":"101","seconds":60}]}}})");
+  const auto m = JsonMerger::merge(base, local, remote);
+  ASSERT_FALSE(m.ok);
+  ASSERT_EQ(m.conflicts.size(), 3);
+  EXPECT_EQ(m.merged, local);
+  bool session = false;
+  for(const auto& item : m.conflicts) {
+    session = session || (item.path == QLatin1String("/local/worklogs/s") && item.localValue.isArray() && item.remoteValue.isArray());
+  }
+  EXPECT_TRUE(session);
+}
+
 TEST(JsonMerger, AddAddConflict) {
   const QJsonObject b = O(R"({})");
   const MergeResult m = JsonMerger::merge(b, O(R"({"k":"l"})"), O(R"({"k":"r"})"));
@@ -115,13 +156,18 @@ TEST(JsonMerger, ArrayElementLocalOnlyEdit) {
   EXPECT_EQ(m.merged.value("tasks").toArray().at(0).toObject().value("t").toString(), QString("b"));
 }
 
-TEST(JsonMerger, ArrayElementBothEditLwwByUpdatedAt) {
+TEST(JsonMerger, ClocksNeverOverwriteConflictingEdits) {
   const QJsonObject b = O(R"({"tasks":[{"id":"T1","t":"a","updatedAt":"2026-01-01T00:00"}]})");
   const QJsonObject l = O(R"({"tasks":[{"id":"T1","t":"local","updatedAt":"2026-07-01T10:00"}]})");
   const QJsonObject r = O(R"({"tasks":[{"id":"T1","t":"remote","updatedAt":"2026-07-02T10:00"}]})");
   const MergeResult m = JsonMerger::merge(b, l, r);
-  EXPECT_TRUE(m.ok);  // LWW resolves it
-  EXPECT_EQ(m.merged.value("tasks").toArray().at(0).toObject().value("t").toString(), QString("remote"));
+  ASSERT_EQ(m.conflicts.size(), 1);
+  EXPECT_EQ(m.conflicts.first().path, "/tasks/T1/t");
+  const auto picked = JsonMerger::merge(b, l, r, {{m.conflicts.first(), true}});
+  EXPECT_TRUE(picked.ok);
+  EXPECT_EQ(picked.merged, r);
+  const auto newer = O(R"({"tasks":[{"id":"T1","t":"remote again","updatedAt":"2026-07-03T10:00"}]})");
+  EXPECT_FALSE(JsonMerger::merge(b, l, newer, {{m.conflicts.first(), true}}).ok);
 }
 
 // A tracker's own timestamps are stored nested and under `remote*` names on
@@ -137,8 +183,10 @@ TEST(JsonMerger, NestedTrackerTimestampsDoNotDriveElementLww) {
   const QJsonObject r = O(R"({"tasks":[{"id":"T1","t":"remote","updatedAt":"2026-07-01T10:00",
                                         "externalMeta":{"remoteUpdatedAt":"2026-07-09T10:00"}}]})");
   const MergeResult m = JsonMerger::merge(b, l, r);
-  EXPECT_TRUE(m.ok);
+  ASSERT_EQ(m.conflicts.size(), 1);
   EXPECT_EQ(m.merged.value("tasks").toArray().at(0).toObject().value("t").toString(), QString("local"));
+  EXPECT_EQ(m.merged.value("tasks").toArray().at(0).toObject().value("externalMeta").toObject().value("remoteUpdatedAt"),
+            QString("2026-07-09T10:00"));
 }
 
 TEST(JsonMerger, ArrayElementBothEditNoTimestampConflict) {
@@ -184,6 +232,9 @@ TEST(JsonMerger, ArrayEditVsDeleteConflict) {
   EXPECT_FALSE(m.ok);
   ASSERT_EQ(m.conflicts.size(), 1);
   EXPECT_EQ(m.merged.value("tasks").toArray().size(), 1);  // local kept
+  const auto deleted = JsonMerger::merge(b, l, r, {{m.conflicts.first(), true}});
+  EXPECT_TRUE(deleted.ok);
+  EXPECT_EQ(deleted.merged, r);
 }
 
 // ─── opaque (non-id) arrays ───────────────────────────────────────────
@@ -203,4 +254,25 @@ TEST(JsonMerger, OpaqueArrayBothChangeConflict) {
   const MergeResult m = JsonMerger::merge(b, l, r);
   EXPECT_FALSE(m.ok);
   EXPECT_EQ(m.merged.value("labels").toArray().size(), 2);  // local kept
+}
+
+TEST(JsonMerger, ReorderResolutionKeepsBothEdits) {
+  const auto base = O(R"({"statuses":[{"id":"a"},{"id":"b"},{"id":"c"}]})");
+  const auto local = O(R"({"statuses":[{"id":"b"},{"id":"a","text":"edited"},{"id":"c"}]})");
+  const auto remote = O(R"({"statuses":[{"id":"c"},{"id":"b","color":"green"},{"id":"a"}]})");
+  const auto preview = JsonMerger::merge(base, local, remote);
+  ASSERT_EQ(preview.conflicts.size(), 1);
+  EXPECT_EQ(preview.conflicts.first().path, "/statuses/@order");
+  const auto picked = JsonMerger::merge(base, local, remote, {{preview.conflicts.first(), true}});
+  EXPECT_TRUE(picked.ok);
+  EXPECT_EQ(picked.merged, O(R"({"statuses":[{"id":"c"},{"id":"b","color":"green"},{"id":"a","text":"edited"}]})"));
+}
+
+TEST(JsonMerger, RemoteReorderHonoursConcurrentInsertBeforeAnAnchor) {
+  const auto base = O(R"({"statuses":[{"id":"a"},{"id":"b"},{"id":"c"}]})");
+  const auto local = O(R"({"statuses":[{"id":"a"},{"id":"x"},{"id":"b"},{"id":"c"}]})");
+  const auto remote = O(R"({"statuses":[{"id":"c"},{"id":"b"},{"id":"a","text":"edited"}]})");
+  const auto merged = JsonMerger::merge(base, local, remote);
+  ASSERT_TRUE(merged.ok);
+  EXPECT_EQ(merged.merged, O(R"({"statuses":[{"id":"c"},{"id":"x"},{"id":"b"},{"id":"a","text":"edited"}]})"));
 }

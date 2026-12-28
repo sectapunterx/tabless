@@ -20,7 +20,7 @@ struct EventIn {
   QString id;
   QString title;
   QString type;  // none / standup / oneone / sync / focus
-  QString taskId;
+  QString taskId;  // only for a block that represents the task's scheduled time
   QString attendees;
   QDate date;
   QDate endDate;
@@ -31,6 +31,8 @@ struct EventIn {
   QString srcTz;       // kept in another zone: that zone, and the start there
   double srcStart = 0;
   QString response;  // CalEvent::response
+  QString transparency;
+  QString profileId;  // an empty profile denotes the current profile
 };
 
 // A task with a time on the day.
@@ -79,6 +81,7 @@ struct Block {
   int dayNo = 0;
   int dayCount = 0;
   QStringList overlapsWith;  // titles of what shares its time
+  bool busy = true;          // transparent and declined meetings are informational
 };
 
 struct Gap {

@@ -1,6 +1,6 @@
 ---
-// A heap screen drawn as live HTML (from the heap 2 mockups), not a picture:
-// text stays vector-sharp on any display. main.ts scales the 1440×900 canvas to fit.
+// Render a static example as HTML for sharp text at different scales.
+// scripts/landing.ts scales the 1440×900 canvas to fit.
 // The screen lives in a declarative shadow root so the site's styles cannot leak into it.
 interface Props {
   name: string;
@@ -17,7 +17,12 @@ const html = (lang === 'en' && all[`../screens/${name}.en.html`]) || all[`../scr
 if (!html) throw new Error(`no screen ${name}`);
 // The mockups' headings are part of a picture (role="img"), not of the page: as h1–h6 they
 // would give every page a dozen top-level headings for search engines. Their styles are inline.
-const flat = html.replace(/<(\/?)h[1-6](?=[\s>])/g, '<$1div');
+// The mockup's sidebar labels are part of the picture too. Exposing its
+// placeholder anchors as links makes them indistinguishable from broken
+// navigation to link checkers and readers inspecting the shadow tree.
+const flat = html
+  .replace(/<(\/?)h[1-6](?=[\s>])/g, '<$1div')
+  .replace(/<(\/?)a(?=[\s>])/gi, '<$1span');
 // :host starts from initial values, like the mockup's own <body> did; card meta rows
 // (id · date · priority) wrap between items, never inside an id like TASK-3
 const shadow = `<template shadowrootmode="open"><style>:host{all:initial;display:block}*{scrollbar-width:none}*::-webkit-scrollbar{display:none}div[style*="align-items: baseline"]{flex-wrap:wrap;row-gap:2px}div[style*="align-items: baseline"]>span{white-space:nowrap}</style>${flat}</template>`;

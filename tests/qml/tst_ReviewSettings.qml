@@ -47,8 +47,8 @@ TestCase {
         const sv = createTemporaryQmlObject('import TodoCpp; SettingsView { anchors.fill: parent }', host);
         sv.activeSection = "integrations";
         let card = null;
-        tryVerify(function () { card = find(sv, "int-card-" + id); return card !== null; }, 2000, id + " card");
         sv.pickedTracker = id;
+        tryVerify(function () { card = find(sv, "int-card-" + id); return card !== null; }, 2000, id + " card");
         tryVerify(function () { return card.visible; }, 1000);
         return card;
     }

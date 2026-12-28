@@ -212,6 +212,7 @@ Item {
         delegate: Rectangle {
             id: codeDeco
             required property int index
+            objectName: "md-live-code-frame"
             readonly property var modelData: root._buckets.code[codeDeco.index] || ({ kind: "code", start: 0, end: 0 })
             visible: root._shown(codeDeco.modelData)
             readonly property rect a: root._rect(codeDeco.modelData.start)
@@ -594,6 +595,9 @@ Item {
             }
             Text {
                 objectName: "md-live-code-language"
+                anchors.right: copyText.left
+                anchors.rightMargin: Theme.spMd
+                elide: Text.ElideRight
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 visible: codeHeaderDeco.modelData.fenced
@@ -607,6 +611,7 @@ Item {
             Text {
                 id: copyText
                 objectName: "md-live-code-copy"
+                anchors.rightMargin: Theme.spSm
                 property bool copied: false
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter

@@ -30,6 +30,7 @@ TestCase {
     }
     function cleanup() {
         AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, ({}));
+        AppController.setCodeOwnersReportForTest(tc.repo + "-second", tc.branch, ({}));
         AppController.deleteTask(tc.taskId);
     }
 
@@ -69,6 +70,22 @@ TestCase {
         AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, report([]));
         tryVerify(() => findChild(p, "task-owners-allset").visible, 1000);
         verify(!findChild(p, "task-owners-ping").visible);
+    }
+
+    function test_two_projects_with_the_same_pr_number_remain_distinct() {
+        const panel = createTemporaryQmlObject('import TodoCpp; TaskOwnersPanel { width: 380 }', host);
+        panel.taskId = tc.taskId;
+        AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, report(["@first"]));
+        const other = report(["@second"]);
+        other.prUrl = "https://github.com/o/worker/pull/41";
+        AppController.setCodeOwnersReportForTest(tc.repo + "-second", tc.branch, other);
+        tryVerify(() => panel.reports.length === 2, 1000);
+        const picker = findChild(panel, "task-owners-projects");
+        verify(picker.visible);
+        picker.currentIndex = 1;
+        picker.activated(1);
+        compare(panel.report.prUrl, other.prUrl);
+        compare(panel.toPing[0], "@second");
     }
 
     function test_no_codeowners_file_says_so() {

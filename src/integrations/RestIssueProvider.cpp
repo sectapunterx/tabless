@@ -1,9 +1,12 @@
 #include "integrations/CiStatus.h"
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
+#include "integrations/TicketForm.h"
 #include "net/FeatureGate.h"
 #include "net/Network.h"
 
+#include <QElapsedTimer>
+#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,14 +14,43 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPromise>
+#include <QRegularExpression>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
+#include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
 
 #include <algorithm>
 
 namespace heap::integrations {
+
+namespace {
+
+bool teaServer(const QString& id) {
+  return id == QLatin1String("gitea") || id == QLatin1String("forgejo");
+}
+
+QString teaRepo(const QString& site, const QString& htmlUrl, const QString& number) {
+  const QUrl base(site);
+  const QUrl issue(htmlUrl);
+  if(!base.isValid() || base.host().isEmpty() || !issue.isValid() || issue.scheme() != base.scheme() ||
+     issue.authority() != base.authority()) {
+    return {};
+  }
+  const QString prefix = base.path() + QChar('/');
+  const QString suffix = QStringLiteral("/issues/") + number;
+  const auto path = issue.path();
+  if(!path.startsWith(prefix) || !path.endsWith(suffix)) {
+    return {};
+  }
+  const auto repo = path.mid(prefix.size(), path.size() - prefix.size() - suffix.size());
+  return tickets::validProject(repo, false) ? repo : QString();
+}
+
+}  // namespace
 
 QVector<ExternalTask> parseWithFieldMap(const QByteArray& json, const FieldMap& map, const QString& providerId, const QString& baseUrl) {
   QVector<ExternalTask> out;
@@ -48,6 +80,12 @@ QVector<ExternalTask> parseWithFieldMap(const QByteArray& json, const FieldMap& 
       continue;
     }
     const QJsonObject o = v.toObject();
+    // Both endpoints can include PRs despite type=issues. Never import one
+    // as a writable issue. Ordinary issues may carry a null pull_request.
+    if(teaServer(providerId) && !o.value(QStringLiteral("pull_request")).isUndefined() &&
+       !o.value(QStringLiteral("pull_request")).isNull()) {
+      continue;
+    }
     ExternalTask t;
     t.providerId = providerId;
     t.externalId = fieldStr(o, map.id);
@@ -83,6 +121,63 @@ QVector<ExternalTask> parseWithFieldMap(const QByteArray& json, const FieldMap& 
     t.author = fieldStr(o, map.author);
     t.issueType = fieldStr(o, map.issueType);
     t.project = sanitizeProject(fieldStr(o, map.project));
+    if(providerId == QLatin1String("asana")) {
+      t.project = joinObjectField(o.value(QStringLiteral("projects")), QStringLiteral("name"));
+    } else if(providerId == QLatin1String("clickup") || providerId == QLatin1String("redmine")) {
+      // These are human display names only, never repository URL segments.
+      t.project = fieldStr(o, map.project).trimmed();
+      if(providerId == QLatin1String("clickup")) {
+        t.assignee = joinObjectField(o.value(QStringLiteral("assignees")), QStringLiteral("username"));
+        t.details.insert(QStringLiteral("sourceListId"), fieldStr(o, QStringLiteral("list.id")));
+        t.details.insert(QStringLiteral("parentId"), fieldStr(o, QStringLiteral("parent")));
+        const auto list = fieldStr(o, QStringLiteral("list.id"));
+        if(!list.isEmpty() && !t.status.isEmpty()) {
+          t.details.insert(QStringLiteral("listName"), t.status);
+          t.status += QStringLiteral(" [") + list + QChar(']');
+        }
+        if(fieldStr(o, QStringLiteral("status.type")) == QLatin1String("closed")) {
+          t.statusCategory = QStringLiteral("done");
+        }
+      } else if(valueAtPath(o, QStringLiteral("status.is_closed")).toBool() || !fieldStr(o, QStringLiteral("closed_on")).isEmpty()) {
+        t.statusCategory = QStringLiteral("done");
+      }
+    } else if(providerId == QLatin1String("todoist")) {
+      const auto due = o.value(QStringLiteral("due")).toObject();
+      const auto zoneName = tickets::text(due, "timezone");
+      if(due.value(QStringLiteral("is_recurring")).toBool()) {
+        t.details.insert(QStringLiteral("recurringDue"), tickets::text(due, "string"));
+      }
+      if(!zoneName.isEmpty() && t.dueHasTime) {
+        const auto text = fieldStr(o, map.dueAt).trimmed();
+        const auto dt = QDateTime::fromString(text, Qt::ISODate);
+        // A Z or explicit offset already identifies an instant. Only a
+        // wall-clock value needs to be interpreted in the accompanying zone.
+        if(dt.timeSpec() == Qt::LocalTime) {
+          const QTimeZone zone(zoneName.toUtf8());
+          const auto wall = QDateTime::fromString(text + QChar('Z'), Qt::ISODate);
+          const QDateTime instant(wall.date(), wall.time(), zone);
+          if(zone.isValid() && instant.isValid() && instant.date() == wall.date() && instant.time() == wall.time()) {
+            t.dueAt = instant.toLocalTime();
+          } else {
+            t.dueAt = QDateTime();
+            t.dueHasTime = false;
+            t.details.insert(QStringLiteral("unknownDue"), text + QChar(' ') + zoneName);
+          }
+        }
+      }
+    }
+    if(teaServer(providerId) && t.project.isEmpty()) {
+      t.project = teaRepo(site, t.url, t.externalId);
+    }
+    if(providerId == QLatin1String("sentry")) {
+      // Only group facts survive sync. A full event can contain request data,
+      // user details and local variables. It never belongs on the card.
+      t.details.insert(QStringLiteral("sentry"),
+                       QJsonObject{{QStringLiteral("projectId"), tickets::text(o.value(QStringLiteral("project")).toObject(), "id")},
+                                   {QStringLiteral("shortId"), tickets::text(o, "shortId")},
+                                   {QStringLiteral("count"), tickets::text(o, "count")},
+                                   {QStringLiteral("users"), tickets::text(o, "userCount")}});
+    }
     t.milestone = fieldStr(o, map.milestone);
     if(!map.commentCount.isEmpty()) {
       const QJsonValue n = valueAtPath(o, map.commentCount);
@@ -172,7 +267,12 @@ RestIssueProvider::RestIssueProvider(ProviderDescriptor desc, QObject* parent) :
 RestIssueProvider::~RestIssueProvider() = default;
 
 void RestIssueProvider::setConfig(const QVariantMap& cfg) {
+  stopWatchingCi();
+  m_selfLogin.clear();
   ++m_reviewGeneration;
+  m_reviewPolls.clear();
+  m_forgeRetryAt = {};
+  m_reviewTurn = 0;
   m_liveReviews.clear();
   m_probeETag.clear();
   m_probeNewest = {};
@@ -183,6 +283,9 @@ void RestIssueProvider::setConfig(const QVariantMap& cfg) {
 }
 
 bool RestIssueProvider::isConfigured() const {
+  if(m_desc.archiveOnly) {
+    return false;
+  }
   for(const QString& key : m_desc.requiredKeys) {
     if(m_cfg.value(key).toString().isEmpty()) {
       return false;
@@ -297,6 +400,32 @@ void RestIssueProvider::testConnection() {
   });
 }
 
+QDateTime RestIssueProvider::throttledUntil() const {
+  return m_forgeRetryAt > QDateTime::currentDateTime() ? m_forgeRetryAt : QDateTime{};
+}
+
+qint64 RestIssueProvider::recordServerDelay(QNetworkReply* reply) {
+  const auto status = replyHttpStatus(reply);
+  const auto now = QDateTime::currentDateTime();
+  auto requested = heap::net::retryAfterHeaderSecs(reply->rawHeader("Retry-After"), now);
+  const bool quota = status == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
+  if(quota) {
+    const auto reset = reply->rawHeader("X-RateLimit-Reset").toLongLong();
+    if(reset > now.toSecsSinceEpoch()) {
+      requested = std::max(requested, reset - now.toSecsSinceEpoch());
+    }
+  }
+  if(status == 429 || quota || (status >= 400 && requested > 0)) {
+    // The limit applies to this connection, including /issues probes and
+    // full sync. Another API response must not shorten a previous wait.
+    const auto until = now.addSecs(heap::net::retryDelaySecs(1, requested));
+    if(!m_forgeRetryAt.isValid() || until > m_forgeRetryAt) {
+      m_forgeRetryAt = until;
+    }
+  }
+  return requested;
+}
+
 void RestIssueProvider::pullTasks() {
   if(!isConfigured()) {
     emit pullFailed(0, m_desc.displayName + QStringLiteral(" is not fully configured"));
@@ -306,6 +435,11 @@ void RestIssueProvider::pullTasks() {
     // The auto-sync timer and the Sync-now button can both land while a walk is
     // in flight. Starting a second one would interleave two page sequences into
     // one accumulator and emit twice.
+    return;
+  }
+  if(throttledUntil().isValid()) {
+    setLastRetryAfterSecs(static_cast<int>(QDateTime::currentDateTime().secsTo(m_forgeRetryAt)));
+    emit pullFailed(429, describeHttpError(429, {}, {}));
     return;
   }
   m_pull = Pull{};
@@ -318,6 +452,74 @@ void RestIssueProvider::pullTasks() {
   m_pull.crossProject = inSelfScope();
   m_pull.offset = m_desc.paging.firstOffset;
   fetchPage();
+}
+
+void RestIssueProvider::lookUpIssues(const QStringList& externalIds) {
+  QStringList ids;
+  QSet<QString> seen;
+  for(const auto& id : externalIds) {
+    if(id.toULongLong() > 0 && QString::number(id.toULongLong()) == id && !seen.contains(id)) {
+      seen.insert(id);
+      ids.append(id);
+    }
+  }
+  if(!canLookUpIssues() || ids.isEmpty()) {
+    emit issuesLookedUp({}, {});
+    return;
+  }
+  lookUpRedmine(ids, 0, {}, {});
+}
+
+void RestIssueProvider::lookUpRedmine(const QStringList& ids, int start, const QVector<ExternalTask>& found, const QStringList& missing) {
+  // The assigned/open list omits closed and reassigned issues. Ask for
+  // those keys without either filter. A failed batch proves nothing.
+  constexpr int batchSize = 50;
+  const auto batch = ids.mid(start, batchSize);
+  const auto path = QStringLiteral("/issues.json?status_id=*&limit=100&issue_id=") + batch.join(QChar(','));
+  forgeRequest(path,
+               "GET",
+               {},
+               heap::net::features::sync(id()),
+               [this, ids, batch, start, found, missing](const QJsonValue& value, const QString& error) {
+                 if(retired()) {
+                   return;
+                 }
+                 const auto root = value.toObject();
+                 const auto issues = root.value(QStringLiteral("issues")).toArray();
+                 auto nextFound = found;
+                 auto nextMissing = missing;
+                 auto unseen = batch;
+                 bool complete = error.isEmpty() && root.value(QStringLiteral("issues")).isArray() &&
+                                 root.value(QStringLiteral("total_count")).toInt(-1) == issues.size();
+                 if(complete) {
+                   const auto parsed =
+                       parseWithFieldMap(QJsonDocument(root).toJson(QJsonDocument::Compact), m_desc.fields, id(), resolvedBaseUrl());
+                   complete = parsed.size() == issues.size();
+                   for(const auto& task : parsed) {
+                     if(!unseen.removeOne(task.externalId) || task.status.isEmpty()) {
+                       complete = false;
+                       break;
+                     }
+                     nextFound.append(task);
+                   }
+                 }
+                 if(!complete) {
+                   emit issuesLookedUp(found, missing);
+                   emit pullFailed(0, error.isEmpty() ? QStringLiteral("unexpected list response") : error);
+                   return;
+                 }
+                 nextMissing += unseen;
+                 const auto next = start + static_cast<int>(batch.size());
+                 if(next < ids.size() && next < 500) {
+                   lookUpRedmine(ids, next, nextFound, nextMissing);
+                   return;
+                 }
+                 // Unchecked cards remain eligible for the following pull.
+                 emit issuesLookedUp(nextFound, nextMissing);
+                 if(next < ids.size()) {
+                   emit pullFailed(0, QStringLiteral("lookup batch limit reached"));
+                 }
+               });
 }
 
 void RestIssueProvider::fetchPage() {
@@ -348,12 +550,16 @@ void RestIssueProvider::fetchPage() {
         });
         return;
       }
+      recordServerDelay(reply);
       const QString error = describeReplyError(reply);
       if(m_pull.review) {
         // A review list that fails costs only its own items: the issues and
         // the other lists still land, and the pull says it was partial.
         if(m_pull.reviewError.isEmpty()) {
           m_pull.reviewError = error;
+        }
+        if(throttledUntil().isValid()) {
+          m_pull.reviewQueue.clear();
         }
         nextReview();
         return;
@@ -376,26 +582,53 @@ void RestIssueProvider::fetchPage() {
 }
 
 void RestIssueProvider::onPage(const QByteArray& body, const QByteArray& linkHeader) {
+  // A login page returned as 200, a partial search, or an unexpected
+  // envelope does not mean all the user's previous tickets disappeared.
+  const auto page = QJsonDocument::fromJson(body);
+  const auto envelope = m_pull.review && id() == QLatin1String("github") ? QStringLiteral("items") : m_desc.fields.arrayPointer;
+  const bool valid = envelope.isEmpty() ? page.isArray() : valueAtPath(page.object(), envelope).isArray();
+  if(!valid) {
+    const auto error = QStringLiteral("unexpected list response");
+    if(m_pull.review) {
+      m_pull.reviewError = error;
+      nextReview();
+    } else if(m_pull.page > 0) {
+      finishPull(error);
+    } else {
+      m_pull.active = false;
+      setLastPullComplete(false);
+      emit pullFailed(0, error);
+    }
+    return;
+  }
   if(m_pull.review) {
     QVector<ExternalTask> items = m_desc.reviewParser(body, m_pull.base);
     const int count = static_cast<int>(items.size());
     for(ExternalTask& t : items) {
       t.crossProject = m_pull.crossProject;
+      t.details.insert(QStringLiteral("roles"), QJsonArray{m_pull.reviewRole});
     }
     m_pull.reviewTasks += items;
     ++m_pull.reviewPage;
-    const QUrl next = m_pull.reviewPage < qMax(1, m_desc.paging.maxPages) ? nextPageUrl(body, linkHeader, count) : QUrl();
-    if(next.isValid() && !next.isEmpty()) {
+    const QUrl next = nextPageUrl(body, linkHeader, count);
+    if(page.object().value(QStringLiteral("incomplete_results")).toBool() ||
+       page.object().value(QStringLiteral("total_count")).toInt() > 1000) {
+      m_pull.reviewError = QStringLiteral("incomplete review search");
+    }
+    if(next.isValid() && !next.isEmpty() && m_pull.reviewPage < qMax(1, m_desc.paging.maxPages)) {
       m_pull.url = next;
       fetchPage();
     } else {
+      if(!next.isEmpty()) {
+        m_pull.reviewError = QStringLiteral("review page limit reached");
+      }
       nextReview();
     }
     return;
   }
   QVector<ExternalTask> tasks =
       m_desc.parser ? m_desc.parser(body, m_pull.base) : parseWithFieldMap(body, m_desc.fields, m_desc.id, m_pull.base);
-  const int count = static_cast<int>(tasks.size());
+  const int count = static_cast<int>(envelope.isEmpty() ? page.array().size() : valueAtPath(page.object(), envelope).toArray().size());
   if(m_pull.crossProject) {
     for(ExternalTask& t : tasks) {
       t.crossProject = true;
@@ -434,7 +667,7 @@ QUrl RestIssueProvider::nextPageUrl(const QByteArray& body, const QByteArray& li
       // The link is server-supplied. Following it to another host would carry
       // the token there, which is exactly what SameOriginRedirectPolicy is set
       // to prevent on redirects.
-      if(!url.isValid() || url.host() != m_pull.url.host() || url.scheme() != m_pull.url.scheme()) {
+      if(!url.isValid() || url.authority() != m_pull.url.authority() || url.scheme() != m_pull.url.scheme()) {
         return {};
       }
       return url;
@@ -447,7 +680,7 @@ QUrl RestIssueProvider::nextPageUrl(const QByteArray& body, const QByteArray& li
       }
       if(m_desc.paging.cursorParam.isEmpty()) {
         const QUrl url(leaf);
-        if(!url.isValid() || url.host() != m_pull.url.host() || url.scheme() != m_pull.url.scheme()) {
+        if(!url.isValid() || url.authority() != m_pull.url.authority() || url.scheme() != m_pull.url.scheme()) {
           return {};
         }
         return url;
@@ -459,10 +692,16 @@ QUrl RestIssueProvider::nextPageUrl(const QByteArray& body, const QByteArray& li
       // that ignores the parameter therefore stops after one page rather than
       // looping on the same content.
       const int size = m_desc.paging.pageSize;
-      if(size <= 0 || lastCount < size || m_desc.paging.offsetParam.isEmpty()) {
+      if(size <= 0 || lastCount <= 0 || m_desc.paging.offsetParam.isEmpty()) {
         return {};
       }
-      const int step = m_desc.paging.offsetStep > 0 ? m_desc.paging.offsetStep : size;
+      const auto root = QJsonDocument::fromJson(body).object();
+      const auto total = root.value(QStringLiteral("total_count")).toInt(-1);
+      const auto last = root.value(QStringLiteral("last_page"));
+      if(last.isBool() ? last.toBool() : total >= 0 ? m_pull.offset + lastCount >= total : lastCount < size) {
+        return {};
+      }
+      const int step = m_desc.paging.offsetStep > 0 ? m_desc.paging.offsetStep : lastCount;
       m_pull.offset += step;
       return withQueryParam(m_pull.url, m_desc.paging.offsetParam, QString::number(m_pull.offset));
     }
@@ -482,7 +721,12 @@ QStringList RestIssueProvider::reviewRoles() const {
   }
   QStringList roles;
   for(const QString& r : m_cfg.value(m_desc.reviewRolesKey).toString().split(QChar(','), Qt::SkipEmptyParts)) {
-    roles.append(r.trimmed().toLower());
+    const auto role = r.trimmed().toLower();
+    if(!roles.contains(role) && std::any_of(m_desc.reviewLists.cbegin(), m_desc.reviewLists.cend(), [&role](const ReviewList& list) {
+         return list.role == role;
+       })) {
+      roles.append(role);
+    }
   }
   return roles;
 }
@@ -530,9 +774,9 @@ void RestIssueProvider::queueReviews(const QStringList& roles, const QString& me
     const QString url = m_pull.base + expand(path, extra);
     if(!seen.contains(url)) {
       seen.append(url);
+      m_pull.reviewQueue.append({url, l.previousReview ? QStringLiteral("reviewed") : l.role});
     }
   }
-  m_pull.reviewQueue = seen;
 }
 
 void RestIssueProvider::nextReview() {
@@ -543,7 +787,9 @@ void RestIssueProvider::nextReview() {
     finishAll();
     return;
   }
-  m_pull.url = QUrl(m_pull.reviewQueue.takeFirst());
+  const auto [url, role] = m_pull.reviewQueue.takeFirst();
+  m_pull.url = QUrl(url);
+  m_pull.reviewRole = role;
   m_pull.reviewPage = 0;
   m_pull.attempt = 0;
   fetchPage();
@@ -551,26 +797,41 @@ void RestIssueProvider::nextReview() {
 
 void RestIssueProvider::finishAll() {
   QVector<ExternalTask> tasks = m_pull.tasks;
-  // The same merge request comes back from several lists (mine and assigned
-  // to me, open and recently updated): keep its first copy.
-  QSet<QString> have;
+  // Preserve all matching roles on one card. The search response alone
+  // cannot say whether @me was asked for a review or already gave one.
+  QHash<QString, qsizetype> have;
   for(ExternalTask t : std::as_const(m_pull.reviewTasks)) {
     const QString key = t.url.isEmpty() ? t.project + QChar('\n') + t.externalId : t.url;
-    if(have.contains(key)) {
+    const auto at = have.constFind(key);
+    if(at != have.cend()) {
+      auto& previous = tasks[*at];
+      auto roles = previous.details.value(QStringLiteral("roles")).toArray();
+      const auto role = t.details.value(QStringLiteral("roles")).toArray().at(0);
+      if(!roles.contains(role)) {
+        roles.append(role);
+      }
+      if(t.updatedAt.isValid() && (!previous.updatedAt.isValid() || t.updatedAt > previous.updatedAt)) {
+        previous = std::move(t);
+      }
+      previous.details.insert(QStringLiteral("roles"), roles);
       continue;
     }
-    have.insert(key);
-    // Mine: I opened it or it is assigned to me, not one I only review — its
-    // CI is news to me (dogfood 2026-10-20). Without a login (no reviewer
-    // list asked for one) every list is author / assignee.
+    have.insert(key, tasks.size());
+    tasks.append(std::move(t));
+  }
+  // Only notify on CI for work I own. GitHub's @me lists require no
+  // extra user lookup, so a missing login must not imply ownership.
+  for(const auto index : std::as_const(have)) {
+    auto& t = tasks[index];
+    const auto roles = t.details.value(QStringLiteral("roles")).toArray();
+    bool mine = roles.contains(QStringLiteral("author")) || roles.contains(QStringLiteral("assignee"));
     if(!m_selfLogin.isEmpty()) {
-      bool mine = t.author.compare(m_selfLogin, Qt::CaseInsensitive) == 0;
+      mine = t.author.compare(m_selfLogin, Qt::CaseInsensitive) == 0;
       for(const QString& a : t.assignee.split(QChar(','), Qt::SkipEmptyParts)) {
         mine = mine || a.trimmed().compare(m_selfLogin, Qt::CaseInsensitive) == 0;
       }
-      t.details.insert(QStringLiteral("mine"), mine);
     }
-    tasks.append(t);
+    t.details.insert(QStringLiteral("mine"), mine);
   }
   // The open ones' CI first (APP-318): a request each, one at a time, for at
   // most a page of them; a closed or merged one keeps what it had.
@@ -606,12 +867,33 @@ void RestIssueProvider::finishAll() {
 void RestIssueProvider::emitAll(const QVector<ExternalTask>& tasks) {
   ++m_reviewGeneration;
   m_liveReviews.clear();
+  QSet<QString> active;
+  for(auto& poll : m_reviewPolls) {
+    poll.queued = false;
+  }
+  for(const auto& task : tasks) {
+    const auto kind = task.details.value(QStringLiteral("kind")).toString();
+    if(kind == QLatin1String("mr") || kind == QLatin1String("pr")) {
+      active.insert(task.url);
+      if(task.url == m_priorityReview &&
+         (task.details.contains(QStringLiteral("pipeline")) || task.details.value(QStringLiteral("state")) != QLatin1String("opened"))) {
+        rememberReviewCi(task, false);
+      }
+    }
+  }
+  if(m_pull.issuesTruncated.isEmpty() && m_pull.reviewError.isEmpty()) {
+    m_reviewPolls.removeIf([&](const QHash<QString, ReviewPoll>::iterator& it) {
+      return !active.contains(it.key());
+    });
+  }
   if(id() == QLatin1String("gitlab") && m_cfg.value(QStringLiteral("ciFacts")).toString() != QLatin1String("false")) {
     for(const auto& task : tasks) {
       if(task.details.value(QStringLiteral("kind")) == QLatin1String("mr") &&
          task.details.value(QStringLiteral("state")) == QLatin1String("opened") &&
-         task.details.value(QStringLiteral("mine")).toBool(true) && !task.project.isEmpty() && !task.url.isEmpty()) {
+         (task.details.value(QStringLiteral("mine")).toBool(true) || watchingCi(task.url)) && !task.project.isEmpty() &&
+         !task.url.isEmpty()) {
         m_liveReviews.append(task);
+        m_reviewPolls[task.url].queued = true;
       }
     }
   }
@@ -621,6 +903,9 @@ void RestIssueProvider::emitAll(const QVector<ExternalTask>& tasks) {
   m_pull = Pull{};
   setLastPullComplete(truncated.isEmpty() && reviewError.isEmpty());
   emit tasksFetched(tasks);
+  if(!m_desc.ciStyle.isEmpty()) {
+    emit reviewPollingChanged();
+  }
   if(!truncated.isEmpty()) {
     emit pullFailed(0, QStringLiteral("%1: only %2 page(s) — %3").arg(m_desc.displayName).arg(pages).arg(truncated));
   } else if(!reviewError.isEmpty()) {
@@ -636,6 +921,13 @@ static void setCiDetails(QJsonObject& d,
                          const QString& sha,
                          const QString& head) {
   // "" is "no pipeline": the parser's own empty value is kept as it was.
+  for(const QString& key : {QStringLiteral("pipelineAt"),
+                            QStringLiteral("pipelineUrl"),
+                            QStringLiteral("ciRef"),
+                            QStringLiteral("ciSha"),
+                            QStringLiteral("ciAttempt")}) {
+    d.remove(key);
+  }
   d.insert(QStringLiteral("pipeline"), state);
   if(!url.isEmpty()) {
     d.insert(QStringLiteral("pipelineUrl"), url);
@@ -660,16 +952,15 @@ static void setCiDetails(QJsonObject& d,
   }
 }
 
-void RestIssueProvider::storeCi(
-    int index, const QString& state, const QString& url, const QString& ref, const QString& at, const QString& sha, const QString& head) {
-  setCiDetails(m_pull.ciTasks[index].details, state, url, ref, at, sha, head);
-}
-
 bool RestIssueProvider::canProbeChanges() const {
   return id() == QLatin1String("gitlab") || id() == QLatin1String("github");
 }
 
 void RestIssueProvider::probeChanges(int withinMinutes) {
+  if(throttledUntil().isValid()) {
+    emit changesProbed(false, 429, static_cast<int>(QDateTime::currentDateTime().secsTo(m_forgeRetryAt)), {}, QStringLiteral("paused"));
+    return;
+  }
   if(!canProbeChanges()) {
     IntegrationProvider::probeChanges(withinMinutes);
     return;
@@ -698,7 +989,7 @@ void RestIssueProvider::probeChanges(int withinMinutes) {
     const int status = replyHttpStatus(reply);
     if(status != 304) {
       if(reply->error() != QNetworkReply::NoError) {
-        const auto retry = heap::net::retryAfterHeaderSecs(reply->rawHeader("Retry-After"), QDateTime::currentDateTime());
+        const auto retry = recordServerDelay(reply);
         emit changesProbed(false, status, static_cast<int>(retry), {}, describeReplyError(reply));
         return;
       }
@@ -714,72 +1005,461 @@ void RestIssueProvider::probeChanges(int withinMinutes) {
       m_probeNewest = newest;
     }
     emit changesProbed(true, status, 0, m_probeNewest, {});
-    // A changed issue may already have started a full pull, including CI.
-    probeReview();
   });
 }
 
-QString RestIssueProvider::gitlabReviewUrl(const ExternalTask& task) const {
-  const QString project = QString::fromLatin1(QUrl::toPercentEncoding(task.project));
-  const QString iid = task.externalId.startsWith(QChar('!')) ? task.externalId.mid(1) : task.externalId;
-  return resolvedBaseUrl() + QStringLiteral("/api/v4/projects/%1/merge_requests/%2").arg(project, iid);
+QString RestIssueProvider::repositoryPath(const QString& project) const {
+  if(id() == QLatin1String("gitlab")) {
+    return QStringLiteral("/api/v4/projects/") + QString::fromLatin1(QUrl::toPercentEncoding(project));
+  }
+  return QStringLiteral("/repos/") + project;
+}
+
+QString RestIssueProvider::reviewPath(const ExternalTask& review) const {
+  const bool lab = id() == QLatin1String("gitlab");
+  const auto number = review.externalId.startsWith(QChar('!')) ? review.externalId.mid(1) : review.externalId;
+  return repositoryPath(review.project) + (lab ? QStringLiteral("/merge_requests/") : QStringLiteral("/pulls/")) + number;
+}
+
+bool RestIssueProvider::matchesReview(const ExternalTask& review) const {
+  const bool lab = id() == QLatin1String("gitlab");
+  const auto kind = review.details.value(QStringLiteral("kind")).toString();
+  if(retired() || !isConfigured() || review.providerId != id() ||
+     (lab ? kind != QLatin1String("mr") : (id() != QLatin1String("github") || kind != QLatin1String("pr")))) {
+    return false;
+  }
+  const auto number = lab && review.externalId.startsWith(QChar('!')) ? review.externalId.mid(1) : review.externalId;
+  const auto parts = review.project.split(QChar('/'));
+  if(number.toULongLong() == 0 || QString::number(number.toULongLong()) != number || parts.size() < 2 || (!lab && parts.size() != 2) ||
+     std::any_of(parts.cbegin(), parts.cend(), [](const QString& segment) {
+       static const QRegularExpression slug(QStringLiteral("^[a-zA-Z0-9._-]+$"));
+       return segment == QLatin1String(".") || segment == QLatin1String("..") || !slug.match(segment).hasMatch();
+     })) {
+    return false;
+  }
+  const auto base = resolvedBaseUrl();
+  const auto web = !lab && base == QLatin1String("https://api.github.com") ? QStringLiteral("https://github.com") : base;
+  const auto expected =
+      web + QChar('/') + review.project + (lab ? QStringLiteral("/-/merge_requests/") : QStringLiteral("/pull/")) + number;
+  return QUrl(review.url).adjusted(QUrl::StripTrailingSlash) == QUrl(expected);
+}
+
+void RestIssueProvider::forgeRequest(
+    const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const JsonResult& done) {
+  forgePage(path, verb, body, feature, [done](const QJsonValue& value, const QString& error, const QNetworkReply*) {
+    done(value, error);
+  });
+}
+
+void RestIssueProvider::forgePage(
+    const QString& path, const QByteArray& verb, const QJsonObject& body, const QString& feature, const PageResult& done) {
+  auto& gate = heap::net::FeatureGate::instance();
+  if(retired() || !isConfigured() || !path.startsWith(QChar('/')) || gate.isPaused(heap::net::features::sync(id())) ||
+     m_forgeRetryAt > QDateTime::currentDateTime() || !gate.allow(feature)) {
+    done({}, QStringLiteral("paused"), nullptr);
+    return;
+  }
+  QNetworkRequest req = buildRequest(resolvedBaseUrl() + path);
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+  const bool get = verb == QByteArrayLiteral("GET");
+  const bool read =
+      get || (path == QLatin1String("/graphql") && body.value(QStringLiteral("query")).toString().startsWith(QLatin1String("query(")));
+  auto* reply = get ? m_nam->get(req) : m_nam->sendCustomRequest(req, verb, QJsonDocument(body).toJson(QJsonDocument::Compact));
+  connect(reply, &QNetworkReply::finished, this, [this, reply, read, feature, done]() {
+    reply->deleteLater();
+    const int http = replyHttpStatus(reply);
+    const auto retryAfter = recordServerDelay(reply);
+    const bool quota = http == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0";
+    heap::net::FeatureGate::instance().report(feature, quota ? 429 : http, reply->url().host(), retryAfter);
+    if(retired() || reply->error() != QNetworkReply::NoError || http < 200 || http >= 300) {
+      done({}, !read && (http < 400 || http == 408 || http >= 500) ? QStringLiteral("ci.unconfirmed") : describeReplyError(reply), reply);
+      return;
+    }
+    const auto raw = reply->readAll();
+    if(raw.isEmpty() && !read) {
+      done(QJsonObject{}, {}, reply);
+      return;
+    }
+    const auto doc = QJsonDocument::fromJson(raw);
+    if(!doc.isArray() && !doc.isObject()) {
+      done({}, read ? QStringLiteral("ci.invalid") : QStringLiteral("ci.unconfirmed"), reply);
+      return;
+    }
+    done(doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object()), {}, reply);
+  });
+}
+
+namespace {
+
+// Only an exact subject on this forge can be addressed. Never send a token
+// to an URL supplied by a response or to a URL read from the local queue.
+struct GithubSubject {
+  QString repo;
+  QString api;
+  QString type;
+};
+
+GithubSubject githubSubject(const QString& base, const QString& subject, const QString& repo) {
+  const auto web = base == QLatin1String("https://api.github.com") ? QStringLiteral("https://github.com") : base;
+  static const QRegularExpression path(QStringLiteral("^/([^/]+/[^/]+)/(pull|issues)/([1-9][0-9]*)$"));
+  if(!subject.startsWith(web, Qt::CaseInsensitive)) {
+    return {};
+  }
+  const auto parts = path.match(subject.mid(web.size()));
+  const auto project = parts.captured(1);
+  if(!parts.hasMatch() || !tickets::validProject(project, false) || (!repo.isEmpty() && repo.compare(project, Qt::CaseInsensitive) != 0)) {
+    return {};
+  }
+  const bool pull = parts.captured(2) == QLatin1String("pull");
+  return {project,
+          base + QStringLiteral("/repos/") + project + (pull ? QStringLiteral("/pulls/") : QStringLiteral("/issues/")) + parts.captured(3),
+          pull ? QStringLiteral("PullRequest") : QStringLiteral("Issue")};
+}
+
+QJsonObject notificationPreview(const GithubSubject& target, const QJsonObject& thread) {
+  const auto id = tickets::text(thread, "id");
+  const auto updated = tickets::text(thread, "updated_at");
+  const auto subject = thread.value(QStringLiteral("subject")).toObject();
+  const auto repo = thread.value(QStringLiteral("repository")).toObject();
+  if(target.api.isEmpty() || tickets::text(subject, "type") != target.type ||
+     tickets::text(subject, "url").compare(target.api, Qt::CaseInsensitive) != 0 ||
+     tickets::text(repo, "full_name").compare(target.repo, Qt::CaseInsensitive) != 0 ||
+     !QDateTime::fromString(updated, Qt::ISODate).isValid() || !thread.value(QStringLiteral("unread")).isBool() || id.toULongLong() == 0 ||
+     QString::number(id.toULongLong()) != id) {
+    return {};
+  }
+  return {{QStringLiteral("thread"), id},
+          {QStringLiteral("updated"), updated},
+          {QStringLiteral("latest"), tickets::text(subject, "latest_comment_url")},
+          {QStringLiteral("title"), tickets::text(subject, "title")}};
+}
+}  // namespace
+
+void RestIssueProvider::githubNotification(const QString& subject, const Current& stillCurrent, const JsonResult& done, int page) {
+  const auto target = githubSubject(resolvedBaseUrl(), subject, m_cfg.value(QStringLiteral("repo")).toString().trimmed());
+  if(id() != QLatin1String("github") || target.api.isEmpty() || !stillCurrent || !stillCurrent() || page < 1) {
+    done({}, QStringLiteral("inbox.changed"));
+    return;
+  }
+  const auto path = QStringLiteral("/repos/%1/notifications?all=false&per_page=50&page=%2").arg(target.repo).arg(page);
+  forgeRequest(path,
+               "GET",
+               {},
+               heap::net::features::sync(id()),
+               [this, target, subject, page, stillCurrent, done](const QJsonValue& value, const QString& error) {
+                 if(!error.isEmpty() || !stillCurrent() || !value.isArray()) {
+                   done({}, error.isEmpty() ? QStringLiteral("inbox.changed") : error);
+                   return;
+                 }
+                 const auto threads = value.toArray();
+                 for(const auto& row : threads) {
+                   const auto item = row.toObject();
+                   const auto preview = notificationPreview(target, item);
+                   if(!preview.isEmpty() && item.value(QStringLiteral("unread")).toBool()) {
+                     done(preview, {});
+                     return;
+                   }
+                 }
+                 if(threads.size() < 50 || page >= 10) {
+                   done({}, threads.size() < 50 ? QStringLiteral("inbox.noMatch") : QStringLiteral("inbox.partial"));
+                   return;
+                 }
+                 githubNotification(subject, stillCurrent, done, page + 1);
+               });
+}
+
+void RestIssueProvider::readGithubNotification(const QString& subject,
+                                               const QJsonObject& preview,
+                                               const Current& stillCurrent,
+                                               const JsonResult& done) {
+  const auto target = githubSubject(resolvedBaseUrl(), subject, m_cfg.value(QStringLiteral("repo")).toString().trimmed());
+  const auto thread = tickets::text(preview, "thread");
+  const auto allowed = [this, stillCurrent] {
+    return !retired() && m_cfg.value(QStringLiteral("writeReadState")).toBool() && stillCurrent && stillCurrent();
+  };
+  if(id() != QLatin1String("github") || target.api.isEmpty() || thread.toULongLong() == 0 ||
+     QString::number(thread.toULongLong()) != thread || !allowed()) {
+    done({}, QStringLiteral("inbox.changed"));
+    return;
+  }
+  const auto path = QStringLiteral("/notifications/threads/") + thread;
+  const auto read = heap::net::features::sync(id());
+  forgeRequest(path, "GET", {}, read, [this, path, read, target, preview, allowed, done](const QJsonValue& value, const QString& error) {
+    if(!error.isEmpty() || !allowed() || notificationPreview(target, value.toObject()) != preview) {
+      done({}, error.isEmpty() ? QStringLiteral("inbox.changed") : error);
+      return;
+    }
+    if(!value.toObject().value(QStringLiteral("unread")).toBool()) {
+      done(preview, {});
+      return;
+    }
+    // Exactly one PATCH. A lost response is verified by reading this same
+    // revision, never by repeating the write or by marking the repo read.
+    forgeRequest(path,
+                 "PATCH",
+                 {},
+                 heap::net::features::edit(id()),
+                 [this, path, read, target, preview, allowed, done](const QJsonValue&, const QString& failure) {
+                   if(!allowed() || (!failure.isEmpty() && failure != QLatin1String("ci.unconfirmed"))) {
+                     done({}, failure.isEmpty() ? QStringLiteral("inbox.unknown") : failure);
+                     return;
+                   }
+                   forgeRequest(path, "GET", {}, read, [target, preview, allowed, done](const QJsonValue& after, const QString& reason) {
+                     if(!reason.isEmpty() || !allowed() || notificationPreview(target, after.toObject()) != preview ||
+                        after.toObject().value(QStringLiteral("unread")).toBool(true)) {
+                       done({}, QStringLiteral("inbox.unknown"));
+                       return;
+                     }
+                     done(preview, {});
+                   });
+                 });
+  });
+}
+
+void RestIssueProvider::sentryEvent(const QString& groupId, const QString& projectId, const JsonResult& done) {
+  const auto org = m_cfg.value(QStringLiteral("org")).toString().trimmed();
+  static const QRegularExpression numeric(QStringLiteral("^[1-9][0-9]*$"));
+  static const QRegularExpression slug(QStringLiteral("^[a-zA-Z0-9_-]+$"));
+  if(id() != QLatin1String("sentry") || !numeric.match(groupId).hasMatch() || !numeric.match(projectId).hasMatch() ||
+     !slug.match(org).hasMatch()) {
+    done({}, QStringLiteral("sentry.mismatch"));
+    return;
+  }
+  const auto path = QStringLiteral("/api/0/organizations/%1/issues/%2/events/latest/").arg(org, groupId);
+  forgeRequest(path, "GET", {}, heap::net::features::sync(id()), [done, groupId, projectId](const QJsonValue& value, const QString& error) {
+    if(!error.isEmpty()) {
+      done({}, error == QLatin1String("ci.invalid") ? QStringLiteral("sentry.mismatch") : error);
+      return;
+    }
+    const auto event = value.toObject();
+    const auto eventId = tickets::text(event, "eventID");
+    static const QRegularExpression uuid(QStringLiteral("^[0-9a-fA-F]{32}$"));
+    if(tickets::text(event, "groupID") != groupId || tickets::text(event, "projectID") != projectId || !uuid.match(eventId).hasMatch()) {
+      done({}, QStringLiteral("sentry.mismatch"));
+      return;
+    }
+    QString release = tickets::text(event.value(QStringLiteral("release")).toObject(), "version");
+    QString environment;
+    const auto tags = event.value(QStringLiteral("tags")).toArray();
+    for(const auto& tag : tags) {
+      const auto item = tag.toObject();
+      if(tickets::text(item, "key") == QLatin1String("environment")) {
+        environment = tickets::text(item, "value");
+      } else if(release.isEmpty() && tickets::text(item, "key") == QLatin1String("release")) {
+        release = tickets::text(item, "value");
+      }
+    }
+    QJsonArray frames;
+    QString type;
+    const auto entries = event.value(QStringLiteral("entries")).toArray();
+    for(const auto& entry : entries) {
+      if(tickets::text(entry.toObject(), "type") != QLatin1String("exception")) {
+        continue;
+      }
+      const auto errors = entry.toObject().value(QStringLiteral("data")).toObject().value(QStringLiteral("values")).toArray();
+      if(errors.isEmpty()) {
+        continue;
+      }
+      const auto cause = errors.last().toObject();
+      type = tickets::text(cause, "type").simplified().left(160);
+      const auto stack = cause.value(QStringLiteral("stacktrace")).toObject().value(QStringLiteral("frames")).toArray();
+      for(auto i = stack.size(); i > 0 && frames.size() < 12; --i) {
+        const auto frame = stack.at(i - 1).toObject();
+        if(!frame.value(QStringLiteral("inApp")).toBool()) {
+          continue;
+        }
+        const auto file = tickets::text(frame, "filename")
+                              .section(QChar('?'), 0, 0)
+                              .section(QChar('#'), 0, 0)
+                              .replace(QChar('\\'), QChar('/'))
+                              .section(QChar('/'), -1);
+        if(file.isEmpty()) {
+          continue;
+        }
+        const auto line = frame.value(QStringLiteral("lineNo")).toInt();
+        const auto place = file.simplified().left(200) + (line > 0 ? QChar(':') + QString::number(line) : QString());
+        frames.append(place + QStringLiteral("  ") + tickets::text(frame, "function").simplified().left(160));
+      }
+      break;
+    }
+    done(QJsonObject{{QStringLiteral("eventId"), eventId},
+                     {QStringLiteral("seen"), tickets::text(event, "dateCreated")},
+                     {QStringLiteral("release"), release.simplified().left(200)},
+                     {QStringLiteral("environment"), environment.simplified().left(100)},
+                     {QStringLiteral("type"), type},
+                     {QStringLiteral("frames"), frames}},
+         {});
+  });
+}
+
+bool RestIssueProvider::watchingCi(const QString& url) const {
+  return !url.isEmpty() && url == m_priorityReview && QDateTime::currentDateTime() < m_priorityUntil;
+}
+
+QVariantMap RestIssueProvider::reviewPolling(const QString& url, const QString& head) const {
+  const auto poll = m_reviewPolls.value(url);
+  const bool sameHead = poll.head == head;
+  const auto retryAt = throttledUntil();
+  return {{QStringLiteral("queued"), poll.queued},
+          {QStringLiteral("queueSize"), m_liveReviews.size()},
+          {QStringLiteral("checked"), sameHead ? poll.checked : QDateTime{}},
+          {QStringLiteral("intervalSecs"), sameHead ? poll.intervalSecs : -1},
+          {QStringLiteral("elapsedMs"), poll.elapsedMs},
+          {QStringLiteral("error"), poll.error},
+          {QStringLiteral("retryAt"), retryAt}};
+}
+
+void RestIssueProvider::recordReviewPoll(const QString& url, const ExternalTask& task, const QString& error, qint64 elapsedMs) {
+  if(url.isEmpty()) {
+    return;
+  }
+  auto& poll = m_reviewPolls[url];
+  poll.elapsedMs = elapsedMs;
+  poll.error = error;
+  if(error.isEmpty()) {
+    const auto now = QDateTime::currentDateTime();
+    const auto head = task.details.value(QStringLiteral("headSha")).toString();
+    poll.intervalSecs = poll.checked.isValid() && poll.head == head && poll.checked <= now ? poll.checked.secsTo(now) : -1;
+    poll.checked = now;
+    poll.head = head;
+  }
+}
+
+void RestIssueProvider::stopWatchingCi() {
+  if(!m_priorityReview.isEmpty()) {
+    // Review requests outside the user's own work only joined this queue
+    // for the temporary watch. Their slot ends with it.
+    m_liveReviews.removeIf([this](const ExternalTask& task) {
+      if(task.url != m_priorityReview || task.details.value(QStringLiteral("mine")).toBool(true)) {
+        return false;
+      }
+      m_reviewPolls[task.url].queued = false;
+      return true;
+    });
+  }
+  m_priorityReview.clear();
+  m_priorityUntil = {};
+  m_priorityRun.clear();
+}
+
+static QString runStamp(const ExternalTask& review) {
+  return review.details.value(QStringLiteral("ciRef")).toString() + QChar('/') +
+         review.details.value(QStringLiteral("pipelineAt")).toString() + QChar('/') +
+         review.details.value(QStringLiteral("pipeline")).toString();
+}
+
+void RestIssueProvider::rememberReviewCi(const ExternalTask& review, bool watch) {
+  if(id() != QLatin1String("gitlab")) {
+    return;
+  }
+  if(watch && m_priorityReview != review.url) {
+    stopWatchingCi();
+  }
+  const auto found = std::find_if(m_liveReviews.begin(), m_liveReviews.end(), [&review](const ExternalTask& t) {
+    return t.url == review.url;
+  });
+  const bool open = review.details.value(QStringLiteral("state")) == QLatin1String("opened");
+  if(found != m_liveReviews.end()) {
+    if(open) {
+      *found = review;
+    } else {
+      m_liveReviews.erase(found);
+      m_reviewPolls[review.url].queued = false;
+    }
+  } else if(open && watch) {
+    m_liveReviews.append(review);
+    m_reviewPolls[review.url].queued = true;
+  }
+  if(open && watch) {
+    m_priorityReview = review.url;
+    m_priorityRun = runStamp(review);
+    m_priorityUntil = QDateTime::currentDateTime().addSecs(30 * 60);
+  } else if(m_priorityReview == review.url && (!open || (m_priorityRun != runStamp(review) &&
+                                                         review.details.value(QStringLiteral("pipeline")) != QLatin1String("running")))) {
+    stopWatchingCi();
+  }
+}
+
+void RestIssueProvider::noteReviewMetadata(const ExternalTask& review) {
+  // The files view or a confirmed verdict just learned something a
+  // concurrent poll started before. Keep its old CI attached to its SHA.
+  ++m_reviewGeneration;
+  for(auto& task : m_liveReviews) {
+    if(task.url == review.url && task.project == review.project && task.externalId == review.externalId) {
+      task.details = review.details;
+      break;
+    }
+  }
+}
+
+void RestIssueProvider::refreshReviewCi(const ExternalTask& review, bool watch, const CiResult& done) {
+  if(!matchesReview(review) || m_cfg.value(QStringLiteral("ciFacts")).toString() == QLatin1String("false")) {
+    done({}, QStringLiteral("ci.changed"));
+    return;
+  }
+  if(m_pull.active || m_explicitRead) {
+    done({}, QStringLiteral("ci.busy"));
+    return;
+  }
+  const auto generation = ++m_reviewGeneration;
+  m_explicitRead = true;
+  QElapsedTimer elapsed;
+  elapsed.start();
+  readReviewCi(review, [this, watch, done, generation, elapsed, url = review.url](const ExternalTask& result, const QString& error) {
+    m_explicitRead = false;
+    if(m_pull.active || generation != m_reviewGeneration || retired()) {
+      done({}, QStringLiteral("ci.changed"));
+      return;
+    }
+    recordReviewPoll(url, result, error, elapsed.elapsed());
+    if(error.isEmpty()) {
+      rememberReviewCi(result, watch);
+    }
+    emit reviewPollingChanged();
+    done(result, error);
+  });
 }
 
 void RestIssueProvider::probeReview() {
-  if(m_pull.active || m_reviewInFlight || m_liveReviews.isEmpty()) {
+  if(m_pull.active || m_reviewInFlight || m_explicitRead || m_liveReviews.isEmpty() || m_forgeRetryAt > QDateTime::currentDateTime() ||
+     heap::net::FeatureGate::instance().peek(heap::net::features::ci(id())) == heap::net::Decision::Paused) {
     return;
   }
-  // GitLab does not bump the issue timestamp when CI finishes. Bound the
-  // extra work to one MR per tick. Reserve every fourth slot for new runs.
-  const auto running = [](const ExternalTask& t) {
-    return t.details.value(QStringLiteral("pipeline")).toString() == QLatin1String("running");
-  };
-  const bool checkIdle = ++m_reviewTurn % 4 == 0;
-  auto selected = std::find_if(m_liveReviews.begin(), m_liveReviews.end(), [checkIdle, &running](const ExternalTask& t) {
-    return running(t) != checkIdle;
-  });
-  if(selected == m_liveReviews.end()) {
-    if(!checkIdle) {
-      return;
-    }
-    selected = m_liveReviews.begin();
+  if(!m_priorityReview.isEmpty() && !watchingCi(m_priorityReview)) {
+    stopWatchingCi();
+    emit reviewPollingChanged();
   }
-  const QString feature = heap::net::features::ci(id());
-  if(!heap::net::FeatureGate::instance().allow(feature)) {
+  QStringList urls;
+  QList<bool> running;
+  for(const auto& task : std::as_const(m_liveReviews)) {
+    urls.append(task.url);
+    running.append(task.details.value(QStringLiteral("pipeline")) == QLatin1String("running"));
+  }
+  const int index = heap::ci::reviewSlot(urls, running, m_priorityReview, ++m_reviewTurn);
+  if(index < 0) {
     return;
   }
+  const auto selected = m_liveReviews.begin() + index;
   std::rotate(selected, selected + 1, m_liveReviews.end());
   const auto generation = m_reviewGeneration;
+  const auto before = m_liveReviews.last();
   m_reviewInFlight = true;
-  QNetworkReply* reply = m_nam->get(buildRequest(gitlabReviewUrl(m_liveReviews.last())));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, generation, feature]() {
-    reply->deleteLater();
+  QElapsedTimer elapsed;
+  elapsed.start();
+  readReviewCi(before, [this, before, generation, elapsed](const ExternalTask& task, const QString& error) {
     m_reviewInFlight = false;
-    const int status = replyHttpStatus(reply);
-    const auto retry = heap::net::retryAfterHeaderSecs(reply->rawHeader("Retry-After"), QDateTime::currentDateTime());
-    heap::net::FeatureGate::instance().report(feature, status, reply->url().host(), retry);
-    if(m_pull.active || generation != m_reviewGeneration || reply->error() != QNetworkReply::NoError) {
+    if(m_pull.active || generation != m_reviewGeneration || retired()) {
       return;
     }
-    const auto mr = QJsonDocument::fromJson(reply->readAll()).object();
-    const auto state = mr.value(QStringLiteral("state")).toString();
-    if(!state.isEmpty() && state != QLatin1String("opened")) {
-      m_liveReviews.removeLast();
-      return;
+    recordReviewPoll(before.url, task, error, elapsed.elapsed());
+    if(error.isEmpty()) {
+      rememberReviewCi(task, false);
+      if(task.details != before.details) {
+        emit reviewCiUpdated(task);
+      }
     }
-    const auto p = heap::ci::gitlabPipeline(mr);
-    auto& task = m_liveReviews.last();
-    auto& d = task.details;
-    if(p.state.isEmpty() ||
-       (d.value(QStringLiteral("pipeline")).toString() == p.state && d.value(QStringLiteral("ciRef")).toString() == p.id &&
-        d.value(QStringLiteral("ciSha")).toString() == p.sha && d.value(QStringLiteral("ciHead")).toString() == p.head)) {
-      return;
-    }
-    setCiDetails(d, p.state, p.url, p.id, p.at, p.sha, p.head);
-    if(!mr.value(QStringLiteral("sha")).toString().isEmpty()) {
-      d.insert(QStringLiteral("headSha"), mr.value(QStringLiteral("sha")));
-    }
-    emit reviewCiUpdated(task);
+    emit reviewPollingChanged();
   });
 }
 
@@ -787,110 +1467,311 @@ void RestIssueProvider::nextCi() {
   if(!m_pull.active) {
     return;
   }
-  if(m_pull.ciQueue.isEmpty()) {
+  if(m_pull.ciQueue.isEmpty() || m_forgeRetryAt > QDateTime::currentDateTime() ||
+     heap::net::FeatureGate::instance().peek(heap::net::features::ci(id())) == heap::net::Decision::Paused) {
     const QVector<ExternalTask> tasks = m_pull.ciTasks;
     emitAll(tasks);
     return;
   }
-  // CI paused after failing again and again (net/FeatureGate.h): the pull
-  // goes on without it, and nothing more is asked.
-  const QString feature = heap::net::features::ci(id());
-  if(!heap::net::FeatureGate::instance().allow(feature)) {
-    m_pull.ciQueue.clear();
-    nextCi();
-    return;
-  }
   const int i = m_pull.ciQueue.takeFirst();
   const ExternalTask& t = m_pull.ciTasks.at(i);
-  const QString base = resolvedBaseUrl();
-  const QString host = QUrl(base).host();
-  const auto report = [feature, host](QNetworkReply* r) {
-    heap::net::FeatureGate::instance().report(feature,
-                                              r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
-                                              host,
-                                              heap::net::retryAfterHeaderSecs(r->rawHeader("Retry-After"), QDateTime::currentDateTime()));
-  };
   if(t.project.isEmpty()) {
     nextCi();
     return;
   }
-  // Any error (no rights to pipelines, a 404, offline): no CI, said as
-  // nothing, and the pull goes on.
-  if(m_desc.ciStyle == QLatin1String("gitlab")) {
-    QNetworkReply* reply = m_nam->get(buildRequest(gitlabReviewUrl(t)));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, i, report]() {
-      reply->deleteLater();
-      report(reply);
-      if(m_pull.active && reply->error() == QNetworkReply::NoError) {
-        const QJsonObject mr = QJsonDocument::fromJson(reply->readAll()).object();
-        const heap::ci::Pipeline p = heap::ci::gitlabPipeline(mr);
-        storeCi(i, p.state, p.url, p.id, p.at, p.sha, p.head);
-        // This answer is newer than the list's: its head is the head.
-        const QString headSha = mr.value(QStringLiteral("sha")).toString();
-        if(!headSha.isEmpty()) {
-          m_pull.ciTasks[i].details.insert(QStringLiteral("headSha"), headSha);
-        }
-      }
-      nextCi();
-    });
-    return;
-  }
-  // GitHub: the pull request's head commit, then its checks, then (for a CI
-  // that posts statuses) the combined status.
-  const QString repo = t.project;
-  QNetworkReply* reply = m_nam->get(buildRequest(base + QStringLiteral("/repos/%1/pulls/%2").arg(repo, t.externalId)));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, i, base, repo, report]() {
-    reply->deleteLater();
-    report(reply);
-    if(!m_pull.active || reply->error() != QNetworkReply::NoError) {
-      nextCi();
+  QElapsedTimer elapsed;
+  elapsed.start();
+  readReviewCi(t, [this, i, elapsed](const ExternalTask& task, const QString& error) {
+    if(!m_pull.active || retired()) {
       return;
     }
-    const QString sha =
-        QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("head")).toObject().value(QStringLiteral("sha")).toString();
-    if(sha.isEmpty()) {
-      nextCi();
-      return;
+    recordReviewPoll(m_pull.ciTasks.at(i).url, task, error, elapsed.elapsed());
+    if(error.isEmpty()) {
+      m_pull.ciTasks[i] = task;
     }
-    QNetworkReply* checks = m_nam->get(buildRequest(base + QStringLiteral("/repos/%1/commits/%2/check-runs?per_page=100").arg(repo, sha)));
-    connect(checks, &QNetworkReply::finished, this, [this, checks, i, base, repo, sha, report]() {
-      checks->deleteLater();
-      report(checks);
-      if(!m_pull.active) {
-        return;
-      }
-      const QJsonArray runs = checks->error() == QNetworkReply::NoError
-                                  ? QJsonDocument::fromJson(checks->readAll()).object().value(QStringLiteral("check_runs")).toArray()
-                                  : QJsonArray();
-      QNetworkReply* status = m_nam->get(buildRequest(base + QStringLiteral("/repos/%1/commits/%2/status").arg(repo, sha)));
-      connect(status, &QNetworkReply::finished, this, [this, status, i, runs, repo, sha, report]() {
-        status->deleteLater();
-        report(status);
-        if(!m_pull.active) {
-          return;
-        }
-        QString combined;
-        if(status->error() == QNetworkReply::NoError) {
-          const QJsonObject o = QJsonDocument::fromJson(status->readAll()).object();
-          // An empty combined status says "pending" with no statuses at all.
-          if(!o.value(QStringLiteral("statuses")).toArray().isEmpty()) {
-            combined = o.value(QStringLiteral("state")).toString();
-          }
-        }
-        const QString state = heap::ci::githubState(runs, combined);
-        const QString url = m_pull.ciTasks.at(i).url.isEmpty() ? QString() : m_pull.ciTasks.at(i).url + QStringLiteral("/checks");
-        storeCi(i, state, url, sha, QString(), sha, state.isEmpty() ? QString() : sha);
-        nextCi();
-      });
-    });
+    nextCi();
   });
 }
 
-void RestIssueProvider::getFollowing(const QString& url, const std::function<void(QNetworkReply*)>& done, int redirects) {
+// Check refresh, the failed-jobs panel and retry must see the same complete
+// attempt. Follow page numbers only, never a URL from a response header.
+void RestIssueProvider::ciJobsPage(const QString& project,
+                                   const QString& ref,
+                                   const JsonResult& done,
+                                   const std::shared_ptr<JobPages>& previous) {
+  const bool lab = id() == QLatin1String("gitlab");
+  static const QRegularExpression commit(QStringLiteral("^[a-fA-F0-9]{1,64}$"));
+  const bool projectNumber = lab && project.toULongLong() > 0 && QString::number(project.toULongLong()) == project;
+  if((!projectNumber && !tickets::validProject(project, lab)) ||
+     (lab ? (ref.toULongLong() == 0 || QString::number(ref.toULongLong()) != ref) : !commit.match(ref).hasMatch())) {
+    done({}, QStringLiteral("ci.invalid"));
+    return;
+  }
+  auto pages = previous ? previous : std::make_shared<JobPages>();
+  auto path = repositoryPath(project) + (lab ? QStringLiteral("/pipelines/") + ref + QStringLiteral("/jobs?per_page=100")
+                                             : QStringLiteral("/commits/") + ref + QStringLiteral("/check-runs?per_page=100"));
+  if(pages->page > 1) {
+    path += QStringLiteral("&page=") + QString::number(pages->page);
+  }
+  forgePage(path,
+            "GET",
+            {},
+            heap::net::features::ci(id()),
+            [this, pages, project, ref, lab, done](const QJsonValue& value, const QString& error, const QNetworkReply* reply) {
+              const auto obj = value.toObject();
+              const auto data = lab ? value : obj.value(QStringLiteral("check_runs"));
+              if(!error.isEmpty() || !data.isArray() || !reply) {
+                done({}, error.isEmpty() ? QStringLiteral("ci.invalid") : error);
+                return;
+              }
+              const auto count = lab ? reply->rawHeader("X-Total") : QByteArray();
+              const int total = lab ? (count.isEmpty() ? -1 : count.toInt()) : obj.value(QStringLiteral("total_count")).toInt(-1);
+              const auto jobs = data.toArray();
+              if((total >= 0 && pages->total >= 0 && pages->total != total) || total > 10000 || jobs.size() > 100) {
+                done({}, QStringLiteral("ci.invalid"));
+                return;
+              }
+              if(total >= 0) {
+                pages->total = total;
+              }
+              for(const auto& item : jobs) {
+                const auto row = item.toObject();
+                const auto job = tickets::text(row, "id");
+                const auto run =
+                    lab ? tickets::text(row.value(QStringLiteral("pipeline")).toObject(), "id") : tickets::text(row, "head_sha");
+                if(job.toULongLong() == 0 || QString::number(job.toULongLong()) != job || pages->ids.contains(job) ||
+                   tickets::text(row, "status").isEmpty() || (!run.isEmpty() && run != ref)) {
+                  done({}, QStringLiteral("ci.changed"));
+                  return;
+                }
+                pages->ids.insert(job);
+                // Keep only the display and identity fields. GitHub check text can
+                // be large, and GitLab returns full user and project records.
+                QJsonObject kept;
+                for(const char* key :
+                    {"id", "name", "status", "conclusion", "stage", "duration", "started_at", "completed_at", "web_url", "html_url"}) {
+                  kept.insert(QLatin1String(key), row.value(QLatin1String(key)));
+                }
+                if(lab) {
+                  kept.insert(QStringLiteral("pipeline"), QJsonObject{{QStringLiteral("id"), run}});
+                  kept.insert(QStringLiteral("environment"), QJsonObject{{QStringLiteral("name"), heap::ci::jobEnvironment(row)}});
+                } else {
+                  kept.insert(QStringLiteral("app"),
+                              QJsonObject{{QStringLiteral("slug"), tickets::text(row.value(QStringLiteral("app")).toObject(), "slug")}});
+                  kept.insert(QStringLiteral("output"),
+                              QJsonObject{{QStringLiteral("summary"),
+                                           tickets::text(row.value(QStringLiteral("output")).toObject(), "summary").left(2000)}});
+                }
+                pages->rows.append(kept);
+              }
+              const auto next = reply->rawHeader("X-Next-Page");
+              const bool more = !nextLinkFromHeader(reply->rawHeader("Link")).isEmpty() || !next.isEmpty() ||
+                                (pages->total >= 0 ? pages->rows.size() < pages->total : jobs.size() == 100);
+              if((!next.isEmpty() && next.toInt() != pages->page + 1) || (pages->total >= 0 && pages->rows.size() > pages->total) ||
+                 (more && (jobs.isEmpty() || pages->page >= 100 || pages->total == pages->rows.size()))) {
+                done({}, QStringLiteral("ci.invalid"));
+                return;
+              }
+              if(more) {
+                ++pages->page;
+                ciJobsPage(project, ref, done, pages);
+                return;
+              }
+              done(pages->rows, {});
+            });
+}
+
+void RestIssueProvider::readReviewCi(ExternalTask task, const CiResult& done) {
+  const auto feature = heap::net::features::ci(id());
+  const bool lab = id() == QLatin1String("gitlab");
+  forgeRequest(
+      reviewPath(task), "GET", {}, feature, [this, task, lab, feature, done](const QJsonValue& value, const QString& error) mutable {
+        const auto mr = value.toObject();
+        if(!error.isEmpty() || mr.isEmpty()) {
+          done({}, error.isEmpty() ? QStringLiteral("ci.invalid") : error);
+          return;
+        }
+        const auto head = lab ? mr.value(QStringLiteral("sha")).toString()
+                              : mr.value(QStringLiteral("head")).toObject().value(QStringLiteral("sha")).toString();
+        const auto state = mr.value(QStringLiteral("state")).toString();
+        if(!state.isEmpty()) {
+          task.details.insert(QStringLiteral("state"), state);
+        }
+        if(!head.isEmpty()) {
+          task.details.insert(QStringLiteral("headSha"), head);
+        }
+        if(lab) {
+          const auto p = heap::ci::gitlabPipeline(mr);
+          if(head.isEmpty() && p.state.isEmpty() && state.isEmpty()) {
+            done({}, QStringLiteral("ci.invalid"));
+            return;
+          }
+          setCiDetails(task.details, p.state, p.url, p.id, p.at, p.sha, p.head);
+          done(task, {});
+          return;
+        }
+        if(head.isEmpty()) {
+          done({}, QStringLiteral("ci.invalid"));
+          return;
+        }
+        // Search items omit the branch names and pending reviewers. Use
+        // the PR already read for this run, including an explicit empty list.
+        const auto branch = mr.value(QStringLiteral("head")).toObject().value(QStringLiteral("ref")).toString();
+        if(!branch.isEmpty()) {
+          task.details.insert(QStringLiteral("sourceBranch"), branch);
+        }
+        const auto reviewers = mr.value(QStringLiteral("requested_reviewers"));
+        if(reviewers.isArray()) {
+          QJsonArray logins;
+          for(const auto& item : reviewers.toArray()) {
+            const auto login = item.toObject().value(QStringLiteral("login")).toString();
+            if(!login.isEmpty()) {
+              logins.append(login);
+            }
+          }
+          task.details.insert(QStringLiteral("reviewers"), logins);
+        }
+        const auto base = repositoryPath(task.project) + QStringLiteral("/commits/") + head;
+        ciJobsPage(task.project, head, [this, task, base, feature, head, done](const QJsonValue& result, const QString& err) {
+          const auto runs = result.toArray();
+          if(!err.isEmpty() || !result.isArray()) {
+            done({}, err.isEmpty() ? QStringLiteral("ci.invalid") : err);
+            return;
+          }
+          forgeRequest(
+              base + QStringLiteral("/status"), "GET", {}, feature, [task, head, runs, done](const QJsonValue& result, const QString& err) {
+                const auto status = result.toObject();
+                const auto combined = status.value(QStringLiteral("statuses")).toArray().isEmpty()
+                                          ? QString()
+                                          : status.value(QStringLiteral("state")).toString();
+                const auto state = heap::ci::githubState(runs, combined);
+                if(state != QLatin1String("failed") && (!err.isEmpty() || !status.value(QStringLiteral("statuses")).isArray())) {
+                  done({}, err.isEmpty() ? QStringLiteral("ci.invalid") : err);
+                  return;
+                }
+                auto updated = task;
+                setCiDetails(updated.details, state, task.url + QStringLiteral("/checks"), head, {}, head, head);
+                updated.details.insert(QStringLiteral("ciAttempt"), heap::ci::githubAttempt(runs));
+                done(updated, {});
+              });
+        });
+      });
+}
+
+void RestIssueProvider::retryCiJob(const ExternalTask& review, const QVariantMap& job, const Current& stillCurrent, const CiResult& done) {
+  const auto jobId = job.value(QStringLiteral("id")).toString();
+  const auto head = review.details.value(QStringLiteral("headSha")).toString();
+  const auto ref = review.details.value(QStringLiteral("ciRef")).toString();
+  const auto name = job.value(QStringLiteral("name")).toString();
+  const auto feature = heap::net::features::ci(id());
+  const bool lab = id() == QLatin1String("gitlab");
+  if(!matchesReview(review) || !m_cfg.value(QStringLiteral("writeCi")).toBool() || !stillCurrent || !stillCurrent() || head.isEmpty() ||
+     ref.isEmpty() || name.isEmpty() || jobId.toULongLong() == 0 || QString::number(jobId.toULongLong()) != jobId ||
+     !job.value(QStringLiteral("hasLog")).toBool() || !job.value(QStringLiteral("retryable"), true).toBool() ||
+     review.details.value(QStringLiteral("pipeline")) != QLatin1String("failed") ||
+     review.details.value(QStringLiteral("ciHead")) != head) {
+    done({}, QStringLiteral("ci.changed"));
+    return;
+  }
+  refreshReviewCi(
+      review,
+      false,
+      [this, review, job, jobId, head, ref, name, feature, lab, stillCurrent, done](const ExternalTask& fresh, const QString& error) {
+        if(!error.isEmpty()) {
+          done({}, error);
+          return;
+        }
+        const auto state = fresh.details.value(QStringLiteral("state")).toString();
+        if(!stillCurrent() || (state != QLatin1String("opened") && state != QLatin1String("open")) || runStamp(fresh) != runStamp(review) ||
+           fresh.details.value(QStringLiteral("headSha")) != head || fresh.details.value(QStringLiteral("ciHead")) != head ||
+           fresh.details.value(QStringLiteral("ciAttempt")) != review.details.value(QStringLiteral("ciAttempt"))) {
+          done(fresh, QStringLiteral("ci.changed"));
+          return;
+        }
+        const auto generation = m_reviewGeneration;
+        const auto path = repositoryPath(review.project);
+        const auto verifyJob = [this, fresh, job, jobId, head, ref, name, feature, lab, generation, path, stillCurrent, done](
+                                   const QJsonValue& value, const QString& error) {
+          if(!error.isEmpty()) {
+            done({}, error);
+            return;
+          }
+          bool verified = false;
+          if(lab) {
+            for(const auto& item : value.toArray()) {
+              const auto j = item.toObject();
+              if(j.value(QStringLiteral("id")).toVariant().toString() == jobId && j.value(QStringLiteral("name")) == name &&
+                 j.value(QStringLiteral("status")) == QLatin1String("failed") &&
+                 j.value(QStringLiteral("stage")).toString() == job.value(QStringLiteral("stage")).toString() &&
+                 heap::ci::jobEnvironment(j) == job.value(QStringLiteral("environment")).toString() &&
+                 j.value(QStringLiteral("pipeline")).toObject().value(QStringLiteral("id")).toVariant().toString() == ref) {
+                verified = true;
+                break;
+              }
+            }
+          } else {
+            const auto j = value.toObject();
+            const auto checkUrl = QUrl(j.value(QStringLiteral("check_run_url")).toString());
+            const auto expected = QUrl(resolvedBaseUrl() + path + QStringLiteral("/check-runs/") + jobId);
+            verified = checkUrl == expected && job.value(QStringLiteral("stage")).toString() == QLatin1String("github-actions") &&
+                       j.value(QStringLiteral("id")).toVariant().toString() == jobId && j.value(QStringLiteral("name")) == name &&
+                       j.value(QStringLiteral("head_sha")) == head && j.value(QStringLiteral("status")) == QLatin1String("completed") &&
+                       (j.value(QStringLiteral("conclusion")) == QLatin1String("failure") ||
+                        j.value(QStringLiteral("conclusion")) == QLatin1String("timed_out")) &&
+                       fresh.details.value(QStringLiteral("ciAttempt")).toString().split(QChar(',')).contains(jobId);
+          }
+          if(!verified || retired() || m_pull.active || generation != m_reviewGeneration || !stillCurrent() ||
+             !m_cfg.value(QStringLiteral("writeCi")).toBool()) {
+            done({}, QStringLiteral("ci.changed"));
+            return;
+          }
+          const auto target = lab ? path + QStringLiteral("/jobs/") + jobId + QStringLiteral("/retry")
+                                  : path + QStringLiteral("/actions/jobs/") + jobId + QStringLiteral("/rerun");
+          // A single POST. If it loses its response, the next user action is
+          // a read of the current attempt, never an automatic second POST.
+          forgeRequest(
+              target,
+              "POST",
+              {},
+              feature,
+              [this, fresh, lab, name, ref, jobId, generation, done](const QJsonValue& result, const QString& error) {
+                if(!error.isEmpty()) {
+                  done({}, error);
+                  return;
+                }
+                auto updated = fresh;
+                if(lab) {
+                  const auto retry = result.toObject();
+                  const auto newId = retry.value(QStringLiteral("id")).toVariant().toString();
+                  if(newId.toULongLong() == 0 || newId == jobId || retry.value(QStringLiteral("name")) != name ||
+                     retry.value(QStringLiteral("pipeline")).toObject().value(QStringLiteral("id")).toVariant().toString() != ref) {
+                    done({}, QStringLiteral("ci.unconfirmed"));
+                    return;
+                  }
+                  updated.details.insert(QStringLiteral("retryJobId"), newId);
+                }
+                // GitHub only acknowledges the request. The actual CI verdict will
+                // come from the next read, never from this response.
+                updated.details.insert(QStringLiteral("pipeline"), QStringLiteral("pending"));
+                if(!m_pull.active && generation == m_reviewGeneration && !retired()) {
+                  rememberReviewCi(updated, lab);
+                }
+                done(updated, {});
+              });
+        };
+        if(lab) {
+          ciJobsPage(review.project, ref, verifyJob);
+        } else {
+          forgeRequest(path + QStringLiteral("/actions/jobs/") + jobId, "GET", {}, feature, verifyJob);
+        }
+      });
+}
+
+void RestIssueProvider::getFollowing(const QString& url, const LogResult& done, int redirects) {
   const QUrl target(url, QUrl::StrictMode);
   if(!target.isValid() || target.host().isEmpty() || !target.userInfo().isEmpty() ||
      (target.scheme() != QLatin1String("https") && target.scheme() != QLatin1String("http")) || redirects > 5) {
-    done(nullptr);
+    done(nullptr, {});
     return;
   }
   // A signed link of its own: no token goes with any redirected request.
@@ -898,16 +1779,24 @@ void RestIssueProvider::getFollowing(const QString& url, const std::function<voi
   req.setRawHeader("User-Agent", "tabless-sync");
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   QNetworkReply* reply = m_nam->get(req);
-  connect(reply, &QNetworkReply::finished, this, [this, reply, done, redirects]() {
+  auto log = std::make_shared<heap::ci::LogWindow>();
+  reply->setReadBufferSize(64 * 1024);
+  connect(reply, &QIODevice::readyRead, this, [reply, log] {
+    log->append(reply->readAll());
+  });
+  connect(reply, &QNetworkReply::finished, this, [this, reply, done, redirects, log]() {
     reply->deleteLater();
     const QUrl to = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
     if(reply->error() != QNetworkReply::NoError || to.isEmpty()) {
-      done(reply);
+      if(reply->bytesAvailable()) {
+        log->append(reply->readAll());
+      }
+      done(reply, log->bytes());
       return;
     }
     const QUrl next = reply->url().resolved(to);
     if(reply->url().scheme() == QLatin1String("https") && next.scheme() != QLatin1String("https")) {
-      done(nullptr);
+      done(nullptr, {});
       return;
     }
     getFollowing(next.toString(QUrl::FullyEncoded), done, redirects + 1);
@@ -923,28 +1812,26 @@ void RestIssueProvider::fetchCiJobs(const QString& externalId, const QString& pr
     emit ciJobsFetched(externalId, {}, QStringLiteral("no pipeline"), {});
     return;
   }
-  const QString base = resolvedBaseUrl();
   const bool gitlab = m_desc.ciStyle == QLatin1String("gitlab");
-  const QString url = gitlab ? base + QStringLiteral("/api/v4/projects/%1/pipelines/%2/jobs?per_page=100")
-                                          .arg(QString::fromLatin1(QUrl::toPercentEncoding(project)), ref)
-                             : base + QStringLiteral("/repos/%1/commits/%2/check-runs?per_page=100").arg(project, ref);
-  QNetworkReply* reply = m_nam->get(buildRequest(url));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, gitlab]() {
-    reply->deleteLater();
-    if(reply->error() != QNetworkReply::NoError) {
-      emit ciJobsFetched(externalId, {}, describeReplyError(reply), {});
+  ciJobsPage(project, ref, [this, externalId, gitlab](const QJsonValue& data, const QString& error) {
+    if(!error.isEmpty()) {
+      emit ciJobsFetched(externalId, {}, error, {});
       return;
     }
     // Every job of the run, read once: the failed ones and how far it got.
-    const QByteArray raw = reply->readAll();
+    const auto rows = data.toArray();
     emit ciJobsFetched(externalId,
-                       gitlab ? heap::ci::gitlabFailedJobs(raw) : heap::ci::githubFailedChecks(raw),
+                       gitlab ? heap::ci::gitlabFailedJobs(rows) : heap::ci::githubFailedChecks(rows),
                        QString(),
-                       gitlab ? heap::ci::gitlabJobCounts(raw) : heap::ci::githubCheckCounts(raw));
+                       gitlab ? heap::ci::gitlabJobCounts(rows) : heap::ci::githubCheckCounts(rows));
   });
 }
 
 void RestIssueProvider::fetchCiLog(const QString& externalId, const QString& project, const QString& jobId) {
+  if(throttledUntil().isValid()) {
+    emit ciLogFetched(externalId, jobId, QString(), describeHttpError(429, {}, {}));
+    return;
+  }
   if(m_desc.ciStyle.isEmpty()) {
     emit ciLogFetched(externalId, jobId, QString(), QStringLiteral("unsupported"));
     return;
@@ -958,21 +1845,37 @@ void RestIssueProvider::fetchCiLog(const QString& externalId, const QString& pro
       m_desc.ciStyle == QLatin1String("gitlab")
           ? base + QStringLiteral("/api/v4/projects/%1/jobs/%2/trace").arg(QString::fromLatin1(QUrl::toPercentEncoding(project)), jobId)
           : base + QStringLiteral("/repos/%1/actions/jobs/%2/logs").arg(project, jobId);
-  getFollowing(url, [this, externalId, jobId](QNetworkReply* reply) {
+  getFollowing(url, [this, externalId, jobId](QNetworkReply* reply, const QByteArray& raw) {
     if(reply == nullptr) {
       emit ciLogFetched(externalId, jobId, QString(), QStringLiteral("Unsafe or excessive log redirect"));
       return;
     }
+    const auto origin = QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment;
+    if(reply->url().adjusted(origin) == QUrl(resolvedBaseUrl()).adjusted(origin)) {
+      recordServerDelay(reply);
+    }
     if(reply->error() != QNetworkReply::NoError) {
-      emit ciLogFetched(externalId, jobId, QString(), describeReplyError(reply));
+      emit ciLogFetched(externalId, jobId, QString(), describeHttpError(replyHttpStatus(reply), raw.left(8192), reply->errorString()));
       return;
     }
-    // Its end is what matters: a huge log is read from the last few MB.
-    QByteArray raw = reply->readAll();
-    if(raw.size() > heap::ci::kLogMaxBytes) {
-      raw = raw.right(heap::ci::kLogMaxBytes);
-    }
-    emit ciLogFetched(externalId, jobId, heap::ci::logTail(raw), QString());
+    // Parsing the log is independent of the provider. Destroying a session
+    // retires the watcher without blocking the UI on a worker thread.
+    auto promise = std::make_shared<QPromise<QString>>();
+    auto* watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, externalId, jobId] {
+      watcher->deleteLater();
+      if(!retired() && !watcher->isCanceled()) {
+        emit ciLogFetched(externalId, jobId, watcher->result(), {});
+      }
+    });
+    promise->start();
+    watcher->setFuture(promise->future());
+    QThreadPool::globalInstance()->start(
+        [raw, promise] {
+          promise->addResult(heap::ci::logTail(raw));
+          promise->finish();
+        },
+        -1);
   });
 }
 
@@ -980,7 +1883,7 @@ void RestIssueProvider::finishPull(const QString& truncatedReason) {
   // The review lists come after the issues, whatever became of the issues.
   if(!m_pull.review) {
     const QStringList roles = reviewRoles();
-    if(!roles.isEmpty()) {
+    if(!roles.isEmpty() && !throttledUntil().isValid()) {
       m_pull.issuesTruncated = truncatedReason;
       startReviews(roles);
       return;
@@ -1020,60 +1923,138 @@ QString RestIssueProvider::commentsUrl(const QString& externalId, const QString&
   return resolvedBaseUrl() + expand(tmpl, extra);
 }
 
-void RestIssueProvider::postComment(const QString& externalId, const QString& project, const QString& body, const CommentResult& done) {
+bool RestIssueProvider::matchesCommentTarget(const ExternalTask& task) const {
+  const bool lab = id() == QLatin1String("gitlab");
+  const bool tea = teaServer(id());
+  if(retired() || !isConfigured() || task.providerId != id() || (!lab && !tea && id() != QLatin1String("github")) ||
+     !tickets::validProject(task.project, lab)) {
+    return false;
+  }
+  const auto kind = task.details.value(QStringLiteral("kind")).toString();
+  if(kind == QLatin1String("mr") || kind == QLatin1String("pr")) {
+    return matchesReview(task);
+  }
+  const auto base = tea ? resolvedBaseUrl() : ticketSite();
+  const auto path = lab ? QStringLiteral("/-/issues/") : QStringLiteral("/issues/");
+  return task.externalId.toULongLong() > 0 && QString::number(task.externalId.toULongLong()) == task.externalId &&
+         QUrl(task.url).adjusted(QUrl::StripTrailingSlash) == QUrl(base + QChar('/') + task.project + path + task.externalId);
+}
+
+void RestIssueProvider::postComment(
+    const QString& externalId, const QString& project, const QString& body, const TicketCurrent& current, const CommentResult& done) {
   const bool gitlab = id() == QLatin1String("gitlab");
   const auto number = gitlab && externalId.startsWith(QChar('!')) ? externalId.mid(1) : externalId;
-  if((!gitlab && id() != QLatin1String("github")) || !isConfigured() || number.toULongLong() == 0 || project.isEmpty() ||
-     body.trimmed().isEmpty() || m_desc.commentsPathTemplate.isEmpty()) {
+  if((!gitlab && id() != QLatin1String("github")) || retired() || !isConfigured() || !current || !current() || number.toULongLong() == 0 ||
+     QString::number(number.toULongLong()) != number || !tickets::validProject(project, gitlab) || body.trimmed().isEmpty() ||
+     m_desc.commentsPathTemplate.isEmpty()) {
     done(false, QStringLiteral("unsupported"));
+    return;
+  }
+  if(throttledUntil().isValid()) {
+    done(false, describeHttpError(429, {}, {}));
     return;
   }
   QUrl url(commentsUrl(externalId, project));
   url.setQuery(QString());
   auto request = buildRequest(url.toString(QUrl::FullyEncoded));
+  request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
   const auto payload = QJsonDocument(QJsonObject{{QStringLiteral("body"), body}}).toJson(QJsonDocument::Compact);
   auto* reply = m_nam->post(request, payload);
-  connect(reply, &QNetworkReply::finished, this, [reply, done]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, done, body]() {
     reply->deleteLater();
     if(reply->error() != QNetworkReply::NoError) {
+      recordServerDelay(reply);
       done(false, replyHttpStatus(reply) > 0 ? describeReplyError(reply) : QString());
       return;
     }
     const auto result = QJsonDocument::fromJson(reply->readAll()).object();
-    const bool created = replyHttpStatus(reply) == 201 && result.value(QStringLiteral("id")).toInteger() > 0;
+    const bool created = replyHttpStatus(reply) == 201 && result.value(QStringLiteral("id")).toInteger() > 0 &&
+                         result.value(QStringLiteral("body")).toString().trimmed() == body.trimmed();
     done(created, {});
   });
 }
 
-void RestIssueProvider::fetchComments(const QString& externalId, const QString& project) {
+void RestIssueProvider::fetchComments(const QString& externalId, const QString& project, int cursor, const CommentsResult& done) {
+  if(throttledUntil().isValid()) {
+    done({}, -1, 0, describeHttpError(429, {}, {}));
+    return;
+  }
   if(m_desc.commentsPathTemplate.isEmpty()) {
-    emit commentsFetched(externalId, {}, QStringLiteral("unsupported"));
+    done({}, -1, 0, QStringLiteral("unsupported"));
     return;
   }
-  if(!isConfigured() || externalId.isEmpty()) {
-    emit commentsFetched(externalId, {}, QStringLiteral("not configured"));
+  if(!isConfigured() || externalId.isEmpty() || retired() || cursor < 0 || cursor > 70000000) {
+    done({}, -1, 0, QStringLiteral("not configured"));
     return;
   }
-  const QString url = commentsUrl(externalId, project);
-
-  QNetworkReply* reply = m_nam->get(buildRequest(url));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId]() {
+  QString url = commentsUrl(externalId, project);
+  if(cursor > 0) {
+    url += QStringLiteral("&page=") + QString::number(cursor);
+  }
+  auto req = buildRequest(url);
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  QNetworkReply* reply = m_nam->get(req);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, project, cursor, done]() {
     reply->deleteLater();
-    if(reply->error() != QNetworkReply::NoError) {
-      emit commentsFetched(externalId, {}, describeReplyError(reply));
+    if(retired() || reply->error() != QNetworkReply::NoError || replyHttpStatus(reply) != 200) {
+      done({}, -1, 0, describeReplyError(reply));
       return;
     }
-    QVector<ExternalComment> comments = parseCommentsWithMap(reply->readAll(), m_desc.comments);
-    // GitHub and Gitea have no sort parameter and answer oldest-first.
-    if(m_desc.comments.newestLast) {
+    const auto raw = reply->readAll();
+    const bool oldestFirst = m_desc.comments.newestLast;
+    const bool lab = id() == QLatin1String("gitlab");
+    const auto doc = QJsonDocument::fromJson(raw);
+    if((oldestFirst || lab) && !doc.isArray()) {
+      done({}, -1, 0, QStringLiteral("invalid response"));
+      return;
+    }
+    int total = -1;
+    int older = 0;
+    if(oldestFirst) {
+      // GitHub, Gitea and Forgejo return the oldest page first. Only use the numeric page
+      // from Link; never forward credentials to a server-supplied URL.
+      const auto links = reply->rawHeader("Link");
+      const auto count = teaServer(id()) ? reply->rawHeader("X-Total-Count").toInt() : 0;
+      if(cursor == 0 && (count > 30 || !nextLinkFromHeader(links).isEmpty())) {
+        static const QRegularExpression last(QStringLiteral("<([^>]+)>\\s*;\\s*rel=\"last\""));
+        const auto target = last.match(QString::fromLatin1(links)).captured(1);
+        const auto page =
+            target.isEmpty() && count > 30 ? 1 + (count - 1) / 30 : QUrlQuery(QUrl(target)).queryItemValue(QStringLiteral("page")).toInt();
+        if(page <= 1) {
+          done({}, -1, 0, QStringLiteral("invalid response"));
+          return;
+        }
+        fetchComments(externalId, project, page, done);
+        return;
+      }
+      older = qMax(0, cursor - 1);
+      total = count > 0 ? count : older * 30 + static_cast<int>(doc.array().size());
+    } else if(lab) {
+      const int page = qMax(1, cursor);
+      if(reply->rawHeader("X-Next-Page").toInt() > page || !nextLinkFromHeader(reply->rawHeader("Link")).isEmpty()) {
+        older = page + 1;
+      }
+    }
+    QVector<ExternalComment> comments = parseCommentsWithMap(raw, m_desc.comments);
+    if(oldestFirst) {
       std::reverse(comments.begin(), comments.end());
     }
-    emit commentsFetched(externalId, comments, QString());
+    done(comments, total, older, {});
   });
 }
 
 namespace {
+
+bool matchingIssue(const QVector<ExternalTask>& parsed, const QString& externalId, const QString& project) {
+  if(parsed.size() != 1 || parsed.front().externalId != externalId || parsed.front().status.isEmpty()) {
+    return false;
+  }
+  const ExternalTask& issue = parsed.front();
+  // A numeric GitLab project id cannot be compared to the full path.
+  return project.isEmpty() || issue.project.isEmpty() || (issue.providerId == QLatin1String("gitlab") && project.toLongLong() > 0) ||
+         project.compare(issue.project, Qt::CaseInsensitive) == 0;
+}
 
 // The logins an issue is assigned to: every entry of `assignees`, plus the
 // single `assignee` older APIs still fill in.
@@ -1137,10 +2118,12 @@ void RestIssueProvider::checkIssue(const QString& externalId, const QString& pro
     extra.insert(m_desc.scopeKey, project);
   }
   const QString base = resolvedBaseUrl();
-  QNetworkReply* reply = m_nam->get(buildRequest(base + expand(m_desc.issuePathTemplate, extra)));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, base, project, answer]() {
+  auto req = buildRequest(base + expand(m_desc.issuePathTemplate, extra));
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+  QNetworkReply* reply = m_nam->get(req);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, base, project, externalId, answer]() {
     reply->deleteLater();
-    if(reply->error() != QNetworkReply::NoError) {
+    if(reply->error() != QNetworkReply::NoError || replyHttpStatus(reply) != 200) {
       const int status = replyHttpStatus(reply);
       answer(false, status, describeReplyError(reply), QString(), FilterUnknown);
       return;
@@ -1149,7 +2132,7 @@ void RestIssueProvider::checkIssue(const QString& externalId, const QString& pro
     const QByteArray list = raw.startsWith('{') ? '[' + raw + ']' : raw;
     const QVector<ExternalTask> parsed =
         m_desc.parser ? m_desc.parser(list, base) : parseWithFieldMap(list, m_desc.fields, m_desc.id, base);
-    if(parsed.size() != 1) {
+    if(!matchingIssue(parsed, externalId, project)) {
       answer(false, -1, QStringLiteral("the tracker's answer did not describe the issue"), QString(), FilterUnknown);
       return;
     }
@@ -1192,9 +2175,7 @@ void RestIssueProvider::pushStatusChange(const QString& externalId, const QStrin
     return;
   }
   if(m_desc.pushPathTemplate.isEmpty()) {
-    // Pull-only provider: report success without touching the remote so
-    // moving a linked task never spams the log with "push failed".
-    emit taskPushed(externalId, project, true, QStringLiteral("pull-only"), QString());
+    emit taskPushed(externalId, project, false, QStringLiteral("pull-only"), QString());
     return;
   }
   // The issue's own repo, when the card knows it. A "my issues" pull has no
@@ -1223,6 +2204,7 @@ void RestIssueProvider::pushStatusChange(const QString& externalId, const QStrin
   const QString url = base + expand(m_desc.pushPathTemplate, extra);
 
   QNetworkRequest req = buildRequest(url);
+  req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
   QByteArray body;
   if(!m_desc.pushBodyTemplate.isEmpty()) {
     body = m_desc.pushBodyTemplate;
@@ -1230,9 +2212,9 @@ void RestIssueProvider::pushStatusChange(const QString& externalId, const QStrin
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
   }
   QNetworkReply* reply = m_nam->sendCustomRequest(req, m_desc.pushMethod.toUtf8(), body);
-  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, project, base]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, project, base, state]() {
     reply->deleteLater();
-    if(reply->error() != QNetworkReply::NoError) {
+    if(reply->error() != QNetworkReply::NoError || replyHttpStatus(reply) != 200) {
       emit taskPushed(externalId, project, false, describeReplyError(reply), QString());
       return;
     }
@@ -1245,7 +2227,14 @@ void RestIssueProvider::pushStatusChange(const QString& externalId, const QStrin
     }
     const QVector<ExternalTask> parsed =
         m_desc.parser ? m_desc.parser(issue, base) : parseWithFieldMap(issue, m_desc.fields, m_desc.id, base);
-    emit taskPushed(externalId, project, true, QString(), parsed.size() == 1 ? parsed.first().status : QString());
+    const auto expected = state == QLatin1String("close")    ? QStringLiteral("closed")
+                          : state == QLatin1String("reopen") ? QStringLiteral("opened")
+                                                             : state;
+    if(!matchingIssue(parsed, externalId, project) || parsed.first().status != expected) {
+      emit taskPushed(externalId, project, false, QStringLiteral("the tracker did not confirm the requested status"), QString());
+      return;
+    }
+    emit taskPushed(externalId, project, true, QString(), parsed.first().status);
   });
 }
 

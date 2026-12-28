@@ -94,6 +94,9 @@ struct MdInline {
   // Link, Image and WikiLink.
   QString href;
   QString title;
+  // The target may be in a reference definition, outside the owning block.
+  // Keep this separate from span so it cannot change the block's extent.
+  int hrefByteOffset = -1;
 
   // Where the *content* of this node came from, when it is a slice of the
   // source. Synthesized text (an entity, a normalised line break) leaves this

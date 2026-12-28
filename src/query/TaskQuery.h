@@ -2,8 +2,6 @@
 
 #include "Models.h"
 
-#include "query/QueryParser.h"
-
 #include <QDate>
 #include <QSet>
 #include <QString>
@@ -14,6 +12,8 @@
 #include <functional>
 
 namespace heap::query {
+
+enum class Op { Eq, In, Lt, Le, Gt, Ge };
 
 // A search-box query with its date literals resolved and its free text
 // separated out, ready to test rows against.
@@ -49,6 +49,7 @@ namespace heap::query {
 //   sprint:current  sprint:none  sprint:14   a Jira sprint (APP-255): the
 //                             active one, none, or a part of its name
 //   -clause   -#tag  -word    negation
+//   source:jira (p0 OR p1)    nested groups, AND binds more tightly than OR
 //   a OR b    a | b           either side (clauses on each side are ANDed;
 //                             a side's words are one of its clauses)
 //
@@ -131,20 +132,27 @@ class TaskQuery {
     QString field;
     Op op = Op::Eq;
     QStringList values;       // lowercased
-    QSet<QString> statusIds;  // `status`: the column ids the values named
+    QSet<QString> exactIds;   // Exact column ids for `status`, or local task ids for `id`.
     QDate date;               // resolved for `deadline`; invalid otherwise
     QDate dateTo;             // `deadline:week`: the end of the range
     QString special;          // `deadline`: "none" | "overdue" | "range"
     int minutes = 0;          // `estimate`: the value compared against
     bool negate = false;
+    int nested = -1;
+  };
+
+  struct Group {
+    QVector<Clause> clauses;
+    int next = -1;
+    qsizetype mergeStart = 0;
   };
 
   bool clauseMatches(const Clause& c, const Task& t, const QString& haystack) const;
-  static bool mergeSingleValued(QVector<Clause>& group, const Clause& cl);
+  static bool mergeSingleValued(Group& group, const Clause& cl);
 
-  // OR of AND-groups.
-  QVector<QVector<Clause>> m_groups;
-  QStringList m_negatedWords;
+  // OR of AND groups, with child groups in the same vector.
+  QVector<Group> m_groups;
+  bool m_malformed = false;
   QString m_freeText;
   QStringList m_unknown;
   QDate m_today;

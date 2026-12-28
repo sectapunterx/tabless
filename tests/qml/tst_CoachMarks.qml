@@ -208,7 +208,7 @@ TestCase {
         press(cm, "coachmark-secondary");
         const body2 = text(cm, "coachmark-body");
         verify(body2.indexOf(I18n.t("settings.git.link")) >= 0, body2);
-        verify(body2.indexOf(I18n.t("settings.git.autoMove")) >= 0 || I18n.lang === "ru", body2);
+        verify(body2.indexOf(I18n.t("settings.git.autoMove")) >= 0, body2);
         cm.close();
     }
 
@@ -335,6 +335,7 @@ TestCase {
                 id: cardItem
                 x: 40; y: 80; width: 260; height: 70
                 property var task: ({ id: "PAY-412", title: "Retry webhooks" })
+                function openCi() { fw.commands = fw.commands.concat(["ci:" + cardItem.task.id]); }
                 Rectangle { objectName: "tc-ci"; x: 8; y: 44; width: 30; height: 16 }
             }
             Rectangle { objectName: "view-header-title"; x: 40; y: 10; width: 200; height: 30 }
@@ -381,17 +382,29 @@ TestCase {
         compare(text(card, "coachmark-primary"), I18n.t("coach.f.try"));
         compare(text(card, "coachmark-secondary"), I18n.t("coach.later"));
         find(card, "coachmark-primary").clicked();
-        tryVerify(function () { return w.shown.length === 1; }, 1000);
-        compare(w.shown[0], "PAY-412");
+        tryVerify(function () { return w.commands.length === 1; }, 1000);
+        compare(w.commands[0], "ci:PAY-412");
         tryVerify(function () { return AppController.coachMarkSeen("ciPanel"); }, 1000);
         wait(100);
-        compare(w.shown.length, 1, "once");
+        compare(w.commands.length, 1, "once");
+        compare(w.shown.length, 0, "CI opens directly on the card");
         compare(snapshot(), before, "a setting changed");
     }
 
-    // Every feature hint's "Try it" runs a command, never a setting: the
-    // standup draft opens once though Settings → Safety net keeps it off.
+    // Every feature hint's "Try it" opens a dialog without turning a tool on.
     function test_every_try_is_a_command_not_a_setting() {
+        const saved = AppController.appSettingsJson;
+        try {
+            AppController.setSafetySetting("standupDraft", false);
+            verify(!AppController.offerCoachMark("standupDraft"));
+            AppController.setSafetySetting("standupDraft", true);
+            exerciseFeatureCommands();
+        } finally {
+            AppController.appSettingsJson = saved;
+        }
+    }
+
+    function exerciseFeatureCommands() {
         const w = createTemporaryObject(featureWindow, tc);
         w.requestActivate();
         tryVerify(function () { return w.active; }, 1000);

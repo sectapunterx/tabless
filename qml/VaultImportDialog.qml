@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
@@ -15,8 +16,13 @@ QQC.Dialog {
 
     property url folder
     property var summary: ({})
-    // Open "- [ ]" items of the new notes become tasks (sheet: on).
-    property bool checklistTasks: true
+    property bool checklistTasks: false
+    property string relocatedFrom: ""
+    property string targetProfile: ""
+    property string request: ""
+    property bool reading: false
+    property bool submitted: false
+    property bool report: false
 
     // Emitted with the import's own summary once it has run.
     signal imported(var result)
@@ -24,29 +30,87 @@ QQC.Dialog {
     signal otherFolderRequested()
 
     function openFor(folderUrl) {
+        root.report = false;
         root.folder = folderUrl;
-        root.summary = AppController.previewNotesFolder(folderUrl);
+        root.targetProfile = AppController.activeProfileId;
+        root.relocatedFrom = "";
+        root.checklistTasks = false;
+        root.summary = ({});
+        root.refresh();
         root.open();
     }
+    function showReport(exported) {
+        root.report = true;
+        root.targetProfile = AppController.activeProfileId;
+        root.relocatedFrom = "";
+        root.submitted = false;
+        root.reading = false;
+        const warnings = Array.from(exported.skippedFiles || []).concat(
+            Array.from(exported.missing || []).map(id => "attachments/" + id));
+        root.summary = { folder: exported.folder, warnings: warnings };
+        root.open();
+    }
+    function refresh() {
+        root.reading = true;
+        root.submitted = false;
+        root.request = AppController.requestVaultPreview(root.folder, root.relocatedFrom);
+    }
+    function failed(message) {
+        root.submitted = false;
+        root.reading = false;
+        root.summary = { folder: root.summary.folder, error: message };
+        goBtn.forceActiveFocus(Qt.TabFocusReason);
+    }
     function run() {
-        if (root.submitted) return;
+        if (root.report) { root.close(); return; }
+        if (root.reading || root.submitted) return;
+        if (root.targetProfile !== AppController.activeProfileId) { root.close(); return; }
+        if (root.summary.error) {
+            root.relocatedFrom = "";
+            root.refresh();
+            return;
+        }
         if (!goBtn.enabled) return;
         root.submitted = true;
-        root.close();
-        root.imported(AppController.importNotesFolder(root.folder, root.checklistTasks && (root.summary.checklistItems || 0) > 0));
+        root.reading = true;
+        root.request = AppController.confirmVaultImport(root.request, root.checklistTasks && (root.summary.checklistItems || 0) > 0);
+        if (!root.request) root.failed(I18n.t("notes.vault.reload"));
     }
-
-    property bool submitted: false
-    onAboutToShow: root.submitted = false
+    Connections {
+        target: AppController
+        function onActiveProfileChanged() {
+            if (root.visible && root.targetProfile !== AppController.activeProfileId) root.close();
+        }
+        function onVaultRequestReady(id, result) { root.receive(id, result); }
+    }
+    function receive(id: string, result: var): void {
+        if (id !== root.request) return;
+        root.reading = false;
+        if (result.error) {
+            root.failed(result.error);
+        } else if (root.submitted) {
+            root.request = "";
+            root.close();
+            root.imported(result);
+        } else {
+            root.summary = result;
+            if (goBtn.enabled) goBtn.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+    onAboutToHide: {
+        if (root.request) AppController.cancelVaultRequest(root.request);
+        root.request = "";
+        root.reading = false;
+    }
     focus: true
-    onOpened: (goBtn.enabled ? goBtn : otherFolder).forceActiveFocus(Qt.TabFocusReason)
+    onOpened: if (!root.reading) (goBtn.enabled ? goBtn : otherFolder).forceActiveFocus(Qt.TabFocusReason)
     modal: true
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(Theme.px(480), (parent ? parent.width : Theme.px(480)) - 2 * Theme.sp2xl)
+    width: Math.min(Theme.px(560), (parent ? parent.width : Theme.px(560)) - 2 * Theme.sp2xl)
     padding: Theme.inset
-    title: I18n.t("notes.vault.previewTitle")
+    title: I18n.t(root.report ? "notes.vault.incomplete" : "notes.vault.previewTitle")
 
     header: DialogHeader { text: root.title }
     background: ModalSurface {}
@@ -60,18 +124,58 @@ QQC.Dialog {
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: root.summary.folder || ""
+            maximumLineCount: 2
+            elide: Text.ElideMiddle
             color: Theme.textMuted
             font.family: Theme.fontMono
             font.pixelSize: Theme.fsSm
             wrapMode: Text.WrapAnywhere
         }
-        // "42 файла · 38 станут заметками · из 4 чек-листов — 12 задач"
+        Text {
+            visible: (root.summary.previousSources || []).length > 0
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: I18n.t("notes.vault.sources")
+            color: Theme.text
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.Wrap
+        }
+        AppComboBox {
+            objectName: "vault-import-source"
+            enabled: !root.reading
+            visible: (root.summary.previousSources || []).length > 0
+            Layout.fillWidth: true
+            model: {
+                const rows = [I18n.t("notes.vault.independent")];
+                for (const previous of root.summary.previousFolders || [])
+                    rows.push(I18n.t("notes.vault.moved").arg(previous));
+                return rows;
+            }
+            currentIndex: root.relocatedFrom === "" ? 0 : Array.from(root.summary.previousSources || []).indexOf(root.relocatedFrom) + 1
+            onActivated: index => {
+                root.relocatedFrom = index === 0 ? "" : root.summary.previousSources[index - 1];
+                root.refresh();
+            }
+        }
+        Text {
+            visible: root.relocatedFrom !== ""
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: root.relocatedFrom ? (root.summary.previousFolders || [])[Array.from(root.summary.previousSources || []).indexOf(root.relocatedFrom)] || "" : ""
+            color: Theme.textMuted
+            font.family: Theme.fontMono
+            font.pixelSize: Theme.fsSm
+            wrapMode: Text.WrapAnywhere
+        }
         Text {
             objectName: "vault-import-summary"
+            visible: !root.report
             Layout.topMargin: Theme.spSm
             Layout.fillWidth: true
             textFormat: Text.PlainText
             text: {
+                if (root.reading) return I18n.t(root.submitted ? "notes.vault.applying" : "notes.vault.reading");
                 const s = root.summary;
                 if (s.error) return s.error;
                 const parts = [I18n.count(s.files || 0, "notes.vault.files"),
@@ -79,7 +183,8 @@ QQC.Dialog {
                 if ((s.updated || 0) > 0) parts.push(I18n.count(s.updated, "notes.vault.updatedN"));
                 if ((s.unchanged || 0) + (s.kept || 0) > 0)
                     parts.push(I18n.count((s.unchanged || 0) + (s.kept || 0), "notes.vault.unchangedN"));
-                if ((s.checklistItems || 0) > 0)
+                if ((s.attachments || 0) > 0) parts.push(I18n.t("notes.vault.attachments").arg(s.attachments));
+                if (root.checklistTasks && (s.checklistItems || 0) > 0)
                     parts.push(I18n.t("notes.vault.fromChecklists")
                                .arg(I18n.count(s.checklists, "notes.vault.checklists"))
                                .arg(I18n.count(s.checklistItems, "notes.vault.tasksN")));
@@ -110,6 +215,28 @@ QQC.Dialog {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             wrapMode: Text.Wrap
+        }
+        ListView {
+            id: warnings
+            objectName: "vault-warning-list"
+            model: root.summary.warnings || []
+            visible: count > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(Theme.px(root.report ? 260 : 115), Math.max(Theme.px(42), contentHeight))
+            clip: true
+            activeFocusOnTab: true
+            boundsBehavior: Flickable.StopAtBounds
+            QQC.ScrollBar.vertical: ThinScrollBar {}
+            delegate: SelectableText {
+                required property string modelData
+                width: warnings.width - Theme.spMd
+                wrapMode: TextEdit.WrapAnywhere
+                text: modelData
+                textFormat: TextEdit.PlainText
+                color: Theme.warning
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+            }
         }
         Item {
             objectName: "vault-import-checklists"
@@ -144,6 +271,7 @@ QQC.Dialog {
             }
             ClickArea {
                 objectName: "vault-import-checklists-toggle"
+                enabled: !root.reading
                 label: I18n.t("notes.vault.checklistTasks")
                 onActivated: root.checklistTasks = !root.checklistTasks
             }
@@ -154,16 +282,21 @@ QQC.Dialog {
         PillButton {
             id: otherFolder
             objectName: "vault-import-other"
-            text: I18n.t("notes.vault.otherFolder")
-            onClicked: { root.close(); root.otherFolderRequested(); }
+            visible: !root.report
+            text: I18n.t(root.reading ? "common.cancel" : "notes.vault.otherFolder")
+            onClicked: {
+                const pick = !root.reading;
+                root.close();
+                if (pick) root.otherFolderRequested();
+            }
         }
         PillButton {
             id: goBtn
             objectName: "vault-import-go"
-            text: I18n.t("notes.vault.import")
+            text: I18n.t(root.report ? "common.close" : root.summary.error ? "notes.vault.review" : "notes.vault.import")
             primary: true
             solid: Style.fills
-            enabled: !root.summary.error && (root.summary.files || 0) > 0
+            enabled: root.report || (!root.reading && !root.submitted && (!!root.summary.error || (root.summary.files || 0) > (root.summary.skipped || 0)))
             onClicked: root.run()
         }
     }

@@ -32,6 +32,9 @@ struct Row {
   bool review = false;
   bool ci = false;  // its CI had failed
   QDateTime since;
+  QString profileId;
+  QString scope;
+  QString project;
 };
 
 // What a sync says about a request that was (or now is) on the list.
@@ -175,6 +178,9 @@ inline int goneCount(const Day& d, const QDate& today) {
 
 inline QJsonObject rowToJson(const Row& r) {
   return {{QStringLiteral("url"), r.url},
+          {QStringLiteral("profileId"), r.profileId},
+          {QStringLiteral("scope"), r.scope},
+          {QStringLiteral("project"), r.project},
           {QStringLiteral("title"), r.title},
           {QStringLiteral("ref"), r.ref},
           {QStringLiteral("taskId"), r.taskId},
@@ -188,6 +194,9 @@ inline QJsonObject rowToJson(const Row& r) {
 inline Row rowFromJson(const QJsonObject& o) {
   Row r;
   r.url = o.value(QStringLiteral("url")).toString();
+  r.profileId = o.value(QStringLiteral("profileId")).toString();
+  r.scope = o.value(QStringLiteral("scope")).toString();
+  r.project = o.value(QStringLiteral("project")).toString();
   r.title = o.value(QStringLiteral("title")).toString();
   r.ref = o.value(QStringLiteral("ref")).toString();
   r.taskId = o.value(QStringLiteral("taskId")).toString();

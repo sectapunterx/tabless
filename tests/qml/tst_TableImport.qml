@@ -37,6 +37,20 @@ TestCase {
         verify(got.indexOf("| 1205 | 3 | 0 |") > 0, got);
     }
 
+    function test_clipboard_snapshot_survives_copy_and_changes_to_header() {
+        AppController.copyToClipboard("AA;BB\n00;21\n");
+        const d = make();
+        d.openFor("clipboard", false);
+        AppController.copyToClipboard("other;data\nbad;row\n");
+        d.firstRowHeader = false;
+        compare(d.preview.rows[1], ["AA", "BB"]);
+        let got = "";
+        d.imported.connect(function (md) { got = md; });
+        d.run(false);
+        verify(got.indexOf("| 00 | 21 |") > 0, got);
+        verify(got.indexOf("bad") < 0);
+    }
+
     function test_a_chosen_separator_and_letter_headers() {
         AppController.copyToClipboard("1;2;3\n4;5;6\n");
         const d = make();
@@ -50,6 +64,36 @@ TestCase {
         d.separator = "custom";
         d.custom = ";";
         verify(d.isTable);
+    }
+
+    function test_file_only_and_double_submit() {
+        const d = make();
+        let emitted = 0;
+        let result = "";
+        d.imported.connect(function (md) { ++emitted; result = md; });
+        d.openFor(Qt.resolvedUrl("data/table.csv"), false);
+        tryCompare(d, "loading", false);
+        verify(d.preview.canAttach);
+        d.run(false, true);
+        d.run(false, true);
+        tryVerify(() => emitted === 1);
+        verify(result.startsWith("[table.csv](attachments/"));
+        compare(result.split("\n").length, 1);
+    }
+
+    function test_large_clipboard_replays_only_the_latest_separator() {
+        AppController.copyToClipboard("AA;BB\n" + "00;21\n".repeat(3000));
+        const d = make();
+        d.openFor("clipboard", false);
+        d.separator = "comma";
+        AppController.copyToClipboard("unrelated");
+        tryCompare(d, "loading", false);
+        verify(!d.isTable);
+        d.separator = "semicolon";
+        tryCompare(d, "loading", false);
+        compare(d.preview.total, 3000);
+        compare(d.preview.rows[1], ["00", "21"]);
+        d.close();
     }
 
     function test_every_row_in_one_table() {

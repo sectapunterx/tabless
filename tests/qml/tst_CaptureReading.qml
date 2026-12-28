@@ -130,19 +130,112 @@ TestCase {
         qc.close();
     }
 
+    function test_ctrl_m_books_the_cursor_line_and_escape_keeps_the_review() {
+        const qc = open();
+        const tasks = AppController.tasks.rowCount();
+        const meetings = AppController.events.rowCount();
+        const lines = "First tomorrow 09:00\n\nSecond tomorrow 11:00\nThird tomorrow 15:00";
+        type(qc, lines);
+        const input = findChild(qc, "qc-input");
+        input.cursorPosition = lines.indexOf("Second") + 3;
+        input.forceActiveFocus();
+        keyClick(Qt.Key_Return);
+        tryVerify(() => qc._askLines);
+        compare(qc._batchCursor, 1);
+        keyClick(Qt.Key_M, Qt.ControlModifier);
+        compare(qc._batchRows.length, 3);
+        verify(!qc._batchRows[0].book && qc._batchRows[1].book && !qc._batchRows[2].book);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !qc.visible);
+        compare(AppController.tasks.rowCount(), tasks);
+        compare(AppController.events.rowCount(), meetings);
+        const reopened = open();
+        tryVerify(() => reopened._askLines);
+        compare(findChild(reopened, "qc-input").text, lines);
+        verify(!reopened._batchRows[0].book && reopened._batchRows[1].book && !reopened._batchRows[2].book);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => !reopened.visible);
+        compare(AppController.tasks.rowCount(), tasks + 3);
+        compare(AppController.events.rowCount(), meetings + 1);
+        verify(!AppController.captureDraftFor(AppController.activeProfileId).text);
+        AppController.undo();
+    }
+
+    function test_an_overnight_preview_is_reviewed_before_saving_tasks_or_meetings() {
+        const qc = open();
+        const baseline = AppController.events.rowCount();
+        const taskCount = AppController.tasks.rowCount();
+        type(qc, "Check build tomorrow 09:00\nRelease sync tomorrow 11:30-12:15");
+        qc._submitFromKey(false);
+        verify(qc._askLines);
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        qc._prepareBatch(yesterday);
+        qc._batchRows[1].book = true;
+        const first = qc._batchRows[1].at;
+        qc._submitEachLine();
+        compare(AppController.tasks.rowCount(), taskCount);
+        compare(AppController.events.rowCount(), baseline);
+        verify(qc._askLines && qc._batchRows[1].book);
+        verify(first.getTime() < qc._batchRows[1].at.getTime());
+        compare(qc._hint, I18n.t("capture.reviewChanges"));
+        qc._submitEachLine();
+        tryVerify(() => !qc.visible);
+        compare(AppController.tasks.rowCount(), taskCount + 2);
+        compare(AppController.events.rowCount(), baseline + 1);
+        AppController.undo();
+    }
+
+    function test_a_mixed_paste_can_book_one_chosen_row_without_booking_the_other_times() {
+        const qc = open();
+        const baseline = AppController.events.rowCount();
+        const taskCount = AppController.tasks.rowCount();
+        type(qc, "Check build tomorrow 09:00\nRelease sync tomorrow 11:30-12:15\nSend notes tomorrow 17:15");
+        qc._submitFromKey(false);
+        tryVerify(() => qc._askLines);
+        const rows = findChild(qc, "qc-preview-lines");
+        tryVerify(() => rows.visible && rows.itemAtIndex(1) !== null);
+        const box = findChild(rows.itemAtIndex(1), "qc-line-meeting-1");
+        tryVerify(() => !!box && box.visible && box.width > 0);
+        waitForRendering(box);
+        mouseClick(box);
+        verify(qc._batchRows[1].book);
+        qc._submitEachLine();
+        tryVerify(() => !qc.visible);
+        compare(AppController.tasks.rowCount(), taskCount + 3);
+        compare(AppController.events.rowCount(), baseline + 1);
+        AppController.undo();
+        compare(AppController.tasks.rowCount(), taskCount);
+        compare(AppController.events.rowCount(), baseline);
+    }
+
     function test_ctrl_m_then_enter_books_the_meeting() {
         const qc = open();
         const spy = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "captured" }', host);
         spy.target = qc;
+        const owner = AppController.activeProfileId;
+        const day = new Date();
+        day.setDate(day.getDate() + 1);
         type(qc, "sync capturereading tomorrow 9:00-10:00");
         keyClick(Qt.Key_M, Qt.ControlModifier);
         keyClick(Qt.Key_Return);
         tryVerify(() => spy.count === 1);
         const title = String(spy.signalArguments[0][0]);
         const taskId = String(spy.signalArguments[0][2]);
-        verify(title.indexOf(I18n.t("quick.done.meeting.sync")) === 0 || title.indexOf(I18n.t("quick.done.meeting.none")) === 0,
-               "no meeting was booked: " + title);
-        AppController.deleteTask(taskId);
+        const events = AppController.eventOccurrences(day, day).filter(o => o.taskId === taskId);
+        try {
+            compare(AppController.activeProfileId, owner);
+            compare(AppController.taskById(taskId).id, taskId);
+            compare(events.length, 1, title);
+            const booked = AppController.eventById(events[0].masterId || events[0].id);
+            compare(booked.profileId, owner);
+            compare(booked.start, 9);
+            compare(booked.end, 10);
+            compare(title, AppController.profileById(owner).name + " · " + I18n.t("quick.done.meeting." + booked.type));
+        } finally {
+            for (const event of events) AppController.deleteEvent(event.masterId || event.id);
+            AppController.deleteTask(taskId);
+        }
     }
 
     // F1-new-4: a repeating capture made a meeting too books a repeating

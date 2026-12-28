@@ -4,9 +4,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <QTextStream>
 #include <QVariantList>
 #include <QVariantMap>
+
+#include <algorithm>
+#include <utility>
 
 namespace heap::git {
 
@@ -48,7 +52,7 @@ void BranchTaskMatcher::rebuildRegexes() {
       continue;
     }
     // Branch names: (?:^|[-/_]) <PREFIX>-<digits> (?:[-/_]|$).
-    const QRegularExpression rx(QStringLiteral("(?:^|[-/_])(") + QRegularExpression::escape(p) + QStringLiteral(")-(\\d+)(?:[-/_]|$)"),
+    const QRegularExpression rx(QStringLiteral("(?:^|[-/_])(") + QRegularExpression::escape(p) + QStringLiteral(")-(\\d+)(?=[-/_]|$)"),
                                 QRegularExpression::CaseInsensitiveOption);
     m_prefixRx.push_back(rx);
     // Free text (commit subjects): word-boundary around the id so it is
@@ -57,6 +61,26 @@ void BranchTaskMatcher::rebuildRegexes() {
                                 QRegularExpression::CaseInsensitiveOption);
     m_textRx.push_back(tx);
   }
+}
+
+QStringList BranchTaskMatcher::explicitKeys(const QString& branch) const {
+  QStringList keys;
+  for(const auto& rx : m_prefixRx) {
+    auto iter = rx.globalMatch(branch);
+    while(iter.hasNext()) {
+      const auto match = iter.next();
+      bool ok = false;
+      const int number = match.captured(2).toInt(&ok);
+      if(!ok) {
+        continue;
+      }
+      const auto key = match.captured(1).toUpper() + QLatin1Char('-') + QString::number(number);
+      if(!keys.contains(key)) {
+        keys.append(key);
+      }
+    }
+  }
+  return keys;
 }
 
 MatchResult BranchTaskMatcher::extract(const QString& branch) const {
@@ -68,18 +92,17 @@ MatchResult BranchTaskMatcher::extract(const QString& branch) const {
     return out;
   }
 
-  // Rule 1: explicit "<prefix>-<digits>" anywhere (case-insensitive).
-  for(int i = 0; i < m_prefixRx.size(); ++i) {
-    const auto m = m_prefixRx.at(i).match(branch);
-    if(m.hasMatch()) {
-      const QString prefix = m_prefixes.at(i).trimmed().toUpper();
-      const int n = m.captured(2).toInt();
-      out.matchedPrefix = prefix;
-      out.numericPart = n;
-      out.taskId = prefix + QChar('-') + QString::number(n);
-      out.matched = true;
-      return out;
-    }
+  // The same key can be repeated. Two distinct keys need a human choice.
+  const auto keys = explicitKeys(branch);
+  if(keys.size() > 1) {
+    return out;
+  }
+  if(!keys.isEmpty()) {
+    out.matched = true;
+    out.taskId = keys.first();
+    out.matchedPrefix = out.taskId.section(QLatin1Char('-'), 0, -2);
+    out.numericPart = out.taskId.section(QLatin1Char('-'), -1).toInt();
+    return out;
   }
 
   // Rule 2: numeric-only fallback — only if exactly one registered prefix.
@@ -115,7 +138,7 @@ MatchResult BranchTaskMatcher::extract(const QString& branch) const {
   return out;
 }
 
-QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput) const {
+QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput, const QString& email, const QString& repository) const {
   QVariantMap out;
   const QString text = QString::fromUtf8(gitLogOutput);
   const auto lines = text.split(QChar('\n'), Qt::SkipEmptyParts);
@@ -129,7 +152,9 @@ QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput
     // format (and the tests' fixtures) still parse.
     const qsizetype timeSep = line.indexOf(QChar(0x1f), sep + 1);
     const QString subject = (timeSep < 0 ? line.mid(sep + 1) : line.mid(sep + 1, timeSep - sep - 1)).trimmed();
-    const QDateTime at = timeSep < 0 ? QDateTime() : QDateTime::fromString(line.mid(timeSep + 1).trimmed(), Qt::ISODate);
+    const auto tail = timeSep < 0 ? QString() : line.mid(timeSep + 1);
+    const auto at = QDateTime::fromString(tail.section(QChar(0x1f), 0, 0).trimmed(), Qt::ISODate);
+    const auto author = tail.section(QChar(0x1f), 1, 1).trimmed();
     if(sha.isEmpty()) {
       continue;
     }
@@ -146,10 +171,10 @@ QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput
       continue;
     }
     QVariantList list = out.value(taskId).toList();
-    if(list.size() >= 20) {
-      continue;  // cap per task — cards show a few
-    }
     QVariantMap commit;
+    commit["fullSha"] = sha;
+    commit["repository"] = repository;
+    commit["mine"] = !email.isEmpty() && email.compare(author, Qt::CaseInsensitive) == 0;
     commit.insert(QStringLiteral("sha"), sha.left(7));
     commit.insert(QStringLiteral("subject"), subject);
     if(at.isValid()) {
@@ -159,6 +184,25 @@ QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput
     out.insert(taskId, list);
   }
   return out;
+}
+
+QVariantList BranchTaskMatcher::distinctCommits(const QVariantList& rows) {
+  QVariantList sorted = rows;
+  std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+    return a.toMap().value("at").toDateTime() > b.toMap().value("at").toDateTime();
+  });
+  QSet<QString> seen;
+  QVariantList distinct;
+  for(const auto& item : std::as_const(sorted)) {
+    const auto row = item.toMap();
+    const auto identity = row.value("repository").toString() + QLatin1Char('\n') + row.value("fullSha").toString();
+    if(seen.contains(identity)) {
+      continue;
+    }
+    seen.insert(identity);
+    distinct.append(row);
+  }
+  return distinct;
 }
 
 QString BranchTaskMatcher::slugifyTitle(const QString& title) {

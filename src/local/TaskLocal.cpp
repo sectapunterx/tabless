@@ -11,7 +11,7 @@ namespace {
 
 // Same guard as the task's own: a new field here fails the build until the
 // JSON below learns it and tests/test_roundtrip.cpp fills it in makeFullTask().
-static_assert(heap::meta::fieldCount<TaskLocal>() == 16,
+static_assert(heap::meta::fieldCount<TaskLocal>() == 22,
               "TaskLocal gained or lost a field. Update toJson/fromJson in src/local/TaskLocal.cpp, "
               "extend makeFullTask() in tests/test_roundtrip.cpp, then bump this count.");
 static_assert(heap::meta::fieldCount<LocalCheckItem>() == 6,
@@ -161,6 +161,37 @@ bool isEmpty(const TaskLocal& l) {
   return l == TaskLocal{};
 }
 
+bool hasDraft(const TaskLocal& l) {
+  // An empty description can be a deliberate edit clearing that field.
+  return !l.commentDraft.trimmed().isEmpty() || !l.trackerDrafts.isEmpty() || !l.reviewDrafts.isEmpty() || !l.issueDrafts.isEmpty();
+}
+
+QStringList draftTexts(const TaskLocal& l) {
+  QStringList parts;
+  const auto append = [&](const QString& text) {
+    if(!text.isEmpty()) {
+      parts.append(text);
+    }
+  };
+  append(l.commentDraft);
+  for(const auto& item : l.trackerDrafts) {
+    append(item.toObject().value(QStringLiteral("value")).toString());
+  }
+  for(const auto& item : l.reviewDrafts) {
+    append(item.toObject().value(QStringLiteral("body")).toString());
+  }
+  for(const auto& item : l.issueDrafts) {
+    const auto issue = item.toObject();
+    append(issue.value(QStringLiteral("title")).toString());
+    append(issue.value(QStringLiteral("body")).toString());
+    const auto values = issue.value(QStringLiteral("values")).toObject();
+    for(const auto& value : values) {
+      append(value.toString());
+    }
+  }
+  return parts;
+}
+
 QJsonObject toJson(const TaskLocal& l, bool compact) {
   QJsonObject o = l.extra;  // unknown keys first, so every known one overwrites
   const auto put = [&](const char* key, const QJsonValue& v, bool empty) {
@@ -178,8 +209,14 @@ QJsonObject toJson(const TaskLocal& l, bool compact) {
   put("tags", tagsToJson(l.tags), l.tags.isEmpty());
   put("related", relatedToJson(l.related), l.related.isEmpty());
   put("commentDraft", l.commentDraft, l.commentDraft.isEmpty());
+  put("trackerDrafts", l.trackerDrafts, l.trackerDrafts.isEmpty());
+  put("reviewDrafts", l.reviewDrafts, l.reviewDrafts.isEmpty());
+  put("issueDrafts", l.issueDrafts, l.issueDrafts.isEmpty());
   put("doneFrom", l.doneFrom, l.doneFrom.isEmpty());
   put("sessions", sessionsToJson(l.sessions), l.sessions.isEmpty());
+  put("worklogs", l.worklogs, l.worklogs.isEmpty());
+  put("reviewLinks", l.reviewLinks, l.reviewLinks.isEmpty());
+  put("nextOccurrenceId", l.nextOccurrenceId, l.nextOccurrenceId.isEmpty());
   put("remindAt", dtToStr(l.remindAt), !l.remindAt.isValid());
   put("remindLead", l.remindLead, l.remindLead < 0);
   put("reminder", l.reminder, !l.reminder);
@@ -198,26 +235,24 @@ TaskLocal fromJson(const QJsonObject& o) {
   l.tags = tagsFromJson(o["tags"].toArray());
   l.related = relatedFromJson(o["related"].toArray());
   l.commentDraft = o["commentDraft"].toString();
+  l.reviewDrafts = o["reviewDrafts"].toObject();
+  l.trackerDrafts = o["trackerDrafts"].toObject();
+  l.issueDrafts = o["issueDrafts"].toObject();
   l.doneFrom = o["doneFrom"].toString();
   l.sessions = sessionsFromJson(o["sessions"].toArray());
+  l.worklogs = o["worklogs"].toObject();
+  l.reviewLinks = o["reviewLinks"].toObject();
+  l.nextOccurrenceId = o["nextOccurrenceId"].toString();
   l.remindAt = dtFromStr(o["remindAt"].toString());
   l.remindLead = qMax(-1, o["remindLead"].toInt(-1));
   l.reminder = o["reminder"].toBool(false);
-  static const QStringList kKnown = {QStringLiteral("notes"),
-                                     QStringLiteral("checklist"),
-                                     QStringLiteral("myPriority"),
-                                     QStringLiteral("myDueAt"),
-                                     QStringLiteral("myDueHasTime"),
-                                     QStringLiteral("myPriorityBase"),
-                                     QStringLiteral("myDueBase"),
-                                     QStringLiteral("tags"),
-                                     QStringLiteral("related"),
-                                     QStringLiteral("commentDraft"),
-                                     QStringLiteral("doneFrom"),
-                                     QStringLiteral("sessions"),
-                                     QStringLiteral("remindAt"),
-                                     QStringLiteral("remindLead"),
-                                     QStringLiteral("reminder")};
+  static const QStringList kKnown = {QStringLiteral("notes"),        QStringLiteral("checklist"),    QStringLiteral("myPriority"),
+                                     QStringLiteral("myDueAt"),      QStringLiteral("myDueHasTime"), QStringLiteral("myPriorityBase"),
+                                     QStringLiteral("myDueBase"),    QStringLiteral("tags"),         QStringLiteral("related"),
+                                     QStringLiteral("commentDraft"), QStringLiteral("reviewDrafts"), QStringLiteral("trackerDrafts"),
+                                     QStringLiteral("issueDrafts"),  QStringLiteral("doneFrom"),     QStringLiteral("sessions"),
+                                     QStringLiteral("worklogs"),     QStringLiteral("reviewLinks"),  QStringLiteral("nextOccurrenceId"),
+                                     QStringLiteral("remindAt"),     QStringLiteral("remindLead"),   QStringLiteral("reminder")};
   for(auto it = o.begin(); it != o.end(); ++it) {
     if(!kKnown.contains(it.key())) {
       l.extra.insert(it.key(), it.value());

@@ -1,4 +1,5 @@
 #include "integrations/ProviderDescriptor.h"
+#include "integrations/TrackerConnections.h"
 #include "integrations/TrackerMerge.h"
 
 #include <QCryptographicHash>
@@ -87,11 +88,19 @@ QString scopeFingerprint(const ProviderDescriptor& d, const QVariantMap& cfg) {
   if(!cloudId.isEmpty()) {
     parts.append(QStringLiteral("cloudId=") + cloudId);
   }
+  // A local, opaque generation changes on an explicit credential replacement,
+  // never on an OAuth refresh or a pause. Old tickets remain readable offline.
+  const auto account = cfg.value(QStringLiteral("accountId")).toString();
+  if(!account.isEmpty()) {
+    parts.append(QStringLiteral("accountId=") + account);
+  }
   if(parts.isEmpty()) {
     parts.append(QStringLiteral("all"));
   }
   const QByteArray digest = QCryptographicHash::hash((d.id + QChar('\n') + parts.join(QChar('\n'))).toUtf8(), QCryptographicHash::Sha1);
-  return QString::fromLatin1(digest.toHex().left(12));
+  const auto slot = cfg.value(QStringLiteral("connectionId")).toString();
+  const auto prefix = connections::supported(d.id) && !slot.isEmpty() ? slot + QChar(':') : QString();
+  return prefix + QString::fromLatin1(digest.toHex().left(12));
 }
 
 void setConflict(QStringList& conflicts, const QString& field, bool on) {

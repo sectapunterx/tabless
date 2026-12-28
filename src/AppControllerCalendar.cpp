@@ -4,6 +4,7 @@
 #include "AppController.h"
 
 #include "board/ColumnCategory.h"
+#include "cal/MeetingLinks.h"
 #include "cal/Occurrences.h"
 #include "cal/Reminders.h"
 #include "local/Effective.h"
@@ -29,17 +30,26 @@ QVariantList AppController::dayLoads(const QDate& from, int days) const {
     e.id = o.event.id;
     e.title = o.event.title;
     e.type = o.event.type;
-    e.taskId = o.event.taskId;
+    e.taskId = heap::cal::representsTaskSlot(o.event) ? o.event.taskId : QString();
     e.date = o.event.date;
     e.endDate = o.event.endDate;
     e.start = o.event.start;
     e.end = o.event.end;
     e.allDay = o.event.allDay;
     e.response = o.event.response;
+    e.transparency = o.event.transparency;
+    if(o.event.profileId != m_activeProfileId) {
+      e.profileId = o.event.profileId;
+    }
     events.append(e);
   }
   QVector<heap::plan::TaskIn> timed;
+  QHash<QDate, int> scheduledCounts;
   for(const Task& t : m_tasks.items()) {
+    if(!t.archived && t.scheduledAt.isValid() && t.scheduledAt.date() >= from && t.scheduledAt.date() <= to &&
+       statusCategory(t.status) != "done") {
+      ++scheduledCounts[t.scheduledAt.date()];
+    }
     if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid()) {
       continue;
     }
@@ -60,6 +70,7 @@ QVariantList AppController::dayLoads(const QDate& from, int days) const {
     const double lunchHours = day.lunchEnd > day.lunchStart ? day.lunchEnd - day.lunchStart : 0;
     out.append(QVariantMap{{QStringLiteral("date"), d},
                            {QStringLiteral("workday"), work},
+                           {QStringLiteral("taskCount"), scheduledCounts.value(d)},
                            {QStringLiteral("meetings"), day.load.meetings},
                            {QStringLiteral("tasks"), day.load.tasks},
                            {QStringLiteral("free"), day.load.free},
@@ -97,7 +108,7 @@ QVariantList AppController::undatedTasks(const QString& search) const {
   // for someday), narrowed by the section's query, so the tray, the list and
   // Today count the same tasks.
   const QString text = QStringLiteral("is:undated ") + search;
-  const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, isStrictQuery_(search));
+  const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, syncNewTaskIds(), isStrictQuery_(search));
   QVariantList out;
   for(int row = 0; row < m_tasks.rowCount(); ++row) {
     if(!passesFilter_(row, q, {}, false, true)) {

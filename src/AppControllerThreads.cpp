@@ -17,6 +17,8 @@
 #include "git/ForgeApi.h"
 #include "git/MrThreads.h"
 #include "integrations/IntegrationTypes.h"
+#include "integrations/RestIssueProvider.h"
+#include "integrations/TrackerConnections.h"
 #include "net/FeatureGate.h"
 #include "people/PingTime.h"
 
@@ -78,12 +80,19 @@ void AppController::noteThreadMrs(const QString& providerId, const QVector<heap:
     return;
   }
   QSet<QString> seen;
+  const auto scope = scopeFingerprintFor(providerId);
+  const auto* forge = reviewProvider(providerId);
   for(const heap::integrations::ExternalTask& ext : issues) {
     const QString kind = ext.details.value(QStringLiteral("kind")).toString();
     if((kind != QLatin1String("mr") && kind != QLatin1String("pr")) || ext.url.isEmpty()) {
       continue;
     }
+    if(forge && !forge->matchesReview(ext)) {
+      continue;
+    }
     ThreadMr mr;
+    mr.profileId = activeProfileId();
+    mr.scope = scope;
     mr.provider = providerId;
     mr.url = ext.url;
     mr.project = ext.project;
@@ -94,6 +103,8 @@ void AppController::noteThreadMrs(const QString& providerId, const QVector<heap:
     mr.notes = ext.commentCount;
     mr.number = QString(ext.externalId).remove(QChar('!')).remove(QChar('#')).toInt();
     mr.open = isOpenState(ext.details.value(QStringLiteral("state")).toString());
+    mr.requestedFromMe = providerId == QLatin1String("github") && !ext.details.contains(QStringLiteral("reviewers")) &&
+                         ext.details.value(QStringLiteral("roles")).toArray().contains(QStringLiteral("reviewer"));
     for(const auto& r : ext.details.value(QStringLiteral("reviewers")).toArray()) {
       mr.reviewers << r.toString();
     }
@@ -108,6 +119,40 @@ void AppController::noteThreadMrs(const QString& providerId, const QVector<heap:
   syncMrThreads();
   // The pull succeeded: a request closed or merged since leaves the list.
   reconcileWaits(true);
+}
+
+void AppController::refreshReviewScope() {
+  m_threadLoginAsked.clear();
+  m_waitsSyncedAt = {};
+  // A change of host, user or binding must not send old project names to
+  // the next connection. Simply switching workspaces keeps its local rows.
+  for(const auto& id : {QStringLiteral("github"), QStringLiteral("gitlab")}) {
+    const auto scope = scopeFingerprintFor(id);
+    const auto bound = integrationConfig(id).value(QStringLiteral("profileId")).toString();
+    m_threadMrs.removeIf([&](const QHash<QString, ThreadMr>::iterator& it) {
+      const auto& mr = it.value();
+      if(mr.provider != id || !mr.me.isEmpty() || (mr.profileId == bound && mr.scope == scope && reviewProvider(id))) {
+        return false;
+      }
+      m_waitsKnown.remove(mr.url);
+      m_threadLogins.remove(id);
+      if(m_threadWatch) {
+        m_threadWatch->forget(mr.url);
+      }
+      return true;
+    });
+  }
+  ++m_mrThreadsRev;
+  emit mrThreadsChanged();
+}
+
+bool AppController::waitInScope(const heap::waits::Row& row) const {
+  // Older daily snapshots carry no profile. Only show them if this
+  // workspace still contains a card at that exact address.
+  if(row.profileId.isEmpty()) {
+    return !taskIdForMrUrl(row.url).isEmpty();
+  }
+  return row.profileId == activeProfileId() && trackerMatchesScope(row.flavor, row.scope);
 }
 
 void AppController::syncMrThreads() {
@@ -127,7 +172,7 @@ void AppController::syncMrThreads() {
   }
   QSet<QString> needLogin;
   for(const ThreadMr& mr : std::as_const(m_threadMrs)) {
-    if(mr.open && mr.me.isEmpty() && authOf.contains(mr.provider)) {
+    if(mr.open && mr.profileId == activeProfileId() && mr.me.isEmpty() && authOf.contains(mr.provider)) {
       needLogin.insert(mr.provider);
     }
   }
@@ -139,8 +184,8 @@ void AppController::syncMrThreads() {
     // without it nothing is read and nothing shown.
     if(login.isEmpty() && needLogin.contains(a.providerId) && !m_threadLoginAsked.contains(a.apiBase)) {
       m_threadLoginAsked.insert(a.apiBase);
-      forgeApi()->fetchLogin(a.withFeature(heap::net::features::mrThreads()), [this, a](const QString& me, int) {
-        if(!me.isEmpty()) {
+      forgeApi()->fetchLogin(a.withFeature(heap::net::features::mrThreads()), [this, a, epoch = m_ciEpoch](const QString& me, int) {
+        if(!me.isEmpty() && m_ciEpoch == epoch) {
           m_forgeLogins.insert(a.apiBase, me);
           syncMrThreads();
         }
@@ -166,6 +211,9 @@ void AppController::syncMrThreads() {
 }
 
 QString AppController::threadMeFor(const ThreadMr& mr) const {
+  if(mr.profileId != activeProfileId()) {
+    return {};
+  }
   return mr.me.isEmpty() ? m_threadLogins.value(mr.provider) : mr.me;
 }
 
@@ -174,14 +222,24 @@ QString AppController::taskIdForMrUrl(const QString& url) const {
     return {};
   }
   for(const Task& t : m_tasks.items()) {
-    if(!t.archived && t.externalUrl == url) {
+    if(!t.archived && t.externalUrl == url && trackerMatchesScope(t.externalProvider, t.externalMeta.scope)) {
       return t.id;
     }
   }
   // Folded into a Jira issue (APP-293): the issue's card is the request's.
   for(auto it = m_foldedReviews.constBegin(); it != m_foldedReviews.constEnd(); ++it) {
-    if(it->url == url && m_tasks.indexOfId(it.key()) >= 0) {
+    if(it->url == url && m_tasks.indexOfId(it.key()) >= 0 && trackerMatchesScope(it->provider, it->scope)) {
       return it.key();
+    }
+  }
+  const auto provider = url.contains(QStringLiteral("/-/merge_requests/")) ? QStringLiteral("gitlab") : QStringLiteral("github");
+  const auto key = heap::integrations::connections::reviewKey(url, scopeFingerprintFor(provider));
+  for(const Task& issue : m_tasks.items()) {
+    if(issue.local.reviewLinks.contains(key)) {
+      const auto review = linkedReview(issue, key);
+      if(!review.url.isEmpty() && reviewFoldOn(review.provider) && review.scope == scopeFingerprintFor(review.provider)) {
+        return issue.id;
+      }
     }
   }
   return {};
@@ -223,6 +281,9 @@ bool AppController::judgeWaitMr(const ThreadMr& mr, heap::git::MrWaits* out) con
   brief.url = mr.url;
   brief.author = mr.author;
   brief.reviewers = mr.reviewers;
+  if(mr.requestedFromMe) {
+    brief.reviewers.append(me);
+  }
   brief.createdAt = mr.createdAt;
   brief.open = true;
   brief.reviewersPending = mr.provider == QLatin1String("github");
@@ -242,6 +303,10 @@ QString refOf(bool gitlab, int number) {
 // thread to open, the request's page instead.
 QVariantMap snapshotRow(const heap::waits::Row& r, const QDateTime& now, bool ru) {
   return QVariantMap{{QStringLiteral("url"), r.url},
+                     {QStringLiteral("profileId"), r.profileId},
+                     {QStringLiteral("scope"), r.scope},
+                     {QStringLiteral("project"), r.project},
+                     {QStringLiteral("provider"), r.flavor},
                      {QStringLiteral("ref"), r.ref},
                      {QStringLiteral("ticket"), QString()},
                      {QStringLiteral("threads"), QVariantList()},
@@ -313,7 +378,7 @@ QVariantList AppController::mrWaitRows() const {
     const bool gitlab = mr.provider == QLatin1String("gitlab");
     const QString taskId = taskIdForMrUrl(mr.url);
     // "✕ CI" on the row: the same reading as the card's (dogfood 2026-10-22).
-    const QVariantMap ciMap = taskId.isEmpty() ? QVariantMap() : ciOf(taskId);
+    const QVariantMap ciMap = taskId.isEmpty() ? QVariantMap() : reviewWaitCi(taskId, mr.url);
     const QString ci = ciMap.value(QStringLiteral("state")).toString();
     const QString ref = refOf(gitlab, mr.number);
     // The ticket the request is folded into, when it is not the request
@@ -343,6 +408,7 @@ QVariantList AppController::mrWaitRows() const {
         by = by.mid(1);
       }
       waiting.append(QVariantMap{{QStringLiteral("id"), item.thread.id},
+                                 {QStringLiteral("last"), item.thread.notes.isEmpty() ? QString() : item.thread.notes.last().id},
                                  {QStringLiteral("who"), by},
                                  {QStringLiteral("reason"), item.verdict.reason},
                                  {QStringLiteral("ago"), heap::people::agoShort(item.verdict.since, now, ru)},
@@ -350,6 +416,10 @@ QVariantList AppController::mrWaitRows() const {
     }
     rows.append(
         QVariantMap{{QStringLiteral("url"), mr.url},
+                    {QStringLiteral("profileId"), mr.profileId},
+                    {QStringLiteral("scope"), mr.scope},
+                    {QStringLiteral("project"), mr.project},
+                    {QStringLiteral("provider"), mr.provider},
                     {QStringLiteral("ref"), ref},
                     {QStringLiteral("ticket"), ticket},
                     {QStringLiteral("threads"), waiting},
@@ -385,7 +455,7 @@ QVariantList AppController::mrWaitRows() const {
   // Just went: struck through for a moment; and what was brought back today.
   if(m_waitsDay.date == now.date()) {
     for(const heap::waits::Gone& g : m_waitsDay.gone) {
-      if(listed.contains(g.row.url)) {
+      if(listed.contains(g.row.url) || !waitInScope(g.row)) {
         continue;
       }
       const bool back = m_waitsDay.back.contains(g.row.url);
@@ -420,7 +490,7 @@ QJsonObject AppController::waitsDayJson() const {
   return o;
 }
 
-QHash<QString, heap::waits::Observation> AppController::observeWaits() const {
+QHash<QString, heap::waits::Observation> AppController::observeWaits() {
   QHash<QString, heap::waits::Observation> out;
   const bool on = mrThreadsOn();
   QSet<QString> urls;
@@ -433,7 +503,7 @@ QHash<QString, heap::waits::Observation> AppController::observeWaits() const {
   for(const QString& url : std::as_const(urls)) {
     heap::waits::Observation o;
     const auto mr = m_threadMrs.constFind(url);
-    if(!on) {
+    if(!on || (mr != m_threadMrs.constEnd() && mr->profileId != activeProfileId())) {
       o.seen = heap::waits::Seen::Off;
     } else if(mr == m_threadMrs.constEnd() || !mr->open) {
       o.seen = heap::waits::Seen::Closed;
@@ -446,13 +516,18 @@ QHash<QString, heap::waits::Observation> AppController::observeWaits() const {
       } else {
         const bool gitlab = mr->provider == QLatin1String("gitlab");
         o.row.url = url;
+        o.row.profileId = mr->profileId;
+        o.row.scope = mr->scope;
+        o.row.project = mr->project;
         o.row.title = mr->title;
         o.row.ref = refOf(gitlab, mr->number);
         o.row.taskId = taskIdForMrUrl(url);
+        inboxWaits(*mr, w, o.row.taskId, waitsNow());
         o.row.flavor = gitlab ? QStringLiteral("gitlab") : QStringLiteral("github");
         o.row.count = w.onMe;
         o.row.review = w.review;
-        o.row.ci = !o.row.taskId.isEmpty() && ciOf(o.row.taskId).value(QStringLiteral("state")).toString() == QLatin1String("failed");
+        o.row.ci =
+            !o.row.taskId.isEmpty() && reviewWaitCi(o.row.taskId, url).value(QStringLiteral("state")).toString() == QLatin1String("failed");
         o.row.since = w.since;
         o.seen = w.waitsOnMe() ? heap::waits::Seen::Waits : heap::waits::Seen::Clear;
       }
@@ -501,7 +576,7 @@ QVariantList AppController::mrWaitsGoneToday() const {
     return out;
   }
   for(const heap::waits::Gone& g : m_waitsDay.gone) {
-    if(m_waitsDay.back.contains(g.row.url)) {
+    if(m_waitsDay.back.contains(g.row.url) || !waitInScope(g.row)) {
       continue;
     }
     out.append(QVariantMap{{QStringLiteral("url"), g.row.url},
@@ -564,7 +639,8 @@ bool AppController::mrWaitSnoozed(const QString& url) const {
   return heap::waits::snoozed(m_waitSnoozes, url, waitsNow());
 }
 
-void AppController::markPingRead(const QString& key, const QDateTime& at) {
+void AppController::markPingRead(const QString& route, const QDateTime& at) {
+  const QString key = route.startsWith(QLatin1String("p:")) ? m_activeProfileId + QLatin1Char('/') + route : route;
   if(key.isEmpty() || !at.isValid()) {
     return;
   }
@@ -936,6 +1012,9 @@ bool AppController::setMrThreadsForTest(const QString& provider,
                                         const QString& raw) {
   ThreadMr mr;
   mr.provider = provider;
+  mr.profileId = activeProfileId();
+  const auto path = QUrl(url).path().mid(1);
+  mr.project = path.section(provider == QLatin1String("gitlab") ? QStringLiteral("/-/merge_requests/") : QStringLiteral("/pull/"), 0, 0);
   mr.url = url;
   mr.title = title;
   mr.author = author;
@@ -968,6 +1047,11 @@ QString AppController::addMrTaskForTest(const QString& url, const QString& title
   const qsizetype at = std::max(url.lastIndexOf(QLatin1Char('/')), qsizetype(0));
   Task t;
   t.id = QStringLiteral("mrtest-") + url.mid(at + 1);
+  const auto base = t.id;
+  int suffix = 2;
+  while(m_tasks.indexOfId(t.id) >= 0 && m_tasks.items().at(m_tasks.indexOfId(t.id)).externalUrl != url) {
+    t.id = base + QChar('-') + QString::number(suffix++);
+  }
   t.title = title;
   t.priority = QStringLiteral("P2");
   t.status = QStringLiteral("review");

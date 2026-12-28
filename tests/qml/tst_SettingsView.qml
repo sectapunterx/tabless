@@ -26,10 +26,81 @@ TestCase {
         const sv = createTemporaryQmlObject(
             'import TodoCpp; SettingsView { anchors.fill: parent }', host);
         verify(sv !== null);
-        // Sections past the first screen are built a moment later; these
-        // cases read them at once.
-        sv.loadAllSections();
         return sv;
+    }
+
+    function test_git_sync_scope_escape_stale_confirmation_and_new_destination() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; GitSyncReview {}', host);
+        const saved = AppController.appSettingsJson;
+        const remote = "git@internal:team/private.git";
+        try {
+            AppController.setGitSyncRemote(remote);
+            AppController.runPersonalGitSync();
+            tryCompare(dialog, "opened", true);
+            verify(dialog.fact.includes(remote));
+            const status = AppController.gitSyncStatus();
+            verify(dialog.fact.includes(status.profileNames[0]));
+            const cancel = findChild(dialog.contentItem, "sync-scope-cancel");
+            const confirm = findChild(dialog.contentItem, "sync-scope-accept");
+            tryVerify(() => cancel.activeFocus);
+            keyClick(Qt.Key_Escape);
+            tryCompare(dialog, "visible", false);
+            verify(AppController.gitSyncStatus().needsReview);
+            verify(!AppController.gitSyncStatus().syncing);
+
+            AppController.setGitAutoSync(true);
+            tryCompare(dialog, "opened", true);
+            verify(dialog.automatic);
+            AppController.setGitSyncFiles(true);
+            confirm.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(dialog, "visible", false);
+            verify(!AppController.gitSyncStatus().autoSync);
+            AppController.setGitAutoSync(true);
+            tryCompare(dialog, "opened", true);
+            verify(dialog.fact.includes(I18n.t("settings.sync.scope.files")));
+            confirm.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(dialog, "visible", false);
+            verify(AppController.gitSyncStatus().autoSync);
+            AppController.setGitSyncRemote("git@internal:team/another.git");
+            verify(!AppController.gitSyncStatus().autoSync);
+            verify(!AppController.gitSyncStatus().files);
+            verify(AppController.gitSyncStatus().needsReview);
+        } finally {
+            dialog.close();
+            AppController.setGitSyncRemote("");
+            AppController.appSettingsJson = saved;
+        }
+    }
+
+    function test_git_sync_actions_validate_the_visible_destination_before_using_it() {
+        const saved = AppController.appSettingsJson;
+        try {
+            AppController.setGitSyncRemote("git@host:me/old.git");
+            const sv = make();
+            verify(sv.openSection("data"));
+            tryVerify(() => !!findChild(sv, "settings-sync-remote-field"));
+            const field = findChild(sv, "settings-sync-remote-field");
+            const group = findChild(sv, "settings-data-sync-group");
+            field.forceActiveFocus();
+            field.text = "https://EXAMPLE_ONLY@host/repo.git";
+            verify(!group.prepareDestination());
+            verify(!field.text.includes("EXAMPLE_ONLY"));
+            verify(!AppController.appSettingsJson.includes("EXAMPLE_ONLY"));
+            compare(AppController.gitSyncStatus().remote, "git@host:me/old.git");
+            field.text = "https://host/repo.git?token=EXAMPLE_ONLY";
+            verify(!group.prepareDestination());
+            verify(!field.text.includes("EXAMPLE_ONLY"));
+            field.text = "https://host/new.git";
+            verify(group.prepareDestination());
+            compare(AppController.gitSyncStatus().remote, field.text);
+            verify(AppController.gitSyncStatus().needsReview);
+            verify(!AppController.gitSyncStatus().syncing);
+        } finally {
+            AppController.setGitSyncRemote("");
+            AppController.appSettingsJson = saved;
+        }
     }
 
     function test_smoke_load() {
@@ -99,14 +170,82 @@ TestCase {
         AppController.appSettingsJson = JSON.stringify(settings);
         sv._loadFromController();
         sv.activeSection = "integrations";
+        sv.pickedTracker = provider;
         tryVerify(function () { return findChild(sv, "int-card-" + provider) !== null; },
                   2000, provider + " must have a card on the Integrations page");
         const card = findChild(sv, "int-card-" + provider);
         // Only the picked tracker's detail shows (DG-093); a hidden one makes
         // every child read `visible: false`.
-        sv.pickedTracker = provider;
         tryVerify(function () { return card.visible; }, 1000, provider + " detail did not show");
         return card;
+    }
+
+    function test_new_account_gets_empty_fields_and_removal_restores_read_only() {
+        const sv = make();
+        const card = _card(sv, "jira", {connected:true, enabled:false, baseUrl:"https://jira.invalid",
+            profileId: AppController.activeProfileId, writeComments:true});
+        const original = AppController.integrationSecret("jira", "token");
+        AppController.setIntegrationSecret("jira", "token", "synthetic-pat");
+        try {
+            const add = findChild(card, "int-account-add-jira");
+            const picker = findChild(card, "int-account-menu-jira-value");
+            const dialog = findChild(card, "int-account-dialog-jira");
+            const apply = findChild(dialog, "int-account-apply-jira");
+            verify(add.visible);
+            verify(!picker.visible);
+            add.activated();
+            tryCompare(dialog, "visible", true);
+            verify(!apply.enabled);
+            findChild(dialog, "int-account-name-jira").text = "Consulting";
+            tryCompare(apply, "enabled", true);
+            apply.clicked();
+            tryCompare(dialog, "visible", false);
+            tryCompare(picker, "visible", true);
+            compare(card.conf.connectionName, "Consulting");
+            compare(card.conf.connected, false);
+            verify(!card.conf.writeComments);
+            compare(AppController.integrationSecret("jira", "token"), "");
+            verify(AppController.appSettingsJson.indexOf("synthetic-pat") < 0);
+            picker.picked("primary");
+            tryCompare(dialog, "visible", true);
+            dialog.close();
+            tryCompare(dialog, "visible", false);
+            compare(card.conf.connectionName, "Consulting");
+            picker.picked("remove");
+            tryCompare(dialog, "visible", true);
+            apply.clicked();
+            tryCompare(picker, "visible", false);
+            compare(card.conf.baseUrl, "https://jira.invalid");
+            verify(!card.conf.enabled);
+            verify(!card.conf.writeComments);
+            compare(AppController.integrationSecret("jira", "token"), "synthetic-pat");
+        } finally {
+            const remove = AppController.trackerConnectionChange("jira", "remove", "");
+            if (remove.key) AppController.changeTrackerConnection("jira", "remove", "", remove.key);
+            AppController.setIntegrationSecret("jira", "token", original);
+        }
+    }
+
+    function test_changing_a_sync_profile_requires_a_separate_confirmation() {
+        const sv = make();
+        const card = _card(sv, "jira", { connected: true, profileId: "deleted-profile", writeComments: true });
+        const choice = findChild(card, "int-profile-choice-jira-value");
+        verify(choice !== null);
+        compare(choice.value, "deleted-profile");
+        compare(choice.text, I18n.t("trackerProfile.missing"));
+        const dialog = findChild(card, "int-profile-change-jira");
+        verify(dialog !== null);
+        choice.picked(AppController.activeProfileId);
+        tryCompare(dialog, "visible", true);
+        compare(card.conf.profileId, "deleted-profile");
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+        compare(card.conf.profileId, "deleted-profile");
+        choice.picked(AppController.activeProfileId);
+        tryCompare(dialog, "visible", true);
+        findChild(dialog, "int-profile-apply-jira").clicked();
+        tryCompare(choice, "value", AppController.activeProfileId);
+        verify(!card.conf.writeComments);
     }
 
     function test_connect_is_offered_for_a_hand_filled_oauth_card() {
@@ -391,18 +530,30 @@ TestCase {
         compare(AppController.profiles.length, before, "the profiles were touched");
     }
 
-    function test_about_actions_are_named_buttons() {
+    function test_help_and_about_actions_are_named_buttons() {
         const sv = make();
-        sv.activeSection = "about";
-        tryVerify(function () { return findChild(sv, "settings-open-logs-open-click") !== null; }, 2000);
+        savedSettings = AppController.appSettingsJson;
+        settingsSaved = true;
         const names = {
             "settings-report-issue-open-click": I18n.t("settings.help.report") + ": " + I18n.t("settings.help.open"),
             "settings-open-logs-open-click": I18n.t("settings.about.logs") + ": " + I18n.t("settings.about.openLogs"),
             "settings-check-updates-click": I18n.t("settings.about.checkUpdates")
         };
         for (const id in names) {
+            sv.openSection(id === "settings-report-issue-open-click" ? "help" : "about");
+            if (id === "settings-open-logs-open-click") {
+                const about = findChild(sv, "settings-block-about");
+                const more = findChild(about, "settings-more-click");
+                verify(more && more.visible && more.activeFocusOnTab);
+                if (!more.checked) {
+                    more.forceActiveFocus(Qt.TabFocusReason);
+                    keyClick(Qt.Key_Return);
+                    tryCompare(more, "checked", true);
+                }
+            }
             const b = findChild(sv, id);
             verify(b !== null, id);
+            verify(b.visible, id);
             verify(b.activeFocusOnTab, id + " is not on the Tab path");
             compare(b.Accessible.role, Accessible.Button, id);
             compare(b.Accessible.name, names[id], id);
@@ -622,6 +773,98 @@ TestCase {
         sv.searchText = "";
         verify(hit.length >= 1, "JQL found nothing");
         compare(hit[0].objectName, "int-card-jira");
+    }
+
+    function test_provider_deep_link_builds_one_form_and_preserves_input_between_visits() {
+        const sv = make();
+        sv.pickedTracker = "github";
+        sv.searchText = "SSO GitLab";
+        verify(!sv._blockFor("integrations").loaded);
+        verify(sv._openFirstMatch());
+        tryCompare(sv, "pickedTracker", "gitlab");
+        verify(!findChild(sv, "int-slot-github").active, "an unopened form was constructed");
+        const field = findChild(sv, "int-field-gitlab-host-field");
+        tryVerify(() => !!field && field.visible && field.activeFocus);
+        field.text = "https://gitlab.example.test/pending";
+        sv.searchText = "";
+        sv.pickedTracker = "jira";
+        tryVerify(() => !field.visible && !!findChild(sv, "int-card-jira"));
+        sv.pickedTracker = "gitlab";
+        tryVerify(() => field.visible);
+        compare(findChild(sv, "int-field-gitlab-host-field"), field);
+        compare(field.text, "https://gitlab.example.test/pending");
+        verify(!findChild(sv, "int-slot-github").active);
+    }
+
+    function test_search_provider_lands_on_its_own_host_and_reveals_other_providers() {
+        const sv = make();
+        sv.pickedTracker = "github";
+        for (const [q, id, key] of [["Jira", "jira", "baseUrl"], ["GitLab: Host", "gitlab", "host"],
+                                    ["SSO GitLab", "gitlab", "host"], ["Redmine", "redmine", "host"]]) {
+            sv.searchText = q;
+            const search = findChild(sv, "settings-search");
+            search.forceActiveFocus();
+            tryVerify(() => sv.resultRows.length > 0, 1000, q);
+            compare(sv.resultRows[0].provider, id, q);
+            keyClick(Qt.Key_Return);
+            tryCompare(sv, "pickedTracker", id);
+            const field = findChild(sv, "int-field-" + id + "-" + key + "-field");
+            verify(!!field);
+            tryVerify(() => field.visible && field.activeFocus, 2400, q + " focus");
+            verify(findChild(sv, "int-list-" + id).visible);
+            sv.searchText = "";
+        }
+    }
+
+    function test_provider_list_folds_read_only_and_allows_arrow_navigation() {
+        const sv = make();
+        sv.openSection("integrations");
+        sv.pickedTracker = "jira";
+        const jira = findChild(sv, "int-list-jira-click");
+        verify(!!jira);
+        tryVerify(() => jira.visible);
+        verify(!findChild(sv, "int-list-trello").visible);
+        verify(!findChild(sv, "int-card-bitbucket"));
+        jira.forceActiveFocus();
+        keyClick(Qt.Key_Down);
+        tryCompare(sv, "pickedTracker", "gitlab");
+        verify(findChild(sv, "int-list-gitlab-click").activeFocus);
+        findChild(sv, "int-more-click").activated();
+        tryVerify(() => findChild(sv, "int-list-trello").visible);
+        findChild(sv, "int-more-click").activated();
+        tryVerify(() => !findChild(sv, "int-list-trello").visible);
+    }
+
+    function test_search_shell_actions_and_neutral_destructive_result() {
+        const sv = make();
+        let action = "";
+        sv.actionRequested.connect(id => { action = id; });
+        for (const [q, id] of [["виджеты", "workspace.customize"], ["profiles", "profile.open"],
+                               ["рабочее пространство", "workspace.customize"], ["bug", "app.report"]]) {
+            sv.searchText = q;
+            compare(sv.resultRows[0].command, id, q);
+            verify(sv._openFirstMatch());
+            compare(action, id);
+        }
+        verify(!sv.revealItem({kind: "action", command: "app.quit"}));
+        sv.searchText = "";
+        const item = {section: "data", key: "settings.data.wipe"};
+        verify(sv.revealItem(item));
+        tryCompare(sv, "_reveal", null, 3000);
+        const target = sv._revealTarget(sv._indexEntry(item));
+        verify(!!target && target.activeFocus);
+    }
+
+    function test_search_everyday_synonyms_find_the_setting() {
+        const sv = make();
+        for (const [q, key] of [["не беспокоить", "settings.notif.quietHours"],
+                               ["резервная копия", "settings.data.backups"],
+                               ["хоткеи", "settings.keys.scheme"],
+                               ["CalDAV", "settings.cal.ics"], ["Outlook", "settings.cal.ics"]]) {
+            sv.searchText = q;
+            verify(sv.resultRows.length > 0, q);
+            compare(sv.resultRows[0].key, key, q);
+        }
     }
 
     // The row of Settings > Keys that is recording, if any.
@@ -942,6 +1185,35 @@ TestCase {
         compare(sv.updatesHint("", true), Brand.channelBuild
                 ? I18n.t("settings.about.updates.hint.channel").arg(Brand.channel)
                 : I18n.t("settings.about.updates.hint"));
+    }
+
+    function test_help_only_opens_available_destinations() {
+        const sv = make();
+        const savedView = AppController.currentView;
+        const savedRetro = AppController.devTools.retrospective !== false;
+        const actions = [];
+        sv.actionRequested.connect((id) => actions.push(id));
+        try {
+            AppController.setDevToolSetting("retrospective", false);
+            sv.openHelp("help-retro");
+            const reader = findChild(sv, "settings-help-reader");
+            tryCompare(reader, "opened", true);
+            const doc = reader.contentItem.item;
+            compare(doc.sections.find((s) => s.anchor === "help-retro").show, "settings:safety");
+            for (const id of ["sync.all", "app.quit", "retro.open", "settings:unknown", "unknown"]) {
+                doc.showRequested(id);
+                verify(reader.visible);
+                compare(AppController.currentView, savedView);
+            }
+            doc.reset("help-capture");
+            doc.openCurrent();
+            tryCompare(reader, "visible", false);
+            tryVerify(() => actions.length === 1);
+            compare(actions[0], "quick-capture");
+        } finally {
+            AppController.setDevToolSetting("retrospective", savedRetro);
+            AppController.currentView = savedView;
+        }
     }
 
     // Dogfood 2026-10-20 #12: the guide opens on a part, Esc clears its

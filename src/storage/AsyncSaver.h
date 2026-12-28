@@ -28,6 +28,8 @@ struct SaveOutcome {
   bool ok = false;
   QString error;
   qint64 bytes = 0;
+  bool updateSnapshot = false;
+  bool importSnapshot = false;
 };
 
 class AsyncSaver : public QObject {

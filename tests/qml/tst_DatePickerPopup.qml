@@ -24,6 +24,29 @@ TestCase {
         return o;
     }
 
+    function test_direct_date_input_validates_and_picks() {
+        const dp = make('import TodoCpp; DatePickerPopup { allowTyping: true }');
+        compare(dp.typedDate("29.02.2027"), null);
+        compare(Qt.formatDate(dp.typedDate("2028-02-29"), "dd.MM.yyyy"), "29.02.2028");
+        let picked = "";
+        dp.picked.connect(d => picked = Qt.formatDate(d, "yyyy-MM-dd"));
+        dp.openAt(new Date(2027, 2, 15), host);
+        tryVerify(() => dp.opened);
+        keyClick(Qt.Key_2);
+        keyClick(Qt.Key_3);
+        keyClick(Qt.Key_Period);
+        keyClick(Qt.Key_0);
+        keyClick(Qt.Key_3);
+        keyClick(Qt.Key_Period);
+        keyClick(Qt.Key_2);
+        keyClick(Qt.Key_0);
+        keyClick(Qt.Key_2);
+        keyClick(Qt.Key_7);
+        keyClick(Qt.Key_Return);
+        compare(picked, "2027-03-23");
+        dp.close();
+    }
+
     // Smoke: the popup instantiates standalone against the live module.
     function test_smoke_load() {
         make('import TodoCpp; DatePickerPopup { }');

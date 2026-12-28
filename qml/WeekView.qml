@@ -16,6 +16,7 @@ Item {
 
     property bool activeView: true
     property string searchText: ""
+    property string sourceWarning: ""
     property var prioritiesFilter: ({})
     property bool showArchived: false
     // The Calendar's layers (dogfood 2026-10-22): meetings, tasks with a
@@ -61,7 +62,7 @@ Item {
     function setBlockLength(hours) {
         const b = root.menuBlock;
         if (!b) return;
-        AppController.resizeTaskBlock(b.id, b.date, b.start, Math.min(24, b.start + hours));
+        root._commitBlock(b.id, b.title, b.date, b.start, Math.min(24, b.start + hours), false, null);
     }
     AppMenu {
         id: blockMenu
@@ -212,11 +213,11 @@ Item {
         }
         AppMenuItem {
             objectName: "week-event-menu-join"
-            visible: String(root._menuOcc.url || "").length > 0
+            visible: String(root._menuOcc.joinUrl || "").length > 0
             height: visible ? implicitHeight : 0
             text: I18n.t("calmenu.join")
             onTriggered: {
-                const u = String(root._menuOcc.url || "").trim();
+                const u = String(root._menuOcc.joinUrl || "").trim();
                 AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
             }
         }
@@ -572,7 +573,7 @@ Item {
     // One week in either direction. Named to match MonthView.step(), so the
     // keyboard can move the date without knowing which calendar is on screen.
     function step(dir) {
-        const w = root.weekStart;
+        const w = AppController.selectedDate;
         if (!w || !w.getFullYear) return;
         AppController.selectedDate = new Date(w.getFullYear(), w.getMonth(), w.getDate() + (root.spanDays * dir));
     }
@@ -628,7 +629,7 @@ Item {
         // past midnight. Each day takes the piece that lands on it, so a
         // 22:00-02:00 call draws on both days instead of only the one its
         // `date` happens to name.
-        const linked = [];   // per column: task ids a linked event stands in for
+        const linked = [];   // per column: task and minute represented by a reservation
         for (let k = 0; k < days.length; k++) linked.push({});
         // Which days of the week each occurrence covers, found once by
         // arithmetic (as MonthView does) rather than by asking Segments.js
@@ -648,7 +649,8 @@ Item {
             for (let off = Math.max(0, a); off <= Math.min(span - 1, b); off++) {
                 const k = colOf[off];
                 if (k < 0) continue;
-                if (e.taskId) linked[k][String(e.taskId)] = true;
+                if (e.taskSlot && e.profileId === AppController.activeProfileId && off === a)
+                    linked[k][String(e.taskId) + "@" + Math.round(e.start * 60)] = true;
                 if (strip) continue;
                 const segFirst = off === a;
                 const segLast = off === b;
@@ -706,7 +708,7 @@ Item {
             if (dueCol >= 0 && !timedThere) days[dueCol].tasks.push(t);
             if (schedCol >= 0) {
                 if (t.schedHour >= 0) {
-                    if (!linked[schedCol][t.id]) {
+                    if (!linked[schedCol][t.id + "@" + Math.round(t.schedHour * 60)]) {
                         // As long as Today and the day's load count it.
                         const len = (t.blockMinutes > 0 ? t.blockMinutes
                                    : t.estimateMinutes > 0 ? t.estimateMinutes : 60) / 60;
@@ -871,22 +873,29 @@ Item {
     // `done` runs once the move is made, after the scope answer for a series.
     function _commitMove(occ, deltaHours, cancel, done) {
         if (!occ || Math.abs(deltaHours) < 1e-9) { if (cancel) cancel(); return; }
-        if (String(occ.masterId || "").length > 0) {
-            scopeAsk.ask("move", (scope) => {
-                AppController.moveOccurrence(occ, deltaHours, scope);
-                if (done) done();
-            }, cancel);
-        } else {
-            AppController.moveOccurrence(occ, deltaHours, "this");
+        const at = Number(occ.start) + deltaHours;
+        const days = Math.floor(at / 24);
+        const day = new Date(occ.date.getFullYear(), occ.date.getMonth(), occ.date.getDate() + days);
+        const start = at - days * 24;
+        const duration = Number(occ.end) - Number(occ.start) + 24 * (occ.endDate ? root._daysBetween(occ.date, occ.endDate) : 0);
+        scopeAsk.review(occ, day, start, Math.min(24, start + duration), "move", (scope) => {
+            AppController.moveOccurrence(occ, deltaHours, scope);
             if (done) done();
-        }
+        }, cancel);
     }
     function _commitResize(occ, start, end, cancel) {
         if (!occ) { if (cancel) cancel(); return; }
-        if (String(occ.masterId || "").length > 0)
-            scopeAsk.ask("move", (scope) => AppController.resizeOccurrence(occ, start, end, scope), cancel);
-        else
-            AppController.resizeOccurrence(occ, start, end, "this");
+        scopeAsk.review(occ, occ.date, start, end, "move",
+            (scope) => AppController.resizeOccurrence(occ, start, end, scope), cancel);
+    }
+    function _commitBlock(id, title, day, start, end, move, cancel) {
+        let changed = false;
+        const asked = scopeAsk.review({id, title, isTask: true}, day, start, end, "move", () => {
+            changed = move ? AppController.rescheduleTask(id, "scheduled", Resched.atHour(day, start), true)
+                           : AppController.resizeTaskBlock(id, day, start, end);
+            if (!changed && cancel) cancel();
+        }, cancel);
+        return asked || changed;
     }
     function _daysBetween(a, b) {
         return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate())
@@ -1212,7 +1221,7 @@ Item {
         const end = Math.min(24, it.end + steps * step);
         if (end - it.start < step - 1e-9) return false;
         if (it.kind === "task")
-            return AppController.resizeTaskBlock(it.id, root.days[root.cursorDay].date, it.start, end);
+            return root._commitBlock(it.id, it.title, root.days[root.cursorDay].date, it.start, end, false, null);
         if (!it.ev.segFirst || !it.ev.segLast) return false;
         root._commitResize(it.ev.occ, it.start, end, null);
         return true;
@@ -2070,7 +2079,7 @@ Item {
                                     const src = drag.source;
                                     const t = src && src.taskId ? AppController.taskById(String(src.taskId)) : null;
                                     dragTitle = t ? String(t.title || "") : "";
-                                    dragMinutes = t ? Number(t.estimateMinutes || 0) : 0;
+                                    dragMinutes = t ? Number(t.blockMinutes || 0) : 0;
                                     hoverY = drag.y;
                                 }
                                 onPositionChanged: (drag) => hoverY = drag.y
@@ -2854,8 +2863,9 @@ Item {
                                         const l = wkBlock.landing();
                                         didDrag = false;
                                         dragLayer.finish();
-                                        const changed = AppController.rescheduleTask(wkBlock.modelData.id, "scheduled", Resched.atHour(l.day, l.start), true);
-                                        if (!changed && wkBlock) wkBlock.resetDrag();
+                                        root._commitBlock(wkBlock.modelData.id, wkBlock.modelData.title, l.day, l.start,
+                                                          l.start + wkBlock.modelData.end - wkBlock.modelData.start,
+                                                          true, () => { if (wkBlock) wkBlock.resetDrag(); });
                                         return;
                                     }
                                     root.taskClicked(wkBlock.modelData.id);
@@ -2894,11 +2904,13 @@ Item {
                                     if (inert) return;
                                     const ns = wkBlock.pendingStartH;
                                     if (isNaN(ns) || Math.abs(ns - wkBlock.modelData.start) < 1e-9) { wkBlock.resetDrag(); return; }
-                                    AppController.resizeTaskBlock(wkBlock.modelData.id, root.days[wkBlock.modelData.dayIndex].date, ns, wkBlock.modelData.end);
+                                    root._commitBlock(wkBlock.modelData.id, wkBlock.modelData.title,
+                                                      root.days[wkBlock.modelData.dayIndex].date, ns, wkBlock.modelData.end,
+                                                      false, () => { if (wkBlock) wkBlock.resetDrag(); });
                                 }
                                 onCanceled: { wkBlock.resetDrag(); dragLayer.finish(); }
                             }
-                            // Bottom edge: the length, which becomes the estimate.
+                            // Bottom edge: change the reservation, keeping the estimate.
                             MouseArea {
                                 id: wkBot
                                 objectName: "week-taskblock-bottom"
@@ -2930,7 +2942,9 @@ Item {
                                     if (inert) return;
                                     const ne = wkBlock.pendingEndH;
                                     if (isNaN(ne) || Math.abs(ne - wkBlock.modelData.end) < 1e-9) { wkBlock.resetDrag(); return; }
-                                    AppController.resizeTaskBlock(wkBlock.modelData.id, root.days[wkBlock.modelData.dayIndex].date, wkBlock.modelData.start, ne);
+                                    root._commitBlock(wkBlock.modelData.id, wkBlock.modelData.title,
+                                                      root.days[wkBlock.modelData.dayIndex].date, wkBlock.modelData.start, ne,
+                                                      false, () => { if (wkBlock) wkBlock.resetDrag(); });
                                 }
                                 onCanceled: { wkBlock.resetDrag(); dragLayer.finish(); }
                             }
@@ -3069,11 +3083,15 @@ Item {
         // The default "не готово" (is:open) is not a search (DG-020).
         readonly property bool searching: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
         // A search that finds nothing reads as on the board (N/X-Err-Empty, R4-100).
-        title: searching ? I18n.t("view.empty.noMatchFor").arg(QueryWords.label(root.searchText, []))
+        readonly property bool hiddenLayers: ["meetings", "timed", "deadlines", "reminders"].some(k => root.layers[k] === false)
+        title: hiddenLayers ? I18n.t("calendar.empty.filtered")
+            : root.sourceWarning ? I18n.t("calendar.empty.incomplete")
+            : searching ? I18n.t("view.empty.noMatchFor").arg(QueryWords.label(root.searchText, []))
                          : I18n.t(root.dayZoom ? "day.empty.title" : "week.empty.title")
-        line: searching ? I18n.t("view.empty.resetFilter")
-                        : I18n.t("calendar.empty.hint").arg(AppController.shortcutText("task.schedule"))
-        lineLink: searching
+        line: hiddenLayers ? I18n.t("calendar.empty.layers")
+            : root.sourceWarning || (searching ? I18n.t("view.empty.resetFilter")
+                        : I18n.t("calendar.empty.hint").arg(AppController.shortcutText("task.schedule")))
+        lineLink: searching && !hiddenLayers && !root.sourceWarning
         onLineActivated: root.resetFilterRequested()
     }
 

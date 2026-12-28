@@ -297,6 +297,23 @@ TestCase {
         tc.win.typeAheadHoldMs = 250;
     }
 
+    function test_enter_cannot_delete_a_different_selection_of_the_same_size() {
+        const many = [];
+        for (let i = 0; i < 10; ++i) {
+            seed("BKS-" + i, "Deletion target " + i);
+            many.push("BKS-" + i);
+        }
+        AppController.currentView = "board";
+        AppController.setSelectedTaskIds(many);
+        tc.win.deleteSelectedAsk();
+        const dialog = dataByName("bulk-delete-dialog");
+        tryCompare(dialog, "opened", true);
+        AppController.setSelectedTaskIds(["BK-0"].concat(many.slice(1)));
+        keyClick(Qt.Key_Return);
+        tryCompare(dialog, "opened", false);
+        for (const id of ["BK-0"].concat(many)) compare(AppController.taskById(id).id, id);
+    }
+
     // A1-27: a saved view's key from Today opens it; only on screen does it
     // turn it off.
     function test_a_saved_view_key_opens_it_from_today() {

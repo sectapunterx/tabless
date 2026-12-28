@@ -216,8 +216,15 @@ TEST_F(LocalFeatures, BackToListKeepsWhatWasWrittenOnTheCard) {
   EXPECT_NE(task(cardId), nullptr) << "the card and its text stay";
   EXPECT_EQ(toasts.count(), 1) << "and the refusal is said";
 
-  // A card with nothing but a new title goes back under that title.
+  // An unverified create must stay attached to this exact card, too.
   card.desc.clear();
+  card.local.issueDrafts.insert("account", QJsonObject{{"pending", true}, {"body", "preservemarker"}});
+  app_->tasks()->upsert(card);
+  EXPECT_FALSE(app_->checklistCardBack(QStringLiteral("T-1"), itemId));
+  EXPECT_EQ(searchIds(QStringLiteral("has:draft")), QStringList{cardId});
+  EXPECT_TRUE(app_->tasks()->searchTextAt(app_->tasks()->indexOfId(cardId)).contains(QStringLiteral("preservemarker")));
+  // A card with nothing but a new title goes back under that title.
+  card.local.issueDrafts = {};
   card.title = QStringLiteral("migrate the db");
   app_->tasks()->upsert(card);
   EXPECT_TRUE(app_->checklistCardBack(QStringLiteral("T-1"), itemId));
@@ -291,6 +298,80 @@ TEST_F(LocalFeatures, IdenticalNumbersFromDifferentRepositoriesAreDistinctAndSea
     EXPECT_EQ(list.first().toMap().value(QStringLiteral("key")).toString(), QStringLiteral("acme/api#42"));
     EXPECT_EQ(list.first().toMap().value(QStringLiteral("remoteStatus")).toString(), QStringLiteral("Open"));
   }
+}
+
+TEST_F(LocalFeatures, ParentAndLinksStayOnTheCorrectJiraInstance) {
+  const auto put = [this](const QString& id, const QString& site, const QString& key, const QString& parent = {}) {
+    Task t;
+    t.id = id;
+    t.title = id;
+    t.externalProvider = "jira";
+    t.externalId = key;
+    t.externalUrl = site + "/browse/" + key;
+    t.status = "todo";
+    if(!parent.isEmpty()) {
+      t.externalMeta.details.insert("parent", QJsonObject{{"key", parent}, {"issueType", "Task"}, {"url", site + "/browse/" + parent}});
+    }
+    app_->tasks()->upsert(t);
+  };
+  put("A11", "https://jira.example/team", "PAY-11");
+  put("A12", "https://jira.example/team", "PAY-12", "PAY-11");
+  put("B11", "https://jira.example/other", "PAY-11");
+  put("C11", "https://other.example/team", "PAY-11");
+  put("C12", "https://other.example/team", "PAY-12", "PAY-11");
+  put("D12", "https://other.example:8443/team", "PAY-12", "PAY-11");
+  const auto parentId = [this](const QString& child) {
+    return app_->trackerRelations(child).value("parent").toMap().value("localId").toString();
+  };
+  EXPECT_EQ(parentId("A12"), "A11");
+  EXPECT_EQ(parentId("C12"), "C11");
+  EXPECT_TRUE(parentId("D12").isEmpty());
+  const auto rows = app_->taskListRows({}, {}, false, "tickets");
+  QHash<QString, QString> parents;
+  for(const auto& item : rows) {
+    const auto row = item.toMap();
+    if(row.contains("parentId")) {
+      parents.insert(row["id"].toString(), row["parentId"].toString());
+    }
+  }
+  EXPECT_EQ(parents.size(), 2);
+  EXPECT_EQ(parents.value("A12"), "A11");
+  EXPECT_EQ(parents.value("C12"), "C11");
+  EXPECT_FALSE(app_->addRelatedLink("A12", "PAY-11"));
+  EXPECT_FALSE(app_->addBlockLink("A12", "PAY-11", true));
+  EXPECT_TRUE(app_->taskRelations("A12").isEmpty());
+  EXPECT_TRUE(app_->addRelatedLink("A12", "https://jira.example/other/browse/PAY-11?selected=work#activity"));
+  const auto relations = app_->taskRelations("A12");
+  ASSERT_EQ(relations.size(), 1);
+  EXPECT_EQ(relations.first().toMap()["target"].toString(), "B11");
+  put("Duplicate", "https://jira.example/team", "PAY-11");
+  EXPECT_TRUE(parentId("A12").isEmpty());
+  EXPECT_TRUE(app_->findTaskByExternalUrl("https://jira.example/team/browse/PAY-11").isEmpty());
+}
+
+TEST_F(LocalFeatures, CaptureMatchesWholeUrlsAndPrefersAnActualTicketToItsMentions) {
+  Task note;
+  note.id = "note";
+  note.status = "todo";
+  note.desc = "See https://git.example/group/app/issues/1230";
+  app_->tasks()->upsert(note);
+  const QString url = "https://git.example/group/app/issues/123";
+  EXPECT_TRUE(app_->findTaskByExternalUrl(url).isEmpty());
+  note.local.notes = "[report](" + url + ")";
+  app_->tasks()->upsert(note);
+  EXPECT_EQ(app_->findTaskByExternalUrl(url)["id"].toString(), "note");
+  Task second = note;
+  second.id = "second";
+  app_->tasks()->upsert(second);
+  EXPECT_TRUE(app_->findTaskByExternalUrl(url).isEmpty());
+  Task ticket;
+  ticket.id = "ticket";
+  ticket.status = "todo";
+  ticket.externalId = "123";
+  ticket.externalProvider = "gitlab";
+  ticket.externalUrl = url;
+  app_->tasks()->upsert(ticket);
+  EXPECT_EQ(app_->findTaskByExternalUrl(url)["id"].toString(), "ticket");
 }
 
 TEST_F(LocalFeatures, TrackerRelationsReadTheIssuesAroundATicket) {
@@ -489,6 +570,44 @@ TEST_F(LocalFeatures, SessionsReplaceTheTotalAndEditsRecomputeIt) {
   EXPECT_FALSE(app_->addTaskSession(QStringLiteral("T-1"), start, start)) << "an empty session is refused";
 }
 
+TEST_F(LocalFeatures, MidnightOverlapShowsBothEntriesAndASeparateElapsedTotal) {
+  addLocal("T-1");
+  addLocal("T-2");
+  const QDateTime start(QDate(2026, 12, 31), QTime(23, 45));
+  const auto midnight = start.addSecs(900);
+  const auto morning = midnight.addSecs(3600);
+  ASSERT_TRUE(app_->addTaskSession("T-1", start, midnight.addSecs(900)));
+  ASSERT_TRUE(app_->addTaskSession("T-2", midnight, midnight.addSecs(900)));
+  auto summary = app_->endOfDaySummaryAt(morning);
+  EXPECT_EQ(summary.value("trackedSeconds").toInt(), 1800);
+  EXPECT_EQ(summary.value("elapsedSeconds").toInt(), 900);
+  EXPECT_EQ(summary.value("overlaps").toList().size(), 2);
+  const auto entry = app_->taskSessions("T-1", true).first().toMap();
+  EXPECT_TRUE(entry.value("overlaps").toBool());
+  EXPECT_EQ(app_->trackedSecondsOn(start.date()), 900);
+  ASSERT_TRUE(app_->updateTaskSession("T-1", entry.value("id").toString(), start, midnight.addSecs(300)));
+  summary = app_->endOfDaySummaryAt(morning);
+  EXPECT_EQ(summary.value("trackedSeconds").toInt(), 1200);
+  EXPECT_EQ(summary.value("elapsedSeconds").toInt(), 900);
+  app_->undo();
+  EXPECT_EQ(app_->endOfDaySummaryAt(morning).value("trackedSeconds").toInt(), 1800);
+  ASSERT_TRUE(app_->updateTaskSession("T-1", entry.value("id").toString(), start, midnight));
+  EXPECT_TRUE(app_->endOfDaySummaryAt(morning).value("overlaps").toList().isEmpty());
+}
+
+TEST_F(LocalFeatures, AnUndatedTimerHasOneStableEditableAddress) {
+  addLocal("T-1");
+  auto t = *task("T-1");
+  t.trackedSeconds = 600;
+  app_->tasks()->upsert(t);
+  const auto entry = app_->taskSessions("T-1").first().toMap();
+  EXPECT_EQ(app_->taskSessions("T-1").first().toMap(), entry);
+  app_->removeTaskSession("T-1", entry.value("id").toString());
+  EXPECT_EQ(task("T-1")->trackedSeconds, 0);
+  app_->undo();
+  EXPECT_EQ(task("T-1")->trackedSeconds, 600);
+}
+
 TEST_F(LocalFeatures, StoppingTheTimerRecordsASession) {
   addLocal(QStringLiteral("T-1"));
   Task t = *task(QStringLiteral("T-1"));
@@ -681,6 +800,16 @@ TEST_F(LocalFeatures, CiIsAnnouncedOnceAcrossARestart) {
   merge({myMr("7", "running"), myMr("8", "running")});
   merge({myMr("7", "failed"), myMr("8", "running")});
   ASSERT_EQ(said.size(), 1);
+  QString taskId;
+  for(const auto& current : app_->tasks()->items()) {
+    if(current.externalId == QStringLiteral("!7")) {
+      taskId = current.id;
+    }
+  }
+  ASSERT_FALSE(taskId.isEmpty());
+  const auto history = app_->ciHistory(taskId);
+  ASSERT_EQ(history.size(), 1);
+  EXPECT_EQ(history.first().toMap().value(QStringLiteral("state")).toString(), QStringLiteral("running"));
   // A restart: the same failed run is not news again.
   app_.reset();
   app_ = std::make_unique<::AppController>();
@@ -693,12 +822,44 @@ TEST_F(LocalFeatures, CiIsAnnouncedOnceAcrossARestart) {
   listenCi(app_.get(), &said);
   // Meanwhile, while the app was closed, !8 failed and !9 passed a new run.
   merge({myMr("7", "failed"), myMr("8", "failed"), myMr("9", "running")});
+  EXPECT_EQ(app_->ciHistory(taskId), history);
   ASSERT_EQ(said.size(), 1) << "one for the run that finished while closed";
   EXPECT_TRUE(said.first().body.contains(QStringLiteral("!8")));
   EXPECT_FALSE(said.first().body.contains(QStringLiteral("!7")));
   said.clear();
   merge({myMr("7", "failed"), myMr("8", "failed"), myMr("9", "running")});
   EXPECT_TRUE(said.isEmpty()) << "and nothing twice";
+}
+
+TEST_F(LocalFeatures, ASecondAccountDoesNotInheritTheFirstAccountsCiHistoryOrPendingRun) {
+  const auto update = [this](const QString& account) {
+    QJsonObject settings;
+    settings.insert("integrations", QJsonObject{{"github", QJsonObject{{"repo", "acme/app"}, {"accountId", account}}}});
+    app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
+  };
+  QVector<CiSaid> said;
+  listenCi(app_.get(), &said);
+  update("one");
+  merge({myMr("17", "running")});
+  merge({myMr("17", "failed")});
+  ASSERT_EQ(said.size(), 1);
+  QString first;
+  for(const auto& current : app_->tasks()->items()) {
+    if(current.externalId == QStringLiteral("!17")) {
+      first = current.id;
+    }
+  }
+  ASSERT_FALSE(first.isEmpty());
+  ASSERT_EQ(app_->ciHistory(first).size(), 1);
+  said.clear();
+  update("two");
+  EXPECT_TRUE(app_->ciHistory(first).isEmpty());
+  merge({myMr("17", "success")});
+  EXPECT_TRUE(said.isEmpty());
+  update("one");
+  merge({myMr("17", "failed")});
+  EXPECT_TRUE(said.isEmpty());
+  EXPECT_EQ(app_->ciHistory(first).size(), 1);
 }
 
 TEST_F(LocalFeatures, TheFirstSyncAfterLaunchIsOneSummary) {

@@ -1,12 +1,19 @@
 #include "board/ColumnCategory.h"
+#include "cal/MeetingLinks.h"
 #include "devtools/CycleTime.h"
+#include "integrations/TrackerEstimate.h"
+#include "local/Effective.h"
+#include "platform/DeepLink.h"
 #include "recap/PeriodRetro.h"
+#include "recap/ReportCalendar.h"
 
 #include <QHash>
 #include <QSet>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace heap::recap {
 
@@ -28,27 +35,19 @@ QString displayKeyOf(const Task& t) {
   return t.id;
 }
 
-QSet<QString> columnCategoryIds(const QVariantList& statuses, const QString& want) {
+QSet<QString> cycleStartColumns(const QVariantList& statuses) {
   QSet<QString> out;
   for(const QVariant& v : statuses) {
-    const QVariantMap m = v.toMap();
-    const QString id = m.value(QStringLiteral("id")).toString();
-    const QString cat = m.value(QStringLiteral("category")).toString();
-    if(want == QLatin1String("doing")) {
-      if(m.value(QStringLiteral("doing")).toBool() || cat == QLatin1String("doing") || cat == QLatin1String("prog") ||
-         cat == QLatin1String("review") || id == QLatin1String("prog") || id == QLatin1String("half") || id == QLatin1String("review")) {
-        out.insert(id);
-      }
-    } else if(cat == want) {
-      out.insert(id);
-    } else if(cat.isEmpty() && want == QLatin1String("done") && (id == QLatin1String("done") || id == QLatin1String("archived"))) {
+    const auto m = v.toMap();
+    const auto id = m.value(QStringLiteral("id")).toString();
+    const auto raw = m.value(QStringLiteral("category")).toString();
+    const auto category = heap::board::isColumnCategory(raw) ? raw : heap::board::defaultCategoryFor(id);
+    if(m.value(QStringLiteral("doing")).toBool() || raw == QLatin1String("doing") || category == QLatin1String("prog") ||
+       category == QLatin1String("review") || category == QLatin1String("half")) {
       out.insert(id);
     }
   }
-  if(want == QLatin1String("done") && out.isEmpty()) {
-    out.insert(QStringLiteral("done"));
-  }
-  if(want == QLatin1String("doing") && out.isEmpty()) {
+  if(out.isEmpty()) {
     out.insert(QStringLiteral("prog"));
   }
   return out;
@@ -69,9 +68,7 @@ QVector<RetroCount> sortedTop(const QHash<QString, int>& counts, int limit) {
   return out;
 }
 
-int computeDeepWindowMinutes(QVector<QPair<double, double>> busy) {
-  constexpr double kStart = 9.0;
-  constexpr double kEnd = 19.0;
+int computeDeepWindowMinutes(QVector<QPair<double, double>> busy, double kStart, double kEnd) {
   if(busy.isEmpty()) {
     return static_cast<int>((kEnd - kStart) * 60.0);
   }
@@ -92,10 +89,79 @@ int computeDeepWindowMinutes(QVector<QPair<double, double>> busy) {
   return static_cast<int>(std::round(best * 60.0));
 }
 
-QString fmtHours(int seconds, bool ru) {
-  const double h = seconds / 3600.0;
-  return ru ? QStringLiteral("%1 ч").arg(QString::number(h, 'f', h >= 10.0 ? 0 : 1))
-            : QStringLiteral("%1h").arg(QString::number(h, 'f', h >= 10.0 ? 0 : 1));
+QString fmtHours(qint64 seconds, bool ru) {
+  const auto minutes = seconds / 60;
+  if(minutes == 0 && seconds > 0) {
+    return ru ? QStringLiteral("<1 мин") : QStringLiteral("<1 min");
+  }
+  if(minutes < 60) {
+    return (ru ? QStringLiteral("%1 мин") : QStringLiteral("%1 min")).arg(minutes);
+  }
+  const auto hours = (ru ? QStringLiteral("%1 ч") : QStringLiteral("%1 h")).arg(minutes / 60);
+  return minutes % 60 ? hours + (ru ? QStringLiteral(" %1 мин") : QStringLiteral(" %1 min")).arg(minutes % 60) : hours;
+}
+
+// Keep pasted titles from creating links or additional report rows.
+QString plain(QString text) {
+  text = text.simplified();
+  text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+  for(const QChar ch : QStringLiteral("[]*_<>\x60")) {
+    text.replace(ch, QString(QLatin1Char('\\')) + ch);
+  }
+  return text;
+}
+
+QString resultLink(const QString& source) {
+  const auto link = heap::cal::webMeetingUrl(source);
+  if(link.isEmpty()) {
+    return {};
+  }
+  const QUrl url(link);
+  return QString::fromUtf8(url.toEncoded(QUrl::RemoveQuery | QUrl::RemoveFragment))
+      .replace(QLatin1Char('('), QStringLiteral("%28"))
+      .replace(QLatin1Char(')'), QStringLiteral("%29"));
+}
+
+// "All" follows the data of the selected profiles. Never let a private
+// appointment change the bounds (or reveal its date) in a team report.
+QDate earliestRecord(const RetroInput& input, const QDate& last) {
+  QDate first = last;
+  auto see = [&first](const QDate& day) {
+    if(day.isValid() && day.year() >= 1 && day < first) {
+      first = day;
+    }
+  };
+  for(const auto& p : input.profiles) {
+    if(!input.allProfiles && p.id != input.activeProfileId) {
+      continue;
+    }
+    for(const auto& t : p.tasks) {
+      see(t.externalMeta.createdAt.toLocalTime().date());
+      see(t.statusChangedAt.toLocalTime().date());
+      see(t.timerStartedAt.toLocalTime().date());
+      if(t.scheduledHasTime) {
+        see(t.scheduledAt.toLocalTime().date());
+      }
+      for(const auto& session : t.local.sessions) {
+        see(session.start.toLocalTime().date());
+      }
+      for(const auto& entry : input.history.events(p.id, t.id)) {
+        see(entry.at.toLocalTime().date());
+      }
+    }
+  }
+  for(const auto& event : input.events) {
+    if(!input.allProfiles && (event.profileId.isEmpty() || event.profileId != input.activeProfileId)) {
+      continue;
+    }
+    if(event.allDay || event.response == QLatin1String("declined") ||
+       event.transparency.compare(QLatin1String("TRANSPARENT"), Qt::CaseInsensitive) == 0) {
+      continue;
+    }
+    const auto zone = QTimeZone(event.tz.toUtf8());
+    see(heap::cal::wallInstant(event.date, event.start, zone.isValid() ? zone : QTimeZone::systemTimeZone()).toLocalTime().date());
+  }
+  return first;
 }
 
 QVariantMap taskItemToMap(const RetroTaskItem& t) {
@@ -106,6 +172,7 @@ QVariantMap taskItemToMap(const RetroTaskItem& t) {
       {QStringLiteral("priority"), t.priority},
       {QStringLiteral("issueType"), t.issueType},
       {QStringLiteral("externalUrl"), t.externalUrl},
+      {QStringLiteral("profileId"), t.profileId},
       {QStringLiteral("profileName"), t.profileName},
       {QStringLiteral("closedDate"), t.closedDate.isValid() ? t.closedDate.toString(Qt::ISODate) : QString()},
       {QStringLiteral("trackedSeconds"), t.trackedSeconds},
@@ -124,6 +191,9 @@ RetroReport buildRetro(const RetroInput& input) {
   rep.ru = input.ru;
   rep.fromDate = input.fromDate;
   rep.toDate = input.toDate;
+  if(rep.preset == QLatin1String("all") && !rep.fromDate.isValid() && rep.toDate.isValid()) {
+    rep.fromDate = earliestRecord(input, rep.toDate);
+  }
   if(!rep.fromDate.isValid() || !rep.toDate.isValid() || rep.fromDate > rep.toDate) {
     rep.toDate = QDate::currentDate();
     rep.fromDate = rep.toDate.addDays(-364);
@@ -138,7 +208,7 @@ RetroReport buildRetro(const RetroInput& input) {
   QHash<QString, int> profileCounts;
   QHash<QString, int> peopleCounts;
   QHash<QDate, int> closedByDay;
-  QHash<QDate, int> trackedSecsByDay;
+  QHash<QDate, qint64> trackedSecsByDay;
   QHash<QDate, QVector<QPair<double, double>>> busyByDay;
   int weekdayCount[8] = {};
 
@@ -153,12 +223,106 @@ RetroReport buildRetro(const RetroInput& input) {
   double totalActForEstSecs = 0.0;
   QVector<int> cycleSamples;
 
+  const auto from = rep.fromDate.startOfDay();
+  const auto until = rep.toDate.addDays(1).startOfDay();
+  const auto now = input.now.isValid() ? input.now.toLocalTime() : QDateTime::currentDateTime();
+  QHash<QString, QString> names;
+  QHash<QString, int> nameCount;
+  for(const auto& p : input.profiles) {
+    ++nameCount[p.name];
+  }
+  for(const auto& p : input.profiles) {
+    const auto name = p.name.isEmpty() ? p.id : (nameCount.value(p.name) == 1 ? p.name : p.name + QStringLiteral(" · ") + p.id);
+    names.insert(p.id, name);
+  }
+  rep.scope = input.allProfiles
+                  ? (rep.ru ? QStringLiteral("Все профили и общие календари") : QStringLiteral("All profiles and shared calendars"))
+                  : names.value(input.activeProfileId, input.activeProfileId);
+  QHash<QPair<QDate, int>, QSet<QPair<QString, QString>>> linked;
+  QSet<QDate> recorded;
+  // Split sessions at local midnights. The elapsed seconds may differ from
+  // wall clock subtraction across a DST transition.
+  auto account = [&](QDateTime start,
+                     QDateTime end,
+                     const QString& kind,
+                     const QString& id,
+                     const QString& owner,
+                     const QString& title,
+                     const QDate& occurrence = {},
+                     bool running = false) -> qint64 {
+    if(!start.isValid() || !end.isValid() || end <= start || end <= from || start >= until) {
+      return 0;
+    }
+    start = qMax(from, start.toLocalTime());
+    end = qMin(until, end.toLocalTime());
+    qint64 total = 0;
+    while(start < end) {
+      const auto day = start.date();
+      auto stop = qMin(end, day.addDays(1).startOfDay());
+      if(!stop.isValid() || stop <= start) {
+        break;
+      }
+      const auto seconds = start.secsTo(stop);
+      if(seconds > 0) {
+        total += seconds;
+        recorded.insert(day);
+        if(kind == QLatin1String("timer")) {
+          trackedSecsByDay[day] += seconds;
+          rep.focusSeconds += seconds;
+        } else if(kind == QLatin1String("meeting")) {
+          busyByDay[day].append({start.time().msecsSinceStartOfDay() / 3600000.0,
+                                 stop.date() == day ? stop.time().msecsSinceStartOfDay() / 3600000.0 : 24.0});
+          rep.meetingSeconds += seconds;
+        } else {
+          rep.plannedSeconds += seconds;
+        }
+        rep.details.append(QVariantMap{{QStringLiteral("kind"), kind},
+                                       {QStringLiteral("profileId"), owner},
+                                       {QStringLiteral("profileName"), names.value(owner, owner)},
+                                       {QStringLiteral("id"), id},
+                                       {QStringLiteral("title"), title},
+                                       {QStringLiteral("start"), start},
+                                       {QStringLiteral("end"), stop},
+                                       {QStringLiteral("date"), day.toString(Qt::ISODate)},
+                                       {QStringLiteral("occurrence"), occurrence},
+                                       {QStringLiteral("seconds"), seconds},
+                                       {QStringLiteral("running"), running}});
+      }
+      start = stop;
+    }
+    return total;
+  };
+
+  for(const auto& slot : reportCalendar(input.events, rep.fromDate, rep.toDate, input.activeProfileId, false, input.allProfiles)) {
+    const auto& ev = slot.event;
+    const bool meeting = heap::cal::isMeeting(ev);
+    account(slot.start,
+            slot.end,
+            meeting ? QStringLiteral("meeting") : QStringLiteral("focus"),
+            ev.id,
+            ev.profileId,
+            ev.title,
+            slot.occurrence);
+    if(heap::cal::representsTaskSlot(ev)) {
+      linked[{ev.date, qRound(ev.start * 60)}].insert({ev.profileId, ev.taskId});
+    }
+    if(meeting) {
+      ++rep.meetingCount;
+      for(const auto& raw : ev.attendees.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const auto person = raw.trimmed();
+        if(!person.isEmpty()) {
+          ++peopleCounts[person];
+        }
+      }
+    }
+  }
+
   for(const Profile& prof : input.profiles) {
-    if(!input.allProfiles && !input.activeProfileId.isEmpty() && prof.id != input.activeProfileId) {
+    if(!input.allProfiles && prof.id != input.activeProfileId) {
       continue;
     }
-    const QSet<QString> doneIds = columnCategoryIds(prof.statuses, QStringLiteral("done"));
-    const QSet<QString> doingIds = columnCategoryIds(prof.statuses, QStringLiteral("doing"));
+    const QSet<QString> doneIds = heap::board::doneColumnIds(prof.statuses);
+    const QSet<QString> doingIds = cycleStartColumns(prof.statuses);
 
     for(const Task& t : prof.tasks) {
       const auto events = input.history.events(prof.id, t.id);
@@ -180,6 +344,31 @@ RetroReport buildRetro(const RetroInput& input) {
         }
       }
 
+      qint64 tracked = 0;
+      qint64 datedLifetime = 0;
+      qint64 undated = 0;
+      for(const auto& session : t.local.sessions) {
+        if(!session.start.isValid()) {
+          undated += qMax(0, session.seconds);
+          continue;
+        }
+        if(!session.end.isValid() || session.end <= session.start) {
+          continue;
+        }
+        datedLifetime += session.start.secsTo(session.end);
+        tracked += account(session.start, session.end, QStringLiteral("timer"), t.id, prof.id, t.title);
+      }
+      rep.undatedSeconds += qMax(undated, static_cast<qint64>(t.trackedSeconds) - datedLifetime);
+      if(t.timerStartedAt.isValid()) {
+        tracked += account(t.timerStartedAt, now, QStringLiteral("timer"), t.id, prof.id, t.title, {}, true);
+      }
+      // A linked calendar block already accounts for this scheduled task.
+      const auto at = t.scheduledAt.toLocalTime();
+      if(t.scheduledHasTime && at.isValid() &&
+         !linked.value({at.date(), at.time().msecsSinceStartOfDay() / 60000}).contains({prof.id, t.id})) {
+        const int minutes = heap::integrations::planMinutes(t);
+        account(at, at.addSecs(60LL * (minutes > 0 ? minutes : input.blockMinutes)), QStringLiteral("scheduled"), t.id, prof.id, t.title);
+      }
       if(!doneIds.contains(t.status)) {
         continue;
       }
@@ -190,7 +379,10 @@ RetroReport buildRetro(const RetroInput& input) {
 
       const int cyc = heap::devtools::cycleTimeSeconds(t, events, doingIds, doneIds);
       const QString cycLabel = heap::devtools::formatCycleTime(cyc, rep.ru);
-      const QString prio = t.priority.isEmpty() ? QStringLiteral("P2") : t.priority;
+      auto prio = heap::local::effectivePriority(t);
+      if(prio.isEmpty()) {
+        prio = QStringLiteral("P2");
+      }
       const QString issueType = t.externalMeta.issueType.isEmpty() ? QStringLiteral("local") : t.externalMeta.issueType;
 
       RetroTaskItem item;
@@ -199,10 +391,11 @@ RetroReport buildRetro(const RetroInput& input) {
       item.title = t.title;
       item.priority = prio;
       item.issueType = issueType;
-      item.externalUrl = t.externalUrl;
-      item.profileName = prof.name;
+      item.externalUrl = resultLink(t.externalUrl);
+      item.profileId = prof.id;
+      item.profileName = names.value(prof.id);
       item.closedDate = closedDate;
-      item.trackedSeconds = t.trackedSeconds;
+      item.trackedSeconds = static_cast<int>(qMin<qint64>(tracked, std::numeric_limits<int>::max()));
       item.estimateMinutes = t.estimateMinutes;
       item.cycleSeconds = cyc;
       item.cycleLabel = cycLabel;
@@ -211,10 +404,9 @@ RetroReport buildRetro(const RetroInput& input) {
       ++rep.closedCount;
       rep.byPriority[prio] = rep.byPriority.value(prio) + 1;
       typeCounts[issueType] += 1;
-      profileCounts[prof.name] += 1;
+      profileCounts[item.profileName] += 1;
       closedByDay[closedDate] += 1;
-      trackedSecsByDay[closedDate] += t.trackedSeconds;
-      rep.focusSeconds += t.trackedSeconds;
+      recorded.insert(closedDate);
       weekdayCount[closedDate.dayOfWeek()] += 1;
 
       for(const Label& lbl : t.labels) {
@@ -250,32 +442,9 @@ RetroReport buildRetro(const RetroInput& input) {
     }
   }
 
-  // Calendar meetings & focus blocks
-  for(const CalEvent& ev : input.events) {
-    if(!input.allProfiles && !ev.profileId.isEmpty() && !input.activeProfileId.isEmpty() && ev.profileId != input.activeProfileId) {
-      continue;
-    }
-    if(!ev.date.isValid() || ev.date < rep.fromDate || ev.date > rep.toDate || ev.allDay) {
-      continue;
-    }
-    const double durHours = std::max(0.0, ev.end - ev.start);
-    const int durSecs = static_cast<int>(std::round(durHours * 3600.0));
-    if(ev.type == QLatin1String("focus")) {
-      rep.focusSeconds += durSecs;
-    } else {
-      ++rep.meetingCount;
-      rep.meetingSeconds += durSecs;
-      busyByDay[ev.date].append({ev.start, ev.end});
-      if(!ev.attendees.trimmed().isEmpty()) {
-        for(const QString& raw : ev.attendees.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-          const QString person = raw.trimmed();
-          if(!person.isEmpty()) {
-            peopleCounts[person] += 1;
-          }
-        }
-      }
-    }
-  }
+  std::stable_sort(rep.details.begin(), rep.details.end(), [](const QVariant& a, const QVariant& b) {
+    return a.toMap().value(QStringLiteral("start")).toDateTime() > b.toMap().value(QStringLiteral("start")).toDateTime();
+  });
 
   std::sort(rep.closedTasks.begin(), rep.closedTasks.end(), [](const RetroTaskItem& a, const RetroTaskItem& b) {
     if(a.priority != b.priority) {
@@ -322,39 +491,47 @@ RetroReport buildRetro(const RetroInput& input) {
     }
   }
 
-  // Heatmap (cap displayed window to last 371 days if preset is "all")
-  const QDate heatStart = rep.fromDate.daysTo(rep.toDate) > 370 ? rep.toDate.addDays(-370) : rep.fromDate;
-  int maxDayScore = 0;
+  // Count every dated record, including those older than the chart.
+  // Empty dates cannot tell us whether the calendar was connected.
+  auto days = recorded.values();
+  std::sort(days.begin(), days.end());
+  QDate previous;
   int streak = 0;
   qint64 totalDeepMins = 0;
-  int workdays = 0;
-  for(QDate d = heatStart; d <= rep.toDate; d = d.addDays(1)) {
-    const int cc = closedByDay.value(d);
-    const int tm = trackedSecsByDay.value(d) / 60;
-    const int score = cc + (tm >= 60 ? 1 : 0);
-    maxDayScore = std::max(maxDayScore, score);
-    if(score > 0) {
+  for(const auto& day : days) {
+    if(closedByDay.value(day) > 0 || trackedSecsByDay.value(day) > 0) {
       ++rep.activeDays;
-      ++streak;
+      streak = previous.isValid() && previous.daysTo(day) == 1 ? streak + 1 : 1;
+      previous = day;
       rep.longestStreak = std::max(rep.longestStreak, streak);
-    } else {
-      streak = 0;
     }
-    if(d.dayOfWeek() <= 5) {
-      ++workdays;
-      const auto& dayBusy = busyByDay.value(d);
+    const auto workday = input.workDays.isEmpty() ? day.dayOfWeek() <= 5 : input.workDays.contains(day.dayOfWeek());
+    if(workday) {
+      ++rep.recordedWorkdays;
+      const auto dayBusy = busyByDay.value(day);
       if(dayBusy.isEmpty()) {
         ++rep.zeroMeetingWorkdays;
       }
-      totalDeepMins += computeDeepWindowMinutes(dayBusy);
+      totalDeepMins += computeDeepWindowMinutes(dayBusy, input.startHour, input.endHour);
     }
-    rep.heatmap.append({.date = d, .closedCount = cc, .trackedMinutes = tm, .level = 0});
   }
-  if(workdays > 0) {
-    rep.avgDeepWindowMinutes = static_cast<int>(totalDeepMins / workdays);
+  if(rep.recordedWorkdays > 0) {
+    rep.avgDeepWindowMinutes = static_cast<int>(totalDeepMins / rep.recordedWorkdays);
+  }
+  const auto heatStart = qMax(rep.fromDate, rep.toDate.addDays(-370));
+  int maxDayScore = 0;
+  for(QDate day = heatStart; day <= rep.toDate; day = day.addDays(1)) {
+    const auto count = closedByDay.value(day);
+    const auto seconds = trackedSecsByDay.value(day);
+    maxDayScore = qMax(maxDayScore, count + (seconds > 0 ? 1 : 0));
+    rep.heatmap.append({.date = day,
+                        .closedCount = count,
+                        .trackedMinutes = static_cast<int>(seconds / 60),
+                        .recorded = recorded.contains(day),
+                        .level = 0});
   }
   for(RetroDay& hd : rep.heatmap) {
-    const int score = hd.closedCount + (hd.trackedMinutes >= 60 ? 1 : 0);
+    const int score = hd.closedCount + (trackedSecsByDay.value(hd.date) > 0 ? 1 : 0);
     if(score <= 0 || maxDayScore <= 0) {
       hd.level = 0;
     } else if(score * 4 >= maxDayScore * 3) {
@@ -377,6 +554,9 @@ QString buildBragDocument(const RetroReport& report, bool ru) {
   lines << (ru ? QStringLiteral("# Итоги периода (%1 — %2)").arg(report.fromDate.toString(Qt::ISODate), report.toDate.toString(Qt::ISODate))
                : QStringLiteral("# Period Retrospective (%1 – %2)")
                      .arg(report.fromDate.toString(Qt::ISODate), report.toDate.toString(Qt::ISODate)));
+  if(!report.scope.isEmpty()) {
+    lines << plain(report.scope);
+  }
   lines << QString();
   lines << (ru ? QStringLiteral("## Ключевые цифры") : QStringLiteral("## Summary"));
   lines << (ru ? QStringLiteral("- **Закрыто задач:** %1 (создано: %2)").arg(report.closedCount).arg(report.createdCount)
@@ -387,18 +567,24 @@ QString buildBragDocument(const RetroReport& report, bool ru) {
                .arg(report.byPriority.value(QStringLiteral("P1")))
                .arg(report.byPriority.value(QStringLiteral("P2")))
                .arg(report.byPriority.value(QStringLiteral("P3")));
-  lines << (ru ? QStringLiteral("- **Баланс времени:** фокус %1 · встречи %2 (%3 шт., дней без созвонов: %4)")
-               : QStringLiteral("- **Time balance:** focus %1 · meetings %2 (%3 total, zero-meeting days: %4)"))
-               .arg(fmtHours(report.focusSeconds, ru), fmtHours(report.meetingSeconds, ru))
+  lines << (ru ? QStringLiteral("- **По таймеру:** %1 · запланировано работы: %2 · встреч в календаре: %3 (%4)")
+               : QStringLiteral("- **Tracked:** %1 · planned work: %2 · meetings on calendar: %3 (%4)"))
+               .arg(fmtHours(report.focusSeconds, ru), fmtHours(report.plannedSeconds, ru))
                .arg(report.meetingCount)
-               .arg(report.zeroMeetingWorkdays);
+               .arg(fmtHours(report.meetingSeconds, ru));
+  if(report.recordedWorkdays) {
+    lines << (ru ? QStringLiteral("- Рабочие дни без записанных встреч: %1 из %2 с данными")
+                 : QStringLiteral("- Workdays with no meetings recorded: %1 out of %2 with data"))
+                 .arg(report.zeroMeetingWorkdays)
+                 .arg(report.recordedWorkdays);
+  }
   if(report.medianCycleSeconds >= 0) {
     lines << (ru ? QStringLiteral("- **Медианный Cycle Time:** %1") : QStringLiteral("- **Median Cycle Time:** %1"))
                  .arg(heap::devtools::formatCycleTime(report.medianCycleSeconds, ru));
   }
   if(report.estimatedCount > 0) {
-    lines << (ru ? QStringLiteral("- **Точность оценок:** %1x (по %2 задачам)")
-                 : QStringLiteral("- **Estimate calibration:** %1x (%2 tasks)"))
+    lines << (ru ? QStringLiteral("- **Полное время / оценка:** %1x (по %2 закрытым задачам)")
+                 : QStringLiteral("- **Lifetime tracked / estimate:** %1x (%2 closed tasks)"))
                  .arg(QString::number(report.estimateRatio, 'f', 2))
                  .arg(report.estimatedCount);
   }
@@ -414,11 +600,11 @@ QString buildBragDocument(const RetroReport& report, bool ru) {
     lines << (ru ? QStringLiteral("## Выделяющиеся задачи") : QStringLiteral("## Highlights"));
     if(!report.longestTask.id.isEmpty()) {
       lines << (ru ? QStringLiteral("- **Самая долгая:** %1 — %2 (%3)") : QStringLiteral("- **Longest task:** %1 — %2 (%3)"))
-                   .arg(report.longestTask.key, report.longestTask.title, report.longestTask.cycleLabel);
+                   .arg(plain(report.longestTask.key), plain(report.longestTask.title), report.longestTask.cycleLabel);
     }
     if(!report.fastestP0.id.isEmpty()) {
       lines << (ru ? QStringLiteral("- **Самый быстрый P0:** %1 — %2 (%3)") : QStringLiteral("- **Fastest P0:** %1 — %2 (%3)"))
-                   .arg(report.fastestP0.key, report.fastestP0.title, report.fastestP0.cycleLabel);
+                   .arg(plain(report.fastestP0.key), plain(report.fastestP0.title), report.fastestP0.cycleLabel);
     }
   }
 
@@ -431,12 +617,17 @@ QString buildBragDocument(const RetroReport& report, bool ru) {
                    : QStringLiteral("- … and %1 more").arg(report.closedTasks.size() - shown));
       break;
     }
-    const QString label = t.externalUrl.isEmpty() ? t.key : QStringLiteral("[%1](%2)").arg(t.key, t.externalUrl);
+    const auto link = t.externalUrl.isEmpty() ? heap::platform::taskDeepLink(t.id, t.profileId) : t.externalUrl;
+    const auto label = QStringLiteral("[%1](%2)").arg(plain(t.key), link);
     QString extra;
     if(!t.cycleLabel.isEmpty()) {
       extra = QStringLiteral(" · %1").arg(t.cycleLabel);
     }
-    lines << QStringLiteral("- `[%1]` **%2** — %3%4").arg(t.priority, label, t.title, extra);
+    if(report.allProfiles) {
+      extra += QStringLiteral(" · ") + plain(t.profileName);
+    }
+    lines << QStringLiteral("- `[%1]` **%2** — %3%4 · %5")
+                 .arg(plain(t.priority), label, plain(t.title), extra, t.closedDate.toString(Qt::ISODate));
     ++shown;
   }
   if(shown == 0) {
@@ -463,6 +654,7 @@ QVariantMap RetroReport::toVariantMap() const {
     heatList.append(QVariantMap{{QStringLiteral("date"), d.date.toString(Qt::ISODate)},
                                 {QStringLiteral("closedCount"), d.closedCount},
                                 {QStringLiteral("trackedMinutes"), d.trackedMinutes},
+                                {QStringLiteral("recorded"), d.recorded},
                                 {QStringLiteral("level"), d.level}});
   }
   QVariantList calibList;
@@ -489,7 +681,12 @@ QVariantMap RetroReport::toVariantMap() const {
       {QStringLiteral("activeDays"), activeDays},
       {QStringLiteral("longestStreak"), longestStreak},
       {QStringLiteral("busiestWeekday"), busiestWeekday},
+      {QStringLiteral("scope"), scope},
+      {QStringLiteral("details"), details},
       {QStringLiteral("focusSeconds"), focusSeconds},
+      {QStringLiteral("plannedSeconds"), plannedSeconds},
+      {QStringLiteral("undatedSeconds"), undatedSeconds},
+      {QStringLiteral("recordedWorkdays"), recordedWorkdays},
       {QStringLiteral("meetingSeconds"), meetingSeconds},
       {QStringLiteral("meetingCount"), meetingCount},
       {QStringLiteral("zeroMeetingWorkdays"), zeroMeetingWorkdays},

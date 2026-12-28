@@ -48,7 +48,7 @@ restriction the provider imposes, not Tabless.
 
 ### Jira Cloud — `HEAP_OAUTH_JIRA_CLIENT_ID` + `_CLIENT_SECRET`
 
-1. <https://developer.atlassian.com/console/myapps/> → **Create → OAuth 2.0 integration**, name it `heap`.
+1. <https://developer.atlassian.com/console/myapps/> → **Create → OAuth 2.0 integration**, name it `Tabless`.
    Pick **Access type: Resource-level** — the token is then scoped to the one
    site the user selects while authorizing, which is exactly what
    `pickJiraSite()` expects. Account-level would hand Tabless every site on the
@@ -90,7 +90,7 @@ anything. Create or join one first, then come back.
 
 1. <https://trello.com/power-ups/admin> → **New**. Pick *"My app doesn't use
    Power-Up capabilities"* — a REST integration needs no Power-Up, and choosing
-   it also drops the mandatory iframe-connector URL. Name it `heap` and pick
+   it also drops the mandatory iframe-connector URL. Name it `Tabless` and pick
    your Workspace. **Email, Support contact and Author are all required**; the
    Create button stays disabled until they are filled.
 2. In the app, **Authorization → Trello Auth → Generate a new Trello Auth API
@@ -183,7 +183,7 @@ Only if you want to point Tabless at your *own* Sentry application:
    application at all — the credentials panel shows a Client ID and nothing
    else. (The type is fixed at creation: an existing Confidential application
    cannot be converted, so this has to be a new one.)
-3. Sentry auto-fills a random two-word Name; replace it with `heap`. Authorized
+3. Sentry auto-fills a random two-word Name; replace it with `Tabless`. Authorized
    Redirect URIs: `http://127.0.0.1:51789/`. Both fields save on blur — a green
    *Changes applied* toast is the confirmation, there is no Save button.
 4. Put the Client ID in the card's **OAuth client ID** field under Advanced, or
@@ -195,30 +195,6 @@ The scopes requested are `org:read project:read event:read`. The access token li
 spend the same one twice and the grant is revoked outright, not merely refused.
 Refreshes are serialised per provider so two syncs cannot race one
 (`TwoSyncsRacingAnExpiredTokenSpendTheRefreshTokenOnce`).
-
-### Bitbucket Cloud — `HEAP_OAUTH_BITBUCKET_CLIENT_ID` + `_CLIENT_SECRET`
-
-You need a Bitbucket **workspace**; a fresh account has none and the settings
-page below simply will not exist.
-
-1. <https://bitbucket.org/account/workspaces/> → **Manage** on your workspace →
-   **Apps and features → OAuth clients → Create OAuth client**.
-   It used to be called *OAuth consumers*; older docs and the URL
-   `/workspace/settings/api` are both dead — the page is now
-   `/workspace/settings/oauth-clients`.
-2. **Details** tab: Name `heap`. The other fields (description, EULA, privacy
-   URL) are optional.
-3. **Authorization** tab: tick **Authorization code**. *Refresh token* then
-   ticks itself and greys out, and a **Callback URL** field appears — fill in
-   `http://127.0.0.1:51789/`. Leave *Client credentials* off.
-   Bitbucket implements the RFC 8252 loopback rule properly and matches the port
-   dynamically, so plain `http://localhost` also works.
-4. **Scopes** tab: **Account → Read** (Email ticks itself),
-   **Repositories → Read**, **Issues → Read**. Nothing else.
-5. Save, then copy the Client ID and Secret from the confirmation dialog.
-
-Scopes are fixed on the client, so Tabless sends none. The token lives two hours
-and refreshes.
 
 ### GitHub and GitLab — already done
 
@@ -251,7 +227,6 @@ Name them exactly:
 | Todoist | `HEAP_OAUTH_TODOIST_CLIENT_ID`, `HEAP_OAUTH_TODOIST_CLIENT_SECRET` |
 | Asana | `HEAP_OAUTH_ASANA_CLIENT_ID`, `HEAP_OAUTH_ASANA_CLIENT_SECRET` |
 | ClickUp | `HEAP_OAUTH_CLICKUP_CLIENT_ID`, `HEAP_OAUTH_CLICKUP_CLIENT_SECRET` |
-| Bitbucket | `HEAP_OAUTH_BITBUCKET_CLIENT_ID`, `HEAP_OAUTH_BITBUCKET_CLIENT_SECRET` |
 
 GitHub, GitLab and **Sentry** are absent on purpose: all three are public
 clients whose IDs are committed, so they need no secret and work in every build.
@@ -278,7 +253,7 @@ HEAP_OAUTH_JIRA_CLIENT_ID=… HEAP_OAUTH_JIRA_CLIENT_SECRET=… cmake -S . -B bu
 The configure log prints provider **names only**, never values:
 
 ```
--- heap: OAuth app credentials baked in for: jira
+-- Tabless: OAuth app credentials baked in for: jira
 ```
 
 Then build and open **Settings → Integrations**. The Jira card should show
@@ -300,9 +275,8 @@ It is already in `.gitignore`.
 
 - The card shows **Connect with browser** instead of only token fields.
 - After approving, the card says connected and shows when the session expires.
-- **Sync now** pulls issues. Asana, ClickUp, Sentry and Bitbucket will first ask
-  for a workspace / list / org+project / repo — signing in says who you are, not
-  what to sync, and the card names what is missing.
+- **Sync now** pulls issues. Some providers ask you to choose a workspace,
+  list or project first. The card shows the remaining choices.
 
 ### When it does not work
 
