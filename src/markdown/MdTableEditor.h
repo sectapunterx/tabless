@@ -59,6 +59,12 @@ class MdTableEditor : public QObject {
   // caret in its first cell. False when there is no table there.
   Q_INVOKABLE bool addColumn(int tableStart);
   Q_INVOKABLE bool addRow(int tableStart);
+  // Set or cycle alignment on a column ("left"|"center"|"right", empty cycles).
+  // Single atomic undo step.
+  Q_INVOKABLE bool setColumnAlign(int tableStart, int column, const QString& align = QString());
+  // Sort body rows by `column` (numeric-aware when both values parse as numbers).
+  // Single atomic undo step.
+  Q_INVOKABLE bool sortByColumn(int tableStart, int column, bool ascending = true);
 
  signals:
   void editorChanged();

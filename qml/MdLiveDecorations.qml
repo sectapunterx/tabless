@@ -200,11 +200,41 @@ Item {
             visible: root._shown(calloutDeco.modelData)
             objectName: "md-live-callout"
             readonly property rect r: root._rect(calloutDeco.modelData.start)
+            readonly property color accent: root.calloutColor(calloutDeco.modelData.callout)
             x: -Theme.spSm
-            y: r.y
+            y: r.y - Theme.spXs
             width: root.proseWidth + 2 * Theme.spSm
-            height: root._rect(calloutDeco.modelData.end).y + r.height - r.y
-            color: Theme.withAlpha(root.calloutColor(calloutDeco.modelData.callout), 0.08)
+            height: root._rect(calloutDeco.modelData.end).y + r.height - r.y + 2 * Theme.spXs
+            radius: Theme.radiusMd
+            color: Theme.withAlpha(calloutDeco.accent, 0.08)
+            border.color: Theme.withAlpha(calloutDeco.accent, 0.25)
+            border.width: 1
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: Theme.px(3)
+                radius: Theme.px(2)
+                color: calloutDeco.accent
+            }
+            Text {
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.rightMargin: Theme.spSm
+                anchors.topMargin: Theme.spXs
+                visible: {
+                    const line = root.editor.getText(calloutDeco.modelData.start, Math.min(root.editor.length, calloutDeco.modelData.start + 64));
+                    return /\[![A-Za-z]+\][+-]/.test(line);
+                }
+                text: {
+                    const line = root.editor.getText(calloutDeco.modelData.start, Math.min(root.editor.length, calloutDeco.modelData.start + 64));
+                    const m = line.match(/\[!([A-Za-z]+)\]([+-])/);
+                    return m ? (m[2] === "-" ? "▸ " : "▾ ") + m[1].toUpperCase() : "";
+                }
+                color: calloutDeco.accent
+                font.pixelSize: Theme.fsXs
+                font.weight: Theme.fwTitle
+            }
         }
     }
     Repeater {
@@ -1071,6 +1101,78 @@ Item {
                 margin: Theme.px(28)
             }
             readonly property bool showAdd: grid.editable && (hover.hovered || grid.caret !== null)
+            // Table toolbar above the active table: alignment cycle & sort controls.
+            Row {
+                objectName: "md-live-table-toolbar"
+                visible: grid.editable && grid.caret !== null
+                x: 0
+                y: -height - Theme.spXs
+                spacing: Theme.spXs
+                z: 4
+                Rectangle {
+                    width: alignLbl.implicitWidth + 2 * Theme.spSm
+                    height: Theme.px(22)
+                    radius: Theme.radiusSm
+                    color: alignMA.hovered ? Theme.panel3 : Theme.panel
+                    border.width: 1
+                    border.color: Theme.border
+                    Text {
+                        id: alignLbl
+                        anchors.centerIn: parent
+                        text: I18n.t("notes.table.align")
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsXs
+                    }
+                    ClickArea {
+                        id: alignMA
+                        activeFocusOnTab: false
+                        label: I18n.t("notes.table.align")
+                        onActivated: if (grid.caret) root.tableEditor.setColumnAlign(grid.start, grid.caret.column, "")
+                    }
+                }
+                Rectangle {
+                    width: sortAscLbl.implicitWidth + 2 * Theme.spSm
+                    height: Theme.px(22)
+                    radius: Theme.radiusSm
+                    color: sortAscMA.hovered ? Theme.panel3 : Theme.panel
+                    border.width: 1
+                    border.color: Theme.border
+                    Text {
+                        id: sortAscLbl
+                        anchors.centerIn: parent
+                        text: "↑"
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsXs
+                    }
+                    ClickArea {
+                        id: sortAscMA
+                        activeFocusOnTab: false
+                        label: I18n.t("notes.table.sortAsc")
+                        onActivated: if (grid.caret) root.tableEditor.sortByColumn(grid.start, grid.caret.column, true)
+                    }
+                }
+                Rectangle {
+                    width: sortDescLbl.implicitWidth + 2 * Theme.spSm
+                    height: Theme.px(22)
+                    radius: Theme.radiusSm
+                    color: sortDescMA.hovered ? Theme.panel3 : Theme.panel
+                    border.width: 1
+                    border.color: Theme.border
+                    Text {
+                        id: sortDescLbl
+                        anchors.centerIn: parent
+                        text: "↓"
+                        color: Theme.textMuted
+                        font.pixelSize: Theme.fsXs
+                    }
+                    ClickArea {
+                        id: sortDescMA
+                        activeFocusOnTab: false
+                        label: I18n.t("notes.table.sortDesc")
+                        onActivated: if (grid.caret) root.tableEditor.sortByColumn(grid.start, grid.caret.column, false)
+                    }
+                }
+            }
             Rectangle {
                 objectName: "md-live-table-add-column"
                 visible: grid.showAdd
@@ -1130,8 +1232,14 @@ Item {
     function toggleTask(box: int, checked: bool) {
         const p = box + 1;
         const c = root.editor.cursorPosition;
-        root.editor.remove(p, p + 1);
-        root.editor.insert(p, checked ? " " : "x");
+        const next = checked ? " " : "x";
+        // Single atomic edit block so toggling a checkbox is one Ctrl+Z step.
+        if (root.highlighter) {
+            root.highlighter.replaceRange(p, p + 1, next);
+        } else {
+            root.editor.remove(p, p + 1);
+            root.editor.insert(p, next);
+        }
         root.editor.cursorPosition = c;
         root.editor.forceActiveFocus();
     }

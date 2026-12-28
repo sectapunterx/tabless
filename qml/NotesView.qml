@@ -130,7 +130,37 @@ Item {
     // uncomputed) while the pane is hidden.
     // Shown beside the note when there is room (sheet H2-Knowledge).
     property bool showBacklinks: root.width > Theme.px(1000)
+    // Right rail section selector: "links" (backlinks + tasks + external),
+    // "outline" (TOC from mdDocument.outline), or "unresolved" (broken links).
+    property string rightTab: "links"
     property var  _incoming: []
+    property var  _unresolved: []
+    property var  _outlineItems: []
+    // Open note tabs & optional side-by-side split second note.
+    property var  _openTabs: []
+    property string _splitNoteId: ""
+    property var  _noteStateCache: ({})
+    function _touchTab(id) {
+        if (!id || !id.length) return;
+        if (root._openTabs.indexOf(id) >= 0) return;
+        let next = root._openTabs.slice();
+        next.push(id);
+        if (next.length > 8) next = next.slice(next.length - 8);
+        root._openTabs = next;
+    }
+    function _closeTab(id) {
+        const next = root._openTabs.filter(x => x !== id);
+        root._openTabs = next;
+        if (root._splitNoteId === id) root._splitNoteId = "";
+        if (AppController.activeNoteId === id && next.length > 0)
+            AppController.activeNoteId = next[next.length - 1];
+    }
+    function _noteTitleById(id) {
+        const m = AppController.notes;
+        const at = m.indexOfId(id);
+        if (at < 0) return id;
+        return String(m.data(m.index(at, 0), m.roleOf("title")) || id);
+    }
     // APP-269: the tasks the note names, the tasks that link here, the
     // note's links out of Tabless.
     property var  _taskRefs: []
@@ -158,6 +188,7 @@ Item {
         // not (A4-12): computed whenever a note is on screen.
         if (!root._noteShown) {
             root._incoming = []; root._taskRefs = []; root._taskLinks = []; root._external = [];
+            root._unresolved = []; root._outlineItems = [];
             return;
         }
         const snap = snapText !== undefined ? snapText : editor.text;
@@ -165,6 +196,10 @@ Item {
         root._taskRefs = AppController.noteTaskRefs(snap);
         root._taskLinks = AppController.tasksLinkingToNote(AppController.activeNoteId);
         root._external = root._externalLinks(snap);
+        root._unresolved = AppController.unresolvedNoteLinks();
+        if (snap.length < 200000 && mdDocument.text !== snap) mdDocument.text = snap;
+        if (mdDocument.lastParseMs < 30) mdDocument.flush();
+        root._outlineItems = mdDocument.outline || [];
     }
     // How each [[target]] reads in the drawn note: a task chip, "no such".
     property var _wiki: ({})
@@ -381,7 +416,20 @@ Item {
             spans.push([first, last]);
             at = text.indexOf(needle, last);
         }
-        for (let i = spans.length - 1; i >= 0; --i) editor.remove(spans[i][0], spans[i][1]);
+        // Collapse all attachment removals into one atomic edit block so a
+        // single Ctrl+Z restores every removed reference.
+        if (spans.length === 1) {
+            mdEditor.replaceRange(spans[0][0], spans[0][1], "");
+        } else if (spans.length > 1) {
+            let rebuilt = "";
+            let cursor = 0;
+            for (let i = 0; i < spans.length; ++i) {
+                rebuilt += text.substring(cursor, spans[i][0]);
+                cursor = spans[i][1];
+            }
+            rebuilt += text.substring(cursor);
+            mdEditor.replaceRange(0, text.length, rebuilt);
+        }
         root._refreshAttachments();
         return spans.length;
     }
@@ -1300,7 +1348,14 @@ Item {
         }
         // [[ offers tasks too, after the notes: "/ Link to a task" put an
         // empty [[]] with nothing to pick from (PERSONA-21).
-        const source = acTrigger === "#"  ? _taskEntries()
+        // "#" offers both #TASK-ID tickets and existing note #tags (including
+        // YAML frontmatter tags).
+        const tagEntries = (acTrigger === "#")
+            ? (AppController.noteTagCounts() || []).map(function (t) {
+                return { kind: "tag", id: String(t.id), label: String(t.id), sub: String(t.count), color: Theme.tag };
+              })
+            : [];
+        const source = acTrigger === "#"  ? _taskEntries().concat(tagEntries)
                      : acTrigger === "[[" ? _headingEntries().concat(acFilter.trim().length > 0 ? _linkTaskEntries(acFilter) : [])
                      : [];
         const scored = [];
@@ -1433,6 +1488,7 @@ Item {
         const f = root._acField;
         const insert = (acTrigger === "@")  ? "@" + _slugifyName(e.label) + " "
                      : (acTrigger === "[[") ? "[[" + (e.kind === "task" ? e.id : root._escapeLinkName(e.label)) + "]] "
+                     : (e.kind === "tag")   ? "#" + e.label + " "
                      : "#" + e.id + " ";
         let pos = f.cursorPosition;
         // The "]]" the "/" menu put after the caret is part of the link.
@@ -1461,8 +1517,7 @@ Item {
                     String(d.getMonth() + 1).padStart(2, "0") + "-" +
                     String(d.getDate()).padStart(2, "0");
         const slashPos = pos - (word.length + 1);
-        editor.remove(slashPos, pos);
-        editor.insert(slashPos, iso);
+        mdEditor.replaceRange(slashPos, pos, iso);
         return true;
     }
 
@@ -1640,6 +1695,43 @@ Item {
                     font.pixelSize: Theme.fsSm
                     elide: Text.ElideRight
                 }
+                // Visible mode switcher: Rich | Split | Source (always discoverable,
+                // in addition to Ctrl+Shift+M).
+                Row {
+                    objectName: "notes-mode-switch"
+                    visible: root._noteShown
+                    spacing: 2
+                    Repeater {
+                        model: [
+                            { id: "rich",  label: I18n.t("notes.mode.rich") },
+                            { id: "split", label: I18n.t("notes.mode.split") },
+                            { id: "edit",  label: I18n.t("notes.mode.source") }
+                        ]
+                        delegate: PillButton {
+                            required property var modelData
+                            objectName: "notes-mode-" + modelData.id
+                            small: true
+                            selected: root.viewMode === modelData.id
+                            text: modelData.label
+                            onClicked: root.viewMode = modelData.id
+                        }
+                    }
+                }
+                PillButton {
+                    objectName: "notes-split-second-toggle"
+                    visible: root._noteShown && root._openTabs.length > 1
+                    small: true
+                    selected: root._splitNoteId.length > 0
+                    text: I18n.t("notes.splitSecond")
+                    onClicked: {
+                        if (root._splitNoteId.length > 0) {
+                            root._splitNoteId = "";
+                        } else {
+                            const other = root._openTabs.find(id => id !== AppController.activeNoteId);
+                            root._splitNoteId = other || "";
+                        }
+                    }
+                }
                 Text {
                     objectName: "notes-action-scratchpad"
                     visible: root._noteShown
@@ -1694,6 +1786,63 @@ Item {
                         }
                     }
                 }
+            }
+            // Lightweight open-note tabs strip (when 2+ notes have been opened).
+            RowLayout {
+                objectName: "notes-tab-strip"
+                visible: root._noteShown && root._openTabs.length > 1
+                Layout.fillWidth: true
+                Layout.leftMargin: root._docInset
+                Layout.rightMargin: Theme.spMd
+                Layout.bottomMargin: Theme.spXs
+                spacing: Theme.spXs
+                Repeater {
+                    model: root._openTabs
+                    delegate: Rectangle {
+                        required property string modelData
+                        readonly property bool active: modelData === AppController.activeNoteId
+                        implicitHeight: Theme.px(24)
+                        implicitWidth: Math.min(Theme.px(160), tabRow.implicitWidth + 2 * Theme.spSm)
+                        radius: Theme.radiusSm
+                        color: active ? Theme.accentSoft : (tabMA.containsMouse ? Theme.panel2 : "transparent")
+                        border.color: active ? Theme.accent : Theme.border
+                        border.width: 1
+                        RowLayout {
+                            id: tabRow
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spSm
+                            anchors.rightMargin: Theme.spXs
+                            spacing: Theme.spXs
+                            Text {
+                                Layout.fillWidth: true
+                                textFormat: Text.PlainText
+                                text: root._noteTitleById(modelData)
+                                elide: Text.ElideRight
+                                color: active ? Theme.text : Theme.textMuted
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                text: "×"
+                                color: Theme.textDim
+                                font.pixelSize: Theme.fsXs
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root._closeTab(modelData)
+                                }
+                            }
+                        }
+                        MouseArea {
+                            id: tabMA
+                            anchors.fill: parent
+                            anchors.rightMargin: Theme.px(18)
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: AppController.activeNoteId = modelData
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
             }
             // ── The note's files ──────────────────────────────────────
             Rectangle {
@@ -2265,6 +2414,7 @@ Item {
                         clip: true
                         background: FieldFrame {}
                         SelectableText {
+                            id: snippetText
                             objectName: "docs-item-text"
                             padding: Theme.spMd
                             textFormat: TextEdit.PlainText
@@ -2275,6 +2425,11 @@ Item {
                             font.family: Theme.fontMono
                             font.pixelSize: Theme.fsSm
                             wrapMode: TextEdit.NoWrap
+                            CodeHighlighter {
+                                target: snippetText.textDocument // qmllint disable missing-type
+                                language: docItemView.tag
+                                palette: Theme.codePalette
+                            }
                         }
                     }
                 }
@@ -2288,6 +2443,67 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     onInternalLinkActivated: (kind, target) => root._followLink(kind, target)
+                }
+                // Side-by-side second note split pane (read-only preview + jump to edit).
+                Rectangle {
+                    visible: root._noteShown && root._splitNoteId.length > 0
+                    Layout.preferredWidth: 1
+                    Layout.fillHeight: true
+                    color: Theme.border
+                }
+                ColumnLayout {
+                    objectName: "notes-split-second-pane"
+                    visible: root._noteShown && root._splitNoteId.length > 0
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Theme.spMd
+                        Layout.rightMargin: Theme.spMd
+                        Layout.topMargin: Theme.spXs
+                        Layout.bottomMargin: Theme.spXs
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: root._noteTitleById(root._splitNoteId)
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                            elide: Text.ElideRight
+                        }
+                        PillButton {
+                            small: true
+                            text: I18n.t("notes.menu.open")
+                            onClicked: {
+                                const old = AppController.activeNoteId;
+                                const next = root._splitNoteId;
+                                root._splitNoteId = old;
+                                AppController.activeNoteId = next;
+                            }
+                        }
+                        PillButton {
+                            small: true
+                            text: "×"
+                            onClicked: root._splitNoteId = ""
+                        }
+                    }
+                    MdDocument {
+                        id: splitNoteDoc
+                        text: root._splitNoteId.length > 0 ? AppController.noteBody(root._splitNoteId) : ""
+                        allowRemoteImages: false
+                        imageBaseDir: AppController.dataDir + "/attachments"
+                        palette: Theme.mdPalette
+                        ticketTitles: AppController.taskTitles
+                    }
+                    MdView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        document: splitNoteDoc
+                        scrollCue: true
+                        onInternalLinkActivated: (kind, target) => root._followLink(kind, target)
+                    }
                 }
             }
         }
@@ -2315,26 +2531,62 @@ Item {
                     width: parent.width
                     spacing: 0
 
+                    // Right rail switcher: Links | Outline | Unresolved
+                    Row {
+                        objectName: "notes-rail-tabs"
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: Theme.spMd
+                        spacing: Theme.spXs
+                        Repeater {
+                            model: [
+                                { id: "links",      label: I18n.t("notes.rail.links") },
+                                { id: "outline",    label: I18n.t("notes.rail.outline") },
+                                { id: "unresolved", label: I18n.t("notes.rail.unresolved") }
+                            ]
+                            delegate: PillButton {
+                                required property var modelData
+                                objectName: "notes-rail-tab-" + modelData.id
+                                small: true
+                                selected: root.rightTab === modelData.id
+                                text: modelData.label + (modelData.id === "unresolved" && root._unresolved.length > 0 ? " (" + root._unresolved.length + ")" : "")
+                                onClicked: root.rightTab = modelData.id
+                            }
+                        }
+                    }
                     Loader {
                         Layout.fillWidth: true
-                        active: Style.quiet
+                        active: root.rightTab === "outline"
+                        visible: active
+                        sourceComponent: outlineGroup
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: root.rightTab === "unresolved"
+                        visible: active
+                        sourceComponent: unresolvedGroup
+                    }
+                    Loader {
+                        Layout.fillWidth: true
+                        active: root.rightTab === "links" && Style.quiet
                         visible: active
                         sourceComponent: backlinksGroup
                     }
                     Loader {
                         Layout.fillWidth: true
+                        active: root.rightTab === "links"
+                        visible: active
                         sourceComponent: tasksGroup
                     }
                     Loader {
                         Layout.fillWidth: true
-                        active: !Style.quiet
+                        active: root.rightTab === "links" && !Style.quiet
                         visible: active
                         sourceComponent: backlinksGroup
                     }
                     // Q-Knowledge has no external-links group (R3-091).
                     Loader {
                         Layout.fillWidth: true
-                        active: !Style.quiet
+                        active: root.rightTab === "links" && !Style.quiet
                         visible: active
                         sourceComponent: externalGroup
                     }
@@ -2428,7 +2680,58 @@ Item {
         }
     }
 
-    // What links here: other notes, and tasks that name this note [[Note]].
+    // Outline (TOC) from mdDocument.outline.
+    Component {
+        id: outlineGroup
+        ColumnLayout {
+            objectName: "notes-outline-group"
+            spacing: Theme.spXs
+            LinksHeader { text: I18n.t("notes.rail.outline") }
+            Text {
+                visible: root._outlineItems.length === 0
+                text: I18n.t("notes.outline.empty")
+                color: Theme.textDim
+                font.pixelSize: Theme.fsXs
+            }
+            Repeater {
+                model: root._outlineItems
+                delegate: LinksItem {
+                    required property var modelData
+                    Layout.leftMargin: Math.max(0, (Number(modelData.level || 1) - 1) * Theme.spMd)
+                    text: String(modelData.text || "")
+                    tip: text
+                    onActivated: root._jumpToOffset(mdDocument.positionForLine(Number(modelData.line || 0)))
+                }
+            }
+        }
+    }
+
+    // Unresolved [[links]] in the active note; clicking creates the note.
+    Component {
+        id: unresolvedGroup
+        ColumnLayout {
+            objectName: "notes-unresolved-group"
+            spacing: Theme.spXs
+            LinksHeader { text: I18n.t("notes.rail.unresolved") }
+            Text {
+                visible: root._unresolved.length === 0
+                text: I18n.t("notes.unresolved.empty")
+                color: Theme.textDim
+                font.pixelSize: Theme.fsXs
+            }
+            Repeater {
+                model: root._unresolved
+                delegate: LinksItem {
+                    required property string modelData
+                    text: "+ [[" + modelData + "]]"
+                    tip: I18n.t("notes.unresolved.create").arg(modelData)
+                    onActivated: AppController.createNoteForLink(modelData)
+                }
+            }
+        }
+    }
+
+    // What links here: other notes (with inline context snippet), and tasks that name this note [[Note]].
     Component {
         id: backlinksGroup
         ColumnLayout {
@@ -2437,13 +2740,29 @@ Item {
             LinksHeader { text: I18n.t("notes.backlinks") }
             Repeater {
                 model: root._incoming
-                delegate: LinksItem {
+                delegate: ColumnLayout {
                     required property var modelData
-                    objectName: "incoming-" + modelData.noteId
-                    text: modelData.title
-                    tip: modelData.title + " — " + modelData.text
-                    // The keyboard goes on to the note opened (A4-7).
-                    onActivated: root._openLinkedNote(modelData.noteId)
+                    Layout.fillWidth: true
+                    spacing: 2
+                    LinksItem {
+                        objectName: "incoming-" + modelData.noteId
+                        text: modelData.title
+                        tip: modelData.title + " — " + modelData.text
+                        // The keyboard goes on to the note opened (A4-7).
+                        onActivated: root._openLinkedNote(modelData.noteId)
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: Theme.spXs
+                        visible: String(modelData.text || "").length > 0
+                        textFormat: Text.PlainText
+                        text: String(modelData.text || "")
+                        color: Theme.textDim
+                        font.pixelSize: Theme.fsXs
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
             Repeater {
@@ -2893,12 +3212,26 @@ Item {
                 if (caret <= p) editor.cursorPosition = caret;
             }
         } else {
+            // Capture the departing note's caret & scroll BEFORE replacing editor.text.
+            if (root._loadedNoteId.length > 0 && root._loadedNoteId !== AppController.activeNoteId) {
+                const saved = Object.assign({}, root._noteStateCache);
+                saved[root._loadedNoteId] = { cursor: editor.cursorPosition, scrollY: notesScroll.contentY };
+                root._noteStateCache = saved;
+            }
             editor.text = next;
         }
         // "Load images" is consent for the note it was given in, not for the
         // next one: an imported note must not ping its tracker pixel on open
         // just because another note's images were allowed (KNOW-18).
-        if (root._loadedNoteId !== AppController.activeNoteId) mdDocument.allowRemoteImages = false;
+        if (root._loadedNoteId !== AppController.activeNoteId) {
+            mdDocument.allowRemoteImages = false;
+            root._touchTab(AppController.activeNoteId);
+            const prev = root._noteStateCache[AppController.activeNoteId];
+            if (prev) {
+                editor.cursorPosition = Math.min(prev.cursor || 0, editor.length);
+                notesScroll.contentY = prev.scrollY || 0;
+            }
+        }
         root._loadedNoteId = AppController.activeNoteId;
         if (preview.visible) mdDocument.text = next;
         _reloading = false;

@@ -124,31 +124,60 @@ ColumnLayout {
         model: [{ id: "", name: I18n.t("docs.pageRoot") }].concat(root.pages)
     }
     QQC.ScrollView {
+        id: draftScroll
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.preferredHeight: Theme.px(240)
         clip: true
         background: FieldFrame {}
-        QQC.TextArea {
-            id: bodyField
-            selectByMouse: true
-            objectName: "docs-page-content"
-            QQC.ContextMenu.menu: TextEditMenu { editor: bodyField }
-            placeholderText: I18n.t("docs.pageText")
-            Accessible.name: placeholderText
-            textFormat: TextEdit.PlainText
-            font.family: Theme.fontUi
-            font.pixelSize: Theme.fsMd
-            wrapMode: TextEdit.Wrap
-            color: Theme.text
-            placeholderTextColor: Theme.textDim
-            padding: Theme.spLg
-            Keys.onPressed: (e) => {
-                if (DesktopKeys.atEdge(bodyField, e)) return;
-                if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
-                    e.accepted = true;
-                    root.commit();
+        Item {
+            width: draftScroll.availableWidth
+            height: Math.max(draftScroll.availableHeight, bodyField.implicitHeight)
+            QQC.TextArea {
+                id: bodyField
+                anchors.fill: parent
+                selectByMouse: true
+                objectName: "docs-page-content"
+                QQC.ContextMenu.menu: TextEditMenu { editor: bodyField }
+                placeholderText: I18n.t("docs.pageText")
+                Accessible.name: placeholderText
+                textFormat: TextEdit.PlainText
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsMd
+                wrapMode: TextEdit.Wrap
+                color: Theme.text
+                placeholderTextColor: Theme.textDim
+                padding: Theme.spLg
+                Keys.priority: Keys.BeforeItem
+                Keys.onShortcutOverride: (e) => {
+                    if (draftMdEditor.claimsShortcut(e.key, e.modifiers)) e.accepted = true;
                 }
+                Keys.onPressed: (e) => {
+                    if (DesktopKeys.atEdge(bodyField, e)) return;
+                    if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) {
+                        e.accepted = true;
+                        root.commit();
+                        return;
+                    }
+                    draftMdEditor.setSelection(bodyField.selectionStart, bodyField.selectionEnd);
+                    if (draftMdEditor.handleKey(e.key, e.modifiers)) e.accepted = true;
+                }
+            }
+            MdLivePreview {
+                editor: bodyField
+                flickable: draftScroll.contentItem as Flickable
+                rich: true
+            }
+        }
+        MarkdownEditorController {
+            id: draftMdEditor
+            target: bodyField.textDocument
+            cursorPosition: bodyField.cursorPosition
+            selectionStart: bodyField.selectionStart
+            selectionEnd: bodyField.selectionEnd
+            onSelectionRequested: (start, end) => {
+                if (start === end) bodyField.cursorPosition = start;
+                else bodyField.select(start, end);
             }
         }
     }

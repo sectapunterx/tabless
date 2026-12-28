@@ -7,6 +7,7 @@
 #include <QMimeData>
 #include <QQuickTextDocument>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
 
@@ -149,6 +150,153 @@ bool MdTableEditor::addRow(int tableStart) {
   }
   select(at, at);
   m_editor->forceActiveFocus();
+  return true;
+}
+
+namespace {
+
+QStringList splitPipeRow(const QString& line) {
+  QString s = line.trimmed();
+  if(s.startsWith(QLatin1Char('|'))) {
+    s.remove(0, 1);
+  }
+  if(s.endsWith(QLatin1Char('|')) && !s.endsWith(QStringLiteral("\\|"))) {
+    s.chop(1);
+  }
+  QStringList cells;
+  QString cur;
+  for(qsizetype i = 0; i < s.size(); ++i) {
+    if(s.at(i) == QLatin1Char('\\') && i + 1 < s.size() && s.at(i + 1) == QLatin1Char('|')) {
+      cur.append(QStringLiteral("\\|"));
+      ++i;
+      continue;
+    }
+    if(s.at(i) == QLatin1Char('|')) {
+      cells << cur.trimmed();
+      cur.clear();
+      continue;
+    }
+    cur.append(s.at(i));
+  }
+  cells << cur.trimmed();
+  return cells;
+}
+
+QString joinPipeRow(const QStringList& cells) {
+  return QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |");
+}
+
+}  // namespace
+
+bool MdTableEditor::setColumnAlign(int tableStart, int column, const QString& align) {
+  QTextDocument* doc = document();
+  if(doc == nullptr || column < 0) {
+    return false;
+  }
+  const QTextBlock head = doc->findBlock(tableStart);
+  const QTextBlock sep = head.isValid() ? head.next() : QTextBlock();
+  if(!sep.isValid()) {
+    return false;
+  }
+  QStringList cells = splitPipeRow(sep.text());
+  if(column >= cells.size()) {
+    return false;
+  }
+  const QString cur = cells.at(column).trimmed();
+  QString nextMode = align.trimmed().toLower();
+  if(nextMode.isEmpty()) {
+    const bool leftColon = cur.startsWith(QLatin1Char(':'));
+    const bool rightColon = cur.endsWith(QLatin1Char(':'));
+    if(!leftColon && !rightColon) {
+      nextMode = QStringLiteral("center");
+    } else if(leftColon && rightColon) {
+      nextMode = QStringLiteral("right");
+    } else if(rightColon) {
+      nextMode = QStringLiteral("left");
+    } else {
+      nextMode = QStringLiteral("center");
+    }
+  }
+  QString token = QStringLiteral("---");
+  if(nextMode == QLatin1String("left") || nextMode == QLatin1String("l")) {
+    token = QStringLiteral(":---");
+  } else if(nextMode == QLatin1String("center") || nextMode == QLatin1String("c")) {
+    token = QStringLiteral(":---:");
+  } else if(nextMode == QLatin1String("right") || nextMode == QLatin1String("r")) {
+    token = QStringLiteral("---:");
+  }
+  cells[column] = token;
+  QTextCursor cursor(doc);
+  cursor.beginEditBlock();
+  cursor.setPosition(sep.position());
+  cursor.setPosition(sep.position() + sep.length() - 1, QTextCursor::KeepAnchor);
+  cursor.insertText(joinPipeRow(cells));
+  cursor.endEditBlock();
+  return true;
+}
+
+bool MdTableEditor::sortByColumn(int tableStart, int column, bool ascending) {
+  QTextDocument* doc = document();
+  if(doc == nullptr || column < 0) {
+    return false;
+  }
+  const QTextBlock head = doc->findBlock(tableStart);
+  const QTextBlock sep = head.isValid() ? head.next() : QTextBlock();
+  if(!sep.isValid()) {
+    return false;
+  }
+  QVector<QString> lines;
+  QTextBlock b = sep.next();
+  QTextBlock lastBlock;
+  while(b.isValid()) {
+    const QString t = b.text().trimmed();
+    if(!t.startsWith(QLatin1Char('|')) || !t.endsWith(QLatin1Char('|'))) {
+      break;
+    }
+    lines.append(b.text());
+    lastBlock = b;
+    b = b.next();
+  }
+  if(lines.size() < 2) {
+    return false;
+  }
+  struct SortRow {
+    QString raw;
+    QString key;
+    double num = 0.0;
+    bool isNum = false;
+  };
+  QVector<SortRow> rows;
+  rows.reserve(lines.size());
+  for(const QString& line : lines) {
+    const QStringList cells = splitPipeRow(line);
+    const QString key = column < cells.size() ? cells.at(column).trimmed() : QString();
+    bool ok = false;
+    const double n = key.toDouble(&ok);
+    rows.append({line, key, n, ok});
+  }
+  std::stable_sort(rows.begin(), rows.end(), [ascending](const SortRow& a, const SortRow& b) {
+    int cmp = 0;
+    if(a.isNum && b.isNum) {
+      cmp = (a.num < b.num) ? -1 : ((a.num > b.num) ? 1 : 0);
+    } else {
+      cmp = QString::compare(a.key, b.key, Qt::CaseInsensitive);
+    }
+    return ascending ? cmp < 0 : cmp > 0;
+  });
+  QStringList sorted;
+  sorted.reserve(rows.size());
+  for(const SortRow& r : rows) {
+    sorted << r.raw;
+  }
+  const int from = sep.next().position();
+  const int to = lastBlock.position() + lastBlock.length() - 1;
+  QTextCursor cursor(doc);
+  cursor.beginEditBlock();
+  cursor.setPosition(from);
+  cursor.setPosition(to, QTextCursor::KeepAnchor);
+  cursor.insertText(sorted.join(QLatin1Char('\n')));
+  cursor.endEditBlock();
   return true;
 }
 

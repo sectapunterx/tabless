@@ -223,7 +223,7 @@ TestCase {
     function focusedField() {
         const w = tc.Window.window;
         const f = w ? w.activeFocusItem : null;
-        return f && f.objectName === "md-block-field" ? f : null;
+        return f && (f.objectName === "md-block-field" || f.objectName === "docpage-text") ? f : null;
     }
 
     // IDIOT-KNOW-1: words typed in a page block reach the page when another

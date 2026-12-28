@@ -3278,4 +3278,20 @@ void MdHighlighter::highlightBlock(const QString& text) {
   }
 }
 
+void MdHighlighter::replaceRange(int start, int end, const QString& text) {
+  QTextDocument* doc = document();
+  if(doc == nullptr) {
+    return;
+  }
+  const int last = std::max(0, doc->characterCount() - 1);
+  const int lo = std::clamp(std::min(start, end), 0, last);
+  const int hi = std::clamp(std::max(start, end), 0, last);
+  QTextCursor cursor(doc);
+  cursor.beginEditBlock();
+  cursor.setPosition(lo);
+  cursor.setPosition(hi, QTextCursor::KeepAnchor);
+  cursor.insertText(text);
+  cursor.endEditBlock();
+}
+
 }  // namespace heap::md

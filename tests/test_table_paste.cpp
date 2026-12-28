@@ -228,3 +228,33 @@ TEST(TablePasteHtml, BrokenHtmlDoesNotHang) {
   const QString unclosed = htmlTablesToMarkdown(QStringLiteral("<table><tr><td>a<td>b<tr><td>c<td>d"));
   EXPECT_EQ(unclosed, QStringLiteral("| a | b |\n| --- | --- |\n| c | d |"));
 }
+
+TEST(RichHtmlToMarkdown, ConvertsHeadingsFormattingCodeLinksAndLists) {
+  const QString html = QStringLiteral(
+      "<!--StartFragment--><h1>Title</h1>"
+      "<p>Hello <strong>bold</strong>, <em>italic</em>, <del>old</del>, and <code>x()</code>.</p>"
+      "<p>See <a href=\"https://example.com\">Docs</a>.</p>"
+      "<ul><li>one</li><li>two</li></ul>"
+      "<ol><li>first</li><li>second</li></ol>"
+      "<blockquote><p>quoted</p></blockquote>"
+      "<pre><code class=\"language-cpp\">int main() {}</code></pre>"
+      "<hr/><!--EndFragment-->");
+  const QString md = richHtmlToMarkdown(html);
+  EXPECT_TRUE(md.contains(QStringLiteral("# Title"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("**bold**"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("*italic*"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("~~old~~"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("`x()`"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("[Docs](https://example.com)"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("- one"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("1. first"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("> quoted"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("```cpp\nint main() {}\n```"))) << md.toStdString();
+  EXPECT_TRUE(md.contains(QStringLiteral("---"))) << md.toStdString();
+}
+
+TEST(RichHtmlToMarkdown, IgnoresPlainTextHtml) {
+  EXPECT_TRUE(richHtmlToMarkdown(QStringLiteral("<div>plain text</div>")).isEmpty());
+  EXPECT_TRUE(richHtmlToMarkdown(QStringLiteral("<span>no tags</span>")).isEmpty());
+  EXPECT_TRUE(richHtmlToMarkdown(QString()).isEmpty());
+}

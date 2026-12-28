@@ -305,8 +305,9 @@ TestCase {
         tryCompare(ed, "text", "| A | B |\n| --- | --- |\n|  | 2 |\n|  |  |");
         menu.close();
         tryVerify(function () { return !menu.visible; });
-        // Closed, the menu is its eight rows again.
-        tryCompare(menu, "count", 8);
+        // Closed, the table rows are removed again.
+        tryCompare(menu, "count", 17);
+        verify(menu.itemAt(0).objectName !== "md-slash-table-rowAbove");
         // In a cell with text "/" is typed.
         ed.cursorPosition = ed.text.indexOf("2") + 1;
         verify(!nv._caretInEmptyCell());

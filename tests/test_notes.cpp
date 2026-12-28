@@ -1258,3 +1258,12 @@ TEST(NoteChain, TagsAndTitles) {
   EXPECT_LE(heap::notes::titleFromEntry(longLine).size(), 61);
   EXPECT_TRUE(heap::notes::titleFromEntry(longLine).endsWith(QStringLiteral("…")));
 }
+
+TEST(NoteChain, FrontmatterTagsAreIndexed) {
+  const QString inlineFm = QStringLiteral("---\ntitle: T\ntags: [Backend, API, backend]\n---\n\nBody #inline #HEAP-42");
+  EXPECT_EQ(heap::notes::noteTags(inlineFm), (QStringList{QStringLiteral("backend"), QStringLiteral("api"), QStringLiteral("inline")}));
+
+  const QString listFm = QStringLiteral("tags:\n  - Infra\n  - \"#DevOps\"\n");
+  EXPECT_EQ(heap::notes::noteTags(QStringLiteral("Body #runbook"), listFm),
+            (QStringList{QStringLiteral("infra"), QStringLiteral("devops"), QStringLiteral("runbook")}));
+}

@@ -262,7 +262,7 @@ Item {
         }
         const att = /^attachments\/([0-9a-f]{32}(?:\.[a-z0-9]{1,12})?)$/.exec(link);
         if (att) {
-            if (/\.(png|jpe?g|gif|webp|bmp)$/.test(att[1])) root.openImage(link);
+            if (/\.(png|jpe?g|gif|webp|bmp|svg)$/.test(att[1])) root.openImage(link);
             else attOpener.open(att[1], att[1]);
             return;
         }

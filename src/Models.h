@@ -753,6 +753,7 @@ class PersonModel : public QAbstractListModel {
   }
 
   int indexOfId(const QString& id) const;
+  Q_INVOKABLE int roleOf(const QString& name) const;
   void cycleState(const QString& id);
   void setState(const QString& id, const QString& state);
   void setRemindAt(const QString& id, const QDateTime& at, bool hasTime);

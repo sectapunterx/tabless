@@ -23,6 +23,7 @@
 
 #include <QDate>
 #include <QElapsedTimer>
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -584,6 +585,20 @@ class AppController : public QObject {
   // folder export writes for it. False when the file cannot be written.
   Q_INVOKABLE bool exportNoteToFile(const QString& id, const QUrl& fileUrl);
   Q_INVOKABLE QVariantMap exportNotesFolder(const QUrl& folderUrl, const QString& subfolder = QString());
+  // Preview/sync export into an existing folder without blindly overwriting.
+  Q_INVOKABLE QVariantMap previewExportNotesFolder(const QUrl& folderUrl);
+  Q_INVOKABLE QVariantMap exportNotesFolderIntoExisting(const QUrl& folderUrl);
+  // Opt-in Live .md Vault Folder per profile (QFileSystemWatcher + 3-way hash sync).
+  Q_PROPERTY(QString liveVaultPath READ liveVaultPath NOTIFY liveVaultChanged)
+  QString liveVaultPath() const;
+  Q_INVOKABLE QVariantMap enableLiveVault(const QUrl& folderUrl);
+  Q_INVOKABLE void disableLiveVault();
+  Q_INVOKABLE QVariantMap syncLiveVaultNow();
+  // User-defined Markdown templates from `<liveVault>/templates/` (or dataDir/templates).
+  Q_INVOKABLE QStringList vaultTemplates() const;
+  Q_INVOKABLE QString readVaultTemplate(const QString& name) const;
+  // Retarget [[Note#OldHeading]] and [[#OldHeading]] links when a heading is renamed.
+  Q_INVOKABLE int retargetHeadingLinks(const QString& noteId, const QString& oldHeading, const QString& newHeading);
 
   // ── Links between notes ──
   //
@@ -2894,6 +2909,7 @@ class AppController : public QObject {
   void shortcutHintRequested(const QString& shortcutId, const QString& sequence, const QString& label);
   void profilesChanged();
   void activeProfileChanged();
+  void liveVaultChanged();
   void shortcutsChanged();
   void keymapSchemeChanged();
   void blockedStuckChanged();
@@ -3173,6 +3189,15 @@ class AppController : public QObject {
   QString m_notesState;
   NoteModel m_notes;
   QString m_activeNoteId;
+  QFileSystemWatcher* m_liveVaultWatcher = nullptr;
+  QTimer* m_liveVaultSyncTimer = nullptr;
+  QTimer* m_liveVaultWriteTimer = nullptr;
+  bool m_liveVaultSelfWrite = false;
+  QString m_liveVaultWatchedPath;
+  void updateLiveVaultWatcher();
+  void scheduleLiveVaultWrite(const QString& noteId);
+  void writeNoteToLiveVault(const QString& noteId);
+  void writeDocPageToLiveVault(const QString& docPageId);
   // The note the last bare newNote() made; left untouched, it is dropped when
   // another note opens, and a second "+" opens it again (IDIOT-KNOW-14).
   QString m_freshNoteId;
