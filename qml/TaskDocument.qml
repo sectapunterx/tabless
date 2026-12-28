@@ -3,6 +3,7 @@ import QtQuick
 import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
+import QtQuick.Dialogs as Dialogs
 import TodoCpp
 import "TaskDates.js" as TaskDates
 import "Effort.js" as Effort
@@ -20,12 +21,15 @@ FocusScope {
     id: root
     objectName: "task-doc"
 
-    // The open task's id; empty = closed.
+    // The open task's id; empty = closed unless in draft creation mode.
     property string taskId: ""
     property bool full: false
+    property bool isNew: false
+    property var _newDraft: null
+    property string _pickedProfileId: ""
     // How far a toast rises so it does not sit on the bottom Done (A2-34).
     readonly property real toastLift: root.opened && doneBottom.visible ? doneBottom.height + Theme.sp2xl : 0
-    readonly property bool opened: root.taskId.length > 0
+    readonly property bool opened: root.taskId.length > 0 || root.isNew
     visible: root.opened
     // Slides in from the right edge (APP-175).
     transform: [arrival.shift]
@@ -67,8 +71,10 @@ FocusScope {
                                           ? AppController.taskCycleTimeLabel(root.taskId) : ""
     readonly property var _breadcrumb: root._rev >= 0 && root.taskId.length > 0 && AppController.devTools.contextBreadcrumb === true
                                        ? AppController.contextBreadcrumb(root.taskId) : ({})
-    readonly property var task: root._rev >= 0 && root.taskId.length > 0 ? AppController.taskById(root.taskId) : ({})
-    readonly property bool _exists: !!(root.task && root.task.id)
+    readonly property var task: root._rev >= 0 && root.taskId.length > 0
+                                ? AppController.taskById(root.taskId)
+                                : (root.isNew && root._newDraft ? root._newDraft : ({}))
+    readonly property bool _exists: !!(root.task && root.task.id) || root.isNew
     readonly property var _ticket: root._exists && root.task.ticket ? root.task.ticket : ({})
     readonly property bool _isTicket: !!root._ticket.provider
     readonly property var _badge: root._isTicket ? (AppController.providerBadges[root._ticket.provider] || ({})) : ({})
@@ -322,6 +328,9 @@ FocusScope {
     function open(id, intoTitle) {
         if (root.opened && id !== root.taskId) root.flush();
         if (id !== root.taskId) root._resetEdits();
+        root.isNew = false;
+        root._newDraft = null;
+        root._pickedProfileId = "";
         root._loadedId = "";
         root._profileId = AppController.activeProfileId;
         root.taskId = id;
@@ -338,6 +347,37 @@ FocusScope {
         // The first tracker text opened says whose it is, once (coach mark).
         if (root._isTicket && root._trackerText.length > 0)
             AppController.offerCoachMark("trackerText", { taskId: id, tracker: String(root._badge.name || root._ticket.provider || "") });
+    }
+    // Draft new-task mode (replaces TaskEditor.showFor). Saves on first non-empty title!
+    function showFor(draft, pickedProfileId) {
+        if (!draft) return;
+        if (!draft._isNew && draft.id && AppController.taskById(draft.id).id) {
+            root.open(draft.id, false);
+            return;
+        }
+        if (root.opened) root.flush();
+        root._resetEdits();
+        root.taskId = "";
+        root._loadedId = "";
+        root._pickedProfileId = pickedProfileId || "";
+        root._profileId = root._pickedProfileId.length > 0 ? root._pickedProfileId : AppController.activeProfileId;
+        root._newDraft = Object.assign({}, draft);
+        root.isNew = true;
+        root._loading = true;
+        titleField.text = String(draft.title || "");
+        body.load(String(draft.desc || ""));
+        root._dirtyTitle = titleField.text.trim().length > 0;
+        root._dirtyBody = body.source.text.trim().length > 0;
+        root._loading = false;
+        docScroll.contentY = 0;
+        root.focusTitle();
+    }
+    function isDirty() {
+        return root._dirtyTitle || root._dirtyBody || root._titleEdited;
+    }
+    function settleThen(fn) {
+        root.flush();
+        if (fn) fn();
     }
     // Where the keyboard goes in the document: a task with no title yet into
     // its title; any other onto the document, where its keys work at once —
@@ -381,6 +421,9 @@ FocusScope {
         root.flush();
         const id = root.taskId;
         root.taskId = "";
+        root.isNew = false;
+        root._newDraft = null;
+        root._pickedProfileId = "";
         root.full = false;
         root.closed(id);
     }
@@ -446,6 +489,27 @@ FocusScope {
     property bool _changedUnder: false
     property real _doneClickAt: 0
     function _save() {
+        if (root.isNew && root._newDraft) {
+            saveTimer.stop();
+            const title = root._cleanTitle(titleField.text);
+            if (title.length === 0) return;
+            if (root._pickedProfileId.length > 0 && root._pickedProfileId !== AppController.activeProfileId)
+                AppController.activeProfileId = root._pickedProfileId;
+            const d = Object.assign({}, root._newDraft);
+            d.title = title;
+            d.desc = body.source.text;
+            if (AppController.saveTask(d)) {
+                root.isNew = false;
+                root._newDraft = null;
+                root._pickedProfileId = "";
+                root._profileId = AppController.activeProfileId;
+                root.taskId = String(d.id || "");
+                root._loadedId = root.taskId;
+                root._dirtyTitle = false;
+                root._dirtyBody = false;
+            }
+            return;
+        }
         if (!root._exists) return;
         saveTimer.stop();
         if (root._dirtyBody && root._isTicket) {
@@ -492,6 +556,13 @@ FocusScope {
 
     // ── fields ──
     function _setField(key, value) {
+        if (root.isNew && root._newDraft) {
+            const next = Object.assign({}, root._newDraft);
+            next[key] = value;
+            root._newDraft = next;
+            root._rev++;
+            return;
+        }
         const d = Object.assign({}, root.task);
         d._originalId = root.taskId;
         d[key] = value;
@@ -549,7 +620,8 @@ FocusScope {
         case "labels": return (t.labels || []).length > 0;
         case "recurrence": return String(t.recurrence || "").length > 0;
         case "estimate": return root._effort.shown;
-        case "tags": return root._localTags.length > 0;
+        case "tags": return root._isTicket && root._localTags.length > 0;
+        case "someday": return !!t.someday;
         case "remind": return root._valid(t.remindAt) || (t.remindLead !== undefined && t.remindLead >= 0);
         }
         return true;
@@ -1268,6 +1340,56 @@ FocusScope {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                // Task Templates menu (in draft mode or local tasks)
+                Item {
+                    id: docTplBtn
+                    objectName: "task-doc-templates"
+                    visible: root.isNew && (AppController.taskTemplates() || []).length > 0
+                    implicitWidth: docTplRow.implicitWidth + 2 * Theme.spSm
+                    implicitHeight: Theme.chipHSmall
+                    Row {
+                        id: docTplRow
+                        anchors.centerIn: parent
+                        spacing: Theme.sp2xs
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.t("taskdoc.templates")
+                            color: docTplCA.hovered ? Theme.text : Theme.textMuted
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Icon {
+                            name: "chevron-down"
+                            size: Theme.iconSize - 4
+                            color: docTplCA.hovered ? Theme.text : Theme.textMuted
+                        }
+                    }
+                    ClickArea {
+                        id: docTplCA
+                        label: I18n.t("taskdoc.templates")
+                        onActivated: docTplMenu.popup(docTplBtn, 0, docTplBtn.height + Theme.spXs)
+                    }
+                    AppMenu {
+                        id: docTplMenu
+                        Instantiator {
+                            model: AppController.taskTemplates() || []
+                            delegate: AppMenuItem {
+                                id: dtItem
+                                required property var modelData
+                                text: String(dtItem.modelData.name || dtItem.modelData.title || "")
+                                onTriggered: {
+                                    titleField.text = String(dtItem.modelData.title || "");
+                                    body.load(String(dtItem.modelData.desc || ""));
+                                    root._dirtyTitle = true;
+                                    root._dirtyBody = true;
+                                    root._save();
+                                }
+                            }
+                            onObjectAdded: (idx, obj) => docTplMenu.insertItem(idx, obj)
+                            onObjectRemoved: (idx, obj) => docTplMenu.removeItem(obj)
+                        }
+                    }
+                }
                 // "⤢ На весь экран f", over the whole area "⤡ Панелью f".
                 // Not on a narrow window: the sheet is the area there.
                 HeadButton {
@@ -1545,7 +1667,14 @@ FocusScope {
                                 visible: root._visible("labels")
                                 key: root._key(I18n.t("taskdoc.prop.labels"))
                                 value: (root.task.labels || []).map(l => l.id).join(" · ")
+                                // Keep tracker labels read-only; local tasks expose ONE unified Tags field.
+                                onClicked: {
+                                    if (root._isTicket) return;
+                                    _editing = true;
+                                    forceActiveFocus();
+                                }
                                 onCommitted: (text) => {
+                                    if (root._isTicket) return;
                                     const ids = String(text).split(/[\s,·]+/).map(w => w.replace(/^#/, "")).filter(w => w.length > 0);
                                     const prev = root.task.labels || [];
                                     root._setField("labels", ids.map(id => {
@@ -1554,14 +1683,34 @@ FocusScope {
                                     }));
                                 }
                             }
-                            // My tags (APP-239): mine on any card, never the tracker's.
+                            // Personal tags (APP-239): ONLY on tracker tickets (local tasks use unified task-doc-labels above).
                             PropertyChip {
                                 id: tagsChip
                                 objectName: "task-doc-tags"
-                                visible: root._visible("tags")
-                                key: root._key(I18n.t("local.tags.key"))
+                                visible: root._isTicket && root._visible("tags")
+                                key: root._key(I18n.t("taskdoc.personalTags"))
                                 value: root._localTags.map(l => "#" + l.id).join(" ")
                                 onClicked: { root._tagsEditing = true; tagsEditor.open(); }
+                            }
+                            // Someday toggle (ported from TaskEditor).
+                            PropertyChip {
+                                id: somedayChip
+                                objectName: "task-doc-someday"
+                                visible: !root._isTicket && (root._visible("someday") || root.isNew)
+                                outlined: !root.task.someday
+                                key: root._key(I18n.t("taskdoc.someday"))
+                                value: root.task.someday ? "✓" : "—"
+                                valueColor: root.task.someday ? Theme.accent : Theme.textDim
+                                onClicked: {
+                                    const next = !root.task.someday;
+                                    root._setField("someday", next);
+                                    if (next) {
+                                        const sts = AppController.statuses || [];
+                                        for (let i = 0; i < sts.length; i++) {
+                                            if (sts[i].id === "backlog") { root._setField("status", "backlog"); break; }
+                                        }
+                                    }
+                                }
                             }
                             PropertyChip {
                                 id: recurChip
@@ -1932,6 +2081,140 @@ FocusScope {
                             rev: root._rev
                             tags: root._localTags
                             onDone: root._tagsEditing = false
+                        }
+
+                        // Seen-before hint (ported from TaskEditor, APP-159).
+                        SeenBeforeHint {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spMd
+                            text: String(body.source.text || "")
+                            excludeTaskId: root.taskId
+                            onActivated: (hit) => { if (hit && (hit.id || hit.taskId)) root.openOther(hit.id || hit.taskId); }
+                        }
+
+                        // Waiting on a reply (ported from TaskEditor, APP-158).
+                        RowLayout {
+                            id: waitingRow
+                            objectName: "task-doc-waiting"
+                            readonly property var link: root.taskId.length > 0 ? AppController.waitingOn[root.taskId] : null
+                            visible: !root.isNew && root.taskId.length > 0
+                                     && !!(AppController.safety && AppController.safety.waitingOn)
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spMd
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: I18n.t("waiting.label")
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                objectName: "task-doc-waiting-who"
+                                Layout.fillWidth: true
+                                text: waitingRow.link
+                                      ? I18n.t("waiting.since").arg(waitingRow.link.name).arg(waitingRow.link.days)
+                                      : I18n.t("waiting.none")
+                                textFormat: Text.PlainText
+                                color: waitingRow.link ? Theme.text : Theme.textDim
+                                font.pixelSize: Theme.fsSm
+                                elide: Text.ElideRight
+                            }
+                            PillButton {
+                                objectName: "task-doc-waiting-pick"
+                                small: true
+                                text: waitingRow.link ? I18n.t("waiting.change") : I18n.t("waiting.pick")
+                                onClicked: docWaitingPicker.open_()
+                            }
+                            PillButton {
+                                objectName: "task-doc-waiting-clear"
+                                small: true
+                                visible: !!waitingRow.link
+                                text: I18n.t("waiting.clear")
+                                onClicked: AppController.clearWaitingOn(root.taskId)
+                            }
+                            PersonPicker {
+                                id: docWaitingPicker
+                                pickOnly: true
+                                title: I18n.t("waiting.pickTitle")
+                                onPersonPicked: (personId) => AppController.setWaitingOn(root.taskId, personId)
+                            }
+                        }
+
+                        // Attachments + file picker + drag/paste (ported from TaskEditor).
+                        ColumnLayout {
+                            id: docAttSection
+                            objectName: "task-doc-attachments"
+                            readonly property var items: root._rev >= 0 && !root.isNew && root.taskId.length > 0
+                                                         ? (AppController.taskAttachments(root.taskId) || []) : []
+                            visible: !root.isNew && !root._isTicket && root.taskId.length > 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spMd
+                            spacing: Theme.spXs
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spSm
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: I18n.t("taskdoc.attachments")
+                                    color: Theme.textDim
+                                    font.family: Theme.fontUi
+                                    font.pixelSize: Theme.fsXs
+                                }
+                                Item { Layout.fillWidth: true }
+                                PillButton {
+                                    objectName: "task-doc-att-add"
+                                    small: true
+                                    text: I18n.t("taskdoc.attachFile")
+                                    onClicked: docAttFileDialog.open()
+                                }
+                                PillButton {
+                                    objectName: "task-doc-att-paste"
+                                    small: true
+                                    visible: AppController.clipboardHasAttachment()
+                                    text: I18n.t("taskdoc.pasteImage")
+                                    onClicked: {
+                                        const added = AppController.importClipboardAttachments() || [];
+                                        if (added.length > 0) {
+                                            const d = Object.assign({}, root.task);
+                                            d._originalId = root.taskId;
+                                            d.attachments = (root.task.attachments || []).concat(added);
+                                            AppController.saveTask(d);
+                                            root._rev++;
+                                        }
+                                    }
+                                }
+                            }
+                            AttachmentChips {
+                                objectName: "task-doc-attachment-chips"
+                                visible: docAttSection.items.length > 0
+                                Layout.fillWidth: true
+                                model: docAttSection.items
+                                onRemoveRequested: (attachmentId) => {
+                                    AppController.removeTaskAttachment(root.taskId, attachmentId);
+                                    root._rev++;
+                                }
+                            }
+                            Dialogs.FileDialog {
+                                id: docAttFileDialog
+                                fileMode: Dialogs.FileDialog.OpenFiles
+                                onAccepted: {
+                                    if (root.taskId.length > 0 && selectedFiles.length > 0) {
+                                        AppController.attachFilesToTask(root.taskId, selectedFiles);
+                                        root._rev++;
+                                    }
+                                }
+                            }
+                            DropArea {
+                                anchors.fill: parent
+                                onDropped: (drop) => {
+                                    if (root.taskId.length > 0 && drop.hasUrls && drop.urls.length > 0) {
+                                        AppController.attachFilesToTask(root.taskId, drop.urls);
+                                        root._rev++;
+                                        drop.acceptProposedAction();
+                                    }
+                                }
+                            }
                         }
 
                         // "Из Jira · правки уходят в Jira · e — править" — one
@@ -2999,13 +3282,15 @@ FocusScope {
         id: addMenu
         objectName: "task-doc-add-menu"
         Instantiator {
-            model: ["scheduled", "due", "labels", "tags", "recurrence", "estimate", "remind", "plan", "link"]
+            model: ["scheduled", "due", "labels", "tags", "someday", "recurrence", "estimate", "remind", "plan", "link"]
             delegate: AppMenuItem {
                 required property string modelData
                 visible: modelData === "plan" ? !(root._plan && root._plan.visible)
+                       : modelData === "tags" ? (root._isTicket && !root._visible("tags"))
+                       : modelData === "someday" ? (!root._isTicket && !root._visible("someday"))
                        : modelData === "link" ? true : !root._visible(modelData)
                 height: visible ? implicitHeight : 0
-                text: I18n.t("taskdoc.add." + modelData)
+                text: modelData === "someday" ? I18n.t("taskdoc.someday") : I18n.t("taskdoc.add." + modelData)
                 onTriggered: {
                     if (modelData === "plan") { root.startPlan(); return; }
                     if (modelData === "link") { root.startLink("related"); return; }
@@ -3437,9 +3722,25 @@ FocusScope {
             Keys.onEnterPressed: (e) => { tcField.accepted(); e.accepted = true; }
         }
     }
-    // A date chip: typed words ("завтра 15:00", "пт"), read like the input.
+    // A date chip: opens DatePickerPopup, with NLP text entry inside the picker.
     component DateChip: TextChip {
+        id: dc
         property string field: ""
-        onCommitted: (text) => root._applyDate(field, text)
+        onClicked: {
+            const cur = dc.field === "due" ? root.task.dueAt : root.task.scheduledAt;
+            dcPicker.openAt(root._valid(cur) ? cur : null, dc);
+        }
+        onCommitted: (text) => root._applyDate(dc.field, text)
+        DatePickerPopup {
+            id: dcPicker
+            objectName: "task-doc-date-picker-" + dc.field
+            clearable: true
+            nlpInput: true
+            y: dc.height + Theme.spXs
+            onPicked: (d) => root._applyDate(dc.field, Qt.formatDate(d, "yyyy-MM-dd"))
+            onNlpCommitted: (txt) => root._applyDate(dc.field, txt)
+            onCleared: root._applyDate(dc.field, "")
+            onClosed: dc.focusChip()
+        }
     }
 }

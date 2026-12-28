@@ -26,7 +26,11 @@ Item {
     property bool showArchived: false
     // date | status | priority | profile
     property string groupBy: "date"
+    // date | priority | title | status | manual
+    property string sortBy: "date"
     signal taskClicked(string id)
+    signal otherProfileTaskClicked(string id, string profileId)
+    property string _draggingId: ""
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
     // "show them" under "all done": the default "not done" lets go (EYE-27).
@@ -73,6 +77,16 @@ Item {
     function _loadFolds() {
         const s = AppController.appSettings;
         root._folds = root._asObject(s.listFolds);
+        if (typeof s.listSort === "string" && s.listSort.length > 0) root.sortBy = s.listSort;
+    }
+    function setSortBy(val) {
+        if (root.sortBy === val) return;
+        root.sortBy = val;
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        s.listSort = val;
+        AppController.appSettingsJson = JSON.stringify(s);
+        root.refresh();
     }
     // "решить" on a row's tracker mark: the same here-vs-tracker dialog the
     // card opens (R3-144). Made on first use.
@@ -109,13 +123,20 @@ Item {
     }
 
     function refresh() {
-        root._all = AppController.taskListRows(root.searchText, root.activePriorities, root.showArchived, root.groupBy);
+        root._all = AppController.taskListRows(root.searchText, root.activePriorities, root.showArchived, root.groupBy, root.sortBy);
         root._layout();
     }
     function _layout() {
         let groups = 0;
-        for (let i = 0; i < root._all.length; i++)
-            if (root._all[i].kind === "group") groups++;
+        const presentKeys = ({});
+        for (let i = 0; i < root._all.length; i++) {
+            const it = root._all[i];
+            if (it.kind === "group") groups++;
+            else {
+                presentKeys[it.groupId + "|" + it.id] = true;
+                if (it.key) presentKeys[it.groupId + "|" + it.key] = true;
+            }
+        }
         root._groupCount = groups;
         // Where the cursor was, to keep its place when its task leaves.
         const oldIds = root._taskIds();
@@ -127,8 +148,12 @@ Item {
             if (r.kind === "task") {
                 n++;
                 if (root.isFolded(r.groupId)) continue;
+                const pk = String(r.parentKey || "");
+                const nested = pk.length > 0 && !!presentKeys[r.groupId + "|" + pk];
+                out.push(Object.assign({ isSubtask: nested }, r));
+            } else {
+                out.push(r);
             }
-            out.push(r);
         }
         const keep = list.contentY;
         const ids = [];
@@ -295,7 +320,11 @@ Item {
         menuHost.releaseMenu();
         menuHost.openMenu();
     }
-    function openTaskMenu(id) {
+    function openTaskMenu(id, profileId) {
+        if (profileId && profileId.length > 0 && profileId !== AppController.activeProfileId) {
+            root.otherProfileTaskClicked(id, profileId);
+            return;
+        }
         menuHost.taskId = id;
         menuHost.anchorItem = root;
         menuHost.releaseMenu();
@@ -321,6 +350,35 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
+
+        // Compact Sort bar
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.pagePadX + root._rowInset
+            Layout.rightMargin: Theme.pagePadX + root._rowInset
+            Layout.topMargin: Theme.spXs
+            visible: root.taskCount > 0
+            spacing: Theme.spXs
+            Item { Layout.fillWidth: true }
+            Text {
+                textFormat: Text.PlainText
+                text: I18n.t("list.sort") + ":"
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+            }
+            Repeater {
+                model: ["date", "priority", "title", "status", "manual"]
+                delegate: PillButton {
+                    required property string modelData
+                    objectName: "list-sort-" + modelData
+                    small: true
+                    selected: root.sortBy === modelData
+                    text: I18n.t("list.sort." + modelData)
+                    onClicked: root.setSortBy(modelData)
+                }
+            }
+        }
 
         ListView {
             id: list
@@ -414,6 +472,18 @@ Item {
                         showTip: false
                         onActivated: root.toggleGroup(row.modelData.groupId)
                     }
+                    DropArea {
+                        anchors.fill: parent
+                        enabled: row.isGroup && row.modelData.key === "status"
+                        onDropped: (drop) => {
+                            const tid = String(drop.text || root._draggingId || "");
+                            if (tid.length > 0 && row.modelData.value) {
+                                AppController.moveTask(tid, String(row.modelData.value));
+                                root._draggingId = "";
+                                drop.acceptProposedAction();
+                            }
+                        }
+                    }
                 }
 
                 // ── a task ──
@@ -458,9 +528,17 @@ Item {
                         // Over the row's MouseArea, so "вернуть" takes its own click.
                         z: 1
                         anchors.fill: parent
-                        anchors.leftMargin: root._rowInset
+                        anchors.leftMargin: root._rowInset + (!row.isGroup && row.modelData.isSubtask ? Theme.sp2xl : 0)
                         anchors.rightMargin: root._rowInset
                         spacing: Theme.spLg
+                        Text {
+                            visible: !row.isGroup && !!row.modelData.isSubtask
+                            textFormat: Text.PlainText
+                            text: "└"
+                            color: Theme.textDim
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fsXs
+                        }
                         Item {
                             Layout.preferredWidth: Theme.statusRingSize
                             Layout.preferredHeight: Theme.statusRingSize
@@ -538,8 +616,8 @@ Item {
                         }
                         Rectangle {
                             objectName: "list-row-label"
-                            visible: Style.chipFill && !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
-                                     && root.width >= Theme.px(560) && Workspace.listCol("label")
+                            visible: !root._archive && !row.isGroup && String(row.modelData.label || "").length > 0
+                                     && root.width >= Theme.px(560)
                             radius: Theme.radiusSm
                             color: Theme.chipBg
                             implicitWidth: Math.min(Theme.px(120), labelT.implicitWidth + 2 * Theme.spSm)
@@ -567,7 +645,7 @@ Item {
                         }
                         Text {
                             objectName: "list-row-priority"
-                            visible: !root._archive && Workspace.listCol("priority")
+                            visible: !root._archive
                             readonly property string pri: row.isGroup ? "" : String(row.modelData.priority || "")
                             Layout.preferredWidth: Theme.px(24)
                             textFormat: Text.PlainText
@@ -681,12 +759,41 @@ Item {
                             }
                         }
                     }
+                    Drag.active: listDragHandler.active && !row.isGroup && row.modelData.own !== false
+                    Drag.dragType: Drag.Automatic
+                    Drag.mimeData: ({ "text/plain": row.taskId })
+                    DragHandler {
+                        id: listDragHandler
+                        target: null
+                        enabled: !row.isGroup && row.modelData.own !== false
+                        onActiveChanged: {
+                            if (active) root._draggingId = row.taskId;
+                            else if (root._draggingId === row.taskId) root._draggingId = "";
+                        }
+                    }
+                    DropArea {
+                        anchors.fill: parent
+                        enabled: !row.isGroup && row.modelData.own !== false
+                        onDropped: (drop) => {
+                            const tid = String(drop.text || root._draggingId || "");
+                            if (tid.length > 0 && tid !== row.taskId) {
+                                AppController.moveTask(tid, String(row.modelData.status || ""));
+                                root._draggingId = "";
+                                drop.acceptProposedAction();
+                            }
+                        }
+                    }
                     MouseArea {
                         anchors.fill: parent
                         enabled: !row.isGroup
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: (mouse) => {
-                            if (mouse.button === Qt.RightButton) { root.openTaskMenu(row.taskId); return; }
+                            const isOther = row.modelData.own === false && String(row.modelData.profileId || "").length > 0;
+                            if (mouse.button === Qt.RightButton) { root.openTaskMenu(row.taskId, isOther ? String(row.modelData.profileId) : ""); return; }
+                            if (isOther) {
+                                root.otherProfileTaskClicked(row.taskId, String(row.modelData.profileId));
+                                return;
+                            }
                             if (mouse.modifiers & Qt.ControlModifier) {
                                 AppController.toggleTaskSelection(row.taskId);
                                 return;
@@ -745,9 +852,19 @@ Item {
                 anchors.leftMargin: Theme.sp2xl
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.spXl
+                Text {
+                    visible: AppController.keymapScheme !== "vim"
+                    textFormat: Text.PlainText
+                    text: I18n.t("list.keysHint.classic")
+                    color: Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                }
                 Repeater {
-                    model: [["j k", "list.hint.move"], ["d", "list.hint.done"], ["s", "list.hint.schedule"],
-                            ["↵", "list.hint.open"], ["m", "list.hint.menu"], ["?", "list.hint.keys"], ["v", "list.hint.mark"]]
+                    model: AppController.keymapScheme === "vim"
+                           ? [["j k", "list.hint.move"], ["d", "list.hint.done"], ["s", "list.hint.schedule"],
+                              ["↵", "list.hint.open"], ["m", "list.hint.menu"], ["?", "list.hint.keys"], ["v", "list.hint.mark"]]
+                           : []
                     delegate: Row {
                         id: hint
                         required property var modelData

@@ -6,9 +6,6 @@
 
 namespace heap::local::sessions {
 
-namespace {
-
-// Seconds of [a, b) that fall on `day`.
 qint64 overlapOn(const QDateTime& a, const QDateTime& b, const QDate& day) {
   if(!a.isValid() || !b.isValid() || b <= a) {
     return 0;
@@ -19,8 +16,6 @@ qint64 overlapOn(const QDateTime& a, const QDateTime& b, const QDate& day) {
   const QDateTime to = std::min(b, dayEnd);
   return to > from ? from.secsTo(to) : 0;
 }
-
-}  // namespace
 
 int lengthOf(const TimerSession& s) {
   if(!s.start.isValid()) {
@@ -51,11 +46,11 @@ int secondsOn(const QVector<TimerSession>& xs, const QDate& day, const QDateTime
   return static_cast<int>(sum);
 }
 
-void record(QVector<TimerSession>& xs, const QDateTime& start, const QDateTime& end) {
+void record(QVector<TimerSession>& xs, const QDateTime& start, const QDateTime& end, const QString& note) {
   if(!start.isValid() || !end.isValid() || end <= start) {
     return;
   }
-  xs.append(TimerSession{heap::local::checklist::newId(), start, end, 0});
+  xs.append(TimerSession{heap::local::checklist::newId(), start, end, 0, note.trimmed()});
 }
 
 void adoptTotal(QVector<TimerSession>& xs, int trackedSeconds) {
@@ -63,7 +58,7 @@ void adoptTotal(QVector<TimerSession>& xs, int trackedSeconds) {
   if(missing <= 0) {
     return;
   }
-  xs.prepend(TimerSession{heap::local::checklist::newId(), QDateTime(), QDateTime(), missing});
+  xs.prepend(TimerSession{heap::local::checklist::newId(), QDateTime(), QDateTime(), missing, QString()});
 }
 
 }  // namespace heap::local::sessions

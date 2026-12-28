@@ -35,18 +35,40 @@ const QStringList& dateOrder() {
 }
 
 // Earlier date first, undated last; then the higher priority; then the order
-// the tasks came in (stable).
-void sortMembers(QVector<int>& members, const QVector<Item>& items) {
-  std::stable_sort(members.begin(), members.end(), [&items](int a, int b) {
-    const QDate da = groupDate(items.at(a));
-    const QDate db = groupDate(items.at(b));
+// the tasks came in (stable). Supports optional user-selected sort mode.
+void sortMembers(QVector<int>& members, const QVector<Item>& items, const QString& sortBy) {
+  std::stable_sort(members.begin(), members.end(), [&items, &sortBy](int a, int b) {
+    const Item& ia = items.at(a);
+    const Item& ib = items.at(b);
+    if(sortBy == QLatin1String("priority")) {
+      const int pa = priorityRank(ia.priority);
+      const int pb = priorityRank(ib.priority);
+      if(pa != pb) {
+        return pa < pb;
+      }
+    } else if(sortBy == QLatin1String("title")) {
+      const int cmp = ia.title.compare(ib.title, Qt::CaseInsensitive);
+      if(cmp != 0) {
+        return cmp < 0;
+      }
+    } else if(sortBy == QLatin1String("status")) {
+      if(ia.statusIndex != ib.statusIndex) {
+        return ia.statusIndex < ib.statusIndex;
+      }
+    } else if(sortBy == QLatin1String("manual")) {
+      if(ia.rank != ib.rank) {
+        return ia.rank < ib.rank;
+      }
+    }
+    const QDate da = groupDate(ia);
+    const QDate db = groupDate(ib);
     if(da.isValid() != db.isValid()) {
       return da.isValid();
     }
     if(da.isValid() && da != db) {
       return da < db;
     }
-    return priorityRank(items.at(a).priority) < priorityRank(items.at(b).priority);
+    return priorityRank(ia.priority) < priorityRank(ib.priority);
   });
 }
 
@@ -80,7 +102,7 @@ QString dateGroupOf(const Item& t, const QDate& today) {
   return QStringLiteral("later");
 }
 
-QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate& today) {
+QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate& today, const QString& sort) {
   QVector<Group> out;
   if(by == QStringLiteral("month")) {
     QMap<QString, QVector<int>> byMonth;  // "yyyy-MM" sorts as the calendar does
@@ -99,9 +121,13 @@ QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate&
         g.to = first.addMonths(1).addDays(-1);
       }
       g.members = it.value();
-      std::stable_sort(g.members.begin(), g.members.end(), [&items](int a, int b) {
-        return items.at(a).changed > items.at(b).changed;
-      });
+      if(!sort.isEmpty() && sort != QLatin1String("date")) {
+        sortMembers(g.members, items, sort);
+      } else {
+        std::stable_sort(g.members.begin(), g.members.end(), [&items](int a, int b) {
+          return items.at(a).changed > items.at(b).changed;
+        });
+      }
       // Newest first; "" (no date) sorts first in the map, so it ends last.
       out.append(g);
     }
@@ -140,7 +166,7 @@ QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate&
       return a.first < b.first;
     });
     for(auto& m : made) {
-      sortMembers(m.second.members, items);
+      sortMembers(m.second.members, items, sort);
       out.append(m.second);
     }
     return out;
@@ -170,7 +196,7 @@ QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate&
       g.to = nextMonday.addDays(6);
     }
     g.members = *it;
-    sortMembers(g.members, items);
+    sortMembers(g.members, items, sort);
     out.append(g);
   }
   return out;

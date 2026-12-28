@@ -162,6 +162,13 @@ TEST_F(SelfReminder, ThePhraseAsTyped) {
   EXPECT_EQ(withoutRemindPhrase(QStringLiteral("Напомни мне позвонить"), ph), QStringLiteral("позвонить"));
 }
 
+TEST_F(SelfReminder, RemindAfterUrlIsNotTruncated) {
+  const RemindPhrase ph = findRemindPhrase(QStringLiteral("check https://example.com/doc remind me tomorrow"));
+  EXPECT_TRUE(ph.found());
+  EXPECT_EQ(ph.text, QStringLiteral("remind me"));
+  EXPECT_FALSE(findRemindPhrase(QStringLiteral("check doc // remind me tomorrow")).found());
+}
+
 // ── the times offered ──
 
 TEST_F(SelfReminder, InTheDayAnHourFromNowComesFirst) {

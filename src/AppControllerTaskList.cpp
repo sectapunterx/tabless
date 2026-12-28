@@ -20,7 +20,8 @@ QVariant dateOrNull(const QDateTime& d) {
 QVariantList AppController::taskListRows(const QString& query,
                                          const QStringList& priorities,
                                          bool showArchived,
-                                         const QString& groupBy) const {
+                                         const QString& groupBy,
+                                         const QString& sortBy) const {
   heap::savedviews::SavedView v;
   v.query = query;
   v.priorities = priorities;
@@ -43,6 +44,7 @@ QVariantList AppController::taskListRows(const QString& query,
   struct Src {
     const Task* task;
     QString profile;
+    QString profileId;
     bool own;
   };
 
@@ -50,7 +52,7 @@ QVariantList AppController::taskListRows(const QString& query,
   const QVector<Task>& own = m_tasks.items();
   for(int row = 0; row < own.size(); ++row) {
     if(heap::savedviews::accepts(c, own.at(row), m_tasks.searchTextAt(row))) {
-      src.append({&own.at(row), QString(), true});
+      src.append({&own.at(row), QString(), m_activeProfileId, true});
     }
   }
   QString activeName;
@@ -73,7 +75,7 @@ QVariantList AppController::taskListRows(const QString& query,
       }
       for(const Task& t : p.tasks) {
         if(heap::savedviews::accepts(c, t, TaskModel::searchTextOf(t))) {
-          src.append({&t, p.name, false});
+          src.append({&t, p.name, p.id, false});
         }
       }
     }
@@ -86,10 +88,23 @@ QVariantList AppController::taskListRows(const QString& query,
     }
   }
 
+  // Build parent -> child map for local `partOf` subtasks (from checklist cards)
+  // alongside Jira `externalMeta.parentKey` relationships.
+  QHash<QString, QString> parentOfId;
+  for(const Src& s : std::as_const(src)) {
+    const Task& t = *s.task;
+    for(const LocalCheckItem& ci : t.local.checklist) {
+      if(!ci.cardId.isEmpty()) {
+        parentOfId.insert(s.profileId + QLatin1Char('\n') + ci.cardId, t.id);
+      }
+    }
+  }
+
   QVector<heap::tasklist::Item> items;
   items.reserve(src.size());
   QStringList categories;
-  for(const Src& s : std::as_const(src)) {
+  for(int idx = 0; idx < src.size(); ++idx) {
+    const Src& s = src.at(idx);
     const Task& t = *s.task;
     const QString cat = s.own ? statusCategory(t.status) : heap::board::defaultCategoryFor(t.status);
     categories << cat;
@@ -105,10 +120,12 @@ QVariantList AppController::taskListRows(const QString& query,
     it.profile = s.profile;
     it.profileIndex = profileIndex.value(s.profile, 0);
     it.changed = t.statusChangedAt.isValid() ? t.statusChangedAt.date() : QDate();
+    it.title = t.title;
+    it.rank = idx;
     items.append(it);
   }
 
-  const auto groups = heap::tasklist::group(items, groupBy, today);
+  const auto groups = heap::tasklist::group(items, groupBy, today, sortBy);
   QVariantList rows;
   rows.reserve(items.size() + groups.size());
   for(const heap::tasklist::Group& g : groups) {
@@ -129,6 +146,13 @@ QVariantList AppController::taskListRows(const QString& query,
     for(int i : g.members) {
       const Task& t = *src.at(i).task;
       const QString key = externalKeyOf(t);
+      const QString jiraParent = t.externalMeta.details.value(QStringLiteral("parent")).toObject().value(QStringLiteral("key")).toString();
+      const QString localParent = parentOfId.value(src.at(i).profileId + QLatin1Char('\n') + t.id);
+      const QString parentKey = !jiraParent.isEmpty() ? jiraParent : localParent;
+      QVariantList allLabels;
+      for(const Label& l : t.labels) {
+        allLabels.append(QVariantMap{{QStringLiteral("id"), l.id}, {QStringLiteral("color"), l.color}});
+      }
       QVariantMap r{{QStringLiteral("kind"), QStringLiteral("task")},
                     {QStringLiteral("groupId"), groupId},
                     {QStringLiteral("id"), t.id},
@@ -138,6 +162,8 @@ QVariantList AppController::taskListRows(const QString& query,
                     {QStringLiteral("category"), categories.at(i)},
                     {QStringLiteral("priority"), items.at(i).priority},
                     {QStringLiteral("label"), t.labels.isEmpty() ? QString() : t.labels.first().id},
+                    {QStringLiteral("labels"), allLabels},
+                    {QStringLiteral("parentKey"), parentKey},
                     {QStringLiteral("when"), dateOrNull(t.scheduledAt)},
                     {QStringLiteral("whenHasTime"), t.scheduledHasTime},
                     {QStringLiteral("due"), dateOrNull(heap::local::effectiveDueAt(t))},
@@ -146,7 +172,8 @@ QVariantList AppController::taskListRows(const QString& query,
                     {QStringLiteral("archived"), t.archived},
                     {QStringLiteral("changed"), dateOrNull(t.statusChangedAt)},
                     {QStringLiteral("own"), src.at(i).own},
-                    {QStringLiteral("profile"), src.at(i).profile}};
+                    {QStringLiteral("profile"), src.at(i).profile},
+                    {QStringLiteral("profileId"), src.at(i).profileId}};
       rows.append(r);
     }
   }

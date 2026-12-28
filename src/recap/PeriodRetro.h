@@ -27,6 +27,7 @@ struct RetroInput {
 
 struct RetroTaskItem {
   QString id;
+  QString profileId;
   QString key;
   QString title;
   QString priority;

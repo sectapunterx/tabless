@@ -363,9 +363,12 @@ ProfileSigil findProfileSigil(const QString& text, const QStringList& names) {
   if(lineEnd < 0) {
     lineEnd = text.size();
   }
-  const qsizetype note = text.left(lineEnd).indexOf(QStringLiteral("//"));
-  if(note >= 0) {
-    lineEnd = note;
+  for(qsizetype note = text.indexOf(QStringLiteral("//")); note >= 0 && note < lineEnd;
+      note = text.indexOf(QStringLiteral("//"), note + 2)) {
+    if(note == 0 || text.at(note - 1).isSpace()) {
+      lineEnd = note;
+      break;
+    }
   }
   const auto isWordChar = [](QChar c) {
     return c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('-');

@@ -3,6 +3,7 @@
 
 #include <QSet>
 #include <QStringList>
+#include <QTime>
 
 #include <algorithm>
 #include <cmath>
@@ -11,11 +12,35 @@ namespace heap::safety {
 
 namespace {
 
-QString taskLine(const StandupTask* t, const QString& id) {
-  if(t == nullptr || t->title.isEmpty()) {
-    return id;
+QString displayKey(const StandupTask* t, const QString& id) {
+  if(t != nullptr && !t->key.isEmpty()) {
+    return t->key;
   }
-  return id + QLatin1Char(' ') + t->title;
+  return id;
+}
+
+QString taskLine(const StandupTask* t, const QString& id, StandupFormat format) {
+  const QString shown = displayKey(t, id);
+  const QString key = format == StandupFormat::Slack ? QStringLiteral("`%1`").arg(shown)
+                      : format == StandupFormat::Markdown ? QStringLiteral("**%1**").arg(shown)
+                                                          : shown;
+  if(t == nullptr || t->title.isEmpty()) {
+    return key;
+  }
+  return key + QLatin1Char(' ') + t->title;
+}
+
+QString fmtDuration(int seconds, bool ru) {
+  const int mins = qMax(1, static_cast<int>(std::lround(seconds / 60.0)));
+  const int h = mins / 60;
+  const int m = mins % 60;
+  if(h > 0 && m > 0) {
+    return ru ? QStringLiteral("%1 ч %2 мин").arg(h).arg(m) : QStringLiteral("%1h %2m").arg(h).arg(m);
+  }
+  if(h > 0) {
+    return ru ? QStringLiteral("%1 ч").arg(h) : QStringLiteral("%1h").arg(h);
+  }
+  return ru ? QStringLiteral("%1 мин").arg(m) : QStringLiteral("%1m").arg(m);
 }
 
 QString hhmm(double hour) {
@@ -23,18 +48,26 @@ QString hhmm(double hour) {
   return QStringLiteral("%1:%2").arg(total / 60, 2, 10, QLatin1Char('0')).arg(total % 60, 2, 10, QLatin1Char('0'));
 }
 
-// Keep the draft readable in a plain-text chat as well as in the editor.
-QString section(const QString& heading, const QStringList& lines) {
-  QString out = heading;
-  for(const QString& line : lines) {
-    out += QStringLiteral("\n• ") + line.simplified();
+QString section(const QString& heading, const QStringList& lines, StandupFormat format) {
+  QString head = heading;
+  QString bullet = QStringLiteral("\n• ");
+  if(format == StandupFormat::Markdown) {
+    head = QStringLiteral("### ") + heading;
+    bullet = QStringLiteral("\n- ");
+  } else if(format == StandupFormat::Slack) {
+    head = QStringLiteral("*") + heading + QStringLiteral("*");
+    bullet = QStringLiteral("\n• ");
   }
-  return lines.isEmpty() ? heading + QStringLiteral(" \u2014") : out;
+  QString out = head;
+  for(const QString& line : lines) {
+    out += bullet + line.simplified();
+  }
+  return lines.isEmpty() ? head + QStringLiteral(" \u2014") : out;
 }
 
 }  // namespace
 
-QString buildStandup(const StandupFacts& facts, bool ru) {
+QString buildStandup(const StandupFacts& facts, bool ru, StandupFormat format) {
   QHash<QString, const StandupTask*> byId;
   for(const StandupTask& t : facts.tasks) {
     byId.insert(t.id, &t);
@@ -51,6 +84,7 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     QString to;
     int commits = 0;
     bool timer = false;
+    int seconds = 0;
   };
 
   QHash<QString, Activity> act;
@@ -58,7 +92,7 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
   const auto touch = [&](const QString& id, const QDateTime& at) -> Activity& {
     if(!act.contains(id)) {
       order << id;
-      act.insert(id, Activity{.first = at, .from = {}, .to = {}, .commits = 0, .timer = false});
+      act.insert(id, Activity{.first = at, .from = {}, .to = {}, .commits = 0, .timer = false, .seconds = 0});
     }
     Activity& a = act[id];
     if(at.isValid() && (!a.first.isValid() || at < a.first)) {
@@ -86,7 +120,11 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     }
   }
   for(const StandupTask& t : facts.tasks) {
-    if(t.timerStartedAt.isValid() && t.timerStartedAt.date() == facts.previousDay) {
+    if(t.previousDaySeconds > 0) {
+      Activity& a = touch(t.id, QDateTime(facts.previousDay, QTime(12, 0)));
+      a.seconds = qMax(a.seconds, t.previousDaySeconds);
+      a.timer = true;
+    } else if(t.timerStartedAt.isValid() && t.timerStartedAt.date() == facts.previousDay) {
       touch(t.id, t.timerStartedAt).timer = true;
     }
   }
@@ -105,13 +143,15 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     if(a.commits > 0) {
       facts2 << QStringLiteral("%1 %2").arg(a.commits).arg(plural(a.commits, text(QStringLiteral("safety.standup.commitForms"), ru)));
     }
-    if(a.timer && facts2.isEmpty()) {
+    if(a.seconds >= 60) {
+      facts2 << fmtDuration(a.seconds, ru);
+    } else if(a.timer && facts2.isEmpty()) {
       facts2 << text(QStringLiteral("safety.standup.timer"), ru);
     }
     if(facts2.isEmpty()) {
       continue;
     }
-    yesterday << taskLine(byId.value(id), id) + QStringLiteral(" (") + facts2.join(QStringLiteral(" · ")) + QLatin1Char(')');
+    yesterday << taskLine(byId.value(id), id, format) + QStringLiteral(" (") + facts2.join(QStringLiteral(" · ")) + QLatin1Char(')');
   }
   QSet<QString> seenMeetings;
   for(const StandupMeeting& m : facts.meetings) {
@@ -130,7 +170,7 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     }
     const bool planned = t.scheduledAt.isValid() && t.scheduledAt.date() == facts.today;
     if(t.doing || planned) {
-      today << taskLine(&t, t.id);
+      today << taskLine(&t, t.id, format);
     }
   }
   QVector<StandupMeeting> todays;
@@ -146,17 +186,35 @@ QString buildStandup(const StandupFacts& facts, bool ru) {
     today << (m.allDay ? m.title : text(QStringLiteral("safety.standup.at"), ru).arg(m.title, hhmm(m.start)));
   }
 
-  // ── Blockers ──
+  // ── Blockers: blocked status, blockedBy dependencies, and waitingOn people ──
   QStringList blockers;
   for(const StandupTask& t : facts.tasks) {
-    if(t.blocked && !t.archived) {
-      blockers << taskLine(&t, t.id);
+    if(t.archived || t.done) {
+      continue;
     }
+    const bool hasDep = !t.blockedBy.isEmpty();
+    const bool hasWait = !t.waitingOn.isEmpty();
+    if(!t.blocked && !hasDep && !hasWait) {
+      continue;
+    }
+    QString line = taskLine(&t, t.id, format);
+    QStringList reasons;
+    if(hasDep) {
+      reasons << (ru ? QStringLiteral("зависит от %1").arg(t.blockedBy.join(QStringLiteral(", ")))
+                     : QStringLiteral("blocked by %1").arg(t.blockedBy.join(QStringLiteral(", "))));
+    }
+    if(hasWait) {
+      reasons << (ru ? QStringLiteral("ждёт %1").arg(t.waitingOn) : QStringLiteral("waiting on %1").arg(t.waitingOn));
+    }
+    if(!reasons.isEmpty()) {
+      line += QStringLiteral(" (") + reasons.join(QStringLiteral(" · ")) + QLatin1Char(')');
+    }
+    blockers << line;
   }
 
-  return section(text(QStringLiteral("safety.standup.yesterday"), ru), yesterday) + QStringLiteral("\n\n") +
-         section(text(QStringLiteral("safety.standup.today"), ru), today) + QStringLiteral("\n\n") +
-         section(text(QStringLiteral("safety.standup.blockers"), ru), blockers);
+  return section(text(QStringLiteral("safety.standup.yesterday"), ru), yesterday, format) + QStringLiteral("\n\n") +
+         section(text(QStringLiteral("safety.standup.today"), ru), today, format) + QStringLiteral("\n\n") +
+         section(text(QStringLiteral("safety.standup.blockers"), ru), blockers, format);
 }
 
 }  // namespace heap::safety

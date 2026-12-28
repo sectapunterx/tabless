@@ -1196,12 +1196,13 @@ QVariantList AppController::taskSessions(const QString& id) const {
                            {QStringLiteral("start"), s.start},
                            {QStringLiteral("end"), s.end},
                            {QStringLiteral("seconds"), heap::local::sessions::lengthOf(s)},
-                           {QStringLiteral("undated"), !s.start.isValid()}});
+                           {QStringLiteral("undated"), !s.start.isValid()},
+                           {QStringLiteral("note"), s.note}});
   }
   return out;
 }
 
-bool AppController::addTaskSession(const QString& id, const QDateTime& start, const QDateTime& end) {
+bool AppController::addTaskSession(const QString& id, const QDateTime& start, const QDateTime& end, const QString& note) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0 || !start.isValid() || !end.isValid() || end <= start) {
     return false;
@@ -1209,14 +1210,18 @@ bool AppController::addTaskSession(const QString& id, const QDateTime& start, co
   const UndoScope scope(this, tr_("undo.timer").arg(id));
   Task t = m_tasks.items().at(row);
   heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
-  heap::local::sessions::record(t.local.sessions, start, end);
+  heap::local::sessions::record(t.local.sessions, start, end, note);
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
   m_tasks.upsert(t);
   scheduleSave();
   return true;
 }
 
-bool AppController::updateTaskSession(const QString& id, const QString& sessionId, const QDateTime& start, const QDateTime& end) {
+bool AppController::updateTaskSession(const QString& id,
+                                      const QString& sessionId,
+                                      const QDateTime& start,
+                                      const QDateTime& end,
+                                      const QString& note) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0 || !start.isValid() || !end.isValid() || end <= start) {
     return false;
@@ -1229,6 +1234,7 @@ bool AppController::updateTaskSession(const QString& id, const QString& sessionI
       s.start = start;
       s.end = end;
       s.seconds = 0;
+      s.note = note.trimmed();
       found = true;
     }
   }
@@ -1240,6 +1246,160 @@ bool AppController::updateTaskSession(const QString& id, const QString& sessionI
   m_tasks.upsert(t);
   scheduleSave();
   return true;
+}
+
+bool AppController::resolveTimerIdle(const QString& id,
+                                     const QString& action,
+                                     const QDateTime& idleStart,
+                                     const QDateTime& resumeAt) {
+  const int row = m_tasks.indexOfId(id);
+  if(row < 0) {
+    return false;
+  }
+  if(action == QLatin1String("keep")) {
+    return true;
+  }
+  Task t = m_tasks.items().at(row);
+  if(!t.timerStartedAt.isValid()) {
+    return false;
+  }
+  const QDateTime start = t.timerStartedAt;
+  const QDateTime cutAt = (idleStart.isValid() && idleStart > start) ? idleStart : start;
+  const UndoScope scope(this, tr_("undo.timer").arg(id));
+  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
+  if(cutAt > start) {
+    heap::local::sessions::record(t.local.sessions, start, cutAt);
+  }
+  t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
+  if(action == QLatin1String("split")) {
+    t.timerStartedAt = resumeAt.isValid() ? resumeAt : QDateTime::currentDateTime();
+  } else {
+    t.timerStartedAt = QDateTime();
+  }
+  m_tasks.upsert(t);
+  scheduleSave();
+  return true;
+}
+
+QString AppController::exportTimesheet(const QString& format,
+                                       const QDate& fromDate,
+                                       const QDate& toDate,
+                                       bool allProfiles) const {
+  const_cast<AppController*>(this)->snapshotActiveProfile();
+  const QDate to = toDate.isValid() ? toDate : QDate::currentDate();
+  const QDate from = fromDate.isValid() ? fromDate : to.addDays(-30);
+  const bool csv = format.compare(QStringLiteral("csv"), Qt::CaseInsensitive) == 0;
+
+  struct Row {
+    QDate date;
+    QString profile;
+    QString key;
+    QString title;
+    QDateTime start;
+    QDateTime end;
+    int seconds = 0;
+    QString note;
+  };
+
+  QVector<Row> rows;
+  const QDateTime now = QDateTime::currentDateTime();
+  for(const Profile& p : m_profiles) {
+    if(!allProfiles && p.id != m_activeProfileId) {
+      continue;
+    }
+    for(const Task& t : p.tasks) {
+      const QString ext = externalKeyOf(t);
+      const QString key = ext.isEmpty() ? t.id : ext;
+      for(const TimerSession& s : t.local.sessions) {
+        if(!s.start.isValid() || !s.end.isValid() || s.end <= s.start) {
+          continue;
+        }
+        const QDate sDay = s.start.toLocalTime().date();
+        const QDate eDay = s.end.toLocalTime().date();
+        if(eDay < from || sDay > to) {
+          continue;
+        }
+        const int secs = heap::local::sessions::lengthOf(s);
+        rows.append(Row{.date = sDay,
+                        .profile = p.name,
+                        .key = key,
+                        .title = t.title,
+                        .start = s.start.toLocalTime(),
+                        .end = s.end.toLocalTime(),
+                        .seconds = secs,
+                        .note = s.note});
+      }
+      if(t.timerStartedAt.isValid()) {
+        const QDate sDay = t.timerStartedAt.toLocalTime().date();
+        if(sDay >= from && sDay <= to && now > t.timerStartedAt) {
+          rows.append(Row{.date = sDay,
+                          .profile = p.name,
+                          .key = key,
+                          .title = t.title,
+                          .start = t.timerStartedAt.toLocalTime(),
+                          .end = now,
+                          .seconds = static_cast<int>(t.timerStartedAt.secsTo(now)),
+                          .note = QStringLiteral("running")});
+        }
+      }
+    }
+  }
+  std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+    if(a.date != b.date) {
+      return a.date < b.date;
+    }
+    return a.start < b.start;
+  });
+
+  const auto csvEsc = [](QString s) {
+    s.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + s + QLatin1Char('"');
+  };
+  const auto fmtDur = [](int secs) {
+    const int mins = qRound(secs / 60.0);
+    return QStringLiteral("%1h %2m").arg(mins / 60).arg(mins % 60, 2, 10, QLatin1Char('0'));
+  };
+
+  QStringList out;
+  qint64 totalSecs = 0;
+  if(csv) {
+    out << QStringLiteral("date,profile,task_key,title,start,end,minutes,note");
+    for(const Row& r : rows) {
+      totalSecs += r.seconds;
+      out << QStringList{r.date.toString(Qt::ISODate),
+                         csvEsc(r.profile),
+                         csvEsc(r.key),
+                         csvEsc(r.title),
+                         r.start.toString(QStringLiteral("HH:mm")),
+                         r.end.toString(QStringLiteral("HH:mm")),
+                         QString::number(qRound(r.seconds / 60.0)),
+                         csvEsc(r.note)}
+                 .join(QLatin1Char(','));
+    }
+  } else {
+    out << QStringLiteral("# Timesheet (%1 – %2)").arg(from.toString(Qt::ISODate), to.toString(Qt::ISODate));
+    out << QString();
+    out << QStringLiteral("| Date | Task | Title | Start–End | Duration | Note |");
+    out << QStringLiteral("| --- | --- | --- | --- | --- | --- |");
+    for(const Row& r : rows) {
+      totalSecs += r.seconds;
+      QString title = r.title;
+      title.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+      QString note = r.note;
+      note.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+      out << QStringLiteral("| %1 | %2 | %3 | %4–%5 | %6 | %7 |")
+                 .arg(r.date.toString(Qt::ISODate),
+                      r.key,
+                      title,
+                      r.start.toString(QStringLiteral("HH:mm")),
+                      r.end.toString(QStringLiteral("HH:mm")),
+                      fmtDur(r.seconds),
+                      note);
+    }
+    out << QString();
+    out << QStringLiteral("**Total:** %1").arg(fmtDur(static_cast<int>(totalSecs)));
+  }
+  return out.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
 void AppController::removeTaskSession(const QString& id, const QString& sessionId) {

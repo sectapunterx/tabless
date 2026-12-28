@@ -32,7 +32,7 @@ QDateTime dtFromStr(const QString& s) {
   return s.isEmpty() ? QDateTime() : QDateTime::fromString(s, Qt::ISODate);
 }
 
-static_assert(heap::meta::fieldCount<TimerSession>() == 4,
+static_assert(heap::meta::fieldCount<TimerSession>() == 5,
               "TimerSession gained or lost a field. Update sessionsToJson/FromJson in src/local/TaskLocal.cpp "
               "and makeFullTask() in tests/test_roundtrip.cpp.");
 
@@ -44,6 +44,9 @@ QJsonArray sessionsToJson(const QVector<TimerSession>& xs) {
     o["start"] = dtToStr(s.start);
     o["end"] = dtToStr(s.end);
     o["seconds"] = s.seconds;
+    if(!s.note.isEmpty()) {
+      o["note"] = s.note;
+    }
     a.append(o);
   }
   return a;
@@ -58,6 +61,7 @@ QVector<TimerSession> sessionsFromJson(const QJsonArray& a) {
     s.start = dtFromStr(o["start"].toString());
     s.end = dtFromStr(o["end"].toString());
     s.seconds = qMax(0, o["seconds"].toInt(0));
+    s.note = o["note"].toString();
     out.append(s);
   }
   return out;

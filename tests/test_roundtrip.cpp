@@ -123,9 +123,12 @@ Task makeFullTask() {
   t.local.commentDraft = QStringLiteral("Reproduced on 0.8.0, see notes.");
   t.local.doneFrom = QStringLiteral("review");
   t.local.sessions = {
-      TimerSession{QStringLiteral("before-0.8.0"), QDateTime(), QDateTime(), 3600},
-      TimerSession{
-          QStringLiteral("s1"), QDateTime(QDate(2026, 7, 10), QTime(23, 30, 0, 250)), QDateTime(QDate(2026, 7, 11), QTime(0, 45)), 0}};
+      TimerSession{QStringLiteral("before-0.8.0"), QDateTime(), QDateTime(), 3600, QString()},
+      TimerSession{QStringLiteral("s1"),
+                   QDateTime(QDate(2026, 7, 10), QTime(23, 30, 0, 250)),
+                   QDateTime(QDate(2026, 7, 11), QTime(0, 45)),
+                   0,
+                   QStringLiteral("debug session")}};
   t.local.remindAt = QDateTime(QDate(2026, 10, 16), QTime(15, 0));
   t.local.remindLead = 15;
   t.local.reminder = true;
@@ -301,7 +304,7 @@ class Gen {
       t.local.reminder = boolean();
       if(boolean()) {
         const QDateTime start(QDate(2026, pick(1, 12), pick(1, 28)), QTime(pick(0, 23), pick(0, 59)));
-        t.local.sessions.append(TimerSession{QStringLiteral("s1"), start, start.addSecs(pick(1, 9000)), 0});
+        t.local.sessions.append(TimerSession{QStringLiteral("s1"), start, start.addSecs(pick(1, 9000)), 0, boolean() ? text() : QString()});
       }
     }
     return t;
@@ -357,7 +360,7 @@ constexpr int kCases = 1000;
 TEST(FieldCountGuard, TaskAndEventArityIsPinned) {
   EXPECT_EQ(heap::meta::fieldCount<Task>(), 28u);
   EXPECT_EQ(heap::meta::fieldCount<TaskLocal>(), 16u);
-  EXPECT_EQ(heap::meta::fieldCount<TimerSession>(), 4u);
+  EXPECT_EQ(heap::meta::fieldCount<TimerSession>(), 5u);
   EXPECT_EQ(heap::meta::fieldCount<Attachment>(), 4u);
   EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 23u);
 }

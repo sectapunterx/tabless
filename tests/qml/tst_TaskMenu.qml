@@ -65,7 +65,9 @@ TestCase {
             if (it && it.objectName && it.visible && it.height > 0 && String(it.objectName).indexOf("Sep") < 0) shown.push(it.objectName);
         }
         compare(shown, ["tc-menu-edit", "tc-menu-open", "tc-menu-done", "tc-menu-priority", "tc-menu-due",
-                        "tc-menu-schedule", "tc-menu-copylink", "tc-menu-refresh", "tc-menu-delete", "tc-menu-delete-off"]);
+                        "tc-menu-schedule", "tc-menu-status", "tc-menu-timer", "tc-menu-copylink", "tc-menu-refresh",
+                        "tc-menu-copyid", "tc-menu-branch", "tc-menu-copybranch", "tc-menu-archive",
+                        "tc-menu-delete", "tc-menu-delete-off"]);
         let off = null;
         for (let i = 0; i < m.count; i++) if (m.itemAt(i).objectName === "tc-menu-delete-off") off = m.itemAt(i);
         verify(!off.enabled);

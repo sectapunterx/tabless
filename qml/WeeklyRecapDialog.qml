@@ -39,12 +39,8 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     property var recap: ({ weekStart: "", weekEnd: "", groups: [] })
-    readonly property var groups: root.recap.groups || []
-    readonly property int taskCount: {
-        let n = 0;
-        for (const g of root.groups) n += g.tasks.length;
-        return n;
-    }
+    readonly property var groups: root.facts.chains || []
+    readonly property int taskCount: root.closedRows.length
 
     signal taskActivated(string id)
     // "Standup draft" in the footer (APP-170), when that is switched on.
@@ -69,18 +65,21 @@ Popup {
     readonly property var _notif: root._settings().notifications || ({})
     readonly property string seenWeek: root._notif.recapSeenWeek || ""
     readonly property bool autoShow: root._notif.weeklyRecap !== false
-    // Whether last week moved anything. Read again when the day turns or the
-    // profile changes (the log is per profile).
+    // Whether last week had facts (closed, created, moved, or status chains).
     readonly property bool hasContent: (AppController.today, AppController.activeProfileId,
-                                        root._hasGroups(AppController.weeklyRecap()))
+                                        root._hasFacts(AppController.weekFacts(new Date(Date.now() - 7 * 86400000))))
     // This week's recap has something in it and was not seen yet: the dot on
     // the board's button. Nothing to read is nothing to flag, and with the
     // recap switched off there is no dot either.
     readonly property bool unseen: root.autoShow
         && (AppController.today, root.isUnseen(new Date(), root.seenWeek, root.hasContent))
 
-    function _hasGroups(recap: var): bool {
-        return !!recap && (recap["groups"] || []).length > 0;
+    function _hasFacts(f: var): bool {
+        if (!f) return false;
+        return ((f["closed"] || []).length > 0)
+               || ((f["created"] || []).length > 0)
+               || ((f["moved"] || []).length > 0)
+               || ((f["chains"] || []).length > 0);
     }
 
     // Pure rules (APP-211), testable without a clock: callers pass `now`.
@@ -102,7 +101,9 @@ Popup {
     // Whether the recap is due on `today` at all, wherever the window is:
     // switched on, not yet seen this week, and last week moved something.
     function isDue(today, recap: var): bool {
-        return root.autoShow && root.isUnseen(today, root.seenWeek, root._hasGroups(recap));
+        if (!recap) return false;
+        const ok = (recap["groups"] || []).length > 0 || root._hasFacts(recap);
+        return root.autoShow && root.isUnseen(today, root.seenWeek, ok);
     }
 
     function _markSeen(today) {
@@ -124,9 +125,10 @@ Popup {
         const now = new Date();
         // The cheap checks first: this runs on every activation.
         if (!root.shouldShowRecap(now, root.seenWeek, visible, active, overlayOpen, true)) return false;
-        const r = AppController.weeklyRecap();
-        if (!root.shouldShowRecap(now, root.seenWeek, visible, active, overlayOpen, root._hasGroups(r))) return false;
-        root.recap = r;
+        const lastWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
+        const f = AppController.weekFacts(lastWeek);
+        if (!root.shouldShowRecap(now, root.seenWeek, visible, active, overlayOpen, root._hasFacts(f))) return false;
+        root.recap = { weekEnd: root.weekKey(now) };
         root._autoOpened = true;
         root.open();
         return true;
@@ -135,7 +137,7 @@ Popup {
     // From the palette, the hotkey and the board's button: the current week,
     // whether the recap is due or not, empty or not.
     function showNow() {
-        root.recap = AppController.weeklyRecap();
+        root.recap = { weekEnd: root.weekKey(new Date()) };
         root.open();
     }
 
@@ -694,7 +696,7 @@ Popup {
                         font.pixelSize: Theme.fsXs
                     }
                     Repeater {
-                        model: secCol.modelData.rows.slice(0, 3)
+                        model: root._all[secCol.modelData.key] ? secCol.modelData.rows : secCol.modelData.rows.slice(0, 3)
                         delegate: Text {
                             id: taskRow
                             required property var modelData
@@ -721,16 +723,10 @@ Popup {
                             }
                         }
                     }
-                    Text {
+                    MoreLink {
                         objectName: secCol.modelData.key === "closed" ? "recap-more" : "recap-more-" + secCol.modelData.key
-                        visible: secCol.modelData.rows.length > 3
-                        Layout.topMargin: Theme.spXs
-                        Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                        textFormat: Text.PlainText
-                        text: I18n.t("recap.more").arg(secCol.modelData.rows.length - 3)
-                        color: Theme.textMuted
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
+                        section: secCol.modelData.key
+                        hidden: secCol.modelData.rows.length - 3
                     }
                 }
             }
@@ -760,6 +756,15 @@ Popup {
                 // the calendar, mostly on this very week (dogfood 2026-10-16).
                 enabled: !root._isCurrentWeek
                 onClicked: root.stepWeek(1)
+            }
+            PillButton {
+                objectName: "weekly-recap-standup"
+                visible: !!(AppController.safety && AppController.safety.standupDraft)
+                text: I18n.t("recap.standup")
+                onClicked: {
+                    root.close();
+                    root.standupDraftRequested();
+                }
             }
             PillButton {
                 objectName: "weekly-recap-retro"

@@ -67,6 +67,7 @@ Popup {
     property bool _pastedLines: false
     property bool _askLines: false
     property int _prevNewlines: 0
+    property var _attachments: []
     property var _meta: ({title: "", desc: "", handles: [], ticketKey: "", priority: "", labels: []})
     property string _title: ""
     // Ctrl+Enter adds and stays open for the next item; this is what the
@@ -303,9 +304,38 @@ Popup {
         return { title: title, body: lines.join("\n"), taskId: draft.id };
     }
 
+    function _pasteClipboardAttachment() {
+        if (!AppController.clipboardHasAttachment()) return false;
+        const added = AppController.importClipboardAttachments() || [];
+        if (added.length === 0) return false;
+        root._attachments = root._attachments.concat(added);
+        return true;
+    }
+
+    function _splitChecklistLines(rawDesc) {
+        const lines = String(rawDesc || "").split("\n");
+        const descLines = [];
+        const ckLines = [];
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const m = /^(\s*)(?:[-*]\s+(?:\[([ xX])\]\s+)?)(.+)$/.exec(line);
+            if (m && m[3].trim().length > 0) {
+                const indent = m[1].replace(/\t/g, "  ").length;
+                const level = Math.max(1, Math.floor(indent / 2) + 1);
+                const done = m[2] && m[2].toLowerCase() === "x";
+                const prefix = "  ".repeat(level - 1) + (done ? "- [x] " : "- [ ] ");
+                ckLines.push(prefix + m[3].trim());
+            } else {
+                descLines.push(line);
+            }
+        }
+        return { desc: descLines.join("\n").trim(), checklist: ckLines.join("\n") };
+    }
+
     function _finish(summary) {
         inputField.clear();
         root._overridePriority = "";
+        root._attachments = [];
         root._hint = "";
         if (root.keepOpen) {
             root._lastAdded = summary ? summary.title + " — " + String(summary.body || "").split("\n")[0] : "";
@@ -449,7 +479,11 @@ Popup {
                                           : (AppController.profileById(root._pickedProfileId || AppController.activeProfileId).name || "")
 
     function _submitTask(draft, kindEarly) {
+        const split = root._splitChecklistLines(draft.desc);
+        if (split.checklist.length > 0) draft.desc = split.desc;
+        if (root._attachments.length > 0) draft.attachments = root._attachments.slice();
         AppController.saveTask(draft);
+        if (split.checklist.length > 0) AppController.setTaskChecklistText(draft.id, split.checklist);
 
         // A calendar meeting only when asked for, with the box "Also a
         // meeting" (APP-266): the time is already on the task itself and
@@ -615,6 +649,7 @@ Popup {
         _pickedProfileId = _openProfileId;
         _openProfileId = "";
         _overridePriority = "";
+        _attachments = [];
         _pastedLines = false;
         _askLines = false;
         _prevNewlines = 0;
@@ -777,6 +812,57 @@ Popup {
                 }
             }
             Item { Layout.fillWidth: true }
+            // Task templates quick menu
+            Item {
+                objectName: "qc-templates"
+                visible: (AppController.taskTemplates() || []).length > 0
+                implicitWidth: tplRow.implicitWidth
+                implicitHeight: tplRow.implicitHeight
+                Row {
+                    id: tplRow
+                    spacing: Theme.sp2xs
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
+                        text: I18n.t("capture.templates")
+                        color: tplCA.hovered ? Theme.text : Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                    }
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "chevron-down"
+                        size: Theme.iconSize - 4
+                        color: tplCA.hovered ? Theme.text : Theme.textMuted
+                    }
+                }
+                ClickArea {
+                    id: tplCA
+                    label: I18n.t("capture.templates")
+                    onActivated: qcTplMenu.popup(tplRow, 0, tplRow.height + Theme.spXs)
+                }
+                AppMenu {
+                    id: qcTplMenu
+                    Instantiator {
+                        model: AppController.taskTemplates() || []
+                        delegate: AppMenuItem {
+                            id: qcTplItem
+                            required property var modelData
+                            text: String(qcTplItem.modelData.name || qcTplItem.modelData.title || "")
+                            onTriggered: {
+                                const t = String(qcTplItem.modelData.title || "");
+                                const d = String(qcTplItem.modelData.desc || "");
+                                inputField.text = d.length > 0 ? (t + "\n" + d) : t;
+                                inputField.cursorPosition = inputField.length;
+                                root._refreshPreview();
+                                Qt.callLater(() => inputField.forceActiveFocus());
+                            }
+                        }
+                        onObjectAdded: (idx, obj) => qcTplMenu.insertItem(idx, obj)
+                        onObjectRemoved: (idx, obj) => qcTplMenu.removeItem(obj)
+                    }
+                }
+            }
             // "в Example ▾": the profile the task goes to; the menu opens
             // another one (the task lands in the profile the app is in).
             Item {
@@ -908,6 +994,13 @@ Popup {
                     if (enter && e.isAutoRepeat && !(e.modifiers & Qt.ShiftModifier)) {
                         e.accepted = true;
                         return;
+                    }
+                    // Ctrl+V with an image/file in clipboard attaches it directly.
+                    if (e.key === Qt.Key_V && (e.modifiers & Qt.ControlModifier) && !(e.modifiers & Qt.AltModifier)) {
+                        if (root._pasteClipboardAttachment()) {
+                            e.accepted = true;
+                            return;
+                        }
                     }
                     // Ctrl M: "also a meeting" from the keyboard; the chip was
                     // mouse-only and Tab leaves for the document (A2-14).
@@ -1219,6 +1312,16 @@ Popup {
                 value: meetingBox.checked ? I18n.t("capture.meetingYes") : I18n.t("capture.meetingNo")
                 valueColor: meetingBox.checked ? Theme.text : Theme.textMuted
                 onClicked: meetingBox.checked = !meetingBox.checked
+            }
+            PropertyChip {
+                outlined: true
+                objectName: "qc-attachments-chip"
+                visible: root._attachments.length > 0
+                small: false
+                removable: true
+                key: I18n.t("taskdoc.attachments")
+                value: I18n.t("capture.attachedCount").arg(root._attachments.length)
+                onRemoved: root._attachments = []
             }
             PropertyChip {
                 id: columnChip

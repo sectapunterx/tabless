@@ -275,24 +275,20 @@ TestCase {
         cw.destroy();
     }
 
-    // TaskEditor: ticking "Someday" files the task under Backlog — the status
-    // box flips to Backlog immediately as feedback (saveTask enforces it too).
-    function test_taskeditor_someday_files_under_backlog() {
-        const te = make('import TodoCpp; TaskEditor {}');
-        const someday = findChild(te, "te-someday");
-        const status  = findChild(te, "te-status");
-        verify(someday !== null, "te-someday not found");
-        verify(status !== null,  "te-status not found");
-
-        // Backlog is a default column; find its index in the status box.
-        const sts = AppController.statuses;
-        let backlogIdx = -1;
-        for (let i = 0; i < sts.length; ++i) if (sts[i].id === "backlog") { backlogIdx = i; break; }
-        verify(backlogIdx >= 0, "expected a default backlog column");
-
-        status.currentIndex = (backlogIdx + 1) % sts.length;  // anything but backlog
-        someday.checked = true;
-        compare(status.currentIndex, backlogIdx, "ticking Someday must move the status box to Backlog");
+    // TaskDocument: toggling "Someday" files the task under Backlog.
+    function test_taskdoc_someday_files_under_backlog() {
+        const doc = make('import TodoCpp; TaskDocument {}');
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Someday test task";
+        verify(AppController.saveTask(draft));
+        doc.open(draft.id);
+        tryVerify(() => doc.opened);
+        const someday = findChild(doc, "task-doc-someday");
+        verify(someday !== null, "task-doc-someday not found");
+        someday.clicked();
+        compare(AppController.taskById(draft.id).someday, true, "toggling Someday sets someday=true");
+        compare(AppController.taskById(draft.id).status, "backlog", "toggling Someday files under backlog");
+        doc.close();
     }
 
 }

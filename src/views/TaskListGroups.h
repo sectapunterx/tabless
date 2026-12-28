@@ -35,6 +35,8 @@ struct Item {
   int profileIndex = 0;  // 0 = the active profile
   QString profile;
   QDate changed;  // the status's last change; the month group goes by it
+  QString title;
+  int rank = 0;  // original order index (manual/rank sort)
 };
 
 struct Group {
@@ -52,6 +54,7 @@ QDate groupDate(const Item& t);
 QString dateGroupOf(const Item& t, const QDate& today);
 
 // by: "date" | "status" | "priority" | "profile" | "month"; anything else is "date".
-QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate& today);
+// sort: "" | "date" | "priority" | "title" | "status" | "manual" (empty = date then priority).
+QVector<Group> group(const QVector<Item>& items, const QString& by, const QDate& today, const QString& sort = QString());
 
 }  // namespace heap::tasklist

@@ -41,6 +41,8 @@ Popup {
     // The chosen hour, -1 = no time ("без времени").
     property int hour: -1
     signal pickedAt(date value, bool timed)
+    property bool nlpInput: false
+    signal nlpCommitted(string text)
     property bool _inTimes: false
 
     function _inRange(d) {
@@ -232,6 +234,35 @@ Popup {
                     }
                     e.accepted = true;
                 }
+            }
+
+            // Optional NLP text entry ("tomorrow 15:00", "fri") inside the picker
+            DesktopField {
+                id: dpNlpField
+                objectName: "date-picker-nlp"
+                visible: pop.nlpInput
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.spXs
+                placeholderText: I18n.t("capture.when") + "…"
+                placeholderTextColor: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                color: Theme.text
+                leftPadding: Theme.spSm
+                rightPadding: Theme.spSm
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: Theme.panel2
+                    border.width: 1
+                    border.color: dpNlpField.activeFocus ? Theme.focusRing : Theme.border
+                }
+                onAccepted: {
+                    const txt = dpNlpField.text.trim();
+                    dpNlpField.text = "";
+                    pop.nlpCommitted(txt);
+                    pop.close();
+                }
+                Keys.onEscapePressed: (e) => { pop.close(); e.accepted = true; }
             }
 
             // ── Header: Month YYYY ............ ‹ › ──────────────────

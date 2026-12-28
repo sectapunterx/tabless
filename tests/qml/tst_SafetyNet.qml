@@ -107,13 +107,13 @@ TestCase {
         tryVerify(() => chip.visible);
         verify(chip.text.indexOf("Safety Probe Person") < 0, chip.text);
 
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(Object.assign({}, AppController.taskById(id)));
-        tryVerify(() => te.opened);
-        const who = findChild(te.contentItem, "te-waiting-who");
+        const doc = createTemporaryQmlObject('import TodoCpp; TaskDocument { }', host);
+        doc.open(id);
+        tryVerify(() => doc.opened);
+        const who = findChild(doc, "task-doc-waiting-who");
         verify(who !== null);
         verify(who.text.indexOf("Safety Probe Person") >= 0, who.text);
-        te.close();
+        doc.close();
     }
 
     function test_nothing_shows_while_the_switch_is_off() {

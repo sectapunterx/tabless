@@ -518,8 +518,8 @@ QVariantList AppController::queryTasksForWidget(const QString& query, int limit)
     m[QStringLiteral("category")] = statusCategory(t.status);
     m[QStringLiteral("priority")] = heap::local::effectivePriority(t);
     m[QStringLiteral("branch")] = t.branch;
-    m[QStringLiteral("dueAt")] = t.dueAt;
-    m[QStringLiteral("dueHasTime")] = t.dueHasTime;
+    m[QStringLiteral("dueAt")] = heap::local::effectiveDueAt(t);
+    m[QStringLiteral("dueHasTime")] = heap::local::effectiveDueHasTime(t);
     m[QStringLiteral("scheduledAt")] = t.scheduledAt;
     m[QStringLiteral("scheduledHasTime")] = t.scheduledHasTime;
     m[QStringLiteral("isTiming")] = t.timerStartedAt.isValid();

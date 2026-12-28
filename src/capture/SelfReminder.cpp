@@ -9,9 +9,12 @@ RemindPhrase findRemindPhrase(const QString& text) {
   if(lineEnd < 0) {
     lineEnd = text.size();
   }
-  const qsizetype note = text.left(lineEnd).indexOf(QStringLiteral("//"));
-  if(note >= 0) {
-    lineEnd = note;
+  for(qsizetype note = text.indexOf(QStringLiteral("//")); note >= 0 && note < lineEnd;
+      note = text.indexOf(QStringLiteral("//"), note + 2)) {
+    if(note == 0 || text.at(note - 1).isSpace()) {
+      lineEnd = note;
+      break;
+    }
   }
   const QString line = text.left(lineEnd);
   // The verb, then who: Russian may leave "мне" out ("напомни в 15:00"),

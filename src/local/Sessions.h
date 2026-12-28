@@ -18,13 +18,16 @@ int lengthOf(const TimerSession& s);
 // The sum of every session: what trackedSeconds holds.
 int total(const QVector<TimerSession>& xs);
 
+// Seconds of [a, b) that fall on `day` (local time).
+qint64 overlapOn(const QDateTime& a, const QDateTime& b, const QDate& day);
+
 // Seconds that fall on `day` (local time), a session over midnight counted on
 // both sides. A running timer (`runningSince` valid) counts up to `now`.
 // Undated sessions belong to no day.
 int secondsOn(const QVector<TimerSession>& xs, const QDate& day, const QDateTime& runningSince, const QDateTime& now);
 
 // Adds a finished session [start, end). Ignored when it has no length.
-void record(QVector<TimerSession>& xs, const QDateTime& start, const QDateTime& end);
+void record(QVector<TimerSession>& xs, const QDateTime& start, const QDateTime& end, const QString& note = QString());
 
 // The total the task had before sessions (or anything over the sessions' sum)
 // becomes one undated session, so nothing tracked is lost.

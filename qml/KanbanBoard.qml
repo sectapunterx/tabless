@@ -21,6 +21,101 @@ Item {
     // so switching back to manual restores the order the user arranged rather
     // than whatever the last sort left behind.
     property string sortMode: "manual"
+    // none | priority | epic | tracker (persisted under appSettings.kanbanSwimlane)
+    property string swimlaneMode: "none"
+    property var _collapsedLanes: ({})
+    property string _laneDragId: ""
+    property int _laneRev: 0
+    function _loadSwimlane() {
+        const s = AppController.appSettings || ({});
+        if (typeof s.kanbanSwimlane === "string" && s.kanbanSwimlane.length > 0)
+            root.swimlaneMode = s.kanbanSwimlane;
+    }
+    function setSwimlaneMode(val) {
+        if (root.swimlaneMode === val) return;
+        root.swimlaneMode = val;
+        let s = {};
+        try { s = JSON.parse(AppController.appSettingsJson || "{}") || {}; } catch (e) { s = {}; }
+        s.kanbanSwimlane = val;
+        AppController.appSettingsJson = JSON.stringify(s);
+        root._laneRev++;
+    }
+    function toggleLane(laneKey) {
+        const next = Object.assign({}, root._collapsedLanes);
+        next[laneKey] = !next[laneKey];
+        root._collapsedLanes = next;
+    }
+    readonly property var _swimlaneData: {
+        void(root._laneRev);
+        void(root.searchText);
+        void(root.showArchived);
+        void(root.prioritiesFilter);
+        if (root.swimlaneMode === "none") return [];
+        const m = AppController.tasks;
+        const rId = m.roleOf("id"), rTitle = m.roleOf("title"), rStatus = m.roleOf("status"),
+              rPri = m.roleOf("priority"), rArch = m.roleOf("archived"),
+              rProv = m.roleOf("externalProvider"), rKey = m.roleOf("externalKey"),
+              rTicket = m.roleOf("ticket"), rSearch = m.roleOf("searchText");
+        const needle = root._searchKeepDone.toLowerCase();
+        const buckets = ({});
+        const order = [];
+        const add = (laneKey, laneLabel, item) => {
+            if (!buckets[laneKey]) {
+                buckets[laneKey] = { key: laneKey, label: laneLabel, byStatus: ({}), total: 0 };
+                order.push(laneKey);
+            }
+            const b = buckets[laneKey];
+            if (!b.byStatus[item.status]) b.byStatus[item.status] = [];
+            b.byStatus[item.status].push(item);
+            b.total++;
+        };
+        const priSet = root.prioritiesFilter || ({});
+        let anyPri = false;
+        for (const pk in priSet) if (priSet[pk]) anyPri = true;
+        for (let i = 0; i < m.rowCount(); i++) {
+            const idx = m.index(i, 0);
+            if (!root.showArchived && m.data(idx, rArch)) continue;
+            const pri = String(m.data(idx, rPri) || "P2");
+            if (anyPri && !priSet[pri]) continue;
+            if (needle.length > 0 && !String(m.data(idx, rSearch) || "").toLowerCase().includes(needle)) continue;
+            const id = String(m.data(idx, rId) || "");
+            const status = String(m.data(idx, rStatus) || "");
+            const prov = String(m.data(idx, rProv) || "");
+            const extKey = String(m.data(idx, rKey) || "");
+            let parentKey = "";
+            if (root.swimlaneMode === "epic" && prov.length > 0) {
+                const rel = AppController.trackerRelations(id) || ({});
+                const pObj = rel.parent || rel.epic || null;
+                if (pObj && pObj.key) parentKey = String(pObj.key);
+            }
+            const item = { id: id, key: extKey.length > 0 ? extKey : id, title: String(m.data(idx, rTitle) || id),
+                           status: status, priority: pri, provider: prov };
+            if (root.swimlaneMode === "priority") {
+                add(pri, pri, item);
+            } else if (root.swimlaneMode === "tracker") {
+                const lk = prov.length > 0 ? prov : "local";
+                const lbl = prov.length > 0 ? String(((AppController.providerBadges || ({}))[prov] || ({})).name || prov) : "Local";
+                add(lk, lbl, item);
+            } else if (root.swimlaneMode === "epic") {
+                const ek = parentKey.length > 0 ? parentKey : "__none__";
+                add(ek, parentKey.length > 0 ? parentKey : "—", item);
+            }
+        }
+        if (root.swimlaneMode === "priority") {
+            const rank = ({ P0: 0, P1: 1, P2: 2, P3: 3 });
+            order.sort((a, b) => (rank[a] !== undefined ? rank[a] : 9) - (rank[b] !== undefined ? rank[b] : 9));
+        } else {
+            order.sort();
+        }
+        return order.map(k => buckets[k]);
+    }
+    Connections {
+        target: AppController.tasks
+        function onDataChanged() { if (root.swimlaneMode !== "none") root._laneRev++; }
+        function onRowsInserted() { if (root.swimlaneMode !== "none") root._laneRev++; }
+        function onRowsRemoved() { if (root.swimlaneMode !== "none") root._laneRev++; }
+        function onModelReset() { if (root.swimlaneMode !== "none") root._laneRev++; }
+    }
     property var prioritiesFilter: ({})
     property var scheduleMap: ({})
     property bool showArchived: false
@@ -42,7 +137,7 @@ Item {
             if (AppController.selectionCount === 0) root.shiftAnchorId = "";
         }
 
-        function onStatusesChanged() { root._syncColumns(); }
+        function onStatusesChanged() { root._syncColumns(); root._laneRev++; }
 
         // Sidebar Blocked / Code Review buttons jump the board to a column.
         function onFocusedStatusChanged() {
@@ -437,6 +532,7 @@ Item {
         root._loadCollapsed();
         root._loadDoneShown();
         root._loadEmptyOpen();
+        root._loadSwimlane();
         if (AppController.focusedStatus && AppController.focusedStatus.length > 0)
             Qt.callLater(function() { root.focusColumn(AppController.focusedStatus); });
     }
@@ -947,13 +1043,217 @@ Item {
         easing.type: Theme.easeEnter
     }
 
+    // Compact Swimlanes selector strip
+    RowLayout {
+        id: swimlaneBar
+        objectName: "kanban-swimlane-bar"
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.left: parent.left
+        anchors.topMargin: Theme.sp2xs
+        anchors.leftMargin: Theme.pagePadX
+        anchors.rightMargin: Theme.pagePadX
+        spacing: Theme.spXs
+        z: 5
+        Item { Layout.fillWidth: true }
+        Text {
+            textFormat: Text.PlainText
+            text: I18n.t("kanban.swimlanes") + ":"
+            color: Theme.textDim
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+        }
+        Repeater {
+            model: ["none", "priority", "epic", "tracker"]
+            delegate: PillButton {
+                required property string modelData
+                objectName: "kanban-swimlane-" + modelData
+                small: true
+                selected: root.swimlaneMode === modelData
+                text: I18n.t("kanban.swimlane." + modelData)
+                onClicked: root.setSwimlaneMode(modelData)
+            }
+        }
+    }
+
+    // Horizontal Swimlanes matrix (shown when swimlaneMode !== "none")
+    Flickable {
+        id: swimlanesFlick
+        objectName: "kanban-swimlanes"
+        visible: root.swimlaneMode !== "none"
+        anchors.fill: parent
+        anchors.topMargin: swimlaneBar.implicitHeight + Theme.spSm
+        anchors.leftMargin: Theme.pagePadX
+        anchors.rightMargin: Theme.pagePadX
+        anchors.bottomMargin: Theme.sp2xl
+        contentWidth: Math.max(width, swimlanesCol.implicitWidth)
+        contentHeight: swimlanesCol.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ThinScrollBar {}
+        ScrollBar.horizontal: ThinScrollBar {}
+
+        Column {
+            id: swimlanesCol
+            spacing: Theme.spMd
+            Repeater {
+                model: root._swimlaneData
+                delegate: Column {
+                    id: laneBox
+                    required property var modelData
+                    readonly property bool folded: !!root._collapsedLanes[laneBox.modelData.key]
+                    spacing: Theme.spXs
+
+                    Rectangle {
+                        objectName: "kanban-lane-head-" + laneBox.modelData.key
+                        width: Math.max(swimlanesFlick.width, AppController.statuses.length * (Theme.px(230) + Theme.spMd))
+                        height: Theme.px(28)
+                        radius: Theme.radiusSm
+                        color: Theme.panel2
+                        border.width: 1
+                        border.color: Theme.border
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spSm
+                            anchors.rightMargin: Theme.spSm
+                            spacing: Theme.spSm
+                            Text {
+                                textFormat: Text.PlainText
+                                text: (laneBox.folded ? "▸ " : "▾ ") + laneBox.modelData.label
+                                color: Theme.text
+                                font.family: Theme.fontUi
+                                font.pixelSize: Theme.fsXs
+                                font.weight: Theme.fwTitle
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: String(laneBox.modelData.total)
+                                color: Theme.textDim
+                                font.family: Theme.fontMono
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Item { Layout.fillWidth: true }
+                        }
+                        ClickArea {
+                            label: laneBox.modelData.label
+                            onActivated: root.toggleLane(laneBox.modelData.key)
+                        }
+                    }
+
+                    Row {
+                        visible: !laneBox.folded
+                        spacing: Theme.spMd
+                        Repeater {
+                            model: AppController.statuses
+                            delegate: Rectangle {
+                                id: laneCell
+                                required property var modelData
+                                readonly property var cards: laneBox.modelData.byStatus[String(laneCell.modelData.id)] || []
+                                width: Theme.px(230)
+                                height: Math.max(Theme.px(56), laneCardsCol.implicitHeight + Theme.px(32))
+                                radius: Theme.radiusMd
+                                color: laneDrop.containsDrag ? Theme.accentSoft : Theme.panel
+                                border.width: 1
+                                border.color: laneDrop.containsDrag ? Theme.accent : Theme.border
+
+                                DropArea {
+                                    id: laneDrop
+                                    anchors.fill: parent
+                                    onDropped: (drop) => {
+                                        const tid = String(drop.text || root._laneDragId || "");
+                                        if (tid.length > 0) {
+                                            AppController.moveTask(tid, String(laneCell.modelData.id));
+                                            root._laneDragId = "";
+                                            root._laneRev++;
+                                            drop.acceptProposedAction();
+                                        }
+                                    }
+                                }
+
+                                Column {
+                                    id: laneCardsCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: Theme.spSm
+                                    spacing: Theme.spXs
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: String(laneCell.modelData.name) + " · " + laneCell.cards.length
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    Repeater {
+                                        model: laneCell.cards
+                                        delegate: Rectangle {
+                                            id: lCard
+                                            required property var modelData
+                                            width: laneCardsCol.width
+                                            height: lCardCol.implicitHeight + 2 * Theme.spSm
+                                            radius: Theme.radiusSm
+                                            color: lCardCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
+                                            border.width: 1
+                                            border.color: Theme.border
+                                            Drag.active: lDrag.active
+                                            Drag.dragType: Drag.Automatic
+                                            Drag.mimeData: ({ "text/plain": lCard.modelData.id })
+                                            DragHandler {
+                                                id: lDrag
+                                                target: null
+                                                onActiveChanged: {
+                                                    if (active) root._laneDragId = lCard.modelData.id;
+                                                    else if (root._laneDragId === lCard.modelData.id) root._laneDragId = "";
+                                                }
+                                            }
+                                            Column {
+                                                id: lCardCol
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.top: parent.top
+                                                anchors.margins: Theme.spSm
+                                                spacing: Theme.sp2xs
+                                                Text {
+                                                    textFormat: Text.PlainText
+                                                    text: lCard.modelData.key
+                                                    color: Theme.textDim
+                                                    font.family: Theme.fontMono
+                                                    font.pixelSize: Theme.fsXs
+                                                }
+                                                Text {
+                                                    width: parent.width
+                                                    textFormat: Text.PlainText
+                                                    text: lCard.modelData.title
+                                                    elide: Text.ElideRight
+                                                    color: Theme.text
+                                                    font.family: Theme.fontUi
+                                                    font.pixelSize: Theme.fsXs
+                                                }
+                                            }
+                                            ClickArea {
+                                                id: lCardCA
+                                                label: lCard.modelData.title
+                                                onActivated: root.taskClicked(lCard.modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Flickable {
         id: hscroll
         objectName: "board-hscroll"
+        visible: root.swimlaneMode === "none"
         anchors.fill: parent
         anchors.leftMargin: Theme.pagePadX
         anchors.rightMargin: Theme.pagePadX
-        anchors.topMargin: Style.fills ? Theme.spXs : Theme.px(16)
+        anchors.topMargin: swimlaneBar.implicitHeight + (Style.fills ? Theme.spXs : Theme.px(12))
         anchors.bottomMargin: Theme.sp2xl
         contentWidth: rowL.implicitWidth
         contentHeight: height
