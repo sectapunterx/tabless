@@ -113,10 +113,10 @@ TestCase {
     function test_opening_the_card_clears_it() {
         seed(1);
         AppController.markTasksUnseen(tc.seeded);
-        const te = createTemporaryQmlObject('import TodoCpp; TaskEditor { }', host);
-        te.showFor(AppController.taskById(tc.seeded[0]));
+        const doc = createTemporaryQmlObject('import TodoCpp; TaskDocument { width: 480; height: 600 }', host);
+        doc.open(tc.seeded[0]);
         verify(!AppController.isTaskUnseen(tc.seeded[0]), "opened, still new");
-        te.close();
+        doc.close();
     }
 
 }

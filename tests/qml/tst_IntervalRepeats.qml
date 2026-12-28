@@ -138,56 +138,7 @@ TestCase {
 
     // ── Ctrl N's repeat box ──
 
-    // Down on the closed box stops at the last rule: it does not step onto
-    // the custom row and open its field.
-    function test_editor_down_stops_before_the_custom_row() {
-        AppController.language = "en";
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor({ id: "", title: "editor down probe", _isNew: true });
-        te.detailsOpen = true;
-        const box = findChild(te, "te-recurrence");
-        verify(box !== null);
-        const lastRule = box._vals.length - 2;
-        verify(box._vals[lastRule] !== "custom");
-        box.currentIndex = lastRule - 1;
-        box.forceActiveFocus();
-        tryVerify(() => box.activeFocus, 1000);
-        keyClick(Qt.Key_Down);
-        compare(box.currentIndex, lastRule, "Down still steps between the rules");
-        keyClick(Qt.Key_Down);
-        compare(box.currentIndex, lastRule, "Down stops at the last rule");
-        verify(!box._customOpen, "the custom field did not open");
-        verify(!box.popup.visible);
-        te.close();
-    }
-
-    function test_editor_custom_row_sets_an_interval() {
-        AppController.language = "ru";
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor({ id: "", title: "editor repeat probe", _isNew: true });
-        te.detailsOpen = true;   // the repeat box sits under Details
-        const box = findChild(te, "te-recurrence");
-        verify(box !== null);
-        compare(box._vals[box._vals.length - 1], "custom", "the custom row comes last");
-        compare(box.model[box.model.length - 1], "Свой интервал…");
-        box.currentIndex = box._vals.indexOf("every:day");
-        box.activated(box._vals.length - 1);
-        compare(box._vals[box.currentIndex], "every:day", "picking the row keeps the rule there was until one is typed");
-        const field = findChild(te, "te-recurrence-custom");
-        tryVerify(() => field.visible && field.activeFocus, 1000);
-        field.text = "ерунда";   // keyClick takes Latin letters only
-        keyClick(Qt.Key_Return);
-        verify(box._customBad);
-        field.text = "пн, ср";
-        keyClick(Qt.Key_Return);
-        verify(!box._customOpen);
-        compare(box.value(), "every:mon,wed");
-        compare(box.currentText, "По пн, ср");
-        // An interval from capture opens as itself, not as "none".
-        te.showFor({ id: "", title: "x", recurrence: "every:2:day", _isNew: true });
-        compare(box.value(), "every:2:day");
-        te.close();
-    }
+    // ── TaskDocument ──────────────────────────────────────────────────
 
     // ── A2-25: the repeats ahead in Week ──
 

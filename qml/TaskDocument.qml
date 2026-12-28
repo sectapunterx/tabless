@@ -334,6 +334,7 @@ FocusScope {
         root._loadedId = "";
         root._profileId = AppController.activeProfileId;
         root.taskId = id;
+        AppController.markTaskSeen(id);
         root._load();
         // From the top, the description folded again (it kept the place it
         // was scrolled to, 0.9.4), the narrow line's rest folded.
@@ -2142,7 +2143,7 @@ FocusScope {
                         }
 
                         // Attachments + file picker + drag/paste (ported from TaskEditor).
-                        ColumnLayout {
+                        Item {
                             id: docAttSection
                             objectName: "task-doc-attachments"
                             readonly property var items: root._rev >= 0 && !root.isNew && root.taskId.length > 0
@@ -2150,61 +2151,7 @@ FocusScope {
                             visible: !root.isNew && !root._isTicket && root.taskId.length > 0
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spMd
-                            spacing: Theme.spXs
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spSm
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("taskdoc.attachments")
-                                    color: Theme.textDim
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                }
-                                Item { Layout.fillWidth: true }
-                                PillButton {
-                                    objectName: "task-doc-att-add"
-                                    small: true
-                                    text: I18n.t("taskdoc.attachFile")
-                                    onClicked: docAttFileDialog.open()
-                                }
-                                PillButton {
-                                    objectName: "task-doc-att-paste"
-                                    small: true
-                                    visible: AppController.clipboardHasAttachment()
-                                    text: I18n.t("taskdoc.pasteImage")
-                                    onClicked: {
-                                        const added = AppController.importClipboardAttachments() || [];
-                                        if (added.length > 0) {
-                                            const d = Object.assign({}, root.task);
-                                            d._originalId = root.taskId;
-                                            d.attachments = (root.task.attachments || []).concat(added);
-                                            AppController.saveTask(d);
-                                            root._rev++;
-                                        }
-                                    }
-                                }
-                            }
-                            AttachmentChips {
-                                objectName: "task-doc-attachment-chips"
-                                visible: docAttSection.items.length > 0
-                                Layout.fillWidth: true
-                                model: docAttSection.items
-                                onRemoveRequested: (attachmentId) => {
-                                    AppController.removeTaskAttachment(root.taskId, attachmentId);
-                                    root._rev++;
-                                }
-                            }
-                            Dialogs.FileDialog {
-                                id: docAttFileDialog
-                                fileMode: Dialogs.FileDialog.OpenFiles
-                                onAccepted: {
-                                    if (root.taskId.length > 0 && selectedFiles.length > 0) {
-                                        AppController.attachFilesToTask(root.taskId, selectedFiles);
-                                        root._rev++;
-                                    }
-                                }
-                            }
+                            implicitHeight: docAttCol.implicitHeight
                             DropArea {
                                 anchors.fill: parent
                                 onDropped: (drop) => {
@@ -2212,6 +2159,66 @@ FocusScope {
                                         AppController.attachFilesToTask(root.taskId, drop.urls);
                                         root._rev++;
                                         drop.acceptProposedAction();
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                id: docAttCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                spacing: Theme.spXs
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spSm
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: I18n.t("taskdoc.attachments")
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    PillButton {
+                                        objectName: "task-doc-att-add"
+                                        small: true
+                                        text: I18n.t("taskdoc.attachFile")
+                                        onClicked: docAttFileDialog.open()
+                                    }
+                                    PillButton {
+                                        objectName: "task-doc-att-paste"
+                                        small: true
+                                        visible: AppController.clipboardHasAttachment()
+                                        text: I18n.t("taskdoc.pasteImage")
+                                        onClicked: {
+                                            const added = AppController.importClipboardAttachments() || [];
+                                            if (added.length > 0) {
+                                                const d = Object.assign({}, root.task);
+                                                d._originalId = root.taskId;
+                                                d.attachments = (root.task.attachments || []).concat(added);
+                                                AppController.saveTask(d);
+                                                root._rev++;
+                                            }
+                                        }
+                                    }
+                                }
+                                AttachmentChips {
+                                    objectName: "task-doc-attachment-chips"
+                                    visible: docAttSection.items.length > 0
+                                    Layout.fillWidth: true
+                                    model: docAttSection.items
+                                    onRemoveRequested: (attachmentId) => {
+                                        AppController.removeTaskAttachment(root.taskId, attachmentId);
+                                        root._rev++;
+                                    }
+                                }
+                                Dialogs.FileDialog {
+                                    id: docAttFileDialog
+                                    fileMode: Dialogs.FileDialog.OpenFiles
+                                    onAccepted: {
+                                        if (root.taskId.length > 0 && selectedFiles.length > 0) {
+                                            AppController.attachFilesToTask(root.taskId, selectedFiles);
+                                            root._rev++;
+                                        }
                                     }
                                 }
                             }

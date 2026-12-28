@@ -930,7 +930,7 @@ ApplicationWindow {
     // stand down then: Qt only protects a focused text field, so a picker's
     // type-ahead or a read-only Text would otherwise swallow the keystroke or
     // let the shortcut fire over the dialog (HEAP-117).
-    readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
+    readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened && win._taskEditor.isNew) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened
         || hotkeys.opened || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
@@ -1147,7 +1147,7 @@ ApplicationWindow {
     // behind a modal: Ctrl+3 used to switch the view under an open task
     // editor, Ctrl+K opened the palette over a dialog. The side-rail
     // popovers are not modal and keep them.
-    readonly property bool _modalOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
+    readonly property bool _modalOpen: Boolean(win._taskEditor && win._taskEditor.opened && win._taskEditor.isNew) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened || cheatSheet.opened
         || closeAsk.opened || goToDatePopup.opened || Boolean(win._eventLog && win._eventLog.opened) || profileMoveDialog.opened
@@ -5129,7 +5129,7 @@ ApplicationWindow {
                               + (keyPendingBar.visible ? keyPendingBar.height + Theme.spMd : 0)
         // Dim passive info toasts while a modal popup is open so they don't
         // obscure dialog footers or buttons.
-        opacity: (Boolean(win._taskEditor && win._taskEditor.opened) || quickCapture.opened || cmdPalette.opened)
+        opacity: (Boolean(win._taskEditor && win._taskEditor.opened && win._taskEditor.isNew) || quickCapture.opened || cmdPalette.opened)
                  && toast.kind === "info" && toast.actionLabel.length === 0 ? 0.15 : 1.0
         Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         z: 100

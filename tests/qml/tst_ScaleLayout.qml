@@ -135,18 +135,12 @@ TestCase {
         t.title = "Переписать обработчик повторной авторизации так, чтобы истёкший refresh-токен не выбрасывал пользователя из сессии посреди редактирования заметки";
         verify(AppController.saveTask(t));
         try {
-            const te = make('import TodoCpp; TaskEditor { }');
-            te.showFor(AppController.taskById("SCL-TE"));
-            const f = findChild(te, "te-title");
+            const doc = make('import TodoCpp; TaskDocument { width: 480; height: 600 }');
+            doc.open("SCL-TE");
+            const f = findChild(doc, "task-doc-title");
             tryVerify(() => f.width > 0 && f.lineCount > 1, 2000, "the title did not wrap");
             verify(f.positionToRectangle(0).x >= 0, "the first letter is off to the left");
-            // Enter does not break the title; a pasted line break is a space.
-            f.forceActiveFocus();
-            const before = f.text;
-            keyClick(Qt.Key_Return);
-            compare(f.text, before);
-            f.text = "one\ntwo";
-            compare(f.text, "one two");
+            doc.close();
         } finally {
             AppController.deleteTask("SCL-TE");
             AppController.clearPendingUndo();

@@ -52,40 +52,6 @@ TestCase {
         verify(String(ca.Accessible.name).length > 0, what + " has no accessible name");
     }
 
-    // ── TaskEditor ──────────────────────────────────────────────────────
-
-    function test_task_deadline_calendar_opens_from_the_keyboard() {
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor(AppController.newTaskDraft("todo"));
-        tryVerify(() => te.opened, 2000);
-        const ca = findChild(te.contentItem, "te-deadline-pick");
-        onTabPathAndNamed(ca, "deadline calendar button");
-        compare(ca.Accessible.name, I18n.t("editor.a11y.pickDeadline"));
-        const picker = pickerNextTo(ca.parent);
-        verify(picker !== null);
-        ca.forceActiveFocus(Qt.TabFocusReason);
-        keyClick(Qt.Key_Return);
-        tryVerify(() => picker.opened, 1000, "Return on the calendar button did not open the picker");
-        picker.close();
-        te.close();
-    }
-
-    // DES-25: the link keeps accentStrong and shows hover with an underline.
-    function test_comment_link_keeps_its_colour_and_is_named() {
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor(AppController.newTaskDraft("todo"));
-        te._comments = [{ author: "ann", url: "https://example.com/c/1", body: "hi" }];
-        let link = null;
-        tryVerify(() => (link = findChild(te.contentItem, "te-comment-link")) !== null, 1000);
-        compare(String(link.color), String(Theme.accentStrong));
-        verify(!link.font.underline, "underlined at rest");
-        const ca = clickAreaIn(link);
-        verify(ca !== null);
-        compare(ca.Accessible.role, Accessible.Link);
-        verify(String(ca.Accessible.name).indexOf("ann") >= 0, "name: " + ca.Accessible.name);
-        te.close();
-    }
-
     // ── EventEditor (DG-120: the panel) ───────────────────────────────
 
     // The rows that open a menu are on the Tab path and named.

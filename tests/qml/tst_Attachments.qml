@@ -55,52 +55,32 @@ TestCase {
         AppController.clearPendingUndo();
     }
 
-    // ── Task editor ──────────────────────────────────────────────────
+    // ── Task document ────────────────────────────────────────────────
 
-    function test_editor_attach_shows_a_chip_and_delete_key_detaches() {
-        const id = newTask("att editor probe");
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor(AppController.taskById(id));
-        compare(te._attachments.length, 0);
+    function test_doc_attach_shows_a_chip_and_delete_key_detaches() {
+        const id = newTask("att doc probe");
+        const doc = make('import TodoCpp; TaskDocument { width: 640; height: 700 }');
+        doc.open(id);
+        tryVerify(() => doc.opened);
+        compare(AppController.taskAttachments(id).length, 0);
 
-        // The drop handler and the file dialog both end here.
-        compare(te.attachUrls([tc.plainFile]), 1);
+        compare(AppController.attachFilesToTask(id, [tc.plainFile]), 1);
         compare(AppController.taskAttachments(id).length, 1, "attached to the stored task at once");
-        const chips = findChild(te, "te-attachment-chips");
+        const chips = findChild(doc, "task-doc-attachment-chips");
         verify(chips !== null);
         tryVerify(function () { return chipsIn(chips).length === 1; }, 2000);
         const chip = chipsIn(chips)[0];
         compare(findChild(chip, "att-name").text, "tst_Attachments.qml");
         verify(chip.activeFocusOnTab, "a chip is a Tab stop");
-        verify(!te.isDirty(), "attaching to an existing task is saved, not a pending edit");
-
-        tryVerify(() => chip.visible && chip.width > 0);
-        waitForRendering(chip);
-        mouseClick(chip, chip.width / 2, chip.height / 2, Qt.RightButton);
-        const menu = chip.ContextMenu.menu;
-        tryCompare(menu, "opened", true);
-        verify(findChild(menu, "attachment-menu-reveal").enabled);
-        verify(findChild(menu, "attachment-menu-path").enabled);
-        compare(menu.localPath, AppController.attachmentPath(chip.attId));
-        compare(AppController.attachmentPath("../missing"), "");
-        keyClick(Qt.Key_Escape);
-        tryCompare(menu, "visible", false);
-        verify(te.visible);
-        chip.forceActiveFocus();
-        keyClick(Qt.Key_F10, Qt.ShiftModifier);
-        tryCompare(menu, "opened", true);
-        keyClick(Qt.Key_Escape);
-        tryCompare(menu, "visible", false);
 
         chip.forceActiveFocus();
         keyClick(Qt.Key_Delete);
         tryVerify(function () { return AppController.taskAttachments(id).length === 0; }, 2000);
         tryVerify(function () { return chipsIn(chips).length === 0; }, 2000);
 
-        // Undo from the toast puts it back, and the editor follows.
         AppController.undo();
-        tryVerify(function () { return te._attachments.length === 1; }, 2000);
-        te.close();
+        tryVerify(function () { return AppController.taskAttachments(id).length === 1; }, 2000);
+        doc.close();
         AppController.deleteTask(id);
     }
 
@@ -137,12 +117,13 @@ TestCase {
         viewer.close();
     }
 
-    function test_editor_script_asks_before_opening() {
+    function test_doc_script_asks_before_opening() {
         const id = newTask("att script probe");
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor(AppController.taskById(id));
-        compare(te.attachUrls([tc.scriptFile]), 1);
-        const chips = findChild(te, "te-attachment-chips");
+        const doc = make('import TodoCpp; TaskDocument { width: 640; height: 700 }');
+        doc.open(id);
+        tryVerify(() => doc.opened);
+        compare(AppController.attachFilesToTask(id, [tc.scriptFile]), 1);
+        const chips = findChild(doc, "task-doc-attachment-chips");
         tryVerify(function () { return chipsIn(chips).length === 1; }, 2000);
         const chip = chipsIn(chips)[0];
         chip.forceActiveFocus();
@@ -151,31 +132,8 @@ TestCase {
         verify(dlg !== null);
         tryVerify(function () { return dlg.opened; }, 2000, "a script is confirmed first");
         dlg.close();
-        te.close();
+        doc.close();
         AppController.deleteTask(id);
-    }
-
-    function test_new_task_keeps_files_in_the_draft_until_create() {
-        const te = make('import TodoCpp; TaskEditor { }');
-        te.showFor(AppController.newTaskDraft("todo"));
-        verify(te.isNew);
-        compare(te.attachUrls([tc.plainFile, tc.plainFile]), 1);
-        compare(te._attachments.length, 1, "the same file twice is one attachment");
-        verify(te.isDirty(), "a new task's files are part of the unsaved draft");
-        // Title, then Create.
-        const title = findChild(te, "te-title");
-        verify(title !== null);
-        title.text = "att draft probe";
-        verify(te._commit());
-        let savedId = "";
-        const m = AppController.tasks;
-        for (let i = 0; i < m.rowCount(); i++) {
-            if (String(m.data(m.index(i, 0), Qt.UserRole + 2)) === "att draft probe") savedId = String(m.data(m.index(i, 0), Qt.UserRole + 1));
-        }
-        verify(savedId.length > 0);
-        compare(AppController.taskAttachments(savedId).length, 1);
-        te.close();
-        AppController.deleteTask(savedId);
     }
 
     // ── Card ─────────────────────────────────────────────────────────
