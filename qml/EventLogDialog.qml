@@ -22,7 +22,8 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     padding: 0
-    width: 640
+    margins: Theme.spSm
+    width: Theme.popupWidth(640, Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     readonly property var tabs: ["all", "errors", "sync", "reminders"]

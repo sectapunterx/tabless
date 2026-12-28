@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -101,7 +102,10 @@ ColumnLayout {
     property string _insertAfter: ""
     property int _insertLevel: 1
     QQC.TextArea {
+        selectByMouse: true
         id: addField
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(addField, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: addField }
         objectName: "cl-add"
         visible: !root.textMode
         Layout.fillWidth: true
@@ -141,6 +145,8 @@ ColumnLayout {
     // ── the list as text ──
     QQC.TextArea {
         id: textArea
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(textArea, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: textArea }
         objectName: "cl-text"
         visible: root.textMode
         Layout.fillWidth: true
@@ -154,7 +160,7 @@ ColumnLayout {
             radius: Theme.radiusMd
             color: Theme.panel2
             border.width: 1
-            border.color: textArea.activeFocus ? Theme.focusRing : Theme.border
+            border.color: textArea.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
         }
         Keys.onEscapePressed: {
             AppController.setTaskChecklistText(root.taskId, textArea.text);
@@ -317,7 +323,7 @@ ColumnLayout {
                     onDoubleTapped: root._editId = row.itemId
                 }
             }
-            QQC.TextField {
+            DesktopField {
                 id: editField
                 objectName: "cl-edit"
                 visible: row.editing

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // The one filter line over every lens of "Tasks" (APP-259/261): conditions
@@ -32,7 +33,7 @@ Item {
         color: Style.chipFill ? Theme.panel : "transparent"
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: Style.chipFill || input.activeFocus ? 1 : 0
-        border.color: input.activeFocus ? Theme.focusRing : Theme.border
+        border.color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
         Behavior on border.color { enabled: !Theme.reducedMotion; ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
     }
 
@@ -63,6 +64,7 @@ Item {
             }
             TextInput {
                 id: input
+                QQC.ContextMenu.menu: TextEditMenu { editor: input }
                 objectName: "query-input"
                 width: Math.max(Theme.chipMaxW, flow.width - x - Theme.spMd)
                 height: Theme.chipHSmall

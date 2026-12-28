@@ -414,6 +414,17 @@ QtObject {
     }
     function px(n) { return Math.round(n * scale); }
 
+    // Work in window coordinates even if the popup is parented to a small
+    // trigger. Preserve the natural size until an overlay has a real size.
+    function popupWidth(preferred: real, overlay: Item) : real {
+        return overlay && overlay.width > 0
+            ? Math.min(preferred, Math.max(1, overlay.width - 2 * spSm)) : preferred;
+    }
+    function popupHeight(preferred: real, overlay: Item) : real {
+        return overlay && overlay.height > 0
+            ? Math.min(preferred, Math.max(1, overlay.height - 2 * spSm)) : preferred;
+    }
+
     // ── Geometry — pulled from Brand spacing/radius scale ────────────
     readonly property int rowH:   px(dens(32, 44, 52))
     readonly property int pad:    px(dens(Brand.spacing2, Brand.spacing4, 20))

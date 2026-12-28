@@ -701,7 +701,7 @@ QQC.Popup {
                 objectName: "retro-copy-brag"
                 text: I18n.t("retro.copyBrag")
                 primary: true
-                onClicked: AppController.copyToClipboard(root.report.bragMarkdown || "")
+                onClicked: { AppController.copyToClipboard(root.report.bragMarkdown || ""); AppController.showToast(I18n.t("settings.theme.copied")); }
             }
             PillButton {
                 objectName: "retro-save-note"

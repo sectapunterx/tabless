@@ -29,11 +29,17 @@ QQC.Dialog {
         root.open();
     }
     function run() {
+        if (root.submitted) return;
         if (!goBtn.enabled) return;
+        root.submitted = true;
         root.close();
         root.imported(AppController.importNotesFolder(root.folder, root.checklistTasks && (root.summary.checklistItems || 0) > 0));
     }
 
+    property bool submitted: false
+    onAboutToShow: root.submitted = false
+    focus: true
+    onOpened: (goBtn.enabled ? goBtn : otherFolder).forceActiveFocus(Qt.TabFocusReason)
     modal: true
     QQC.Overlay.modal: ModalScrim {}
     parent: QQC.Overlay.overlay
@@ -146,6 +152,7 @@ QQC.Dialog {
 
     footer: DialogFooter {
         PillButton {
+            id: otherFolder
             objectName: "vault-import-other"
             text: I18n.t("notes.vault.otherFolder")
             onClicked: { root.close(); root.otherFolderRequested(); }

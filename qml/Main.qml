@@ -710,9 +710,8 @@ ApplicationWindow {
 
     // Close-to-tray: on platforms that have a tray icon (Windows/macOS via the
     // notification tray fallback), the window hides instead of quitting so the
-    // global capture hotkeys can summon it back. The tray menu's "Quit" calls
-    // QCoreApplication::quit() directly, so a real exit bypasses this. On Linux
-    // there is no tray icon, so closing quits as usual.
+    // global capture hotkeys can summon it back. An explicit tray quit or
+    // update goes through the same draft checks as closing the window.
     readonly property bool _minimizeToTray: Qt.platform.os === "windows" || Qt.platform.os === "osx"
 
     // Whether the X button hides to the tray: settings.system.closeToTray.
@@ -731,6 +730,16 @@ ApplicationWindow {
         // Hiding to the tray keeps the editor as it is; a quit asks about what
         // is typed in it first, then closes again (SHELL-29).
         const quits = !win._minimizeToTray || win._closeToTrayPref() === false;
+        if (quits && Workspace.dirty) {
+            close.accepted = false;
+            win.finishLayout(() => win.close());
+            return;
+        }
+        if (quits && win._docsDirty) {
+            close.accepted = false;
+            win.settleDocs(() => win.close());
+            return;
+        }
         if (quits && win._taskEditor && win._taskEditor.isDirty()) {
             close.accepted = false;
             win._settleTaskEditor(() => win.close());
@@ -747,15 +756,107 @@ ApplicationWindow {
         win.hide();
     }
 
+    readonly property bool _docsDirty: !!notesLoader.item && (notesLoader.item as NotesView).docsDirty
+    function settleDocs(next) {
+        const notes = notesLoader.item as NotesView;
+        if (notes && notes.docsDirty) notes.settleDocs(next);
+        else next();
+    }
+    function requestExit(install: bool) : void {
+        if (Workspace.dirty || win._docsDirty || (win._taskEditor && win._taskEditor.isDirty())) win._summon();
+        win.finishLayout(() => win.settleDocs(() => win._settleTaskEditor(() => {
+            AppController.flushSave();
+            if (install) AppController.installUpdate();
+            else Qt.quit();
+        })));
+    }
+
+    function finishLayout(after) {
+        if (layoutAsk.visible) return;
+        if (!Workspace.dirty) {
+            if (Workspace.editMode) Workspace.cancelDraft();
+            if (after) after();
+            return;
+        }
+        layoutAsk.pending = after || null;
+        layoutAsk.open();
+    }
+
+    // Keep the animation outside the dialog. Adding contentData while Qt
+    // 6.9 is constructing its deferred contentItem can crash at startup.
+    PopupArrival { popup: layoutAsk }
     QQC.Dialog {
-        PopupArrival { popup: closeAsk }
+        id: layoutAsk
+        objectName: "layout-exit-dialog"
+        property var pending: null
+        function finish(save: bool) : void {
+            if (!layoutAsk.opened) return;
+            const next = layoutAsk.pending;
+            layoutAsk.close();
+            if (save) Workspace.saveDraft();
+            else Workspace.cancelDraft();
+            if (next) Qt.callLater(next);
+        }
+        modal: true
+        focus: true
+        closePolicy: QQC.Popup.CloseOnEscape
+        parent: Overlay.overlay
+        Overlay.modal: ModalScrim {}
+        anchors.centerIn: parent
+        width: Math.min(Theme.px(500), win.width - Theme.sp2xl)
+        padding: Theme.inset
+        background: ModalSurface {}
+        onOpened: keepLayout.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: layoutAsk.pending = null
+        contentItem: ColumnLayout {
+            spacing: Theme.spLg
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("ws.discardTitle")
+                wrapMode: Text.WordWrap
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsLg
+                font.weight: Theme.fwHeading
+                color: Theme.text
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Theme.spSm
+                PillButton {
+                    objectName: "layout-discard"
+                    text: I18n.t("ws.discardChanges")
+                    danger: true
+                    onClicked: layoutAsk.finish(false)
+                }
+                PillButton {
+                    id: keepLayout
+                    objectName: "layout-keep"
+                    text: I18n.t("ws.keepEditing")
+                    onClicked: layoutAsk.close()
+                }
+                PillButton {
+                    objectName: "layout-save"
+                    text: I18n.t("common.save")
+                    primary: true
+                    onClicked: layoutAsk.finish(true)
+                }
+            }
+        }
+    }
+
+    PopupArrival { popup: closeAsk }
+    QQC.Dialog {
         id: closeAsk
         objectName: "close-to-tray-ask"
+        focus: true
+        onOpened: trayChoice.forceActiveFocus(Qt.TabFocusReason)
         modal: true
         Overlay.modal: ModalScrim {}
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: 440
+        margins: Theme.spSm
+        width: Theme.popupWidth(440, QQC.Overlay.overlay)
         padding: Theme.inset
         topPadding: Theme.spMd
         title: I18n.t("close.ask.title")
@@ -793,13 +894,11 @@ ApplicationWindow {
                 onClicked: {
                     win._setCloseToTray(false);
                     closeAsk.close();
-                    win._settleTaskEditor(() => {
-                        AppController.flushSave();
-                        Qt.quit();
-                    });
+                    win.requestExit(false);
                 }
             }
             PillButton {
+                id: trayChoice
                 objectName: "close-ask-tray"
                 text: I18n.t("close.ask.tray")
                 primary: true
@@ -1262,6 +1361,8 @@ ApplicationWindow {
         // OS-level global hotkeys. With heap focused the popup opens in the
         // app as usual; from anywhere else only the capture window comes up —
         // the main window stays minimized, in the tray or behind other apps.
+        function onTrayQuitRequested() { win.requestExit(false); }
+        function onUpdateInstallRequested() { win.requestExit(true); }
         function onQuickCaptureRequested() {
             AppController.noteFeatureUsed("quickCapture");
             if (win.active) quickCapture.open();
@@ -1581,7 +1682,7 @@ ApplicationWindow {
             }
             onSectionActivated: { win.activeCustomPageId = ""; win.originalView = false; }
             onPaletteRequested: cmdPalette.open()
-            onCustomizeRequested: Workspace.editMode ? Workspace.cancelDraft() : Workspace.enterEdit()
+            onCustomizeRequested: Workspace.editMode ? win.finishLayout(null) : Workspace.enterEdit()
             onToolCommandRequested: (cmdId) => {
                 win._fromToolsPopover = true;
                 win.runCommand(cmdId);
@@ -1668,6 +1769,7 @@ ApplicationWindow {
                 // Workspace Studio built-in top toolbar (unobstructed free-canvas editing)
                 StudioTopBar {
                     id: wsEditBanner
+                    onCancelRequested: win.finishLayout(null)
                     Layout.fillWidth: true
                     visible: Workspace.editMode
                     opacity: Workspace.editMode ? 1 : 0
@@ -2927,7 +3029,7 @@ ApplicationWindow {
         case "sync.all":             AppController.syncNow(); break;
         // The Tweaks popover is gone (APP-270): its key opens Appearance.
         case "tweaks.open":          win.runCommand("settings:appearance"); break;
-        case "workspace.customize":    if (Workspace.editMode) Workspace.cancelDraft(); else Workspace.enterEdit(); break;
+        case "workspace.customize":    if (Workspace.editMode) win.finishLayout(null); else Workspace.enterEdit(); break;
         case "hotkeys.open":         win.openCheatSheet(); break;
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
@@ -3296,11 +3398,12 @@ ApplicationWindow {
         // A view may keep the bare key to what it shows (Knowledge: the
         // note's own edit, never a change on a screen not in sight).
         case "undo":
+            if (Workspace.editMode) return Workspace.canUndo && !win._overlayOpen && !win._typing;
             if (routed && b && typeof b.undoKeyLive === "function")
                 return (b.undoKeyLive() || (typeof b.undoKeyOwned === "function" && b.undoKeyOwned()))
                     && !win._overlayOpen && !win._typing;
             return AppController.hasPendingUndo && !win._overlayOpen && !win._typing;
-        case "redo": return AppController.canRedo && !win._overlayOpen && !win._typing;
+        case "redo": return (Workspace.editMode ? Workspace.canRedo : AppController.canRedo) && !win._overlayOpen && !win._typing;
         case "focus.immersion": return !!(AppController.safety && AppController.safety.immersion);
         case "standup.draft": return !!(AppController.safety && AppController.safety.standupDraft);
         }
@@ -3658,6 +3761,7 @@ ApplicationWindow {
         case "cal.taskTimeEarlier": win._moveViewTask(0, -1); return;
         case "cal.taskTimeLater": win._moveViewTask(0, 1); return;
         case "undo":
+            if (Workspace.editMode) { Workspace.undoLayout(); return; }
             if (taskDoc.opened && win._focusInPanel) taskDoc.undo();
             else if (b && typeof b.undoKey === "function") {
                 // Ctrl+Z itself (from a non-Latin layout it comes this way)
@@ -3667,7 +3771,7 @@ ApplicationWindow {
             }
             else AppController.undo();
             return;
-        case "redo": AppController.redo(); return;
+        case "redo": if (Workspace.editMode) Workspace.redoLayout(); else AppController.redo(); return;
         }
         win.runCommand(base);
     }
@@ -4027,12 +4131,14 @@ ApplicationWindow {
         // Not behind an open editor or dialog: it would change what the dialog
         // is showing (and could delete the task being edited). Inside a text
         // field Ctrl+Z belongs to the field, which takes it first.
-        enabled: sequence.length > 0 && win._globalKeysOn && AppController.hasPendingUndo && !win._overlayOpen
+        enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
+            && (Workspace.editMode ? Workspace.canUndo && !win._typing && !win._focusInPopup : AppController.hasPendingUndo)
             && !(boardLoader.item && boardLoader.item.dialogOpen === true)
         // In the open document it is the document's undo (IDIOT-DOC-17). In
         // Knowledge, past the note's own edits, it is the app's, said with a
         // Redo beside it (dogfood 2026-10-30).
         onActivated: {
+            if (Workspace.editMode) { Workspace.undoLayout(); return; }
             const b = win.activeViewItem();
             if (taskDoc.opened && win._focusInPanel) taskDoc.undo();
             else if (b && typeof b.undoKey === "function") b.undoKey(true);
@@ -4042,9 +4148,10 @@ ApplicationWindow {
     Shortcut {
         sequence: _kbd("redo")
         context: Qt.ApplicationShortcut
-        enabled: sequence.length > 0 && win._globalKeysOn && AppController.canRedo && !win._overlayOpen
+        enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
+            && (Workspace.editMode ? Workspace.canRedo && !win._typing && !win._focusInPopup : AppController.canRedo)
             && !(boardLoader.item && boardLoader.item.dialogOpen === true)
-        onActivated: AppController.redo()
+        onActivated: Workspace.editMode ? Workspace.redoLayout() : AppController.redo()
     }
     Shortcut {
         sequence: _kbd("search.focus")
@@ -4110,7 +4217,7 @@ ApplicationWindow {
                  && !win._dimmerShown && !hotkeys.isCapturing && !splash.waiting && AppController.selectionCount === 0
         onActivated: win.leaveSettings()
     }
-    // Esc in Workspace Studio Edit Mode cancels the unsaved draft (1-click rollback).
+    // Esc backs out one layer at a time and never drops a dirty layout.
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
@@ -4119,7 +4226,7 @@ ApplicationWindow {
                  && !hotkeys.isCapturing && !splash.waiting && !AppController.immersion
         onActivated: {
             if (Workspace.selectedTarget.length > 0) Workspace.clearSelection();
-            else Workspace.cancelDraft();
+            else win.finishLayout(null);
         }
     }
     // A panel is open and the keyboard is somewhere else, with nothing on

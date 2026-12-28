@@ -496,6 +496,7 @@ Popup {
                 AppController.currentView = "week";
             } else if (entry.kind === "devutil") {
                 AppController.copyToClipboard(String(entry.value || ""));
+                AppController.showToast(I18n.t("settings.theme.copied"));
                 root.close();
                 return;
             } else if (entry.kind === "seen") {
@@ -953,7 +954,7 @@ Popup {
                 if (t && t.isTiming) AppController.stopTaskTimer(id); else AppController.startTaskTimer(id);
             }
             break;
-        case "copyId": AppController.copyToClipboard(ids.join(", ")); break;
+        case "copyId": AppController.copyToClipboard(ids.join(", ")); AppController.showToast(I18n.t("settings.theme.copied")); break;
         case "external": if (ids.length > 0) AppController.openTaskExternal(ids[0]); break;
         case "branch": if (ids.length > 0) AppController.createBranchForTask(ids[0]); break;
         case "archive":
@@ -1442,7 +1443,12 @@ Popup {
                         small: true
                         visible: !!(prevCol.taskData.status)
                         key: I18n.t("query.key.status")
-                        value: prevCol.taskData.status ? AppController.statusName(prevCol.taskData.status) : ""
+                        value: {
+                            const id = prevCol.taskData.status;
+                            if (!id) return "";
+                            const status = AppController.statuses.find(st => st.id === id);
+                            return status ? status.name : String(id);
+                        }
                     }
                     PropertyChip {
                         small: true

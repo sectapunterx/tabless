@@ -376,6 +376,34 @@ TestCase {
         tryVerify(() => opened === 1 && !menu.visible);
     }
 
+    function test_tools_keyboard_returns_one_level_at_a_time() {
+        const sb = bar(false);
+        const menu = findChild(sb, "sidebar-more-menu");
+        const tools = findChild(sb, "tools-popover");
+        const trigger = findChild(sb, "sidebar-tools-btn");
+        trigger.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryCompare(menu, "opened", true);
+        menu.currentIndex = 2;
+        keyClick(Qt.Key_Return);
+        tryCompare(tools, "opened", true);
+        tryVerify(() => !!tools.currentTool);
+        const first = tools.currentTool;
+        keyClick(Qt.Key_Down);
+        tryVerify(() => tools.currentTool !== first);
+        keyClick(Qt.Key_Up);
+        compare(tools.currentTool, first);
+        let back = false;
+        tools.backRequested.connect(() => { back = true; });
+        keyClick(Qt.Key_Escape);
+        verify(back, "Esc must request a return to the parent menu");
+        tryCompare(tools, "visible", false);
+        tryCompare(menu, "opened", true);
+        compare(menu.currentIndex, 2);
+        keyClick(Qt.Key_Escape);
+        tryCompare(menu, "visible", false);
+    }
+
     function test_tools_hover_keeps_parent_and_never_activates_a_command() {
         const sb = bar(false);
         const menu = findChild(sb, "sidebar-more-menu");

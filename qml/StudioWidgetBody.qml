@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Shapes
 import QtQuick.Controls.Basic as QQC
@@ -323,7 +324,7 @@ Item {
     readonly property Component quickAddBody: RowLayout {
         anchors.fill: parent
         spacing: Theme.spSm
-        QQC.TextField {
+        DesktopField {
             id: qaField
             Layout.fillWidth: true
             implicitHeight: Theme.px(34)
@@ -688,6 +689,8 @@ Item {
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
             QQC.TextArea {
                 id: wScratch
+                Keys.onPressed: (event) => { DesktopKeys.atEdge(wScratch, event); }
+                QQC.ContextMenu.menu: TextEditMenu { editor: wScratch }
                 background: Rectangle { radius: Theme.radiusMd; color: Theme.bg2; border.width: 1; border.color: Theme.border }
                 color: Theme.text; placeholderText: I18n.t("companion.scratchpad.hint"); placeholderTextColor: Theme.textDim
                 font.family: root.wCfg.monoFont !== false ? Theme.fontMono : Theme.fontUi
@@ -855,6 +858,8 @@ Item {
     // ── 18. banner ──
     readonly property Component bannerBody: QQC.TextArea {
         id: bannerBodyField
+        Keys.onPressed: (event) => { DesktopKeys.atEdge(bannerBodyField, event); }
+        QQC.ContextMenu.menu: TextEditMenu { editor: bannerBodyField }
         anchors.fill: parent
         readOnly: !Workspace.editMode
         text: String(root.wCfg.body || "")

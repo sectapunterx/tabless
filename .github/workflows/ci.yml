@@ -457,6 +457,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Smoke-test the app (linux)
+        id: smoke_linux
         timeout-minutes: 5
         if: runner.os == 'Linux'
         env:
@@ -464,6 +465,18 @@ jobs:
         # --perf-log: the startup timings (perf: lines) land in this log for
         # trend-watching; logged only, never judged (APP-161).
         run: build/tabless --smoke --perf-log --data-dir "$RUNNER_TEMP/smoke"
+
+      # Capture the faulting thread on a fresh smoke profile. Keep the
+      # original failure, even when a crash cannot be reproduced.
+      - name: Diagnose startup failure (linux)
+        if: failure() && steps.smoke_linux.outcome == 'failure'
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          if ! command -v gdb >/dev/null; then sudo apt-get install -y gdb; fi
+          gdb -q -batch -ex 'set debuginfod enabled off' -ex run -ex 'bt 60' \
+            --args build/tabless --smoke --perf-log --data-dir "$RUNNER_TEMP/debug-smoke"
 
       # ──────────────────────────────────────────────────────────────────
       # clang-tidy on the changed lines (PR only), on this job's build tree.
@@ -593,9 +606,17 @@ jobs:
           fi
 
       - name: Smoke-test the deployed app (macos)
+        id: smoke_macos
         timeout-minutes: 5
         if: runner.os == 'macOS'
         run: build/Tabless.app/Contents/MacOS/Tabless --smoke --data-dir "$RUNNER_TEMP/smoke"
+
+      - name: Diagnose startup failure (macos)
+        if: failure() && steps.smoke_macos.outcome == 'failure'
+        timeout-minutes: 3
+        run: |
+          lldb --batch -o run -k 'bt 60' -- build/Tabless.app/Contents/MacOS/Tabless \
+            --smoke --data-dir "$RUNNER_TEMP/debug-smoke"
 
   # ──────────────────────────────────────────────────────────────────
   # 7. ASan + UBSan run (Linux only).

@@ -281,7 +281,7 @@ Rectangle {
                 font.pixelSize: Theme.fsSm
                 selectByMouse: true
                 // A secret: shown as typed, but not left on screen after adding.
-                background: FieldFrame { border.color: root.addError.length > 0 ? Theme.danger : (linkField.activeFocus ? Theme.focusRing : Theme.fieldBorder) }
+                background: FieldFrame { border.color: root.addError.length > 0 ? Theme.danger : (linkField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.fieldBorder) }
                 onAccepted: root.add()
             }
             Row {
@@ -317,7 +317,7 @@ Rectangle {
                 selectByMouse: true
                 background: FieldFrame {}
             }
-            QQC.TextField {
+            DesktopField {
                 id: passwordField
                 objectName: "calsub-dav-password"
                 Layout.fillWidth: true

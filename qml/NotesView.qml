@@ -2,6 +2,7 @@
 // autocomplete. Mirrors the DocsView layout (header bar + scrollable body)
 // and the docsState round-trip pattern.
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Basic
@@ -549,32 +550,78 @@ Item {
     readonly property bool docs: root.mode === "docs"
     property string _docsPage: ""
     property string docTab: "page"
-    property bool _creatingPage: false
+    // Keep an unfinished form when moving between Docs tabs and Notes.
+    property bool _pagePending: false
+    readonly property bool _creatingPage: root.docs && root.docTab === "page" && root._pagePending
+    readonly property bool pageDirty: root._pagePending && pageDraft.dirty
+    // A profile may change outside this view (capture, command palette, hotkeys).
+    // Only the owner sees its forms. Never persist uncommitted text to disk.
+    property string _draftOwner: ""
+    property var _parked: ({})
+    readonly property bool docsDirty: root.pageDirty || notesList.docsDirty || Object.keys(root._parked).length > 0
+    DiscardPrompt { id: pageDiscard; objectName: "docs-page-discard" }
+    function leavePage(next) {
+        if (root.pageDirty) pageDiscard.ask(() => { root._pagePending = false; next(); });
+        else { root._pagePending = false; next(); }
+    }
+    function settleDocs(next) {
+        if (!root.docsDirty) { next(); return; }
+        pageDiscard.ask(() => {
+            root._pagePending = false;
+            root._parked = ({});
+            notesList.resetDrafts();
+            next();
+        });
+    }
     property bool _showDocList: false
     readonly property bool _narrowDocs: root.docs && root.width < Theme.px(545)
     onModeChanged: {
         root._flushPending();
         root.shownDoc = null;
-        notesList.closeLinkForm();
         if (!requestedFilter) notesList.setFilter("");
         // mode, not docs: the binding may not have caught up yet.
         if (root.mode === "docs") {
             root.pageId = root.docTab === "page" ? root._docsPage : "";
         } else {
             if (root.docTab === "page") root._docsPage = root.pageId;
-            root._creatingPage = false;
             root.pageId = "";
         }
     }
     Connections {
         target: AppController
+        function onProfilesChanged() {
+            const saved = Object.assign({}, root._parked);
+            for (const id of Object.keys(saved))
+                if (!AppController.profiles.some(p => p.id === id)) delete saved[id];
+            root._parked = saved;
+        }
         function onActiveProfileChanged() {
-            root._creatingPage = false;
+            const id = AppController.activeProfileId;
+            if (id === root._draftOwner) return; // rename or recolour
+            const saved = Object.assign({}, root._parked);
+            if ((root.pageDirty || notesList.docsDirty) && AppController.profiles.some(p => p.id === root._draftOwner))
+                saved[root._draftOwner] = { page: root.pageDirty ? pageDraft.snapshot() : null,
+                                           forms: notesList.snapshotDrafts(), tab: root.docTab };
+            const returning = saved[id];
+            delete saved[id];
+            root._parked = saved;
+            root._draftOwner = id;
+            pageDiscard.close();
+            root._pagePending = false;
             root._docsPage = "";
             root.pageId = "";
             root.shownDoc = null;
-            notesList.closeLinkForm();
+            notesList.resetDrafts();
             notesList.collapsedPages = [];
+            if (returning) {
+                root.docTab = returning.tab;
+                if (returning.page) {
+                    notesList.pages = notesList._pageTree();
+                    pageDraft.restore(returning.page);
+                    root._pagePending = true;
+                }
+                notesList.restoreDrafts(returning.forms);
+            }
         }
     }
     function selectDocTab(kind) {
@@ -584,19 +631,22 @@ Item {
         }
         root._flushPending();
         if (root.docTab === "page") root._docsPage = root.pageId;
-        root._creatingPage = false;
         root.shownDoc = null;
         root.docTab = kind;
         root.pageId = kind === "page" ? root._docsPage : "";
         root._showDocList = true;
     }
     function startPage(parentId, edit) {
+        if (root.pageDirty) {
+            root.leavePage(() => root.startPage(parentId, edit));
+            return;
+        }
         root.selectDocTab("page");
         root._flushPending();
         notesList.rebuildNow();
         const page = edit ? notesList.pages.find(p => p.id === root.pageId) : null;
         if (edit && !page) return;
-        root._creatingPage = true;
+        root._pagePending = true;
         root._showDocList = false;
         pageDraft.start(page ? page.id : "", page ? page.name : "", parentId);
     }
@@ -614,9 +664,13 @@ Item {
     // The keyboard goes with the page: it stayed on the hidden note, and
     // Return then typing wrote into that note (IDIOT-KNOW-2).
     function openPage(id) {
+        if (root.pageDirty) {
+            root.leavePage(() => root.openPage(id));
+            return;
+        }
         root._flushPending();
         if (root.mode === "docs") root.selectDocTab("page");
-        root._creatingPage = false;
+        root._pagePending = false;
         root._showDocList = false;
         root.shownDoc = null;
         root.pageId = id;
@@ -1078,6 +1132,13 @@ Item {
     // with the keyboard in the note's text it finds in the note (dogfood
     // 2026-10-30).
     function focusSearch() {
+        const blocks = root._shownLive();
+        // While narrowing a list, a second Find continues that filter.
+        if (blocks && (blocks.finding || (!notesList.filter.length
+                && (blocks.editor.activeFocus || (root.docs && blocks.documentFocused))))) {
+            blocks.openFind();
+            return;
+        }
         if (root._noteShown && root.viewMode !== "live" && (editor.activeFocus || findBar.hasKeys)) {
             findBar.open();
             return;
@@ -1703,7 +1764,10 @@ Item {
                             onPasteRequested: {
                                 if (!root.pasteAttachment() && !root.pasteBlock()) editor.paste();
                             }
-                            onAboutToShow: noteTextMenu.inTable = root.caretInTable()
+                            onAboutToShow: {
+                                noteTextMenu.inTable = root.caretInTable();
+                                noteTextMenu.attachmentId = DesktopKeys.attachmentAt(editor);
+                            }
                             onTableAction: (op) => root.tableOp(op)
                         }
                         objectName: "notesEditor"
@@ -1856,6 +1920,7 @@ Item {
                             // Autocomplete navigation (when popup is open) takes
                             // priority over markdown continuation.
                             if (root._acKey(event)) { event.accepted = true; return; }
+                            if (DesktopKeys.atEdge(editor, event)) return;
 
                             // Tab indents here, so it cannot also be the way out
                             // (SHELL-18). Esc steps out to the list of notes;
@@ -2114,7 +2179,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.margins: Theme.sp2xl
-                    onCancelled: { root._creatingPage = false; root.takeFocus(); }
+                    onCancelled: root.leavePage(() => root.takeFocus())
                     onCommitted: id => {
                         notesList.setFilter("");
                         if (id === root.pageId) pageEditor.load();
@@ -2186,11 +2251,8 @@ Item {
                         Layout.fillHeight: true
                         clip: true
                         background: FieldFrame {}
-                        TextEdit {
+                        SelectableText {
                             objectName: "docs-item-text"
-                            readOnly: true
-                            selectByMouse: true
-                            selectByKeyboard: true
                             padding: Theme.spMd
                             textFormat: TextEdit.PlainText
                             text: docItemView.d ? docItemView.d.code : ""
@@ -2555,7 +2617,8 @@ Item {
         padding: 0
         // Wide enough for full tracker keys like "ra-TEL-258998" next to a
         // readable title (dogfood 2026-10-23 #3).
-        width: Theme.px(440)
+        margins: Theme.spSm
+        width: Theme.popupWidth(Theme.px(440), Overlay.overlay)
         height: Math.min(8, Math.max(1, acMatches.length)) * 38 + 8
 
         // One key column for every task row: as wide as the longest key.
@@ -2881,6 +2944,7 @@ Item {
     }
 
     Component.onCompleted: {
+        root._draftOwner = AppController.activeProfileId;
         viewMode = _readViewMode();
         _loadFromController();
         _loadedOnce = true;
@@ -2914,7 +2978,8 @@ Item {
         anchors.centerIn: Overlay.overlay
         parent: Overlay.overlay
         padding: Theme.inset
-        width: 400
+        margins: Theme.spSm
+        width: Theme.popupWidth(400, Overlay.overlay)
         title: I18n.t("notes.link.missingTitle")
 
         function openFor(target) {

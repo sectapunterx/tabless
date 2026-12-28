@@ -10,6 +10,8 @@ import "WorkspacePresets.js" as WP
 QtObject {
     id: ws
 
+    // Session only. Scrolling should never serialize a layout or mark it dirty.
+    readonly property var screenOffsets: ({})
     property bool editMode: false
     property var _draft: null
     // Theme choices belong to appearance, outside the exported workspace.
@@ -173,11 +175,51 @@ QtObject {
     function _ensureDraft() : var {
         if (!ws.editMode) ws.editMode = true;
         if (ws._draft === null) ws._draft = WP.cloneObj(ws._persisted);
-        return ws._draft;
+        // Mutators edit a fresh copy. The previous revision stays immutable.
+        return WP.cloneObj(ws._draft);
     }
 
-    function _commitDraftObject(next) {
-        ws._draft = WP.normalize(next);
+    // Only keep the current editing session. Dragging commits on release.
+    property var _undoLayouts: []
+    property var _redoLayouts: []
+    readonly property bool canUndo: ws.editMode && ws._undoLayouts.length > 0
+    readonly property bool canRedo: ws.editMode && ws._redoLayouts.length > 0
+    onEditModeChanged: if (!ws.editMode) {
+        ws._undoLayouts = [];
+        ws._redoLayouts = [];
+    }
+    function _snapshot() {
+        return { layout: ws._draft || ws._persisted, preview: ws.themePreview };
+    }
+    function _remember() : void {
+        ws._undoLayouts = ws._undoLayouts.slice(-23).concat([ws._snapshot()]);
+        ws._redoLayouts = [];
+    }
+    function _restore(state) {
+        ws.clearSelection();
+        ws._draft = state.layout;
+        ws.themePreview = state.preview;
+    }
+    function undoLayout() : void {
+        if (!ws.canUndo) return;
+        ws._redoLayouts = ws._redoLayouts.concat([ws._snapshot()]);
+        const prev = ws._undoLayouts[ws._undoLayouts.length - 1];
+        ws._undoLayouts = ws._undoLayouts.slice(0, -1);
+        ws._restore(prev);
+    }
+    function redoLayout() : void {
+        if (!ws.canRedo) return;
+        ws._undoLayouts = ws._undoLayouts.concat([ws._snapshot()]);
+        const next = ws._redoLayouts[ws._redoLayouts.length - 1];
+        ws._redoLayouts = ws._redoLayouts.slice(0, -1);
+        ws._restore(next);
+    }
+    function _commitDraftObject(next, preview = ws.themePreview) {
+        const layout = WP.normalize(next);
+        if (ws._draft && preview === ws.themePreview && JSON.stringify(layout) === JSON.stringify(ws._draft)) return;
+        ws._remember();
+        ws._draft = layout;
+        ws.themePreview = preview;
     }
 
     function _writePersisted(cfg) {
@@ -238,7 +280,7 @@ QtObject {
     }
 
     function resetToDefault(commitNow: bool) : void {
-        ws.themePreview = null;
+        if (commitNow) ws.themePreview = null;
         ws.selectedTarget = "";
         const def = WP.defaultConfig();
         if (commitNow) {
@@ -248,7 +290,7 @@ QtObject {
             ws.editMode = false;
         } else {
             ws.editMode = true;
-            ws._commitDraftObject(def);
+            ws._commitDraftObject(def, null);
         }
     }
 
@@ -284,8 +326,11 @@ QtObject {
     // ── Shell mutators ───────────────────────────────────────────────
     function previewTheme(id: string, base: string) : void {
         if (!ws.editMode || !id.length) return;
-        ws.themePreview = id === Theme.savedPresetId && base === Theme.savedSlot
+        const next = id === Theme.savedPresetId && base === Theme.savedSlot
             ? null : { id: id, base: base === "light" ? "light" : "dark" };
+        if (JSON.stringify(next) === JSON.stringify(ws.themePreview)) return;
+        ws._remember();
+        ws.themePreview = next;
     }
 
     // Reset only the style drawer. Keep navigation, pages and their widgets.
@@ -294,8 +339,8 @@ QtObject {
         const defaults = WP.defaultConfig().shell;
         for (const key of ["cornerStyle", "surfaceStyle", "bgImage", "bgBlurImage", "bgRev", "bgBlur", "bgOpacity", "bgDim"])
             d.shell[key] = defaults[key];
-        ws._commitDraftObject(d);
-        ws.previewTheme("heap-ink", "dark");
+        ws._commitDraftObject(d, Theme.savedPresetId === "heap-ink" && Theme.savedSlot === "dark"
+                                ? null : { id: "heap-ink", base: "dark" });
     }
 
     function setShell(key: string, value) : void {

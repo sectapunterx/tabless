@@ -121,20 +121,20 @@ Item {
             border.width: root.quiet ? 0 : 1
             // Only real focus looks active: the brightest edge at rest read
             // as a caret that was not there (PERSONA-2).
-            border.color: input.activeFocus ? Theme.focusRing : Theme.borderStrong
+            border.color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
             Rectangle {
                 visible: root.quiet
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1
-                color: input.activeFocus ? Theme.focusRing : Theme.borderStrong
+                color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
             }
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: root.quiet ? 0 : Theme.spXl
                 anchors.rightMargin: root.quiet ? 0 : Theme.spXl
                 spacing: Theme.spMd
-                QQC.TextField {
+                DesktopField {
                     id: input
                     objectName: "first-run-input"
                     Layout.fillWidth: true

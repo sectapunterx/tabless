@@ -144,7 +144,7 @@ Window {
                 }
             }
 
-            QQC.TextField {
+            DesktopField {
                 id: input
                 objectName: "devtools-input"
                 Layout.fillWidth: true

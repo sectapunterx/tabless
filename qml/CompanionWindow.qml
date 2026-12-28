@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
@@ -578,12 +579,12 @@ Window {
                     radius: Theme.radiusMd
                     color: Theme.bg2
                     border.width: 1
-                    border.color: quickField.activeFocus ? Theme.focusRing : Theme.borderStrong
+                    border.color: quickField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
                         spacing: Theme.spSm
-                        QQC.TextField {
+                        DesktopField {
                             id: quickField
                             objectName: "companion-quick-input"
                             Layout.fillWidth: true
@@ -618,13 +619,15 @@ Window {
                     radius: Theme.radiusMd
                     color: Theme.bg2
                     border.width: 1
-                    border.color: scratchField.activeFocus ? Theme.focusRing : Theme.border
+                    border.color: scratchField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                     QQC.ScrollView {
                         anchors.fill: parent
                         anchors.margins: Theme.spSm
                         clip: true
                         QQC.TextArea {
                             id: scratchField
+                            Keys.onPressed: (event) => { DesktopKeys.atEdge(scratchField, event); }
+                            QQC.ContextMenu.menu: TextEditMenu { editor: scratchField }
                             objectName: "companion-scratchpad-input"
                             background: Item {}
                             color: Theme.text

@@ -176,6 +176,7 @@ class AppController : public QObject {
   Q_PROPERTY(QString appSettingsJson READ appSettingsJson WRITE setAppSettingsJson NOTIFY appSettingsJsonChanged)
   Q_PROPERTY(QVariantMap appSettings READ appSettings NOTIFY appSettingsJsonChanged)
   Q_PROPERTY(bool appActive READ appActive NOTIFY appActiveChanged)
+  Q_PROPERTY(bool keyboardNavigation READ keyboardNavigation NOTIFY keyboardNavigationChanged)
   // Trackers whose "change the status in …" switch is on (APP-243). Every
   // other tracker only ever gets read.
   Q_PROPERTY(QStringList trackerWriteProviders READ trackerWriteProviders NOTIFY appSettingsJsonChanged)
@@ -720,6 +721,7 @@ class AppController : public QObject {
   Q_INVOKABLE QVariantMap attachmentPreview(const QString& id) const;
   // Shows the file in the system file manager.
   Q_INVOKABLE bool revealAttachment(const QString& id);
+  Q_INVOKABLE QString attachmentPath(const QString& id) const;
   // The file:// URL of a stored file, for a preview; empty when missing.
   Q_INVOKABLE QUrl attachmentUrl(const QString& id) const;
   // Paste: an image on the clipboard is saved as a PNG, copied files are
@@ -2483,6 +2485,10 @@ class AppController : public QObject {
   // Where the last mouse press or touch landed, in global coordinates. The
   // window overlay's pressed() fires for presses inside a dialog too, so a
   // dialog that closes on a press beside it (APP-126) checks the point.
+  bool keyboardNavigation() const {
+    return m_keyboardNavigation;
+  }
+
   Q_INVOKABLE QPointF lastPressGlobalPos() const {
     return m_lastPressGlobal;
   }
@@ -2829,6 +2835,7 @@ class AppController : public QObject {
   void activeDocPageChanged();
   void appSettingsJsonChanged();
   void appActiveChanged();
+  void keyboardNavigationChanged();
   void calendarSubscriptionsChanged();
   void statusesChanged();
   void pendingUndoChanged();
@@ -2985,6 +2992,8 @@ class AppController : public QObject {
   void selectedTaskIdsChanged();
   // Raised by the OS-level global hotkeys (Quick-capture from anywhere). QML
   // brings the window forward and opens the matching capture popup.
+  void trayQuitRequested();
+  void updateInstallRequested();
   void quickCaptureRequested();
   void quickCaptureNotesRequested();
   void companionRequested();
@@ -3276,6 +3285,7 @@ class AppController : public QObject {
   mutable QString m_retroCacheKey;
   mutable QVariantMap m_retroCacheValue;
   bool m_appActive = true;
+  bool m_keyboardNavigation = true;
   QString m_appSettingsJson;
   // The profile's language while HEAP_LANG=pseudo shows English (APP-189).
   QString m_languageUnderPseudo;

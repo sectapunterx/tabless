@@ -18,7 +18,8 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     padding: Theme.spLg
-    width: Theme.px(380)
+    margins: Theme.spSm
+    width: Theme.popupWidth(Theme.px(380), Overlay.overlay)
 
     // The zone set now ("" is local), and the meeting's start on the
     // viewer's clock, for the hour each row shows.
@@ -117,7 +118,7 @@ Popup {
             selectByMouse: true
             background: FieldFrame {
                 color: "transparent"
-                border.color: input.activeFocus ? Theme.focusRing : Theme.borderStrong
+                border.color: input.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
             }
             Accessible.name: I18n.t("event.zone.title")
             ContextMenu.menu: TextEditMenu { editor: input }

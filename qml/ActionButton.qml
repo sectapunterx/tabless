@@ -52,9 +52,9 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: btn.shownText
     Accessible.onPressAction: btn.press()
-    Keys.onReturnPressed: btn.press()
-    Keys.onEnterPressed: btn.press()
-    Keys.onSpacePressed: btn.press()
+    Keys.onReturnPressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
+    Keys.onEnterPressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
+    Keys.onSpacePressed: (e) => { if (!e.isAutoRepeat) btn.press(); }
 
     Text {
         id: label
@@ -83,7 +83,7 @@ Rectangle {
         id: ma
         anchors.fill: parent
         hoverEnabled: true
-        cursorShape: btn.available ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: btn.busy ? Qt.BusyCursor : btn.available ? Qt.PointingHandCursor : Qt.ForbiddenCursor
         onClicked: btn.press()
     }
     FocusRing {}

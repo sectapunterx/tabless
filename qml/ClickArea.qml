@@ -45,6 +45,8 @@ Item {
 
     readonly property bool hovered: ma.containsMouse
     readonly property bool pressed: ma.pressed
+    // Focus also drives row actions and detail cards, regardless of how the
+    // user arrived. Only focus paint and tooltip hints depend on modality.
     readonly property bool keyboardFocused: ca.activeFocus
 
     signal activated()
@@ -57,7 +59,7 @@ Item {
     signal middleRequested()
 
     anchors.fill: parent
-    activeFocusOnTab: ca.enabled && ca.visible
+    activeFocusOnTab: ca.activeFocus || (ca.enabled && ca.visible)
 
     Accessible.role: ca.role
     Accessible.name: ca.label
@@ -65,9 +67,9 @@ Item {
     Accessible.checked: ca.checked
     Accessible.onPressAction: ca.activated()
     Accessible.onToggleAction: ca.activated()
-    Keys.onReturnPressed: (e) => { if (ca.returnActivates) ca.activated(); else e.accepted = false; }
-    Keys.onEnterPressed: (e) => { if (ca.returnActivates) ca.activated(); else e.accepted = false; }
-    Keys.onSpacePressed: ca.activated()
+    Keys.onReturnPressed: (e) => { if (!ca.returnActivates) e.accepted = false; else if (!e.isAutoRepeat) ca.activated(); }
+    Keys.onEnterPressed: (e) => { if (!ca.returnActivates) e.accepted = false; else if (!e.isAutoRepeat) ca.activated(); }
+    Keys.onSpacePressed: (e) => { if (!e.isAutoRepeat) ca.activated(); }
 
     MouseArea {
         id: ma
@@ -76,7 +78,7 @@ Item {
         height: Math.max(ca.height, ca.minTarget)
         hoverEnabled: true
         acceptedButtons: ca.acceptedButtons
-        cursorShape: ca.cursorShape
+        cursorShape: ca.enabled ? ca.cursorShape : Qt.ForbiddenCursor
         onClicked: (mouse) => {
             if (mouse.button === Qt.RightButton) {
                 ca.contextRequested(mouse.x, mouse.y);
@@ -102,7 +104,7 @@ Item {
     // and key show, as they do under the pointer.
     // Not once the area is hidden: the example link's tip floated over Today
     // after a click took the hero away (PERSONA-4).
-    ToolTip.visible: ca.showTip && ca.visible && (ma.containsMouse || ca.activeFocus) && ca._tipText.length > 0
+    ToolTip.visible: ca.showTip && ca.visible && (ma.containsMouse || (ca.keyboardFocused && AppController.keyboardNavigation)) && ca._tipText.length > 0
     ToolTip.delay: 500
     ToolTip.text: ca._tipText
 

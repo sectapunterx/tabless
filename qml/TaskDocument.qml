@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls.Basic as QQC
 import TodoCpp
@@ -1398,6 +1399,8 @@ FocusScope {
 
                         QQC.TextArea {
                             id: titleField
+                            Keys.onPressed: (event) => { DesktopKeys.atEdge(titleField, event); }
+                            QQC.ContextMenu.menu: TextEditMenu { editor: titleField }
                             objectName: "task-doc-title"
                             Layout.fillWidth: true
                             Layout.bottomMargin: Theme.spLg + Theme.spXs
@@ -1568,7 +1571,7 @@ FocusScope {
                                 value: root._recurLabel(root.task.recurrence)
                                 onClicked: recurMenu.popup(recurChip, 0, recurChip.height + Theme.spXs)
                             }
-                            QQC.TextField {
+                            DesktopField {
                                 id: recurField
                                 objectName: "task-doc-recur-custom"
                                 visible: root._recurEditing
@@ -3416,7 +3419,7 @@ FocusScope {
         signal committed(string text)
         property bool _editing: false
         onClicked: { tc._editing = true; tcField.text = tc.value; tcField.forceActiveFocus(); tcField.selectAll(); }
-        QQC.TextField {
+        DesktopField {
             id: tcField
             visible: tc._editing
             anchors.fill: parent

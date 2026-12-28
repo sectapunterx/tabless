@@ -530,6 +530,11 @@ bool AppController::revealAttachment(const QString& id) {
   return att::shell(store.pathFor(id), true);
 }
 
+QString AppController::attachmentPath(const QString& id) const {
+  const att::Store store(attachmentsDir());
+  return store.contains(id) ? QDir::toNativeSeparators(store.pathFor(id)) : QString();
+}
+
 QUrl AppController::attachmentUrl(const QString& id) const {
   const att::Store store(attachmentsDir());
   return store.contains(id) ? QUrl::fromLocalFile(store.pathFor(id)) : QUrl();

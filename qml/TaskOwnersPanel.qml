@@ -190,7 +190,7 @@ ColumnLayout {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             font.underline: true
-            ClickArea { id: copyCA; label: parent.text; onActivated: AppController.copyToClipboard(root.toPing.join(" ")) }
+            ClickArea { id: copyCA; label: parent.text; onActivated: { AppController.copyToClipboard(root.toPing.join(" ")); AppController.showToast(I18n.t("settings.theme.copied")); } }
         }
     }
     Text {

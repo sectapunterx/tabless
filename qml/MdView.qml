@@ -22,6 +22,7 @@ import TodoCpp
 
 ListView {
     id: view
+    property int findRow: -1
 
     // MdDocument instance. Its model drives this view.
     required property var document
@@ -226,6 +227,12 @@ ListView {
 
     delegate: Item {
         id: rowItem
+        Rectangle {
+            visible: view.findRow >= 0 && rowItem.index === view.findRow
+            anchors.fill: parent
+            color: Theme.accentSoft
+            radius: Theme.radiusSm
+        }
         width: view.width
         required property int index
         required property var model
@@ -367,17 +374,15 @@ ListView {
                 Item {
                     Layout.fillWidth: true
                     implicitHeight: body.implicitHeight
-                TextEdit {
+                SelectableText {
                     id: body
                     objectName: "mdParagraph"
                     width: parent.width
-                    readOnly: true
                     // Off for the mouse in an editable document: a readOnly
                     // TextEdit takes every press, so a click never reached the
                     // row and the text could not be opened (links: see the
                     // row's TapHandler).
                     enabled: !view.clickToEdit
-                    selectByMouse: true
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.RichText
                     text: view.noteType
@@ -540,14 +545,12 @@ ListView {
                         font.family: Theme.fontUi
                         font.pixelSize: Theme.fsLg
                     }
-                TextEdit {
+                SelectableText {
                     objectName: "mdHeading"
                     Layout.fillWidth: true
                     // An empty heading still holds a line, so a click finds it.
                     Layout.minimumHeight: font.pixelSize
-                    readOnly: true
                     enabled: !view.clickToEdit
-                    selectByMouse: true
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.RichText
                     text: rowItem.model.html
@@ -672,12 +675,10 @@ ListView {
                             onTapped: (point) => view._rowTap(rowItem, parent, point.position.x, point.position.y, true)
                         }
 
-                        TextEdit {
+                        SelectableText {
                             id: codeText
                             objectName: "mdCodeBody"
-                            readOnly: true
                             enabled: !view.clickToEdit
-                    selectByMouse: true
                             textFormat: TextEdit.PlainText
                             text: rowItem.model.code
                             color: Theme.text
@@ -738,7 +739,7 @@ ListView {
                             border.width: 1
                             border.color: Theme.border
 
-                            TextEdit {
+                            SelectableText {
                                 id: cellText
                                 // Which cell this is, for a click into the
                                 // table's source (row by row, pipe by pipe).
@@ -746,9 +747,7 @@ ListView {
                                 readonly property int mdColumns: Math.max(1, rowItem.model.tableColumns)
                                 anchors.fill: parent
                                 anchors.margins: Theme.spSm
-                                readOnly: true
                                 enabled: !view.clickToEdit
-                    selectByMouse: true
                                 textFormat: TextEdit.RichText
                                 text: parent.modelData
                                 color: Theme.text
@@ -841,8 +840,9 @@ ListView {
                     asynchronous: true
                     fillMode: Image.PreserveAspectFit
                     horizontalAlignment: Image.AlignLeft
-                    // Never upscale past the natural size, never overflow the pane.
-                    sourceSize.width: Math.min(implicitWidth > 0 ? implicitWidth : width, width)
+                    // Bound decoding by the pane. implicitWidth is itself a
+                    // result of the decode and must not feed back into it.
+                    sourceSize.width: Math.max(1, Math.ceil(width))
                     // In a text only read (a ticket's), a stored picture
                     // opens whole in the viewer (dogfood 2026-10-20).
                     readonly property string attId: {
@@ -851,6 +851,11 @@ ListView {
                     }
                     ClickArea {
                         objectName: "mdImageOpen"
+                        QQC.ContextMenu.menu: AttachmentMenu {
+                            attachmentId: img.attId
+                            fileName: String(rowItem.model.imageAlt || img.attId)
+                            onOpenRequested: view.openImage(img.attId, String(rowItem.model.imageAlt || ""))
+                        }
                         enabled: !view.clickToEdit && img.attId.length > 0 && img.status === Image.Ready
                         visible: enabled
                         label: String(rowItem.model.imageAlt || "") || I18n.t("notes.image.open")
@@ -1127,11 +1132,9 @@ ListView {
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsMd
                 }
-                TextEdit {
+                SelectableText {
                     Layout.fillWidth: true
-                    readOnly: true
                     enabled: !view.clickToEdit
-                    selectByMouse: true
                     wrapMode: TextEdit.Wrap
                     textFormat: TextEdit.RichText
                     text: rowItem.model.html

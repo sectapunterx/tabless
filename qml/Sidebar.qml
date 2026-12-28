@@ -989,15 +989,39 @@ Rectangle {
                     onActivated: {
                         if (moreMenu.visible) { moreMenu.close(); return; }
                         if (toolsPopover.visible) { toolsPopover.close(); return; }
-                        const fromKeyboard = moreCA.keyboardFocused;
+                        moreCA.showMenu(moreCA.keyboardFocused ? 1 : -1);
+                    }
+                    function showMenu(index: int) : void {
                         const bottom = moreRow.mapToItem(root, 0, moreRow.height).y;
                         const x = Workspace.sidebarRight ? -moreMenu.implicitWidth - Theme.spSm : root.width + Theme.spSm;
                         moreMenu.popup(root, x, bottom - moreMenu.implicitHeight);
-                        if (fromKeyboard) moreMenu.currentIndex = 1;
+                        if (index >= 0) moreMenu.currentIndex = index;
                     }
                 }
                 ToolsPopover {
                     id: toolsPopover
+                    onBackRequested: {
+                        // Returning from hover and from the explicit click
+                        // path should land on the same row of More.
+                        toolsPopover.returnToParent = true;
+                        moreMenu.dismissBranch();
+                        toolsPopover.close();
+                    }
+                    property bool returnToParent: false
+                    function restoreParent() : void {
+                        if (!toolsPopover.returnToParent || toolsPopover.visible) return;
+                        // Enter then Esc can arrive before More finishes fading out.
+                        if (moreMenu.visible && !moreMenu.opened) return;
+                        toolsPopover.returnToParent = false;
+                        if (!moreMenu.visible) moreCA.showMenu(2);
+                        moreMenu.currentIndex = 2;
+                        moreMenu.itemAt(2).forceActiveFocus(Qt.BacktabFocusReason);
+                    }
+                    onClosed: Qt.callLater(toolsPopover.restoreParent)
+                    readonly property Connections parentWatch: Connections {
+                        target: moreMenu
+                        function onClosed() { Qt.callLater(toolsPopover.restoreParent); }
+                    }
                     onCommandActivated: (commandId) => root.toolCommandRequested(commandId)
                 }
                 AppMenu {
@@ -1128,7 +1152,7 @@ Rectangle {
                         label: updateAct.text
                         showTip: false
                         onActivated: {
-                            if (updateLine.phase === "ready") AppController.installUpdate();
+                            if (updateLine.phase === "ready") AppController.updateInstallRequested();
                             else if (updateLine.can) AppController.downloadUpdate();
                             else AppController.openLatestRelease();
                         }
@@ -1462,7 +1486,7 @@ Rectangle {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: Theme.px(2)
-            color: edge.activeFocus ? Theme.focusRing : edgeArea.pressed ? Theme.accent : Theme.borderStrong
+            color: edge.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : edgeArea.pressed ? Theme.accent : Theme.borderStrong
             opacity: edge.active ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         }

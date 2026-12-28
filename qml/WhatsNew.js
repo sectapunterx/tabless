@@ -9,6 +9,9 @@
 var notes = {
     "0.13": {
         sections: [
+            { title: { en: "Desktop shortcuts (0.13.9)", ru: "Удобнее с мышью и клавиатурой (0.13.9)" },
+              body: { en: "Right-click an attachment to show it in its folder or copy its path. Search text files and logs with Ctrl+F (⌘F on Mac). Click outside the widget picker to close it. Leaving a changed layout offers to save your work.",
+                      ru: "Правый клик по вложению позволяет показать файл в папке или скопировать путь. В текстовых файлах и логах работает поиск по Ctrl+F (⌘F на Mac). Каталог виджетов закрывается кликом снаружи. При выходе из редактора можно сохранить изменения экрана." } },
             { title: { en: "Your screens (0.13.8)", ru: "Свои экраны (0.13.8)" },
               body: { en: "Use + next to Screens to start with a blank screen and add any combination of widgets. The pencil lets you replace any default screen, rearrange widgets and restore the original layout.",
                       ru: "Нажмите + рядом с «Экранами», чтобы начать с пустого экрана и собрать любой набор виджетов. Карандаш позволяет заменить любой стандартный экран, переместить виджеты и вернуть исходный вид." } },

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as QQC
 import QtQuick.Dialogs
+import "DesktopKeys.js" as DesktopKeys
 import TodoCpp
 
 // A markdown document edited where it is drawn (heap 2, APP-265/269): the
@@ -132,6 +133,7 @@ Item {
     property bool _crlf: false
     property string _srcSeen: ""
     function _setSource(t) {
+        if (findLoader) findLoader.active = false;
         root._crlf = t.indexOf("\r\n") >= 0;
         root._rawLF = root._crlf ? t.replace(/\r\n/g, "\n") : t;
         root._loading = true;
@@ -190,6 +192,50 @@ Item {
     }
     // Take what is in the open block now (before a save, a switch).
     function flush() { root._commit(); }
+
+    readonly property bool finding: findLoader.active && !!findLoader.item && (findLoader.item as NoteFindBar).visible
+    function openFind() : void {
+        if (!root.visible || root.readOnly) return;
+        if (!root.finding) {
+            root._commit();
+            const start = root.editing ? root._lineStart(src.text, view.editFirst) : 0;
+            if (root.editing) src.select(start + field.selectionStart, start + field.selectionEnd);
+            else src.cursorPosition = 0;
+        }
+        findLoader.active = true;
+        const bar = findLoader.item as NoteFindBar;
+        if (bar) bar.open();
+    }
+    onVisibleChanged: if (!visible && findLoader) findLoader.active = false
+    Loader {
+        id: findLoader
+        active: false
+        z: 30
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: Theme.spMd
+        sourceComponent: NoteFindBar {
+            id: liveFind
+            objectName: "block-find-bar"
+            editor: src
+            flickable: view
+            virtualRows: true
+            onVisibleChanged: if (!visible && view) view.findRow = -1
+            onRevealMatch: offset => {
+                if (offset < 0) { view.findRow = -1; return; }
+                const line = src.text.substring(0, offset).split("\n").length - 1;
+                view.findRow = doc.rowForLine(line);
+                if (view.findRow >= 0) view.positionViewAtIndex(view.findRow, ListView.Center);
+            }
+            onReturnToMatch: (offset, size) => {
+                if (offset < 0) { root.focusDocument(); return; }
+                const line = src.text.substring(0, offset).split("\n").length - 1;
+                root.editLine(line, true);
+                const start = offset - root._lineStart(src.text, view.editFirst);
+                if (start >= 0 && start + size <= field.length) field.select(start, start + size);
+            }
+        }
+    }
     // The caret into the document: the block it was last in, else the
     // first block, or a new one if empty. Not into a hidden editor: Return
     // there wrote into a note nobody could see (IDIOT-KNOW-2).
@@ -775,7 +821,10 @@ Item {
                 onPasteRequested: if (!root.pasteBlock()) field.paste()
                 context: root.menuTitle
                 taskLink: true
-                onAboutToShow: fieldMenu.inTable = field.length > 0 && mdEditor.tableAnchor(field.cursorPosition) === field.cursorPosition
+                onAboutToShow: {
+                    fieldMenu.inTable = field.length > 0 && mdEditor.tableAnchor(field.cursorPosition) === field.cursorPosition;
+                    fieldMenu.attachmentId = DesktopKeys.attachmentAt(field);
+                }
                 onTableAction: (op) => {
                     mdEditor.setSelection(field.selectionStart, field.selectionEnd);
                     mdEditor.tableOp(op);
@@ -920,17 +969,25 @@ Item {
                         return;
                     }
                 }
+                const vertical = event.key === Qt.Key_Up || event.key === Qt.Key_Down;
+                if (vertical && field.inputMethodComposing) return;
+                // The first and last line as drawn, not as typed: a long
+                // paragraph wraps, and ↑/↓ inside it left the block or did
+                // nothing at all instead of going up a line (dogfood
+                // 2026-10-16).
+                const caretY = vertical ? field.positionToRectangle(field.cursorPosition).y : 0;
+                const firstLine = vertical && caretY <= field.positionToRectangle(0).y + 1;
+                const lastLine = vertical && caretY >= field.positionToRectangle(field.length).y - 1;
                 // Shift+Up on the first line / Shift+Down on the last: the
                 // selection runs on into the block next to it.
                 if ((event.key === Qt.Key_Up || event.key === Qt.Key_Down) && mods === Qt.ShiftModifier) {
                     const caret = field.cursorPosition;
-                    const edge = event.key === Qt.Key_Up ? field.text.lastIndexOf("\n", caret - 1) < 0
-                                                         : field.text.indexOf("\n", caret) < 0;
-                    if (edge) root._commit();
+                    if (event.key === Qt.Key_Up ? !firstLine : !lastLine) return;
+                    root._commit();
                     const t = src.text;
                     const base = root._lineStart(t, view.editFirst);
                     const anchor = base + (caret === field.selectionStart ? field.selectionEnd : field.selectionStart);
-                    if (event.key === Qt.Key_Up && field.text.lastIndexOf("\n", caret - 1) < 0 && view.editFirst > 0) {
+                    if (event.key === Qt.Key_Up && view.editFirst > 0) {
                         let line = view.editFirst - 1;
                         while (line > 0 && t.substring(root._lineStart(t, line), root._lineEnd(t, line)).trim().length === 0) line--;
                         const row = doc.rowForLine(line);
@@ -940,7 +997,7 @@ Item {
                         return;
                     }
                     const total = root._lineCount(t);
-                    if (event.key === Qt.Key_Down && field.text.indexOf("\n", caret) < 0 && view.editLast < total - 1) {
+                    if (event.key === Qt.Key_Down && view.editLast < total - 1) {
                         let line = view.editLast + 1;
                         while (line < total - 1 && t.substring(root._lineStart(t, line), root._lineEnd(t, line)).trim().length === 0) line++;
                         const row = doc.rowForLine(line);
@@ -949,14 +1006,10 @@ Item {
                         event.accepted = true;
                         return;
                     }
+                    field.select(anchor - base, event.key === Qt.Key_Up ? 0 : field.length);
+                    event.accepted = true;
+                    return;
                 }
-                // The first and last line as drawn, not as typed: a long
-                // paragraph wraps, and ↑/↓ inside it left the block or did
-                // nothing at all instead of going up a line (dogfood
-                // 2026-10-16).
-                const caretY = field.positionToRectangle(field.cursorPosition).y;
-                const firstLine = caretY <= field.positionToRectangle(0).y + 1;
-                const lastLine = caretY >= field.positionToRectangle(field.length).y - 1;
                 if (event.key === Qt.Key_Up && mods === Qt.NoModifier && firstLine) {
                     const prev = view.editFirst - 1;
                     // Nothing above: to the start of the line, as text fields do.

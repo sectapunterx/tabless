@@ -488,7 +488,7 @@ Item {
                     Layout.topMargin: Theme.spLg
                     radius: Theme.radiusMd
                     color: Theme.panel2
-                    border.color: settingsSearch.activeFocus ? Theme.focusRing : Theme.borderStrong
+                    border.color: settingsSearch.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong
                     border.width: settingsSearch.activeFocus ? 2 : 1
                     Icon {
                         id: searchGlyph
@@ -812,7 +812,7 @@ Item {
                     model: root.resultRows
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ThinScrollBar { cue: true }
-                    activeFocusOnTab: count > 0
+                    activeFocusOnTab: activeFocus || count > 0
                     Accessible.name: I18n.t("settings.search.heading")
                     Keys.onReturnPressed: root._openResult(currentIndex)
                     Keys.onEnterPressed: root._openResult(currentIndex)
@@ -1150,7 +1150,7 @@ Item {
         if (entry.key === "settings.cal.workHours")
             return AppController.eventHourLabel(AppController.workdayStart) + " – "
                  + AppController.eventHourLabel(AppController.workdayEnd);
-        const row = _findSettingItem(entry);
+        const row = _findSettingItem(entry, true);
         if (!row || !_isRow(row)) return "";
         if (row.options) {
             const opt = row.options.find(o => String(o.value) === String(row.value));
@@ -1219,7 +1219,7 @@ Item {
     }
     // The page item that shows `entry`: a SettingsRow by its label, a
     // SettingsGroup by its title, a card by its objectName or title text.
-    function _findSettingItem(entry) {
+    function _findSettingItem(entry, rowsOnly = false) {
         const scope = _blockFor(entry.section) || bodyCol;
         if (entry.objectName && entry.objectName.length > 0)
             return _findChildByName(scope, entry.objectName);
@@ -1233,7 +1233,9 @@ Item {
                 if (!k) continue;
                 if (_isRow(k) && k.label === text) return k;
                 if (_isGroup(k) && k.title === text) return k;
-                if (!textHit && k.text === text && k.visible) textHit = k;
+                // Reading the search result's own text while resolving its
+                // value can re-enter this binding during a section change.
+                if (!rowsOnly && !textHit && k.text === text && k.visible) textHit = k;
                 const sub = walk(k);
                 if (sub) return sub;
             }
@@ -1666,6 +1668,7 @@ Item {
         }
         function _labelAt(i) {
             const o = vm.options[i];
+            if (o === undefined || o === null) return "";
             return root.opt(typeof o === "string" ? o : o.label, typeof o !== "string" && o.keepCase === true);
         }
         readonly property int current: {
@@ -1905,7 +1908,7 @@ Item {
                 y: sliderCtl.topPadding + sliderCtl.availableHeight / 2 - height / 2
                 width: 14; height: 14; radius: 7
                 color: Theme.knob
-                border.color: sliderCtl.activeFocus ? Theme.focusRing : Theme.border
+                border.color: sliderCtl.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                 border.width: sliderCtl.activeFocus ? 2 : 1
             }
         }
@@ -2977,7 +2980,7 @@ Item {
                                     elide: Text.ElideRight
                                     MouseArea { anchors.fill: parent; onDoubleClicked: colRow.renaming = true }
                                 }
-                                TextField {
+                                DesktopField {
                                     Accessible.name: I18n.t("kanban.rename")
                                     id: renameField
                                     visible: colRow.renaming
@@ -3019,7 +3022,7 @@ Item {
                                         onActivated: colRow.editingWip = true
                                     }
                                 }
-                                TextField {
+                                DesktopField {
                                     Accessible.name: I18n.t("settings.cols.wip")
                                     visible: colRow.editingWip
                                     anchors.verticalCenter: parent.verticalCenter
@@ -3089,7 +3092,7 @@ Item {
                         font.pixelSize: Theme.fsMd
                         ClickArea { id: addColMA; label: parent.text; showTip: false; onActivated: addColField.visible = true }
                     }
-                    TextField {
+                    DesktopField {
                         Accessible.name: I18n.t("settings.cols.addPh")
                         id: addColField
                         visible: false
@@ -3562,7 +3565,7 @@ Item {
                         RowLayout {
                             spacing: Theme.spMd
                             Text { text: I18n.t("common.from"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
-                            TextField {
+                            DesktopField {
                                 Accessible.name: I18n.t("common.from")
                                 objectName: "settings-quiet-from"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
@@ -3573,7 +3576,7 @@ Item {
                                 onEditingFinished: if (acceptableInput) root.set("notifications", "quietFrom", root._hhmm(text))
                             }
                             Text { text: I18n.t("common.to"); color: Theme.textMuted; font.pixelSize: Theme.fsSm }
-                            TextField {
+                            DesktopField {
                                 Accessible.name: I18n.t("common.to")
                                 objectName: "settings-quiet-to"
                                 implicitWidth: Theme.px(72); implicitHeight: Theme.px(28)
@@ -4038,7 +4041,7 @@ Item {
                     Layout.bottomMargin: Theme.spSm
                     radius: Theme.radiusMd
                     color: "transparent"
-                    border.color: keysSearch.activeFocus ? Theme.focusRing : Theme.border
+                    border.color: keysSearch.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                     border.width: keysSearch.activeFocus ? 2 : 1
                     TextField {
                         Accessible.name: I18n.t("settings.keys.search")
@@ -4096,7 +4099,7 @@ Item {
                                 readonly property bool unbound: !keyRow.rec && String(keyRow.modelData.sequence).length === 0
                                 color: keyRow.changed && !keyRow.rec && !root.quiet ? Theme.borderStrong : "transparent"
                                 border.width: keyCap.unbound && !capFocus.activeFocus ? 0 : 1
-                                border.color: keyRow.rec ? Theme.text : (capFocus.activeFocus ? Theme.focusRing : Theme.borderStrong)
+                                border.color: keyRow.rec ? Theme.text : (capFocus.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong)
                                 DashedRect {
                                     anchors.fill: parent
                                     visible: keyCap.unbound && !capFocus.activeFocus
@@ -4647,9 +4650,8 @@ Item {
                                             color: Theme.textMuted; font.pixelSize: Theme.fsSm
                                             Layout.fillWidth: true; wrapMode: Text.WordWrap
                                         }
-                                        TextEdit {
+                                        SelectableText {
                                             text: intSection.dcCode
-                                            readOnly: true; selectByMouse: true
                                             color: Theme.text; font.family: Theme.fontMono
                                             font.pixelSize: Theme.fsXl; font.weight: Theme.fwTitle
                                         }
@@ -6346,7 +6348,7 @@ Item {
                         objectName: "settings-restart-update"
                         visible: AppController.updatePhase === "ready"
                         text: I18n.t("settings.about.restartToUpdate")
-                        onActivated: AppController.installUpdate()
+                        onActivated: AppController.updateInstallRequested()
                     }
                     Rectangle {
                         objectName: "settings-update-progress"

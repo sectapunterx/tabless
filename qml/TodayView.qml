@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Shapes
 import QtQuick.Controls.Basic as QQC
@@ -1116,7 +1117,7 @@ FocusScope {
                                 radius: Theme.radiusMd
                                 color: inlineAddInput.activeFocus ? Theme.bg2 : (Style.fills ? Theme.panel : "transparent")
                                 border.width: 1
-                                border.color: inlineAddInput.activeFocus ? Theme.focusRing : Theme.border
+                                border.color: inlineAddInput.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                                 RowLayout {
                                     anchors.fill: parent
                                     anchors.leftMargin: Theme.spMd; anchors.rightMargin: Theme.spMd
@@ -1128,7 +1129,7 @@ FocusScope {
                                         font.family: Theme.fontUi
                                         font.pixelSize: Theme.fsMd
                                     }
-                                    QQC.TextField {
+                                    DesktopField {
                                         id: inlineAddInput
                                         objectName: "today-inline-add"
                                         Layout.fillWidth: true
@@ -1771,6 +1772,10 @@ FocusScope {
                             border.width: 1
                             border.color: Theme.border
                             QQC.TextArea {
+                                selectByMouse: true
+                                id: scratchArea
+                                Keys.onPressed: (event) => { DesktopKeys.atEdge(scratchArea, event); }
+                                QQC.ContextMenu.menu: TextEditMenu { editor: scratchArea }
                                 anchors.fill: parent
                                 anchors.margins: Theme.spXs
                                 wrapMode: TextEdit.Wrap

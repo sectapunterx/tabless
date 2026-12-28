@@ -1,4 +1,5 @@
 import QtQuick
+import "DesktopKeys.js" as DesktopKeys
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -1393,6 +1394,7 @@ Popup {
                         // A reminder to self: Tab makes it an ordinary task, ↓
                         // steps into the times (ReminderCapture).
                         if (root.isNew && remind.handleKey(event)) return;
+                        if (DesktopKeys.atEdge(titleField, event)) return;
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             // Ctrl+Enter is the save shortcut's. Plain Enter in a
                             // new task's title creates it, as quick capture does;
@@ -1626,7 +1628,7 @@ Popup {
                                             radius: Theme.radiusMd
                                             color: Theme.panel2
                                             border.color: deadlineField.text.length === 0
-                                                ? (deadlineField.activeFocus ? Theme.focusRing : Theme.fieldBorder)
+                                                ? (deadlineField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.fieldBorder)
                                                 : (root._deadlinePreview && root._deadlinePreview.ok
                                                     ? Theme.accent
                                                     : Theme.danger)
@@ -1938,12 +1940,23 @@ Popup {
                         background: Rectangle {
                             radius: Theme.radiusLg
                             color: Style.fills ? Theme.panel : "transparent"
-                            border.color: descField.activeFocus ? Theme.focusRing : Theme.border
+                            border.color: descField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                             border.width: descField.activeFocus ? 2 : 1
                         }
                         TextArea {
                             id: descField
-                            ContextMenu.menu: TextEditMenu { editor: descField }
+                            ContextMenu.menu: TextEditMenu {
+                                id: descMenu
+                                editor: descField
+                                onAboutToShow: descMenu.attachmentId = DesktopKeys.attachmentAt(descField)
+                            }
+                            PointHandler {
+                                acceptedButtons: Qt.RightButton
+                                onActiveChanged: {
+                                    if (active && descField.selectionStart === descField.selectionEnd)
+                                        descField.cursorPosition = descField.positionAt(point.position.x, point.position.y);
+                                }
+                            }
                             objectName: "te-desc"
                             placeholderText: I18n.t("editor.ph.desc")
                             wrapMode: TextEdit.Wrap
@@ -1965,6 +1978,7 @@ Popup {
                                 if (descMd.claimsShortcut(event.key, event.modifiers)) event.accepted = true;
                             }
                             Keys.onPressed: (event) => {
+                                if (DesktopKeys.atEdge(descField, event)) return;
                                 if (event.matches(StandardKey.Paste) && root.pasteAttachment(descField)) {
                                     event.accepted = true;
                                     return;
@@ -2054,7 +2068,7 @@ Popup {
                             }
                         }
                     }
-                    TextField {
+                    DesktopField {
                         id: checklistAddField
                         objectName: "te-checklist-add"
                         Layout.fillWidth: true
@@ -2069,7 +2083,7 @@ Popup {
                             radius: Theme.radiusMd
                             color: Style.fills ? Theme.panel : "transparent"
                             border.width: checklistAddField.activeFocus ? 2 : 1
-                            border.color: checklistAddField.activeFocus ? Theme.focusRing : Theme.border
+                            border.color: checklistAddField.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
                         }
                         Keys.onPressed: (event) => {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
@@ -2377,7 +2391,7 @@ Popup {
                                .concat([I18n.t("recur.custom")])
                         // Over the box while it is open: Enter sets the rule,
                         // Esc leaves the one there was.
-                        TextField {
+                        DesktopField {
                             id: recurCustomField
                             objectName: "te-recurrence-custom"
                             visible: recurBox._customOpen
@@ -2830,7 +2844,7 @@ Popup {
         radius: Theme.radiusMd
         color: active ? Theme.accentSoft : (segMA.containsMouse ? Theme.surfaceCardHover : (Style.fills ? Theme.panel2 : "transparent"))
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-        border.color: activeFocus ? Theme.focusRing : active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
+        border.color: activeFocus && AppController.keyboardNavigation ? Theme.focusRing : active ? Theme.withAlpha(Theme.accent, 0.5) : Theme.border
         border.width: activeFocus ? 2 : 1
         activeFocusOnTab: true
         Accessible.role: Accessible.Button

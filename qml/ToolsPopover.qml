@@ -16,7 +16,24 @@ QQC.Popup {
     width: Math.min(Theme.px(328), parent && parent.Window.window ? parent.Window.window.width - 2 * margins : Theme.px(328))
     height: Math.min(col.implicitHeight + 2 * padding,
                      parent && parent.Window.window ? parent.Window.window.height - 2 * margins : Theme.px(540))
-    onAboutToShow: toolsScroll.contentY = 0
+    focus: true
+    signal backRequested()
+    onAboutToShow: {
+        toolsScroll.contentY = 0;
+        root.currentTool = null;
+    }
+    onOpened: if (AppController.keyboardNavigation) root.move(1)
+    property Item currentTool: null
+    function move(step: int) : void {
+        const rows = [];
+        for (const child of col.children)
+            if (child instanceof ToolRow && child.visible && child.enabled) rows.push(child);
+        if (!rows.length) return;
+        const index = rows.indexOf(root.currentTool);
+        const first = step > 0 ? 0 : rows.length - 1;
+        const next = index < 0 ? first : (index + step + rows.length) % rows.length;
+        rows[next].takeFocus();
+    }
     padding: Theme.spSm
     closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
     background: PopupSurface {
@@ -83,6 +100,7 @@ QQC.Popup {
 
     component ToolRow: Item {
         id: tr
+        function takeFocus() { trCA.forceActiveFocus(Qt.TabFocusReason); }
         required property string commandId
         required property string iconName
         required property string title
@@ -143,6 +161,15 @@ QQC.Popup {
         }
         ClickArea {
             id: trCA
+            objectName: "tool-click-" + tr.commandId
+            activeFocusOnTab: activeFocus || root.currentTool === tr
+            onActiveFocusChanged: {
+                if (!activeFocus) return;
+                root.currentTool = tr;
+                if (tr.y < toolsScroll.contentY) toolsScroll.contentY = tr.y;
+                else if (tr.y + tr.height > toolsScroll.contentY + toolsScroll.height)
+                    toolsScroll.contentY = tr.y + tr.height - toolsScroll.height;
+            }
             label: tr.title
             tip: tr.subtitle
             showTip: false
@@ -152,6 +179,14 @@ QQC.Popup {
 
     contentItem: Flickable {
         id: toolsScroll
+        focus: true
+        Keys.onShortcutOverride: e => { if (e.key === Qt.Key_Escape) e.accepted = true; }
+        Keys.onEscapePressed: root.backRequested()
+        Keys.onLeftPressed: root.backRequested()
+        Keys.onDownPressed: root.move(1)
+        Keys.onUpPressed: root.move(-1)
+        Keys.onTabPressed: root.move(1)
+        Keys.onBacktabPressed: root.move(-1)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width

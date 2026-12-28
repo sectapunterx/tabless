@@ -230,7 +230,8 @@ Item {
         id: picker
         objectName: "sidebar-profile-picker"
         padding: Theme.spXs
-        width: Theme.px(272)
+        margins: Theme.spSm
+        width: Theme.popupWidth(Theme.px(272), QQC.Overlay.overlay)
         height: Math.min(Theme.px(480), pickCol.implicitHeight + 2 * Theme.spXs)
         property string syncNote: ""
         background: PopupSurface {}
@@ -261,7 +262,7 @@ Item {
             id: pickCol
             anchors.fill: parent
             spacing: Theme.spXs
-            TextField {
+            DesktopField {
                 id: search
                 objectName: "sidebar-profile-search"
                 Layout.fillWidth: true
@@ -271,7 +272,7 @@ Item {
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd
                 leftPadding: Theme.spMd
-                background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus ? Theme.focusRing : Theme.border; border.width: 1 }
+                background: Rectangle { radius: Theme.radiusMd; color: "transparent"; border.color: search.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border; border.width: 1 }
                 onTextChanged: { picker.filter = text; pickList.currentIndex = 0; }
                 Keys.onDownPressed: pickList.currentIndex = Math.min(pickList.count - 1, pickList.currentIndex + 1)
                 Keys.onUpPressed: pickList.currentIndex = Math.max(0, pickList.currentIndex - 1)
