@@ -6,10 +6,7 @@ import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // A comment being written for the ticket (APP-241). Saved here as it is
-// typed — through a close, a restart, a pull, "out of the filter". Tabless
-// never sends it: "Copy and open the ticket" puts it on the clipboard and
-// opens the ticket in the browser, and the person pastes and sends it there.
-// Copying does not clear it; "Clear" is its own action, with undo.
+// typed. Sending is a separate, explicit action gated by tracker permission.
 ColumnLayout {
     id: root
     objectName: "task-doc-draft"
@@ -17,6 +14,13 @@ ColumnLayout {
     property string taskId: ""
     property int rev: 0
     property string trackerName: ""
+    property string ticketKey: ""
+    property bool sending: false
+    property bool confirming: false
+    property string lastError: ""
+    readonly property bool writable: root.rev >= 0 && !!AppController.appSettings.integrations
+        && root.taskId.length > 0 && AppController.canPostTicketComment(root.taskId)
+    onWritableChanged: confirming = false
 
     readonly property string _stored: root.rev >= 0 && root.taskId.length > 0 ? AppController.taskCommentDraft(root.taskId) : ""
     property bool _open: false
@@ -28,7 +32,33 @@ ColumnLayout {
         saveTimer.stop();
         if (field.text !== root._stored) AppController.setTaskCommentDraft(root.taskId, field.text);
     }
-    onTaskIdChanged: { root._open = false; field.text = root._stored; }
+    onTaskIdChanged: {
+        saveTimer.stop();
+        root.sending = AppController.postingTicketComment(root.taskId);
+        root.lastError = "";
+        root.confirming = false;
+        root._open = false;
+        field.text = root._stored;
+    }
+    function askToSend() {
+        if (!root.writable || root.sending || !field.text.trim()) return;
+        root.flush();
+        root.confirming = true;
+        root.lastError = "";
+        confirmButton.forceActiveFocus();
+    }
+    Connections {
+        target: AppController
+        function onTicketCommentPosted(id, sent, message) {
+            if (id !== root.taskId) return;
+            root.sending = false;
+            root.lastError = sent ? "" : message;
+            if (sent) {
+                field.text = AppController.taskCommentDraft(id);
+                root._open = field.text.length > 0;
+            }
+        }
+    }
     on_StoredChanged: if (!field.activeFocus && field.text !== root._stored) field.text = root._stored
 
     Text {
@@ -61,7 +91,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             textFormat: Text.PlainText
-            text: I18n.t("local.draft.never").arg(root.trackerName)
+            text: I18n.t(root.writable ? "local.draft.manual" : "local.draft.never").arg(root.trackerName)
             elide: Text.ElideRight
             color: Theme.textDim
             font.family: Theme.fontUi
@@ -70,7 +100,15 @@ ColumnLayout {
     }
     QQC.TextArea {
         id: field
-        Keys.onPressed: (event) => { DesktopKeys.atEdge(field, event); }
+        readOnly: root.sending
+        Keys.onPressed: (event) => {
+            if (root.writable && (event.modifiers & Qt.ControlModifier) && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) root.askToSend();
+                return;
+            }
+            DesktopKeys.atEdge(field, event);
+        }
         QQC.ContextMenu.menu: TextEditMenu { editor: field }
         objectName: "task-doc-draft-field"
         visible: root._shown
@@ -90,7 +128,10 @@ ColumnLayout {
             border.width: 1
             border.color: field.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.border
         }
-        onTextChanged: if (field.activeFocus) saveTimer.restart()
+        onTextChanged: {
+            root.confirming = false;
+            if (field.activeFocus && !root.sending) saveTimer.restart();
+        }
         onActiveFocusChanged: if (!activeFocus) root.flush()
         Keys.onEscapePressed: { root.flush(); field.focus = false; }
     }
@@ -100,11 +141,43 @@ ColumnLayout {
         function onAboutToQuit() { root.flush(); }
     }
 
+    Text {
+        visible: root._shown && (root.lastError.length > 0 || root.confirming)
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+        text: root.lastError || I18n.t("local.draft.confirm").arg(root.trackerName).arg(root.ticketKey || root.taskId)
+        color: Theme.text
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
+    }
     RowLayout {
         visible: root._shown
         spacing: Theme.spMd
+        // Move Publish away from the first press so a double click cannot
+        // inadvertently confirm a public comment.
+        PillButton {
+            visible: root.confirming
+            text: I18n.t("common.cancel")
+            onClicked: { root.confirming = false; field.forceActiveFocus(); }
+        }
+        PillButton {
+            id: confirmButton
+            objectName: "task-doc-draft-send"
+            visible: root.writable || root.sending
+            enabled: !root.sending && field.text.trim().length > 0
+            text: I18n.t(root.sending ? "local.draft.sending" : root.confirming ? "local.draft.publish" : "local.draft.send")
+            Keys.onEscapePressed: { root.confirming = false; field.forceActiveFocus(); }
+            onClicked: {
+                if (!root.confirming) { root.askToSend(); return; }
+                root.confirming = false;
+                root.sending = true;
+                AppController.postTicketComment(root.taskId);
+            }
+        }
         PillButton {
             objectName: "task-doc-draft-copy"
+            visible: !root.writable && !root.sending
             text: I18n.t("local.draft.copyOpen")
             enabled: field.text.trim().length > 0
             onClicked: {
@@ -115,6 +188,7 @@ ColumnLayout {
         }
         PillButton {
             objectName: "task-doc-draft-clear"
+            visible: !root.sending && !root.confirming
             text: I18n.t("local.draft.clear")
             enabled: field.text.length > 0
             onClicked: {

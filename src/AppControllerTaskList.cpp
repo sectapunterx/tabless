@@ -15,7 +15,92 @@ QVariant dateOrNull(const QDateTime& d) {
   return d.isValid() ? QVariant(d) : QVariant();
 }
 
+// Only nest issues already present in the filtered personal list. A reference
+// in Jira is not permission to load the rest of the project's issues.
+QVariantList nestTickets(const QVariantList& rows) {
+  QHash<QString, QString> ids;
+  for(const QVariant& row : rows) {
+    const auto r = row.toMap();
+    if(r.value(QStringLiteral("provider")) == QStringLiteral("jira")) {
+      const auto key = r.value(QStringLiteral("key")).toString();
+      ids.insert(key, ids.contains(key) ? QString() : r.value(QStringLiteral("id")).toString());
+    }
+  }
+  QHash<QString, QString> parents;
+  for(const QVariant& row : rows) {
+    const auto r = row.toMap();
+    const auto parent = ids.value(r.value(QStringLiteral("parentKey")).toString());
+    const auto id = r.value(QStringLiteral("id")).toString();
+    if(!parent.isEmpty() && parent != id) {
+      parents.insert(id, parent);
+    }
+  }
+  // Jira has one level of sub-tasks beneath an issue. Keep malformed
+  // chains and cycles visible rather than recursively following them.
+  QHash<QString, QVariantList> children;
+  QVariantList roots;
+  for(const QVariant& row : rows) {
+    auto r = row.toMap();
+    const auto parent = parents.value(r.value(QStringLiteral("id")).toString());
+    if(parent.isEmpty() || parents.contains(parent)) {
+      roots.append(row);
+    } else {
+      r[QStringLiteral("parentId")] = parent;
+      children[parent].append(r);
+    }
+  }
+  QVariantList result;
+  result.reserve(rows.size());
+  for(const QVariant& row : std::as_const(roots)) {
+    auto r = row.toMap();
+    const auto it = children.constFind(r.value(QStringLiteral("id")).toString());
+    if(it == children.cend()) {
+      result.append(row);
+      continue;
+    }
+    const auto& subs = it.value();
+    r[QStringLiteral("childCount")] = subs.size();
+    r[QStringLiteral("childrenDone")] = std::count_if(subs.cbegin(), subs.cend(), [](const QVariant& sub) {
+      return sub.toMap().value(QStringLiteral("category")) == QStringLiteral("done");
+    });
+    result.append(r);
+    for(int j = 0; j < subs.size(); ++j) {
+      auto child = subs.at(j).toMap();
+      child[QStringLiteral("lastChild")] = j == subs.size() - 1;
+      result.append(child);
+    }
+  }
+  return result;
+}
+
 }  // namespace
+
+// Snapshot once on entering the task search. Suggestions must come from the
+// active profile even when an existing filter currently hides those tasks.
+QVariantMap AppController::taskFilterValues() const {
+  QSet<QString> remote, sources, tags;
+  for(const Task& t : m_tasks.items()) {
+    if(!t.externalProvider.isEmpty()) {
+      sources.insert(t.externalProvider);
+      if(!t.externalMeta.status.isEmpty()) {
+        remote.insert(t.externalMeta.status);
+      }
+    }
+    for(const auto& tag : t.labels) {
+      tags.insert(tag.id);
+    }
+    for(const auto& tag : t.local.tags) {
+      tags.insert(tag.id);
+    }
+  }
+  const auto sorted = [](const QSet<QString>& values) {
+    QStringList list = values.values();
+    list.sort(Qt::CaseInsensitive);
+    return list;
+  };
+  sources.insert(QStringLiteral("local"));
+  return {{QStringLiteral("remote"), sorted(remote)}, {QStringLiteral("source"), sorted(sources)}, {QStringLiteral("tag"), sorted(tags)}};
+}
 
 QVariantList AppController::taskListRows(const QString& query,
                                          const QStringList& priorities,
@@ -108,7 +193,9 @@ QVariantList AppController::taskListRows(const QString& query,
     items.append(it);
   }
 
-  const auto groups = heap::tasklist::group(items, groupBy, today);
+  const bool tree = groupBy == QStringLiteral("tickets");
+  const bool ungrouped = tree || groupBy == QStringLiteral("flat");
+  const auto groups = heap::tasklist::group(items, ungrouped ? QStringLiteral("date") : groupBy, today);
   QVariantList rows;
   rows.reserve(items.size() + groups.size());
   for(const heap::tasklist::Group& g : groups) {
@@ -125,10 +212,12 @@ QVariantList AppController::taskListRows(const QString& query,
     }
     const QString groupId = g.key + QLatin1Char(':') + g.value;
     head[QStringLiteral("groupId")] = groupId;
-    rows.append(head);
+    if(!ungrouped) {
+      rows.append(head);
+    }
     for(int i : g.members) {
       const Task& t = *src.at(i).task;
-      const QString key = externalKeyOf(t);
+      const QString key = displayTicketKey(t);
       QVariantMap r{{QStringLiteral("kind"), QStringLiteral("task")},
                     {QStringLiteral("groupId"), groupId},
                     {QStringLiteral("id"), t.id},
@@ -147,8 +236,19 @@ QVariantList AppController::taskListRows(const QString& query,
                     {QStringLiteral("changed"), dateOrNull(t.statusChangedAt)},
                     {QStringLiteral("own"), src.at(i).own},
                     {QStringLiteral("profile"), src.at(i).profile}};
+      r[QStringLiteral("provider")] = t.externalProvider;
+      r[QStringLiteral("statusName")] = src.at(i).own ? columnDisplayName(t.status) : t.status;
+      r[QStringLiteral("remoteStatus")] = t.externalMeta.status;
+      if(t.externalProvider == QStringLiteral("jira")) {
+        const auto parent = t.externalMeta.details.value(QStringLiteral("parent")).toObject();
+        const auto type = parent.value(QStringLiteral("issueType")).toString().toLower();
+        if(!parent.isEmpty() && type != QStringLiteral("epic") && type != QStringLiteral("эпик")) {
+          r[QStringLiteral("parentKey")] = parent.value(QStringLiteral("key")).toString();
+          r[QStringLiteral("parentTitle")] = parent.value(QStringLiteral("summary")).toString();
+        }
+      }
       rows.append(r);
     }
   }
-  return rows;
+  return tree ? nestTickets(rows) : rows;
 }

@@ -271,6 +271,28 @@ TEST_F(LocalFeatures, TagsAreSharedRenamedMergedAndFilteredAcrossTrackers) {
 
 // ── dogfood 2026-10-30 #12: the tracker's own links, read only ──
 
+TEST_F(LocalFeatures, IdenticalNumbersFromDifferentRepositoriesAreDistinctAndSearchable) {
+  for(const QString& repo : {QStringLiteral("acme/api"), QStringLiteral("acme/web")}) {
+    Task t;
+    t.id = repo + QStringLiteral("-42");
+    t.title = QStringLiteral("Fix cache");
+    t.status = QStringLiteral("todo");
+    t.externalProvider = QStringLiteral("github");
+    t.externalId = QStringLiteral("42");
+    t.externalMeta.project = repo;
+    t.externalMeta.status = QStringLiteral("Open");
+    app_->tasks()->upsert(t);
+    EXPECT_EQ(app_->displayKey(t.id), repo + QStringLiteral("#42"));
+  }
+  EXPECT_EQ(app_->taskListRows(QStringLiteral("#42"), {}, false, QStringLiteral("flat")).size(), 2);
+  for(const QString& query : {QStringLiteral("acme/api#42"), QStringLiteral("acme/api #42")}) {
+    const auto list = app_->taskListRows(query, {}, false, QStringLiteral("flat"));
+    ASSERT_EQ(list.size(), 1);
+    EXPECT_EQ(list.first().toMap().value(QStringLiteral("key")).toString(), QStringLiteral("acme/api#42"));
+    EXPECT_EQ(list.first().toMap().value(QStringLiteral("remoteStatus")).toString(), QStringLiteral("Open"));
+  }
+}
+
 TEST_F(LocalFeatures, TrackerRelationsReadTheIssuesAroundATicket) {
   const auto issue = [](const QString& key, const QString& type, const QString& category = QStringLiteral("new")) {
     return QJsonObject{{QStringLiteral("key"), key},
@@ -311,6 +333,27 @@ TEST_F(LocalFeatures, TrackerRelationsReadTheIssuesAroundATicket) {
   addLocal(QStringLiteral("T-1"));
 
   const QVariantMap sub = app_->trackerRelations(QStringLiteral("jira-TEL-3"));
+  const auto nested = app_->taskListRows(QString(), {}, false, QStringLiteral("tickets"));
+  const auto flat = app_->taskListRows(QString(), {}, false, QStringLiteral("flat"));
+  ASSERT_EQ(nested.size(), flat.size());
+  int parentRow = -1;
+  for(int i = 0; i < nested.size(); ++i) {
+    const auto row = nested.at(i).toMap();
+    EXPECT_EQ(row.value(QStringLiteral("kind")), QStringLiteral("task"));
+    EXPECT_FALSE(flat.at(i).toMap().contains(QStringLiteral("parentId")));
+    if(row.value(QStringLiteral("id")) == QStringLiteral("jira-TEL-2")) {
+      parentRow = i;
+      EXPECT_FALSE(row.contains(QStringLiteral("parentId"))) << "an epic is not a subtask parent";
+      EXPECT_EQ(row.value(QStringLiteral("childCount")).toInt(), 1) << "only mirrored children";
+    }
+  }
+  ASSERT_GE(parentRow, 0);
+  ASSERT_LT(parentRow + 1, nested.size());
+  EXPECT_EQ(nested.at(parentRow + 1).toMap().value(QStringLiteral("parentId")), QStringLiteral("jira-TEL-2"));
+  const auto filtered = app_->taskListRows(QStringLiteral("TEL-3"), {}, false, QStringLiteral("tickets"));
+  ASSERT_EQ(filtered.size(), 1);
+  EXPECT_FALSE(filtered.front().toMap().contains(QStringLiteral("parentId")));
+  EXPECT_EQ(filtered.front().toMap().value(QStringLiteral("parentKey")), QStringLiteral("TEL-2"));
   EXPECT_EQ(sub.value(QStringLiteral("parent")).toMap().value(QStringLiteral("localId")).toString(), QStringLiteral("jira-TEL-2"))
       << "a parent that is a card here opens here";
   EXPECT_EQ(sub.value(QStringLiteral("epic")).toMap().value(QStringLiteral("key")).toString(), QStringLiteral("TEL-1"))

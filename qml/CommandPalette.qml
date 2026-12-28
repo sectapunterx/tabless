@@ -283,7 +283,7 @@ Popup {
                 // Which note and which heading in it: profile + line alone
                 // made every note's title row the same key (KNOW-5).
                 || (e.kind === "note" ? (e.profileId || "") + "#" + (e.noteId || "") + "#" + (e.line || 0) : "")
-                || (e.kind === "docPage" ? (e.pageId || "") + "#" + (e.line || 0) : "")
+                || (e.kind === "docPage" ? (e.profileId || "") + "#" + (e.pageId || "") + "#" + (e.line || 0) : "")
                 || (e.kind === "doc" ? (e.sectionId || "") + "#" + e.label : "")
                 || (e.kind === "profile" ? e.profileId : "")
                 || e.label;
@@ -380,6 +380,11 @@ Popup {
         const firstWord = trimmed.split(/\s+/)[0];
         const ql = trimmed.toLowerCase();
         const foldedTerms = trimmed.length >= 2 ? Match.fold(trimmed).split(/\s+/).filter(w => w.length > 0) : [];
+        const noteHits = new Map();
+        if (!commandsOnly && foldedTerms.length > 0) {
+            for (const hit of AppController.searchFullText(trimmed, 0, true))
+                noteHits.set(_key(hit), hit.body);
+        }
         for (let i = 0; i < _entries.length; i++) {
             const e = _entries[i];
             if (commandsOnly && e.kind !== "command" && e.kind !== "setting") continue;
@@ -404,20 +409,18 @@ Popup {
             let snippet = "";
             // Full-text (HEAP-80): every word in the body, with a context
             // snippet. A body hit floors the entry at tier 5, below head matches.
-            const checkBody = !commandsOnly && trimmed.length >= 2 && e.body
-                              && (!bodyNotesOnly || e.kind === "note" || e.kind === "docPage");
-            if (checkBody) {
-                if (e._foldedBody === undefined) {
-                    const rawBody = e.body.length > 131072 ? e.body.substring(0, 131072) : e.body;
-                    e._foldedBody = Match.fold(rawBody);
+            const isNote = e.kind === "note" || e.kind === "docPage";
+            if (!commandsOnly && foldedTerms.length > 0 && (isNote || (!bodyNotesOnly && e.body))) {
+                let body = "";
+                if (isNote) {
+                    body = noteHits.get(_key(e)) || "";
+                } else {
+                    if (e._foldedBody === undefined) e._foldedBody = Match.fold(e.body);
+                    if (foldedTerms.every(w => e._foldedBody.indexOf(w) >= 0)) body = e.body;
                 }
-                let hit = foldedTerms.length > 0;
-                for (let w = 0; hit && w < foldedTerms.length; w++) {
-                    if (e._foldedBody.indexOf(foldedTerms[w]) < 0) hit = false;
-                }
-                if (hit) {
+                if (body) {
                     if (!bodyNotesOnly) {
-                        snippet = _snippetFor(e.body, ql.indexOf(" ") < 0 ? trimmed : firstWord);
+                        snippet = _snippetFor(body, ql.indexOf(" ") < 0 ? trimmed : firstWord);
                     } else if (score < 0) {
                         snippet = " ";
                     }

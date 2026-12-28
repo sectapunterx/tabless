@@ -59,7 +59,7 @@ Item {
         if (!host._t) return "";
         if (!host._isTicket || !host._ticket.key) return String(host._t.id);
         const name = String(host._badge.name || "");
-        return (name.length > 0 ? name + " " : "") + String(host._ticket.key);
+        return (name.length > 0 ? name + " " : "") + String(host._ticket.displayKey || host._ticket.key);
     }
 
     readonly property bool menuOpen: !!(host.menu && host.menu.visible)

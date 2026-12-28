@@ -694,7 +694,7 @@ FocusScope {
     }
     readonly property string _ciWhen: [String(root._ci.sha || ""), String(root._ci.ago || "")].filter(x => x.length > 0).join(" · ")
     readonly property string _trackerLabel: root._isTicket
-        ? ((root._badge.name || root._ticket.provider || "") + " " + (root.task.externalKey || "")).trim() : ""
+        ? ((root._badge.name || root._ticket.provider || "") + " " + (root._ticket.displayKey || root.task.externalKey || "")).trim() : ""
 
     // The plan and the comment draft live in the body's tail (see below).
     readonly property Item _tail: body.tailItem
@@ -1221,7 +1221,9 @@ FocusScope {
                     // The name the card shows: the tracker key (A3-10, A1-29).
                     objectName: "task-doc-crumb-id"
                     textFormat: Text.PlainText
-                    text: root.task.externalKey || root.taskId
+                    text: root._ticket.displayKey || root.task.externalKey || root.taskId
+                    Layout.maximumWidth: Math.max(Theme.px(84), root.width * 0.38)
+                    elide: Text.ElideMiddle
                     color: crumbIdCA.hovered ? Theme.text : Theme.textMuted
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fsXs
@@ -2469,6 +2471,7 @@ FocusScope {
                             // My draft of an answer (APP-241), under them.
                             TaskCommentDraft {
                                 id: commentDraft
+                                ticketKey: root._ticket.displayKey || root._ticket.key || ""
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.spLg
                                 visible: root._isTicket

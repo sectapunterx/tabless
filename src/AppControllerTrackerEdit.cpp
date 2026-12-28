@@ -13,7 +13,8 @@
 // - The one retry rule and the breaker (net/FeatureGate.h, feature
 //   "edit:<id>"), a cap of edits a minute, and the same failing write never
 //   sent again before its back-off (FetchBackoff as a negative cache).
-// - Comments are never sent (APP-241); nothing here writes one.
+// - Posting a new comment has its own permission and requires an explicit
+//   click. It never uses the field edit queue or replays an uncertain POST.
 
 #include "AppController.h"
 
@@ -176,6 +177,101 @@ QString AppController::trackerEditBlock(const Task& t) const {
     return QStringLiteral("readOnly");
   }
   return {};
+}
+
+bool AppController::canPostTicketComment(const QString& id) const {
+  const int row = m_tasks.indexOfId(id);
+  if(row < 0) {
+    return false;
+  }
+  const auto& t = m_tasks.items().at(row);
+  const auto& provider = t.externalProvider;
+  if((provider != QLatin1String("jira") && provider != QLatin1String("gitlab") && provider != QLatin1String("github")) ||
+     t.externalId.isEmpty() || t.externalMeta.goneUpstream || t.externalMeta.outOfScope || t.externalMeta.scope.isEmpty() ||
+     (provider != QLatin1String("jira") && t.externalMeta.project.isEmpty())) {
+    return false;
+  }
+  const auto cfg = settingsMap().value(QStringLiteral("integrations")).toMap().value(provider).toMap();
+  return cfg.value(QStringLiteral("writeComments")).toBool() && cfg.value(QStringLiteral("profileId")).toString() == activeProfileId() &&
+         trackerEnabled(provider) && t.externalMeta.scope == scopeFingerprintFor(provider) &&
+         std::any_of(m_syncProviders.cbegin(), m_syncProviders.cend(), [&provider](const auto& p) {
+           return p->id() == provider;
+         });
+}
+
+bool AppController::postingTicketComment(const QString& id) const {
+  return m_postingComments.contains(activeProfileId() + QChar('\n') + id);
+}
+
+void AppController::postTicketComment(const QString& id) {
+  if(postingTicketComment(id)) {
+    return;
+  }
+  if(!canPostTicketComment(id) || taskCommentDraft(id).trimmed().isEmpty()) {
+    emit ticketCommentPosted(id, false, tr_("draft.notAllowed"));
+    return;
+  }
+  const auto task = m_tasks.items().at(m_tasks.indexOfId(id));
+  const auto profile = activeProfileId();
+  const auto key = profile + QChar('\n') + id;
+  m_postingComments.insert(key);
+  const auto sameTask = [this, profile, id, task]() {
+    const int row = m_tasks.indexOfId(id);
+    if(activeProfileId() != profile || row < 0) {
+      return false;
+    }
+    const auto& now = m_tasks.items().at(row);
+    return now.externalProvider == task.externalProvider && now.externalId == task.externalId &&
+           now.externalMeta.project == task.externalMeta.project && now.externalMeta.scope == task.externalMeta.scope;
+  };
+  const auto finish = [this, id, key, task, sameTask](bool ok, const QString& error) {
+    if(!m_postingComments.remove(key) || !sameTask()) {
+      return;
+    }
+    if(ok) {
+      // The response can arrive after the next draft was started.
+      if(taskCommentDraft(id) == task.local.commentDraft) {
+        setTaskCommentDraft(id, {});
+      }
+      emit ticketCommentPosted(id, true, tr_("draft.posted"));
+      emit toast(tr_("draft.posted"), QStringLiteral("success"));
+      fetchTicketComments(id);
+    } else {
+      const auto message = error == QLatin1String("format") ? tr_("draft.format")
+                           : error.isEmpty()                ? tr_("draft.unknown")
+                                                            : tr_("draft.failed").arg(providerReason(error));
+      emit ticketCommentPosted(id, false, message);
+      emit toast(message, QStringLiteral("warning"));
+    }
+  };
+  ensureFreshToken(
+      task.externalProvider,
+      [this, id, task, sameTask, finish]() {
+        if(!sameTask() || !canPostTicketComment(id) || taskCommentDraft(id) != task.local.commentDraft) {
+          finish(false, tr_("draft.notAllowed"));
+          return;
+        }
+        for(const auto& provider : m_syncProviders) {
+          if(provider->id() != task.externalProvider) {
+            continue;
+          }
+          const auto interrupted = connect(provider.get(), &QObject::destroyed, this, [finish]() {
+            finish(false, {});
+          });
+          provider->postComment(task.externalId,
+                                task.externalMeta.project,
+                                task.local.commentDraft.trimmed(),
+                                [finish, interrupted](bool ok, const QString& error) {
+                                  QObject::disconnect(interrupted);
+                                  finish(ok, error);
+                                });
+          return;
+        }
+        finish(false, tr_("ticket.notConnected"));
+      },
+      [this, finish]() {
+        finish(false, tr_("ticket.notConnected"));
+      });
 }
 
 bool AppController::canEditTrackerContent(const QString& taskId) const {

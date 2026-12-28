@@ -20,10 +20,9 @@ QStringList branchPrefixes(const QString& idPrefix, const QVector<Task>& tasks) 
   // used to answer with a different task entirely.
   static const QRegularExpression keyStem(QStringLiteral("^([A-Za-z][A-Za-z0-9]*)-\\d+$"));
   for(const Task& t : tasks) {
-    if(t.externalId.isEmpty()) {
-      continue;
-    }
-    const QRegularExpressionMatch m = keyStem.match(externalKeyOf(t));
+    // Quick Capture and the CLI accept an explicit local key, even when
+    // the profile normally generates a different prefix.
+    const QRegularExpressionMatch m = keyStem.match(t.externalId.isEmpty() ? t.id : externalKeyOf(t));
     if(!m.hasMatch()) {
       continue;  // a bare issue number has no key to register
     }

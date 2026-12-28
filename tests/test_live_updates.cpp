@@ -41,6 +41,7 @@ class LiveUpdates : public ::testing::Test {
   void TearDown() override {
     app_->setAppSettingsJson(QStringLiteral("{}"));
     app_->setIntegrationSecret(QStringLiteral("jira"), QStringLiteral("token"), QString());
+    app_->setIntegrationSecret(QStringLiteral("gitlab"), QStringLiteral("token"), QString());
     app_.reset();
   }
 
@@ -104,6 +105,94 @@ class LiveUpdates : public ::testing::Test {
   std::unique_ptr<::AppController> app_;
 };
 
+TEST_F(LiveUpdates, OnlyTheConfirmedCommentIsPublishedAndFailuresKeepTheDraft) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  app_->liveTickAt(QDateTime::currentDateTime());
+  ASSERT_TRUE(pulledOnce());
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  const auto id = app_->tasks()->items().first().id;
+  app_->setTaskCommentDraft(id, QStringLiteral("Fixed in MR 73"));
+  ASSERT_FALSE(app_->canPostTicketComment(id));
+  app_->postTicketComment(id);
+  EXPECT_EQ(writes(server), 0);
+  EXPECT_FALSE(app_->taskCommentDraft(id).isEmpty());
+
+  auto settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  auto integrations = settings.value("integrations").toObject();
+  auto jira = integrations.value("jira").toObject();
+  jira.insert("writeComments", true);
+  integrations.insert("jira", jira);
+  settings.insert("integrations", integrations);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
+  ASSERT_TRUE(app_->canPostTicketComment(id));
+  const auto path = QByteArrayLiteral("POST /rest/api/3/issue/HT-5/comment");
+  server.route(path, {403, R"({"errorMessages":["Not allowed"]})", {}});
+  app_->postTicketComment(id);
+  app_->postTicketComment(id);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_EQ(writes(server), 1);
+  EXPECT_EQ(app_->taskCommentDraft(id), QStringLiteral("Fixed in MR 73"));
+  server.route(path, {201, R"({"id":"20"})", {}});
+  server.route("GET /rest/api/3/issue/HT-5/comment", {200, R"({"comments":[],"total":0})", {}});
+  app_->postTicketComment(id);
+  app_->setTaskCommentDraft(id, QStringLiteral("Another update"));
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_EQ(app_->taskCommentDraft(id), QStringLiteral("Another update"));
+  app_->postTicketComment(id);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_TRUE(app_->taskCommentDraft(id).isEmpty());
+  int posted = 0;
+  for(const auto& req : server.requests()) {
+    if(req.key() == path) {
+      ++posted;
+      EXPECT_EQ(QJsonDocument::fromJson(req.body).object().value("body").toObject().value("type").toString(), "doc");
+    }
+  }
+  EXPECT_EQ(posted, 3);
+}
+
+TEST_F(LiveUpdates, CorporateJiraPostsWikiToVersionTwo) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  server.route("GET /rest/api/2/serverInfo", {200, R"({"deploymentType":"Server"})", {}});
+  server.route("POST /rest/api/2/search", {200, searchAnswer("2026-10-19T10:00:00.000+0000"), {}});
+  auto settings = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object();
+  auto integrations = settings.value("integrations").toObject();
+  auto jira = integrations.value("jira").toObject();
+  jira.insert("writeComments", true);
+  integrations.insert("jira", jira);
+  settings.insert("integrations", integrations);
+  app_->setAppSettingsJson(QString::fromUtf8(QJsonDocument(settings).toJson()));
+  app_->liveTickAt(QDateTime::currentDateTime());
+  ASSERT_TRUE(pulledOnce());
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  const auto id = app_->tasks()->items().first().id;
+  const auto path = QByteArrayLiteral("POST /rest/api/2/issue/HT-5/comment");
+  server.route(path, {201, R"({"id":"42"})", {}});
+  server.route("GET /rest/api/2/issue/HT-5/comment", {200, R"({"comments":[],"total":0})", {}});
+  app_->setTaskCommentDraft(id, QStringLiteral("Resolved"));
+  app_->postTicketComment(id);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->postingTicketComment(id);
+  }));
+  EXPECT_TRUE(app_->taskCommentDraft(id).isEmpty());
+  int posted = 0;
+  for(const auto& req : server.requests()) {
+    if(req.key() == path) {
+      ++posted;
+      EXPECT_EQ(QJsonDocument::fromJson(req.body).object().value("body").toString(), "Resolved");
+    }
+  }
+  EXPECT_EQ(posted, 1);
+}
+
 TEST_F(LiveUpdates, OnByDefault) {
   EXPECT_TRUE(app_->liveUpdatesEnabled());
   app_->setAppSettingsJson(QStringLiteral(R"({"integrations":{"liveUpdates":false}})"));
@@ -121,8 +210,8 @@ TEST_F(LiveUpdates, ProbePullsOnlyWhenSomethingChanged) {
   EXPECT_EQ(pulls(server), 1);
   EXPECT_EQ(probes(server), 0);
 
-  // A minute on, nothing new: one probe, no pull.
-  app_->liveTickAt(QDateTime::currentDateTime().addSecs(61));
+  // One foreground tick on, nothing new: one probe, no pull.
+  app_->liveTickAt(QDateTime::currentDateTime().addSecs(15));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return probes(server) == 1 && !app_->liveProbeState(QStringLiteral("jira")).inFlight;
   }));
@@ -135,12 +224,97 @@ TEST_F(LiveUpdates, ProbePullsOnlyWhenSomethingChanged) {
 
   // An issue changed in Jira: the next probe sees it and pulls.
   server.route("POST /rest/api/3/search/jql", {200, searchAnswer("2026-10-19T10:05:00.000+0000"), {}});
-  app_->liveTickAt(QDateTime::currentDateTime().addSecs(122));
+  app_->liveTickAt(QDateTime::currentDateTime().addSecs(30));
   ASSERT_TRUE(heap::testing::waitUntil([&]() {
     return pulls(server) == 2;
   }));
   EXPECT_EQ(probes(server), 2);
   EXPECT_EQ(writes(server), 0) << "live updates only read";
+}
+
+TEST_F(LiveUpdates, NewJiraTicketAfterEmptyImportRoutesOneBackgroundNotification) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  server.route("POST /rest/api/3/search/jql", {200, R"({"issues":[]})", {}});
+  app_->setLivePresence(heap::integrations::live::Presence::Hidden);
+  QStringList routes;
+  QObject context;
+  QObject::connect(
+      app_.get(), &AppController::notification, &context, [&](const QString&, const QString&, const QString& kind, const QString& route) {
+        if(kind == QLatin1String("tracker")) {
+          routes.append(route);
+        }
+      });
+  const auto now = QDateTime::currentDateTime();
+  app_->liveTickAt(now);
+  ASSERT_TRUE(pulledOnce());
+  EXPECT_TRUE(routes.isEmpty());
+  server.route("POST /rest/api/3/search/jql", {200, searchAnswer("2026-10-19T10:05:00.000+0000"), {}});
+  app_->liveTickAt(now.addSecs(30));
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !routes.isEmpty();
+  }));
+  EXPECT_TRUE(routes.first().endsWith(QLatin1String("jira-HT-5")));
+  app_->liveTickAt(now.addSecs(60));
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return probes(server) == 2 && !app_->liveProbeState(QStringLiteral("jira")).inFlight;
+  }));
+  EXPECT_EQ(routes.size(), 1);
+  EXPECT_EQ(writes(server), 0);
+}
+
+TEST_F(LiveUpdates, TraySeesGitlabPipelineFinishWithoutPullingAllIssues) {
+  FakeHttpServer server;
+  const auto id = QStringLiteral("gitlab");
+  const QByteArray mrPath = "GET /api/v4/projects/team%2Frepo/merge_requests/7";
+  server.route("GET /api/v4/issues", {200, "[]", {{"ETag", "\"unchanged\""}}});
+  server.route("GET /api/v4/merge_requests",
+               {200,
+                R"([{"iid":7,"title":"Compile","state":"opened",
+    "web_url":"https://git.example/team/repo/-/merge_requests/7","sha":"abcdef"}])",
+                {}});
+  server.route(mrPath, {200, R"({"sha":"abcdef","head_pipeline":{"id":12,"status":"running"}})", {}});
+  app_->setIntegrationSecret(id, QStringLiteral("token"), QStringLiteral("tok"));
+  app_->setAppSettingsJson(
+      QStringLiteral(R"({"integrations":{"gitlab":{"connected":true,"host":"%1","mrRoles":"author"}}})").arg(server.base()));
+  app_->setLivePresence(heap::integrations::live::Presence::Hidden);
+  int notifications = 0;
+  QObject context;
+  QObject::connect(app_.get(), &AppController::notification, &context, [&](const QString&, const QString&, const QString& kind) {
+    if(kind == QLatin1String("ciPassed")) {
+      ++notifications;
+    }
+  });
+  const auto now = QDateTime::currentDateTime();
+  app_->liveTickAt(now);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return app_->liveProbeState(id).lastPull.isValid() && !app_->syncing();
+  }));
+  ASSERT_EQ(app_->tasks()->rowCount(), 1);
+  const auto state = [&]() {
+    return app_->tasks()->items().first().externalMeta.details.value(QStringLiteral("pipeline")).toString();
+  };
+  ASSERT_EQ(state(), QStringLiteral("running"));
+  const auto firstPull = app_->liveProbeState(id).lastPull;
+  server.route(mrPath, {200, R"({"sha":"abcdef","head_pipeline":{"id":12,"status":"success"}})", {}});
+  app_->liveTickAt(now.addSecs(30));
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return state() == QLatin1String("success");
+  }));
+  EXPECT_EQ(notifications, 1);
+  server.route("GET /api/v4/issues", {304, "", {}});
+  app_->liveTickAt(now.addSecs(60));
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return !app_->liveProbeState(id).inFlight;
+  }));
+  EXPECT_EQ(app_->liveProbeState(id).lastPull, firstPull);
+  const auto last = server.requests().last();
+  EXPECT_TRUE(last.query.contains("scope=assigned_to_me"));
+  EXPECT_TRUE(last.query.contains("order_by=updated_at"));
+  EXPECT_TRUE(last.query.contains("per_page=1"));
+  EXPECT_EQ(last.headers.value("if-none-match"), "\"unchanged\"");
+  EXPECT_EQ(notifications, 1);
+  EXPECT_EQ(writes(server), 0);
 }
 
 TEST_F(LiveUpdates, OffMeansNoRequestAtAll) {

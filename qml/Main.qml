@@ -527,13 +527,16 @@ ApplicationWindow {
     readonly property var _sortOption: {
         const ids = ["manual", "priority", "due", "updated", "title", "id"];
         const base = win.boardSortMode.endsWith("-desc") ? win.boardSortMode.slice(0, -5) : win.boardSortMode;
+        const items = ids.map(id => ({ id: id, label: I18n.t("filter.sort." + id) }));
+        if (Workspace.cardField("nextStep"))
+            items.push({ id: "showNext", label: I18n.t("board.nextStep"), ticked: AppController.appSettings.boardNextStep === true });
         return { label: I18n.t("filter.sortBy").replace(/:\s*$/, ""), current: base,
                  value: I18n.t("filter.sort." + base),
-                 items: ids.map(id => ({ id: id, label: I18n.t("filter.sort." + id) })) };
+                 items: items };
     }
     property string listGroupBy: {
         const g = _settingsObject().listGroupBy;
-        return ["date", "status", "priority", "profile", "month"].indexOf(g) >= 0 ? g : "date";
+        return ["tickets", "flat", "date", "status", "priority", "profile", "month"].includes(g) ? g : "tickets";
     }
     function setListGroupBy(g) {
         win.listGroupBy = g;
@@ -542,7 +545,7 @@ ApplicationWindow {
         AppController.appSettingsJson = JSON.stringify(s);
     }
     readonly property var _groupOption: {
-        const ids = ["date", "status", "priority", "profile"];
+        const ids = ["tickets", "flat", "status", "date", "priority", "profile"];
         if (win._archiveQuery) ids.push("month");
         return { label: I18n.t("list.groupBy"), current: win.listGroupEffective,
                  value: I18n.t("list.groupBy." + win.listGroupEffective),
@@ -561,7 +564,7 @@ ApplicationWindow {
     }
     // By date an archive is one "Earlier" heap: it goes by month unless
     // another grouping was picked.
-    readonly property string listGroupEffective: win._archiveQuery && win.listGroupBy === "date" ? "month" : win.listGroupBy
+    readonly property string listGroupEffective: win._archiveQuery && ["date", "tickets", "flat"].includes(win.listGroupBy) ? "month" : win.listGroupBy
 
     // Search, priority chips, sort and the archived / done toggles survive a
     // restart (TASKS-22): they lived only on the window, so every launch
@@ -1853,7 +1856,11 @@ ApplicationWindow {
                 // Board: the sort; List: the grouping (APP-262/263).
                 option: view === "board" ? win._sortOption : view === "list" ? win._groupOption : null
                 onOptionPicked: (id) => {
-                    if (topBar.view === "board") win.boardSortMode = id;
+                    if (id === "showNext") {
+                        const settings = win._settingsObject();
+                        settings.boardNextStep = !settings.boardNextStep;
+                        AppController.appSettingsJson = JSON.stringify(settings);
+                    } else if (topBar.view === "board") win.boardSortMode = id;
                     else win.setListGroupBy(id);
                 }
                 onZoomSelected: (id) => AppController.currentView = id
@@ -1878,7 +1885,14 @@ ApplicationWindow {
                     interval: 120
                     onTriggered: win.searchText = topBar.searchText
                 }
-                onLeaveRequested: win.focusActiveView()
+                onLeaveRequested: {
+                    // Enter hands the next key to the results immediately.
+                    // Never let it act on a row from the previous query.
+                    searchApply.stop();
+                    win.searchText = topBar.searchText;
+                    if (win._listOn && listLoader.item) listLoader.item.flushPendingSearch();
+                    win.focusActiveView();
+                }
                 onSeenBeforeActivated: (hit) => win.openSeenBefore(hit)
                 resultCount: _taskish ? filterBar._fc.total : -1
                 // Ctrl S in the field (A6-25): the typed filter applies first.
@@ -2281,9 +2295,13 @@ ApplicationWindow {
                         // strip of the board (Pick-Narrow); on `f` the whole
                         // area (Pick-Full). Whole pixels: a half one put every
                         // line of text in it between two.
-                        width: taskDoc.full ? parent.width
-                             : win.smallScreen ? Math.max(Math.min(parent.width, Theme.px(640)), parent.width - Theme.taskSheetPeek)
-                             : Math.min(parent.width, win.width / Theme.scale >= 1800 ? Theme.taskSheetWidthWide : Theme.taskSheetWidth)
+                        readonly property bool locatingParent: boardLoader.visible && !!boardLoader.item && taskDoc.opened
+                            && boardLoader.item["highlightedParent"] === taskDoc.taskId && !taskDoc.full
+                        readonly property real normalWidth: win.smallScreen
+                            ? Math.max(Math.min(parent.width, Theme.px(640)), parent.width - Theme.taskSheetPeek)
+                            : Math.min(parent.width, win.width / Theme.scale >= 1800 ? Theme.taskSheetWidthWide : Theme.taskSheetWidth)
+                        width: taskDoc.full ? parent.width : !locatingParent ? normalWidth
+                             : Math.min(normalWidth, Math.max(Theme.px(620), parent.width - Theme.px(365)))
                         windowWidth: win.width
                         z: 60
                         onClosed: taskId => win.panelClosed("task:" + taskId)
@@ -2331,6 +2349,7 @@ ApplicationWindow {
                 Component {
                     id: boardComp
                     KanbanBoard {
+                        coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onCreateInStatus: (s) => win.newTask(s)
                         onResetFilterRequested: win.resetTaskFilter()
@@ -3573,7 +3592,7 @@ ApplicationWindow {
     }
     function _boardCursorShown() {
         const bi = win._cursorView();
-        return !!bi && bi["cursorVisible"] === true;
+        return !!bi && (bi["cursorVisible"] === true || !!bi["highlightedParent"]);
     }
     function _clearBoardCursor() {
         const bi = win._cursorView();

@@ -12,6 +12,8 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <functional>
+
 namespace heap::integrations {
 
 // Abstract interface every tracker connector (Jira / GitHub / GitLab) will
@@ -56,6 +58,13 @@ class IntegrationProvider : public QObject {
   // "unsupported" so a provider that has no comment endpoint needs no code.
   virtual void fetchComments(const QString& externalId, const QString& /*project*/) {
     emit commentsFetched(externalId, {}, QStringLiteral("unsupported"));
+  }
+
+  // Only from a user-confirmed draft. Never queued, retried or sent on sync.
+  using CommentResult = std::function<void(bool, const QString&)>;
+
+  virtual void postComment(const QString&, const QString&, const QString&, const CommentResult& done) {
+    done(false, QStringLiteral("unsupported"));
   }
 
   // CI of a merge / pull request (APP-318), on demand. `ref` is what the
@@ -223,6 +232,8 @@ class IntegrationProvider : public QObject {
   // changed in the window (the tracker's clock), invalid when none was.
   // `retryAfter` is the server's Retry-After in seconds, 0 when it gave none.
   void changesProbed(bool ok, int httpStatus, int retryAfter, const QDateTime& newest, const QString& error);
+  // A single open MR's CI changed without touching the issue list.
+  void reviewCiUpdated(const ExternalTask& review);
   // checkIssue's answer. `httpStatus` 0 with ok=false means the tracker was
   // never reached (offline). `remoteStatus` is as a pull would report it;
   // `filterMatch` is FilterIn, FilterOut or FilterUnknown.

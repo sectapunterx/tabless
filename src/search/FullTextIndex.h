@@ -18,11 +18,16 @@ class FullTextIndex {
     QString label;
     QString body;
     QString lowerHaystack;
+    qsizetype bodyStart = 0;
     int line = 0;
   };
 
-  QVariantList search(
-      const QVector<Profile>& profiles, const QString& query, int limit, const QString& notesLabel, const QString& docsLabel) const;
+  QVariantList search(const QVector<Profile>& profiles,
+                      const QString& query,
+                      int limit,
+                      const QString& notesLabel,
+                      const QString& docsLabel,
+                      bool paletteSnapshot = false) const;
 
   QVariantList entriesForProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
 

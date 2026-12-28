@@ -391,8 +391,56 @@ Item {
     property string _focusPulseStatus: ""
     property string _spotlightTaskId: ""
     property int _spotlightSeq: 0
-    function revealTask(taskId) {
-        if (!taskId || taskId.length === 0) return;
+    readonly property bool showNextStep: AppController.appSettings.boardNextStep === true
+    property string highlightedParent: ""
+    property real coveredWidth: 0
+    onCoveredWidthChanged: {
+        if (root.highlightedParent && root.coveredWidth > 0) Qt.callLater(root._locateParent);
+        else if (root.coveredWidth === 0) hscroll.returnToBounds();
+    }
+    // Highlight immediately. Moving a column under the pointer before the
+    // second press would turn a double click into two unrelated actions.
+    Timer {
+        id: locateLater
+        readonly property var hints: Qt.styleHints
+        interval: hints.mouseDoubleClickInterval
+        onTriggered: root._locateParent()
+    }
+    function _locateParent() {
+        const id = root.highlightedParent;
+        if (!id) return;
+        const status = root._statusOfTask(id);
+        if (root.isFolded(status)) root.toggleCollapsed(status);
+        if (root.isAutoStrip(status)) root._wantOpen = status;
+        Qt.callLater(function() {
+            if (id !== root.highlightedParent) return;
+            if (!root.revealTask(id, true)) {
+                root.highlightedParent = "";
+                const task = AppController.taskById(id);
+                AppController.showToast(I18n.t("board.parentFiltered").arg(task && task.ticket ? task.ticket.key : id));
+            }
+        });
+    }
+    function followParent(childId, open) {
+        const issue = AppController.trackerRelations(childId).parent;
+        if (!issue) return;
+        locateLater.stop();
+        root.highlightedParent = String(issue.localId || "");
+        if (!root.highlightedParent) {
+            if (open && AppController.isSafeLink(String(issue.url || ""))) AppController.openExternalLink(issue.url);
+            else AppController.showToast(I18n.t("board.parentMissing").arg(issue.key));
+            return;
+        }
+        root.cursorVisible = false;
+        if (open) {
+            root._locateParent();
+            root.taskClicked(root.highlightedParent);
+        } else {
+            locateLater.restart();
+        }
+    }
+    function revealTask(taskId, keepVisible) {
+        if (!taskId || taskId.length === 0) return false;
         for (let c = 0; c < colRepeater.count; c++) {
             const col = colRepeater.itemAt(c);
             const taskList = col ? col["taskList"] : null;
@@ -402,13 +450,16 @@ Item {
             const row = ids.indexOf(taskId);
             if (row < 0) continue;
             const maxX = Math.max(0, hscroll.contentWidth - hscroll.width);
-            colScrollAnim.to = Math.max(0, Math.min(col.x, maxX));
-            colScrollAnim.restart();
-            taskList.positionViewAtIndex(row, ListView.Center);
+            if (!keepVisible || col.x < hscroll.contentX || col.x + col.width > hscroll.contentX + hscroll.width - root.coveredWidth) {
+                colScrollAnim.to = Math.max(0, Math.min(col.x, maxX));
+                colScrollAnim.restart();
+            }
+            taskList.positionViewAtIndex(row, keepVisible ? ListView.Contain : ListView.Center);
             root._spotlightTaskId = taskId;
             root._spotlightSeq++;
-            return;
+            return true;
         }
+        return false;
     }
     NumberAnimation {
         id: colScrollAnim
@@ -497,6 +548,7 @@ Item {
     // selected after its editor closed.
     property bool cursorVisible: false
     function clearCursor() {
+        root.highlightedParent = "";
         root.cursorTaskId = "";
         root.cursorVisible = false;
     }
@@ -561,6 +613,7 @@ Item {
         root._seeCursor();
     }
     onCursorVisibleChanged: {
+        if (root.cursorVisible) root.highlightedParent = "";
         if (root.cursorVisible) Qt.callLater(root.revealCursor);
         root._seeCursor();
     }
@@ -955,7 +1008,7 @@ Item {
         anchors.rightMargin: Theme.pagePadX
         anchors.topMargin: Style.fills ? Theme.spXs : Theme.px(16)
         anchors.bottomMargin: Theme.sp2xl
-        contentWidth: rowL.implicitWidth
+        contentWidth: rowL.implicitWidth + root.coveredWidth
         contentHeight: height
         flickableDirection: Flickable.HorizontalFlick
         clip: true
@@ -1901,6 +1954,8 @@ Item {
 
                                 delegate: TaskCard {
                                             id: tc
+                                            readonly property var columnView: tc.ListView.view
+                                            readonly property var ownerBoard: tc.columnView && tc.columnView.column ? tc.columnView.column.board : null
                                             boardKeys: true
                                             required property string id
                                             required property string title
@@ -1976,6 +2031,9 @@ Item {
                                                 else if (root.hoveredTaskId === tc.id) root.hoveredTaskId = "";
                                             }
                                             task: taskData
+                                            showNextStep: !!tc.ownerBoard && tc.ownerBoard.showNextStep
+                                            parentHighlighted: !!tc.ownerBoard && tc.ownerBoard.highlightedParent === tc.id
+                                            onParentRequested: (open) => { if (tc.ownerBoard) tc.ownerBoard.followParent(tc.id, open); }
                                             cursored: root.cursorVisible && root.cursorTaskId === tc.id
                                             spotlightSeq: root._spotlightTaskId === tc.id ? root._spotlightSeq : 0
                                             dragLayer: boardDragLayer
@@ -1997,6 +2055,7 @@ Item {
                                             // and keyboard never disagree about
                                             // where "here" is.
                                             onClicked: {
+                                                if (tc.ownerBoard && !tc.parentHighlighted) tc.ownerBoard.highlightedParent = "";
                                                 root.cursorTaskId = tc.id;
                                                 root.cursorVisible = false;
                                                 root.taskClicked(tc.id);

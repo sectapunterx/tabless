@@ -47,6 +47,62 @@ TestCase {
         return l._all.filter(r => r.kind === "group").map(r => r.groupId);
     }
 
+    function test_personal_tickets_across_statuses() {
+        const home = AppController.activeProfileId;
+        const tasks = [
+            { id: "TREE-1", title: "Payment", status: "todo", priority: "P1",
+              externalId: "PAY-482", externalProvider: "jira", externalUrl: "https://jira.example.invalid/browse/PAY-482" },
+            { id: "TREE-2", title: "Provider timeout", status: "prog", priority: "P2",
+              externalId: "PAY-484", externalProvider: "jira", externalUrl: "https://jira.example.invalid/browse/PAY-484",
+              externalMeta: { remoteDetails: { parent: { key: "PAY-482", summary: "Payment", issueType: "Task" } } } }
+        ];
+        AppController.importProfileFromJson(JSON.stringify({profile: {
+            id: "ticket-tree", name: "Ticket tree", color: "#5cc2dd", tasks: tasks,
+            statuses: [{id: "todo", name: "To do", color: "#888888"}, {id: "prog", name: "Doing", color: "#7788bb"}]
+        }}), true);
+        const imported = AppController.activeProfileId;
+        verify(imported !== home);
+        try {
+            const l = makeList("", "tickets");
+            tryCompare(l, "taskCount", 2);
+            compare(l._rows[0].key, "PAY-482");
+            compare(l._rows[1].key, "PAY-484");
+            const parentId = l._rows[0].id, childId = l._rows[1].id;
+            const view = findChild(l, "task-list");
+            waitForRendering(l);
+            const toggle = findChild(view.itemAtIndex(0), "list-fold-parent");
+            verify(toggle.visible);
+            mouseClick(toggle);
+            compare(l._taskIds(), [parentId]);
+            l.revealTask(childId);
+            compare(l._taskIds(), [parentId, childId]);
+            l.groupBy = "flat";
+            l.refresh();
+            verify(!l._rows.some(r => r.parentId));
+            l.groupBy = "status";
+            l.refresh();
+            compare(groups(l).length, 2);
+            l.visible = false;
+            const board = createTemporaryQmlObject('import TodoCpp; KanbanBoard { anchors.fill: parent }', host);
+            waitForRendering(board);
+            const link = findChild(board._cardItem(childId), "tc-parent-link");
+            verify(link.visible);
+            const opened = [];
+            board.taskClicked.connect(id => opened.push(id));
+            mouseClick(link);
+            compare(board.highlightedParent, parentId);
+            compare(opened.length, 0);
+            mouseDoubleClickSequence(link);
+            compare(opened, [parentId]);
+            tryVerify(() => board._cardItem(parentId).parentHighlighted);
+            board.clearCursor();
+            compare(board.highlightedParent, "");
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(imported);
+        }
+    }
+
     function test_groups_by_date_with_no_date_folded() {
         add({ id: "TLV-1", title: "tlv today", scheduledAt: day(0) });
         add({ id: "TLV-2", title: "tlv tomorrow", scheduledAt: day(1) });

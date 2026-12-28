@@ -76,7 +76,7 @@ struct TaskLocal {
   QDateTime myDueBase;
   QVector<LocalTag> tags;
   QVector<LocalLink> related;
-  // A comment being written for the tracker (APP-241). heap never sends it.
+  // Local draft. Sync never publishes this text.
   QString commentDraft;
   // The column a task was in when "Done" (d) took it out, so a second d puts
   // it back there (APP-268).

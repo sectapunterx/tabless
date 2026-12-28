@@ -332,6 +332,8 @@ QtObject {
     // accent (soft violet in Tabless), a bug in the danger red, a story in a
     // softened green; every other type stays muted.
     readonly property color typeEpic:    accent
+    readonly property color jiraMark: dark ? "#84b4ff" : "#2363c8"
+    readonly property color gitlabMark: dark ? "#ff9d67" : "#d45418"
     readonly property color typeBug:     danger
     readonly property color typeStory:   Presets.mix(String(success), String(textMuted), 0.25)
 

@@ -21,7 +21,7 @@ constexpr int kRequestTimeoutMs = 10000;
 
 bool changesData(Verb v) {
   return v == Verb::Add || v == Verb::Done || v == Verb::Sched || v == Verb::Due || v == Verb::Est || v == Verb::Someday ||
-         v == Verb::Timer || v == Verb::Focus || v == Verb::Note || v == Verb::Sync;
+         v == Verb::Timer || v == Verb::Focus || v == Verb::Note || v == Verb::Log || v == Verb::Sync;
 }
 
 std::optional<Snapshot> readSnapshot(QString* error) {
@@ -86,7 +86,10 @@ std::optional<int> runQuery(Request request) {
     write(false, QStringLiteral("tabless %1\n").arg(QStringLiteral(HEAP_VERSION)));
     return kExitOk;
   }
-  if(changesData(request.verb) || request.verb == Verb::Open || request.verb == Verb::Waits || request.verb == Verb::Next) {
+  // Only commands implemented by answer() can run from a snapshot. All
+  // others (including read-only error history) need the full controller.
+  if(request.verb != Verb::Now && request.verb != Verb::Status && request.verb != Verb::List && request.verb != Verb::Today &&
+     request.verb != Verb::Standup) {
     return std::nullopt;
   }
   if(request.verb == Verb::Now || request.verb == Verb::Status) {

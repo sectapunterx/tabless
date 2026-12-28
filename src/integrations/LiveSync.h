@@ -18,7 +18,7 @@ namespace heap::integrations::live {
 // HTTPS endpoint to call — a desktop app behind a NAT has none, and a relay
 // in between would be a server that sees every ticket. So "as soon as it
 // changes in Jira" is approximated from this side: while Tabless is open, a
-// cheap question every minute or so — "did anything in my filter change since
+// small query every 15–30 seconds — "did anything in my filter change since
 // the last pull?" (one issue, one field) — and the real pull only when the
 // answer is yes. On top of that, a catch-up pull when the user comes back to
 // the window after a while, when the machine wakes up and when the network
@@ -41,9 +41,9 @@ enum class Presence : std::uint8_t {
   Hidden,      // minimised or closed to the tray
 };
 
-inline constexpr int kProbeActiveSecs = 60;
-inline constexpr int kProbeBackgroundSecs = 5 * 60;
-inline constexpr int kProbeHiddenSecs = 15 * 60;
+inline constexpr int kProbeActiveSecs = 15;
+inline constexpr int kProbeBackgroundSecs = 30;
+inline constexpr int kProbeHiddenSecs = 30;
 // Windows' battery saver: nobody is waiting on a ticket badly enough to
 // spend a laptop's last percent on it.
 inline constexpr int kProbeSaverSecs = 15 * 60;

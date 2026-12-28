@@ -24,6 +24,8 @@
 
 #include <gtest/gtest.h>
 
+#include <tuple>
+
 using namespace heap::integrations;
 
 namespace {
@@ -1111,6 +1113,66 @@ class PagingWalk : public ::testing::Test {
     }
   }
 };
+
+TEST_F(PagingWalk, PostsToTheActualIssueOrMergeRequestWithoutListParameters) {
+  for(const auto& [forge, issue, endpoint] : {std::tuple{"gitlab", "!7", "/api/v4/projects/org%2Frepo/merge_requests/7/notes"},
+                                              std::tuple{"gitlab", "7", "/api/v4/projects/org%2Frepo/issues/7/notes"},
+                                              std::tuple{"github", "7", "/repos/org/repo/issues/7/comments"}}) {
+    heap::testing::FakeHttpServer srv;
+    auto d = *findDescriptor(QString::fromLatin1(forge));
+    d.baseUrlTemplate = srv.base();
+    RestIssueProvider provider(d);
+    provider.setConfig({{QStringLiteral("token"), QStringLiteral("test")}});
+    const auto path = QByteArray("POST ") + endpoint;
+    srv.route(path, {201, R"({"id":73})", {}});
+    bool answered = false;
+    provider.postComment(QString::fromLatin1(issue), QStringLiteral("org/repo"), QStringLiteral("Ready"), [&](bool ok, const QString&) {
+      EXPECT_TRUE(ok);
+      answered = true;
+    });
+    ASSERT_TRUE(heap::testing::waitUntil([&]() {
+      return answered;
+    }));
+    ASSERT_EQ(srv.requests().size(), 1);
+    EXPECT_EQ(srv.requests().first().keyWithQuery(), path);
+    EXPECT_EQ(QJsonDocument::fromJson(srv.requests().first().body).object().value("body").toString(), "Ready");
+  }
+}
+
+TEST_F(PagingWalk, GithubProbesOneIssueAndHonoursServerBackoff) {
+  heap::testing::FakeHttpServer srv;
+  ProviderDescriptor d = *findDescriptor(QStringLiteral("github"));
+  d.baseUrlTemplate = srv.base();
+  RestIssueProvider provider(d);
+  provider.setConfig({{QStringLiteral("repo"), QStringLiteral("org/name")}, {QStringLiteral("token"), QStringLiteral("test")}});
+  ASSERT_TRUE(provider.canProbeChanges());
+  int responses = 0;
+  int retry = 0;
+  QDateTime updated;
+  QObject::connect(&provider, &IntegrationProvider::changesProbed, &provider, [&](bool ok, int status, int after, const QDateTime& newest) {
+    ++responses;
+    EXPECT_EQ(ok, status == 200);
+    retry = after;
+    updated = newest;
+  });
+  srv.route("GET /repos/org/name/issues", {200, R"([{"updated_at":"2026-10-19T13:42:00Z"}])", {}});
+  provider.probeChanges(3);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return responses == 1;
+  }));
+  EXPECT_EQ(updated, QDateTime::fromString(QStringLiteral("2026-10-19T13:42:00Z"), Qt::ISODate));
+  const auto q = srv.requests().first().query;
+  EXPECT_TRUE(q.contains("sort=updated"));
+  EXPECT_TRUE(q.contains("direction=desc"));
+  EXPECT_TRUE(q.contains("per_page=1"));
+  EXPECT_FALSE(q.contains("per_page=100"));
+  srv.route("GET /repos/org/name/issues", {429, "{}", {{"Retry-After", "90"}}});
+  provider.probeChanges(3);
+  ASSERT_TRUE(heap::testing::waitUntil([&]() {
+    return responses == 2;
+  }));
+  EXPECT_EQ(retry, 90);
+}
 
 TEST_F(PagingWalk, FollowsTheLinkHeaderToTheLastPage) {
   heap::testing::FakeHttpServer srv;

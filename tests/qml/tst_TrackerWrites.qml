@@ -75,6 +75,10 @@ TestCase {
             tryVerify(function () { return card.visible; }, 1000);
             // "Запись в <tracker>": выключено | включено (DG-093).
             const sw = find(card, "int-write-status-" + id);
+            const comments = find(card, "int-write-comments-" + id);
+            verify(comments !== null);
+            compare(comments.visible, ["jira", "gitlab", "github"].includes(id));
+            compare(comments.value, "off");
             verify(sw !== null, id + " has no write row");
             compare(sw.visible, catalog[i].writesStatus === true, id + ": write row shown on the wrong tracker");
             if (!sw.visible) continue;
@@ -97,6 +101,12 @@ TestCase {
         tryVerify(function () { card = find(sv, "int-card-gitlab"); return card !== null; }, 2000);
         sv.pickedTracker = "gitlab";
         const sw = find(card, "int-write-status-gitlab");
+        const comments = find(card, "int-write-comments-gitlab");
+        comments.clicked();
+        tryCompare(comments, "value", "on");
+        compare(sw.value, "off");
+        comments.clicked();
+        tryCompare(comments, "value", "off");
         sw.clicked();
         tryVerify(function () { return AppController.trackerWriteEnabled("gitlab"); }, 1000, "picking on did not switch it on");
         compare(AppController.trackerWriteProviders, ["gitlab"]);

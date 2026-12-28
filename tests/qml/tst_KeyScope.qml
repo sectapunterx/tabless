@@ -322,7 +322,10 @@ TestCase {
         const te = popup("TaskEditor");
         const search = byName(tc.win.contentItem, "topbar-search");
         search.forceActiveFocus();
-        keyClick(Qt.Key_S);
+        // A free-text query with no matching completion. Down + Return on
+        // a suggested field now accepts it (covered by QueryChips).
+        keyClick(Qt.Key_Z);
+        keyClick(Qt.Key_X);
         keyClick(Qt.Key_Down);
         compare(b.cursorTaskId, cursor, "Down in the search moved the board cursor");
         keyClick(Qt.Key_Return);

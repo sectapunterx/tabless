@@ -16,13 +16,14 @@ ColumnLayout {
 
     // The card's model row (roles as properties).
     property var task: null
+    property bool showStep: true
 
     readonly property var _local: root.task && root.task.local ? root.task.local : ({})
     readonly property var _cl: root.task && root.task.checklist ? root.task.checklist : ({})
     readonly property string nextStep: String(root._cl.next || "")
     readonly property var _tags: root._local.tags || []
     readonly property bool _marks: !!root._local.notes || !!root._local.draft || root._tags.length > 0 || !!root._local.trackerChanged
-    readonly property bool hasContent: root.nextStep.length > 0 || root._marks
+    readonly property bool hasContent: (showStep && root.nextStep.length > 0) || root._marks
     // Facts for the card's tooltip: estimate against time spent, links.
     readonly property string tip: {
         if (!root.task) return "";
@@ -57,7 +58,7 @@ ColumnLayout {
         objectName: "tc-next-step"
         readonly property string nextId: String(root._cl.nextId || "")
         Layout.fillWidth: true
-        visible: root.nextStep.length > 0 && Workspace.cardField("nextStep")
+        visible: root.showStep && root.nextStep.length > 0 && Workspace.cardField("nextStep")
         text: (nextId.length > 0 && nextHover.hovered ? "☐ " : "→ ") + root.nextStep
         textFormat: Text.PlainText
         elide: Text.ElideRight
