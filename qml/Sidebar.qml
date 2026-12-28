@@ -55,7 +55,6 @@ Rectangle {
     signal toggleRequested()
     signal newTaskRequested()
     signal paletteRequested()
-    signal openHotkeys(Item anchor)
 
     // ── Profile (forwarded from the switcher) ──
     signal syncStatusRequested()
@@ -121,9 +120,6 @@ Rectangle {
         target: AppController
         function onActiveProfileChanged() { activity.close(); }
     }
-
-    // Popovers opened from the keyboard sit by the Settings row.
-    property alias hotkeysAnchor: settingsRow
 
     // Transient arrival/origin beacon used when navigation jumps here or a
     // secondary tool is opened via keyboard/palette.

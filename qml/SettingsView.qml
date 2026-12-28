@@ -26,6 +26,7 @@ import "SettingsPlace.js" as Place
 
 Item {
     id: root
+    property var settingsBus: null
 
     // ── Sections (left nav) ───────────────────────────────────────────
     readonly property var allSections: Idx.SECTIONS.map((s) => ({
@@ -3934,11 +3935,33 @@ Item {
         id: sectionShortcuts
         ColumnLayout {
             id: keysRoot
+            objectName: "shortcut-editor"
             spacing: root.groupGap
             property string query: ""
             // The action recording now, "" when none; what it has heard; who
             // holds that key already.
             property string capturingId: ""
+            property bool resetting: false
+            property Item recordingRow: null
+            function checkFocus() {
+                if (!keysRoot.capturing) return;
+                for (let p = keysRoot.Window.activeFocusItem; p; p = p.parent)
+                    if (p === keysRoot.recordingRow) return;
+                keysRoot.cancel();
+            }
+            Connections {
+                target: keysRoot.Window.window
+                enabled: keysRoot.capturing
+                function onActiveFocusItemChanged() { Qt.callLater(keysRoot.checkFocus); }
+            }
+            TapHandler {
+                enabled: keysRoot.capturing
+                parent: root
+                onTapped: point => {
+                    const row = keysRoot.recordingRow;
+                    if (row && !row.contains(row.mapFromItem(root, point.position))) keysRoot.cancel();
+                }
+            }
             property string candidate: ""
             property string conflictId: ""
             property bool conflictBuiltin: false
@@ -3947,50 +3970,38 @@ Item {
             property string soft: ""
             readonly property bool capturing: capturingId.length > 0
             onCapturingChanged: {
-                if (typeof settingsBus !== "undefined" && settingsBus.setKeyCapture) settingsBus.setKeyCapture(keysRoot.capturing);
+                if (root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(keysRoot.capturing);
             }
-            Component.onDestruction: if (keysRoot.capturing && typeof settingsBus !== "undefined" && settingsBus.setKeyCapture) settingsBus.setKeyCapture(false)
-            // Settings is kept when another view opens: a key being recorded
-            // stops then, or every global key stayed dead behind it.
+            Component.onDestruction: if (keysRoot.capturing && root.settingsBus && root.settingsBus.setKeyCapture) root.settingsBus.setKeyCapture(false)
+            onVisibleChanged: if (!visible && keysRoot.capturing) keysRoot.cancel()
+            onQueryChanged: if (keysRoot.capturing) keysRoot.cancel()
             Connections {
-                target: root
-                function onVisibleChanged() { if (!root.visible && keysRoot.capturing) keysRoot.cancel(); }
+                target: AppController
+                function onShortcutsChanged() { if (keysRoot.capturing) keysRoot.cancel(); }
             }
 
-            // One row per action name: the catalogue keeps a few actions
-            // twice (an alternative key), and the list read them twice.
+            // The search index and the editor use the same bindings. A row
+            // owns every key for one action, including unbound alternatives.
+            readonly property var catalog: KeyRules.shortcutRows(AppController.shortcuts)
             readonly property var rows: {
-                const list = AppController.shortcuts;
-                const seen = {};
-                const out = [];
                 const q = Idx.norm(keysRoot.query);
-                for (let i = 0; i < list.length; i++) {
-                    const a = list[i];
-                    const name = String(a.label || a.id);
-                    if (seen[name]) continue;
-                    // The old Docs / Notes ids open Knowledge like its own
-                    // key does (R4-077): listed only while they hold a key.
-                    if ((a.id === "view.docs" || a.id === "view.notes") && !String(a.sequence || "").length) continue;
-                    seen[name] = true;
-                    // By the name in either language, what it does, or the
-                    // key itself — "ctrl k", "g b", "del", "п и" (dogfood 2026-10-19).
-                    if (q.length > 0 && !Idx.textMatches(q, name, a.labelEn) && !Idx.textMatches(q, a.description, "")
-                            && String(AppController.keyText(a.sequence)).toLowerCase().indexOf(q) < 0
-                            && !KeyRules.keyQueryMatches(keysRoot.query, keysRoot._seqsOf(name))) continue;
-                    out.push(a);
+                const chords = KeyRules.queryChords(keysRoot.query);
+                let group = "";
+                const result = [];
+                for (const row of keysRoot.catalog) {
+                    if (q.length > 0 && !Idx.textMatches(q, row.label, row.labelEn)
+                            && !Idx.textMatches(q, row.description, "")
+                            && !(chords ? KeyRules.containsChords(chords, row.keys)
+                                        : row.keys.some(s => String(AppController.keyText(s)).toLowerCase().indexOf(q) >= 0)))
+                        continue;
+                    result.push(Object.assign({first: row.group !== group}, row));
+                    group = row.group;
                 }
-                return out;
+                return result;
             }
-            // Every key of the actions called `name` (an action and its second keys).
-            function _seqsOf(name) {
-                const list = AppController.shortcuts;
-                const out = [];
-                for (let i = 0; i < list.length; i++)
-                    if (String(list[i].label || list[i].id) === name && String(list[i].sequence || "").length > 0)
-                        out.push(list[i].sequence);
-                return out;
-            }
-            function start(id) {
+            function start(id, row) {
+                if (row) keysRoot.recordingRow = row;
+                keysRoot.resetting = false;
                 keysRoot.capturingId = id;
                 keysRoot.candidate = "";
                 keysRoot.conflictId = "";
@@ -3998,12 +4009,23 @@ Item {
                 keysRoot.reserved = "";
                 keysRoot.soft = "";
             }
-            function cancel() { keysRoot.capturingId = ""; keysRoot.candidate = ""; keysRoot.conflictId = ""; keysRoot.reserved = ""; keysRoot.soft = ""; }
+            function cancel() {
+                keysRoot.capturingId = "";
+                keysRoot.recordingRow = null;
+                keysRoot.candidate = "";
+                keysRoot.resetting = false;
+                keysRoot.conflictId = "";
+                keysRoot.conflictBuiltin = false;
+                keysRoot.reserved = "";
+                keysRoot.soft = "";
+            }
             function commit() {
                 const id = keysRoot.capturingId;
                 const seq = keysRoot.candidate;
+                const reset = keysRoot.resetting;
                 keysRoot.cancel();
-                if (id.length > 0) AppController.setShortcut(id, seq);
+                if (reset) AppController.resetShortcut(id);
+                else if (id.length > 0) AppController.setShortcut(id, seq);
                 keysRoot.refocus(id);
             }
             // A changed key rebuilds the list, and focus fell to nowhere: the
@@ -4014,6 +4036,7 @@ Item {
                 Qt.callLater(function () {
                     const chip = keysRoot._chip(keysRoot, "hotkey-chip-" + id);
                     if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
+                    else if (keysSearch.visible) keysSearch.forceActiveFocus(Qt.TabFocusReason);
                 });
             }
             function _chip(item, name) {
@@ -4030,22 +4053,23 @@ Item {
             // old key; a conflict waits for the box below.
             readonly property bool pending: keysRoot.conflictId.length > 0 || keysRoot.reserved.length > 0 || keysRoot.soft.length > 0
             readonly property bool canReplace: keysRoot.reserved.length === 0 && !keysRoot.conflictBuiltin
+            // Plain letters can start a two-stroke shortcut such as G, B.
+            // Enter keeps a single letter. A second stroke has no typing deadline.
+            readonly property bool waitingForNext: /^(?:Shift\+)?[A-Z0-9]$/.test(keysRoot.candidate)
             function hear(event) {
+                if (event.isAutoRepeat) return;
+                const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier));
                 if (event.key === Qt.Key_Escape) { keysRoot.cancel(); return; }
-                // The box asks "Replace?": Enter answers it, as offered —
-                // it was recorded as the new key instead (IDIOT-SHELL-11).
-                const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
-                if (keysRoot.pending && enter && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))) {
-                    if (keysRoot.canReplace) keysRoot.commit();
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && plain) {
+                    if (!keysRoot.candidate.length) keysRoot.cancel();
+                    else if (keysRoot.canReplace) keysRoot.commit();
                     return;
                 }
-                // Backspace clears what was heard, as in the Hotkeys panel; only
-                // Delete takes the key off (IDIOT-SHELL-11).
-                if (event.key === Qt.Key_Backspace) {
-                    keysRoot.candidate = ""; keysRoot.conflictId = ""; keysRoot.reserved = ""; keysRoot.soft = "";
+                if (event.key === Qt.Key_Backspace && plain) {
+                    keysRoot.start(keysRoot.capturingId);
                     return;
                 }
-                if (event.key === Qt.Key_Delete) {
+                if (event.key === Qt.Key_Delete && plain) {
                     const id = keysRoot.capturingId;
                     keysRoot.cancel();
                     AppController.setShortcut(id, "");
@@ -4056,14 +4080,20 @@ Item {
                         || event.key === Qt.Key_Meta || event.key === Qt.Key_AltGr) return;
                 const chord = AppController.keyChord(event.key, event.modifiers, event.text, event.nativeScanCode);
                 if (!chord) return;
-                keysRoot.candidate = chord;
-                keysRoot.reserved = AppController.reservedShortcutReason(chord);
-                keysRoot.soft = keysRoot.reserved.length > 0 ? "" : AppController.commonShortcutWarning(keysRoot.capturingId, chord);
-                keysRoot.conflictId = AppController.findShortcutConflict(keysRoot.capturingId, chord);
+                const seq = keysRoot.waitingForNext && KeyRules.isRouterSequence(chord)
+                    ? keysRoot.candidate + ", " + chord : chord;
+                keysRoot.propose(seq, false);
+            }
+            function propose(seq, reset) {
+                keysRoot.resetting = reset;
+                keysRoot.candidate = seq;
+                keysRoot.reserved = AppController.reservedShortcutReason(seq);
+                keysRoot.soft = reset || keysRoot.reserved.length > 0 ? "" : AppController.commonShortcutWarning(keysRoot.capturingId, seq);
+                keysRoot.conflictId = AppController.findShortcutConflict(keysRoot.capturingId, seq);
                 keysRoot.conflictBuiltin = keysRoot.conflictId.length > 0
-                    && (AppController.builtinShortcutConflict(keysRoot.capturingId, chord).length > 0
-                        || AppController.prefixShortcutConflict(keysRoot.capturingId, chord).length > 0);
-                if (!keysRoot.pending) keysRoot.commit();
+                    && (AppController.builtinShortcutConflict(keysRoot.capturingId, seq).length > 0
+                        || AppController.prefixShortcutConflict(keysRoot.capturingId, seq).length > 0);
+                if (!keysRoot.pending && (reset || !keysRoot.waitingForNext)) keysRoot.commit();
             }
 
             // Two keymaps (dogfood 2026-10-19): Classic is a new install's,
@@ -4119,173 +4149,233 @@ Item {
                         required property var modelData
                         Layout.fillWidth: true
                         spacing: 0
+                        signal chooseConflict()
+                        readonly property bool recording: keysRoot.recordingRow === keyItem && keysRoot.capturing
+                        // Reveal only the part that moved beyond the viewport, including
+                        // conflict choices that appear underneath the active shortcut.
+                        function reveal() {
+                            if (!keyItem.visible) return;
+                            const top = keyRow.mapToItem(bodyScroll.contentItem, 0, 0).y - Theme.spMd;
+                            const bottom = keyItem.mapToItem(bodyScroll.contentItem, 0, keyItem.height).y + Theme.spMd;
+                            if (top < bodyScroll.contentY || bottom > bodyScroll.contentY + bodyScroll.height) {
+                                scrollAnim.stop();
+                                const y = top < bodyScroll.contentY ? top : Math.min(top, bottom - bodyScroll.height);
+                                bodyScroll.contentY = Math.max(0, Math.min(y, bodyScroll.contentHeight - bodyScroll.height));
+                            }
+                        }
+                        onHeightChanged: if (keyItem.recording) Qt.callLater(keyItem.reveal)
+                        Text {
+                            visible: keyItem.modelData.first
+                            Layout.fillWidth: true
+                            Layout.topMargin: Theme.spLg
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fsSm
+                            font.weight: Theme.fwTitle
+                            textFormat: Text.PlainText
+                            text: I18n.t("hotkeys.group." + keyItem.modelData.group)
+                        }
                         SettingsRow {
                             id: keyRow
-                            readonly property var modelData: keyItem.modelData
-                            readonly property string aid: String(keyRow.modelData.id)
-                            readonly property bool rec: keysRoot.capturingId === keyRow.aid
-                            readonly property bool changed: String(keyRow.modelData.sequence) !== String(keyRow.modelData.defaultSequence)
-                            objectName: "settings-key-" + keyRow.aid
-                            label: keyRow.modelData.label
-                            Text {
-                                visible: keyRow.rec
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.keys.recordHint")
-                                color: Theme.textDim
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Text {
-                                visible: !keyRow.rec && keyRow.changed
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.keys.changed")
-                                color: Theme.textDim
-                                font.pixelSize: Theme.fsXs
-                            }
-                            Rectangle {
-                                id: keyCap
-                                Layout.preferredWidth: Theme.px(96)
-                                Layout.preferredHeight: Theme.px(28)
-                                radius: Theme.radiusMd
-                                // N/X-Set-StyleKeys: a dim hairline cap with dim key
-                                // text (R4-086); an unbound action is a dashed cap
-                                // with "—" (R4-087). Recording and focus stay bright.
-                                readonly property bool unbound: !keyRow.rec && String(keyRow.modelData.sequence).length === 0
-                                color: keyRow.changed && !keyRow.rec && !root.quiet ? Theme.borderStrong : "transparent"
-                                border.width: keyCap.unbound && !capFocus.activeFocus ? 0 : 1
-                                border.color: keyRow.rec ? Theme.text : (capFocus.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong)
-                                DashedRect {
-                                    anchors.fill: parent
-                                    visible: keyCap.unbound && !capFocus.activeFocus
-                                    radius: keyCap.radius
-                                    strokeColor: Theme.borderStrong
-                                }
-                                Text {
-                                    anchors.centerIn: parent
-                                    textFormat: Text.PlainText
-                                    text: keyRow.rec ? (keysRoot.candidate.length > 0 ? AppController.keyText(keysRoot.candidate) : I18n.t("settings.keys.press"))
-                                         : (String(keyRow.modelData.sequence).length > 0 ? AppController.keyText(keyRow.modelData.sequence) : "—")
-                                    color: keyRow.rec || keyRow.changed ? Theme.text : (keyCap.unbound ? Theme.textDim : Theme.textMuted)
-                                    font.family: keyRow.rec && keysRoot.candidate.length === 0 ? Theme.fontUi : Theme.fontMono
-                                    font.pixelSize: Theme.fsSm
-                                    font.weight: keyRow.changed || keyRow.rec ? Theme.fwHeading : Theme.fwBody
-                                }
-                                // Tab lands here; Enter or Space starts recording, and
-                                // while recording every key is heard.
-                                Item {
-                                    id: capFocus
-                                    objectName: "hotkey-chip-" + keyRow.aid
-                                    anchors.fill: parent
-                                    activeFocusOnTab: true
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: keyRow.label
-                                    Keys.onPressed: (event) => {
-                                        if (!keyRow.rec) {
-                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                                                keysRoot.start(keyRow.aid);
-                                                event.accepted = true;
+                            objectName: "settings-key-" + keyItem.modelData.id
+                            label: keyItem.modelData.label
+                            GridLayout {
+                                columns: keyRow.width > Theme.px(400) ? 2 : 1
+                                columnSpacing: Theme.spSm
+                                rowSpacing: Theme.spXs
+                                Repeater {
+                                    model: keyItem.modelData.bindings
+                                    delegate: RowLayout {
+                                        id: binding
+                                        required property var modelData
+                                        required property int index
+                                        readonly property string aid: String(binding.modelData.id)
+                                        readonly property bool rec: keysRoot.capturingId === binding.aid
+                                        readonly property bool changed: String(binding.modelData.sequence) !== String(binding.modelData.defaultSequence)
+                                        readonly property string currentKey: String(binding.modelData.sequence || "")
+                                        readonly property string title: binding.index === 0 ? keyRow.label
+                                            : I18n.t("settings.keys.alternative").arg(keyRow.label)
+                                        spacing: Theme.spXs
+                                        Layout.alignment: Qt.AlignRight
+                                        Rectangle {
+                                            id: keyCap
+                                            Layout.preferredWidth: Math.max(Theme.px(72), Math.min(Theme.px(164), capText.implicitWidth + 2 * Theme.spLg))
+                                            Layout.preferredHeight: Theme.px(28)
+                                            radius: Theme.radiusMd
+                                            readonly property bool unbound: !binding.rec && binding.currentKey.length === 0
+                                            color: binding.rec ? Theme.accentSoft : capMouse.containsMouse ? Theme.panel3 : "transparent"
+                                            border.width: keyCap.unbound && !capFocus.activeFocus ? 0 : 1
+                                            border.color: binding.rec ? Theme.accent : (capFocus.activeFocus && AppController.keyboardNavigation ? Theme.focusRing : Theme.borderStrong)
+                                            DashedRect {
+                                                anchors.fill: parent
+                                                visible: keyCap.unbound && !capFocus.activeFocus
+                                                radius: keyCap.radius
+                                                strokeColor: Theme.borderStrong
                                             }
-                                            return;
+                                            Text {
+                                                id: capText
+                                                anchors.centerIn: parent
+                                                width: Math.max(0, keyCap.width - 2 * Theme.spSm)
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideMiddle
+                                                textFormat: Text.PlainText
+                                                text: binding.rec ? (keysRoot.candidate.length ? AppController.keyText(keysRoot.candidate) : I18n.t("settings.keys.press"))
+                                                    : binding.currentKey.length ? AppController.keyText(binding.currentKey) : "—"
+                                                color: binding.rec || binding.changed ? Theme.text : (keyCap.unbound ? Theme.textDim : Theme.textMuted)
+                                                font.family: binding.rec && !keysRoot.candidate.length ? Theme.fontUi : Theme.fontMono
+                                                font.pixelSize: Theme.fsSm
+                                                font.weight: binding.changed || binding.rec ? Theme.fwHeading : Theme.fwBody
+                                            }
+                                            Item {
+                                                id: capFocus
+                                                objectName: "hotkey-chip-" + binding.aid
+                                                anchors.fill: parent
+                                                activeFocusOnTab: true
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: binding.title
+                                                Accessible.description: keyCap.unbound ? I18n.t("common.notSet") : capText.text
+                                                Accessible.onPressAction: capFocus.activate()
+                                                function activate() {
+                                                    capFocus.forceActiveFocus();
+                                                    if (binding.rec) keysRoot.cancel();
+                                                    else keysRoot.start(binding.aid, keyItem);
+                                                }
+                                                Keys.onShortcutOverride: event => { if (binding.rec) event.accepted = true; }
+                                                Keys.onPressed: event => {
+                                                    if (!binding.rec) {
+                                                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                                            if (!event.isAutoRepeat) keysRoot.start(binding.aid, keyItem);
+                                                            event.accepted = true;
+                                                        }
+                                                        return;
+                                                    }
+                                                    if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                                                        if (keysRoot.pending && conflict.item) {
+                                                            keyItem.chooseConflict();
+                                                            event.accepted = true;
+                                                        } else {
+                                                            keysRoot.cancel();
+                                                            event.accepted = false;
+                                                        }
+                                                        return;
+                                                    }
+                                                    keysRoot.hear(event);
+                                                    event.accepted = true;
+                                                }
+                                                onActiveFocusChanged: if (activeFocus) Qt.callLater(keyItem.reveal)
+                                            }
+                                            MouseArea {
+                                                id: capMouse
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                hoverEnabled: true
+                                                onClicked: capFocus.activate()
+                                            }
+                                            ToolTip.visible: !binding.rec && capMouse.containsMouse
+                                            ToolTip.delay: 600
+                                            ToolTip.text: binding.title + " · " + (keyCap.unbound ? I18n.t("hotkeys.edit") : capText.text)
                                         }
-                                        // Tab reaches the box's buttons while it asks
-                                        // (IDIOT-SHELL-11).
-                                        if (keysRoot.pending && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
-                                            (keysRoot.canReplace ? replaceBtn : otherBtn).forceActiveFocus(Qt.TabFocusReason);
-                                            event.accepted = true;
-                                            return;
+                                        Text {
+                                            visible: binding.changed && !binding.rec
+                                            Layout.preferredWidth: Theme.px(24)
+                                            Layout.preferredHeight: Theme.px(28)
+                                            textFormat: Text.PlainText
+                                            text: "↺"
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: resetMA.hovered ? Theme.text : Theme.textDim
+                                            font.pixelSize: Theme.fsMd
+                                            ClickArea {
+                                                id: resetMA
+                                                objectName: "hotkeys-reset-" + binding.aid
+                                                label: I18n.t("settings.keys.reset").arg(String(binding.modelData.defaultSequence).length
+                                                    ? AppController.keyText(binding.modelData.defaultSequence) : I18n.t("common.notSet"))
+                                                onActivated: {
+                                                    capFocus.forceActiveFocus(Qt.TabFocusReason);
+                                                    keysRoot.start(binding.aid, keyItem);
+                                                    keysRoot.propose(String(binding.modelData.defaultSequence), true);
+                                                }
+                                            }
                                         }
-                                        keysRoot.hear(event);
-                                        event.accepted = true;
-                                    }
-                                    // Leaving the row stops the recording: it stayed
-                                    // armed with every global key dead (IDIOT-SHELL-10).
-                                    // The box under the row is part of it.
-                                    onActiveFocusChanged: if (!activeFocus && keyRow.rec) Qt.callLater(function () {
-                                        for (let p = capFocus.Window.activeFocusItem; p; p = p.parent)
-                                            if (p === keyItem) return;
-                                        if (keyRow.rec) keysRoot.cancel();
-                                    })
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        capFocus.forceActiveFocus();
-                                        if (keyRow.rec) keysRoot.cancel(); else keysRoot.start(keyRow.aid);
                                     }
                                 }
                             }
-                            // "вернуть g x": back to the catalogue's own key.
-                            Text {
-                                visible: keyRow.changed && !keyRow.rec
-                                Layout.preferredWidth: Theme.px(64)
-                                textFormat: Text.PlainText
-                                text: I18n.t("settings.keys.reset").arg(String(keyRow.modelData.defaultSequence).length > 0
-                                                                         ? AppController.keyText(keyRow.modelData.defaultSequence) : "—")
-                                color: resetMA.hovered ? Theme.text : Theme.textDim
-                                Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
-                                font.pixelSize: Theme.fsXs
-                                elide: Text.ElideRight
-                                ClickArea {
-                                    id: resetMA
-                                    objectName: "hotkeys-reset-" + keyRow.aid
-                                    label: I18n.t("hotkeys.reset")
-                                    onActivated: {
-                                        const id = keyRow.aid;
-                                        AppController.resetShortcut(id);
-                                        keysRoot.refocus(id);
-                                    }
-                                }
-                            }
-                            Item { visible: !(keyRow.changed && !keyRow.rec); Layout.preferredWidth: Theme.px(64) }
                         }
-                        // The key heard is someone else's: replace it there, or pick another.
-                        Rectangle {
-                            objectName: "settings-keys-conflict"
-                            visible: keyRow.rec && keysRoot.pending
+                        Text {
+                            visible: keyItem.recording
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: Theme.spSm
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            text: keysRoot.waitingForNext ? I18n.t("settings.keys.nextKey") : I18n.t("settings.keys.recordHint")
+                            color: Theme.textDim
+                            font.pixelSize: Theme.fsXs
+                        }
+                        Loader {
+                            id: conflict
+                            active: keyItem.recording && keysRoot.pending
+                            visible: active
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.spSm
                             Layout.bottomMargin: Theme.spLg
-                            implicitHeight: conflictCol.implicitHeight + 2 * Theme.spXl
-                            radius: Theme.radiusLg
-                            color: "transparent"
-                            border.color: Theme.fieldBorder
-                            border.width: 1
-                            ColumnLayout {
-                                id: conflictCol
-                                anchors.left: parent.left; anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.margins: Theme.spXl
-                                spacing: Theme.spLg
-                                Text {
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
-                                    textFormat: Text.StyledText
-                                    color: Theme.textMuted
-                                    font.pixelSize: Theme.fsSm
-                                    text: keysRoot.reserved.length > 0 ? keysRoot.reserved
-                                        : keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0 ? keysRoot.soft
-                                        : keysRoot.conflictBuiltin
-                                          ? I18n.t("hotkeys.conflict.builtin").arg(AppController.shortcutLabel(keysRoot.conflictId))
-                                          : I18n.t("settings.keys.conflict").arg(AppController.keyText(keysRoot.candidate)).arg(AppController.shortcutLabel(keysRoot.conflictId))
-                                }
-                                RowLayout {
-                                    spacing: Theme.spMd
-                                    PillButton {
-                                        id: replaceBtn
-                                        objectName: "settings-keys-replace"
-                                        visible: keysRoot.reserved.length === 0 && !keysRoot.conflictBuiltin
-                                        text: keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0
-                                              ? I18n.t("settings.keys.takeAnyway") : I18n.t("settings.keys.replace")
-                                        primary: true
-                                        onClicked: keysRoot.commit()
+                            sourceComponent: Rectangle {
+                                objectName: "settings-keys-conflict"
+                                Connections {
+                                    target: keyItem
+                                    function onChooseConflict() {
+                                        (keysRoot.canReplace ? replaceBtn : otherBtn).forceActiveFocus(Qt.TabFocusReason);
                                     }
-                                    PillButton {
-                                        id: otherBtn
-                                        objectName: "settings-keys-other"
-                                        text: I18n.t("settings.keys.other")
-                                        onClicked: {
-                                            keysRoot.candidate = ""; keysRoot.conflictId = ""; keysRoot.reserved = ""; keysRoot.soft = "";
-                                            capFocus.forceActiveFocus();  // and listen again
+                                }
+                                Keys.onEscapePressed: {
+                                    keysRoot.refocus(keysRoot.capturingId);
+                                    keysRoot.cancel();
+                                }
+                                implicitHeight: conflictCol.implicitHeight + 2 * Theme.spXl
+                                radius: Theme.radiusLg
+                                color: "transparent"
+                                border.color: Theme.fieldBorder
+                                border.width: 1
+                                ColumnLayout {
+                                    id: conflictCol
+                                    anchors.left: parent.left; anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.margins: Theme.spXl
+                                    spacing: Theme.spLg
+                                    Text {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                        color: Theme.textMuted
+                                        font.pixelSize: Theme.fsSm
+                                        text: keysRoot.reserved.length > 0 ? keysRoot.reserved
+                                            : keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0 ? keysRoot.soft
+                                            : keysRoot.conflictBuiltin
+                                              ? I18n.t("hotkeys.conflict.builtin").arg(AppController.shortcutLabel(keysRoot.conflictId))
+                                              : I18n.t("settings.keys.conflict").arg(AppController.keyText(keysRoot.candidate)).arg(AppController.shortcutLabel(keysRoot.conflictId))
+                                    }
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    columns: width < replaceBtn.implicitWidth + otherBtn.implicitWidth + Theme.spMd ? 1 : 2
+                                    columnSpacing: Theme.spMd
+                                    rowSpacing: Theme.spSm
+                                        PillButton {
+                                            id: replaceBtn
+                                            objectName: "settings-keys-replace"
+                                            visible: keysRoot.reserved.length === 0 && !keysRoot.conflictBuiltin
+                                            text: keysRoot.soft.length > 0 && keysRoot.conflictId.length === 0
+                                                  ? I18n.t("settings.keys.takeAnyway") : I18n.t("settings.keys.replace")
+                                            primary: true
+                                            onClicked: keysRoot.commit()
+                                        }
+                                        PillButton {
+                                            id: otherBtn
+                                            objectName: "settings-keys-other"
+                                            text: I18n.t("settings.keys.other")
+                                            onClicked: {
+                                        const id = keysRoot.capturingId;
+                                        const chip = keysRoot._chip(keysRoot.recordingRow, "hotkey-chip-" + id);
+                                        if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
+                                        keysRoot.start(id);
+                                            }
                                         }
                                     }
                                 }
@@ -4310,9 +4400,7 @@ Item {
                     checked: !(root.settings.shortcuts && root.settings.shortcuts.mouseHints === false)
                     onToggled: (checked) => root.set("shortcuts", "mouseHints", checked)
                 }
-                // Every custom binding at once: the same two-step as the
-                // Hotkeys panel's reset-all, it went on one click
-                // (IDIOT-SHELL-13).
+                // Never reset the entire keymap on one press or a double click.
                 ActRow {
                     id: keysResetAll
                     objectName: "settings-keys-reset-all"
@@ -6995,7 +7083,7 @@ Item {
                     // This release line's notes in the app (R2-054); the full
                     // history stays on GitHub.
                     onTriggered: {
-                        if (typeof settingsBus !== "undefined" && settingsBus.openWhatsNew && settingsBus.openWhatsNew()) return;
+                        if (root.settingsBus && root.settingsBus.openWhatsNew && root.settingsBus.openWhatsNew()) return;
                         AppController.openExternalLink("https://github.com/sectapunterx/tabless/releases");
                     }
                 }
@@ -7188,11 +7276,11 @@ Item {
     }
     Connections {
         target: settingsBridge
-        function onCheatSheetRequested()     { if (typeof settingsBus !== "undefined") settingsBus.openCheatSheet() }
-        function onExportJsonRequested()     { if (typeof settingsBus !== "undefined") settingsBus.exportJson() }
-        function onExportMarkdownRequested() { if (typeof settingsBus !== "undefined") settingsBus.exportMarkdown() }
-        function onImportJsonRequested()     { if (typeof settingsBus !== "undefined") settingsBus.importJson() }
-        function onTimeMachineRequested()    { if (typeof settingsBus !== "undefined") settingsBus.openTimeMachine() }
+        function onCheatSheetRequested()     { if (root.settingsBus) root.settingsBus.openCheatSheet() }
+        function onExportJsonRequested()     { if (root.settingsBus) root.settingsBus.exportJson() }
+        function onExportMarkdownRequested() { if (root.settingsBus) root.settingsBus.exportMarkdown() }
+        function onImportJsonRequested()     { if (root.settingsBus) root.settingsBus.importJson() }
+        function onTimeMachineRequested()    { if (root.settingsBus) root.settingsBus.openTimeMachine() }
     }
 
     // Over the list, not in it: parented to the Flickable itself, so it

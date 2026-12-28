@@ -106,7 +106,9 @@ Item {
         // A later click can select another note before the next layout pass.
         // Never apply a stale caret request to that editor.
         if (hit.profileId === AppController.activeProfileId) {
-            if (hit.kind === "docPage" && root.docs && hit.id === root.pageId) {
+            if (root.docs && ["doc", "contact", "snippet"].includes(hit.kind)) {
+                root.leavePage(() => root._showCatalogHit(hit));
+            } else if (hit.kind === "docPage" && root.docs && hit.id === root.pageId) {
                 if (hit.line >= 0) pageEditor.revealLine(hit.line, hit);
                 else pageEditor.focusDocument();
             } else if (hit.kind === "note" && !root.docs && hit.id === AppController.activeNoteId) {
@@ -703,28 +705,43 @@ Item {
             root.takeFocus();
         } else pageEditor.focusEditor();
     }
-    // ── A snippet, shown in the document (APP-290) ───────────────────
-    // Where it sits in the Docs data; what is shown is read from that live,
-    // so an edit shows at once and a delete clears the pane.
+    // A selected snippet follows the actual entry, even when a sibling
+    // above it is removed or the catalogue order changes during sync.
     property var shownDoc: null
-    readonly property string shownKey: root.shownDoc ? "snippet:" + root.shownDoc.idx : ""
-    readonly property var shownDocData: {
-        const at = root.shownDoc;
-        if (!at || !root.docs) return null;
-        let d = ({});
-        try { d = JSON.parse(AppController.docsState || "{}") || ({}); } catch (e) { return null; }
-        const sn = (d.snippets || [])[at.idx];
-        if (!sn) return null;
-        return { kind: "snippet", idx: at.idx, title: String(sn.title || ""), lang: String(sn.lang || ""),
-                 code: String(sn.code || "") };
+    readonly property var shownDocData: root.docs ? notesList.resolveSnippet(root.shownDoc) : null
+    readonly property string shownKey: root.shownDocData ? "snippet:" + root.shownDocData.idx : ""
+    function _showCatalogHit(hit) {
+        if (!root.docs || AppController.activeProfileId !== hit.profileId) return;
+        const r = notesList.catalogItem(hit.id);
+        if (!r) {
+            AppController.showToast(I18n.t("cmd.missingDocument"));
+            return;
+        }
+        root.selectDocTab(r.kind);
+        notesList.revealCatalogItem(hit.id);
+        // Selecting a link or contact must not launch a website or copy
+        // a handle. The selected row can now be opened with Enter.
+        if (r.kind !== "snippet") return;
+        root.showDoc(r);
+        if (hit.offset < 0 || !hit.length) return;
+        Qt.callLater(function() {
+            const live = root.shownDocData;
+            if (!live || live.catalogKey !== hit.id || live.code !== r.code || AppController.activeProfileId !== hit.profileId) return;
+            const end = Math.min(snippetText.length, hit.offset + hit.length);
+            if (hit.offset >= end) return;
+            if (hit.matchText && snippetText.text.slice(hit.offset, end).toLowerCase().replace(/ё/g, "е") !== hit.matchText)
+                return;
+            snippetText.select(hit.offset, end);
+            snippetFind.revealPosition(hit.offset, end - hit.offset);
+        });
     }
     function showDoc(r) {
         root._flushPending();
         root.selectDocTab("snippet");
         root._showDocList = false;
         root.pageId = "";
-        const changed = !root.shownDoc || root.shownDoc.idx !== r.idx;
-        root.shownDoc = { kind: "snippet", idx: r.idx };
+        const changed = !root.shownDocData || root.shownDocData.catalogKey !== r.catalogKey;
+        root.shownDoc = notesList.snapshotSnippet(r);
         if (changed) {
             snippetText.cursorPosition = 0;
             snippetFind.flickable.contentX = 0;
@@ -1613,7 +1630,12 @@ Item {
             // under the link rules; a contact's handle is copied.
             onRefActivated: (url) => preview.openExternal(url)
             onPageActivated: (id) => root.openPage(id)
-            onItemShown: (r) => root.showDoc(r)
+            onItemShown: r => root.showDoc(r)
+            onSnippetSaved: (previousKey, itemId) => {
+                if (!root.shownDoc || root.shownDoc.catalogKey !== previousKey) return;
+                const current = notesList.catalog.find(r => r.kind === "snippet" && r.itemId === itemId);
+                if (current) root.shownDoc = notesList.snapshotSnippet(current, previousKey);
+            }
             onContactActivated: (handle) => {
                 AppController.copyToClipboard(handle);
                 AppController.showToast(I18n.t("docs.toast.copied").arg(handle));

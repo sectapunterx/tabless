@@ -562,6 +562,7 @@ TEST_F(TimeAudit, CaptureAndWidgetDraftsSurviveRestartAndUndoButNeverAReusedProf
   app_->setActiveProfileId(original);
   app_->deleteProfile(owner);
 }
+
 TEST_F(TimeAudit, MixedCaptureCommitsOnlyValidRowsAndUndoesBothProfilesTogether) {
   const auto original = app_->activeProfileId();
   const auto other = app_->createProfile("CaptureHome", "");

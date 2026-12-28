@@ -986,7 +986,7 @@ ApplicationWindow {
     readonly property bool _overlayOpen: Boolean(win._taskEditor && win._taskEditor.opened) || AppController.immersion
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened
-        || hotkeys.opened || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
+        || cheatSheet.opened || closeAsk.opened || goToDatePopup.opened
         || weeklyRecap.opened || Boolean(win._retroDialog && win._retroDialog.opened) || Boolean(win._contextBreadcrumb && win._contextBreadcrumb.opened)
         || Boolean(win._standupDraft && win._standupDraft.opened) || Boolean(win._timeMachine && win._timeMachine.opened) || Boolean(win._eventLog && win._eventLog.opened) || Boolean(win._endOfDay && win._endOfDay.opened)
 
@@ -1150,13 +1150,9 @@ ApplicationWindow {
         }
         return false;
     }
-    // …and that popup is one of the two side-rail popovers, which leave the
-    // app usable behind them.
-    readonly property bool _focusInPopover: {
-        for (let p = win.activeFocusItem; p; p = p.parent)
-            if (p === hotkeys.contentItem) return true;
-        return false;
-    }
+    // Settings owns the only shortcut recorder. Suppress application
+    // shortcuts until the row is saved, cancelled or leaves the screen.
+    property bool shortcutRecording: false
     // Focus on a control outside the view that was reached with Tab — a
     // filter chip, the mini week, the day panel, the people list. Its arrows
     // and Enter are its own; the board's cursor keys wait until focus goes
@@ -1177,7 +1173,7 @@ ApplicationWindow {
     }
     // A view-local key (board cursor, calendar paging, Esc on the selection,
     // Delete, the bare-letter shortcuts) stands down while any of this holds.
-    readonly property bool _viewKeysBlocked: hotkeys.isCapturing || _overlayOpen || _typing || _focusInPopup || _dimmerShown
+    readonly property bool _viewKeysBlocked: win.shortcutRecording || _overlayOpen || _typing || _focusInPopup || _dimmerShown
                                              || _focusOnControl || _panelOpen || splash.waiting
     // A side panel — the task document or a meeting — is open over the view.
     // The view behind it is under a scrim and takes no keys: Delete deleted
@@ -1204,10 +1200,10 @@ ApplicationWindow {
         || personEditor.opened || profileEditor.opened
         || cmdPalette.opened || quickCapture.opened || quickCaptureNotes.opened || eventCapture.opened || cheatSheet.opened
         || closeAsk.opened || goToDatePopup.opened || Boolean(win._eventLog && win._eventLog.opened) || profileMoveDialog.opened
-        || (_focusInPopup && !_focusInPopover) || _dimmerShown
+        || _focusInPopup || _dimmerShown
         // The crash card waits for an answer over the whole window (A7-2).
         || splash.waiting
-    readonly property bool _globalKeysOn: !hotkeys.isCapturing && !_modalOpen
+    readonly property bool _globalKeysOn: !win.shortcutRecording && !_modalOpen
     // A key pressed here may be news about the keymap: not inside a popup
     // or behind a modal one, where the key never reached the app.
     readonly property bool _keyNoticeLive: _globalKeysOn && !_focusInPopup
@@ -1215,7 +1211,7 @@ ApplicationWindow {
     // mode, no modal or menu up. One already open stays. One about the view
     // also waits while a side panel covers it; one in the panel does not.
     readonly property bool coachMarksQuietInPanel: coachMarksAwake && !_typing && !AppController.immersion && !_modalOpen
-                                                   && !_overlayOpen && !hotkeys.isCapturing && !splash.waiting
+                                                   && !_overlayOpen && !win.shortcutRecording && !splash.waiting
     // Never on startup: what the first pull or the start view brings waits
     // until the app has been up a while.
     property bool coachMarksAwake: false
@@ -1244,26 +1240,6 @@ ApplicationWindow {
         if (v && typeof v.takeFocus === "function") v.takeFocus();
         else if (v) v.forceActiveFocus();
         else win.contentItem.forceActiveFocus();
-    }
-
-    function _placePopover(pop, anchor) {
-        const p = anchor.mapToItem(win.contentItem, 0, 0);
-        const wantY = Math.max(8, Math.min(p.y, win.contentItem.height - pop.height - 8));
-        pop.x = anchor.width + 6;
-        pop.y = wantY - p.y;
-    }
-    function _togglePopover(pop, anchor) {
-        if (pop.opened) {
-            pop.close();
-            return;
-        }
-        pop.parent = anchor;
-        win._placePopover(pop, anchor);
-        pop.open();
-        // The Hotkeys panel sizes itself from its list's contentHeight, which is
-        // still 0 on the very first open — re-clamp once it has a real height so
-        // a bottom-anchored rail button can't push it off the window.
-        Qt.callLater(function () { win._placePopover(pop, anchor); });
     }
 
     function activeCount() {
@@ -1312,20 +1288,25 @@ ApplicationWindow {
     // Check both the owner and the document before changing the view.
     function openKnowledgeAt(profileId, kind, id, line, hit) {
         const owner = profileId || AppController.activeProfileId;
-        if (!id || (kind !== "note" && kind !== "docPage")) return;
+        const catalog = ["doc", "snippet", "contact"].includes(kind);
+        if (!id || (!catalog && kind !== "note" && kind !== "docPage")) return;
         win.routeProfile(owner, () => {
             const page = kind === "docPage";
             const model = page ? AppController.docPages : AppController.notes;
-            if (owner !== AppController.activeProfileId || model.indexOfId(id) < 0) {
+            const exists = catalog ? DocsCatalog.rows(AppController.docsState).some(r => r.catalogKey === id)
+                                   : model.indexOfId(id) >= 0;
+            if (owner !== AppController.activeProfileId || !exists) {
                 win.notice(I18n.t("cmd.missingDocument"), "warning");
                 return;
             }
             if (page) AppController.activeDocPageId = id;
-            else AppController.activeNoteId = id;
-            win.showOriginal(page ? "docs" : "notes");
+            else if (!catalog) AppController.activeNoteId = id;
+            win.showOriginal(page || catalog ? "docs" : "notes");
             if (page) notesBridge.requestedPage = id;
             notesBridge.requestedHit = { profileId: owner, kind: kind, id: id, line: line >= 0 ? line : -1,
-                                         column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "" };
+                column: hit && hit.column >= 0 ? hit.column : -1, anchor: hit ? hit.anchor || "" : "",
+                offset: hit && hit.matchOffset >= 0 ? hit.matchOffset : -1, length: hit ? hit.matchLength || 0 : 0,
+                matchText: hit ? hit.matchText || "" : "" };
         });
     }
 
@@ -1743,7 +1724,6 @@ ApplicationWindow {
             onExportVaultRequested: exportVaultDialog.open()
             onExportIcsRequested: calendarTransfer.beginExport()
 
-            onOpenHotkeys: (anchor) => win._togglePopover(hotkeys, anchor)
             activeSavedViewId: savedViewsHost.activeView ? savedViewsHost.activeId : ""
             savedViewModified: savedViewsHost.modified
             onSavedViewActivated: (id) => { win.activeCustomPageId = ""; savedViewsHost.toggle(id); win.originalView = true; }
@@ -2044,17 +2024,13 @@ ApplicationWindow {
                         // board: opening it again is instant (dogfood 2026-10-20).
                         QtObject {
                             id: settingsBusObj
-                            function openHotkeys() { rail.openHotkeys(rail.hotkeysAnchor) }
                             function exportJson()  { exportJsonDialog.open() }
                             function importJson()  { importJsonDialog.open() }
                             function openTimeMachine() { win._openTimeMachine() }
                             function openWhatsNew() { return whatsNew.showNow() }
                             function openCheatSheet() { win.openCheatSheet() }
                             function exportMarkdown() { exportVaultDialog.open() }
-                            // A key being rebound in place (Settings → Keys):
-                            // the global shortcuts stand down as they do for
-                            // the hotkeys panel.
-                            function setKeyCapture(on) { hotkeys.capturingId = on ? "settings" : "" }
+                            function setKeyCapture(on) { win.shortcutRecording = on; }
                         }
                         Loader {
                             id: settingsLoader
@@ -2457,11 +2433,7 @@ ApplicationWindow {
                 }
                 Component {
                     id: settingsComp
-                    SettingsView {
-                        // Populated by Binding outside the component so win
-                        // and sibling popups stay in scope for qmllint.
-                        property var settingsBus: null
-                    }
+                    SettingsView {}
                 }
             }
         }
@@ -2950,7 +2922,7 @@ ApplicationWindow {
             v.stepCursorOff(ids[0]);
         AppController.toggleDone(ids);
     }
-    // The cheat sheet ("?", Ctrl+/); changing keys is the Hotkeys panel.
+    // The cheat sheet ("?", Ctrl+/); bindings are edited in Settings.
     function openCheatSheet() {
         if (cheatSheet.opened) cheatSheet.close();
         else cheatSheet.open();
@@ -3157,9 +3129,9 @@ ApplicationWindow {
             Workspace.enterEdit();
             break;
         case "hotkeys.open":         win.openCheatSheet(); break;
+        case "hotkeys.edit":         win.runCommand("settings:shortcuts"); break;
         case "region.next":          win.focusRegion(1); break;
         case "region.prev":          win.focusRegion(-1); break;
-        case "hotkeys.edit":         rail.openHotkeys(rail.hotkeysAnchor); break;
         case "palette.commands":     cmdPalette.openWith(">"); break;
         case "search.focus":         win._focusSearch(); break;
         case "event.new":            eventCapture.openAt(null); break;
@@ -3248,12 +3220,8 @@ ApplicationWindow {
         onMoveToProfileRequested: (ids) => win.moveToProfile(ids)
         onOpenTask: (taskId) => win.showTask(AppController.taskById(taskId))
         onOpenPerson: (personId) => win._ensureDialog(peopleDialogLoader).showFor(personId)
-        // The catalogue is listed in Knowledge (DG-070): an entry opens
-        // the list searched for it.
-        onNavigateToDoc: (text) => notesBridge.filter("ref", text)
-        onNavigateToSnippets: (text) => notesBridge.filter("snippet", text)
-        onNavigateToContacts: (text) => notesBridge.filter("contact", text)
-        onOpenDocument: (profileId, kind, id, line) => win.openKnowledgeAt(profileId, kind, id, line)
+        // Catalogue entries share the document route, including the owning profile.
+        onOpenDocument: (profileId, kind, id, line, hit) => win.openKnowledgeAt(profileId, kind, id, line, hit)
         onSearchNotes: (text) => notesBridge.filter("", text)
     }
 
@@ -3274,7 +3242,7 @@ ApplicationWindow {
     // ── Rebindable application shortcuts ──────────────────────────────
     // Each Shortcut's sequence is bound through _kbd(id), which depends on
     // AppController.shortcuts (a Q_PROPERTY) so the binding re-evaluates on
-    // shortcutsChanged — rebinding in the Hotkeys panel applies instantly.
+    // shortcutsChanged — rebinding in Settings applies instantly.
     //
     // Only a chord with Ctrl, Alt or Meta is a Qt Shortcut's (APP-272): a bare
     // letter or a two-key sequence ("g b") is KeyRouter's below, which holds
@@ -3441,7 +3409,7 @@ ApplicationWindow {
     readonly property bool _inKnowledge: (AppController.currentView === "notes" || AppController.currentView === "docs")
                                          && !win._panelOpen
     function _keyLive(id) {
-        if (hotkeys.isCapturing || win._captureActive) return false;
+        if (win.shortcutRecording || win._captureActive) return false;
         // Deleting from the keyboard (dogfood 2026-10-19): only where the
         // Knowledge list or a document holds the keyboard and claims the key.
         // They share Del / d d with the tasks' keys, which stand down there.
@@ -3466,7 +3434,7 @@ ApplicationWindow {
         if (base === "board.open" && Date.now() < win._returnGuardUntil) return false;
         if (routed && win._panelOpen && win._docTaskKeys.indexOf(base) >= 0)
             return taskDoc.opened && win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
-                && !hotkeys.isCapturing;
+                && !win.shortcutRecording;
         if (routed ? win._viewKeysBlocked : !win._globalKeysOn) return false;
         const v = AppController.currentView;
         const b = win.activeViewItem();
@@ -3927,7 +3895,7 @@ ApplicationWindow {
         id: keyRouter
         objectName: "key-router"
         window: win
-        enabled: !hotkeys.isCapturing && !win._captureActive && !splash.waiting
+        enabled: !win.shortcutRecording && !win._captureActive && !splash.waiting
         bindings: AppController.shortcuts
         qtOwned: win._qtOwned
         holdUnlive: boardTypeAhead.enabled
@@ -4128,7 +4096,7 @@ ApplicationWindow {
         objectName: "vim-escape"
         sequence: "Ctrl+["
         context: Qt.ApplicationShortcut
-        enabled: win._typing && !win._focusInPopup && !win._modalOpen && !hotkeys.isCapturing
+        enabled: win._typing && !win._focusInPopup && !win._modalOpen && !win.shortcutRecording
         onActivated: win.focusActiveView()
     }
     Shortcut {
@@ -4204,7 +4172,7 @@ ApplicationWindow {
         toast.show(I18n.t("toast.uiScale").arg(Math.round(s * 100)), "info", "uiScale");
     }
     property bool _captureActive: false
-    readonly property bool _zoomKeysOn: !hotkeys.isCapturing && !win._captureActive
+    readonly property bool _zoomKeysOn: !win.shortcutRecording && !win._captureActive
     // The fixed aliases match kBuiltinKeys in AppController.cpp. Where one key
     // matches two of them (Ctrl+Shift+= is also Ctrl++), Qt reports it as
     // ambiguous: that is still one press.
@@ -4367,7 +4335,7 @@ ApplicationWindow {
         // Not with a panel open: the panel's own Esc below takes it, and two
         // enabled Escape shortcuts are ambiguous to Qt — neither ran (VERIFY-A-1).
         enabled: !Workspace.editMode && win._focusOnControl && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen
-                 && !hotkeys.isCapturing && !splash.waiting
+                 && !win.shortcutRecording && !splash.waiting
         onActivated: win.focusActiveView()
     }
     // Settings on screen and the keyboard on nothing of theirs (a click on
@@ -4383,7 +4351,7 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: !Workspace.editMode && AppController.currentView === "settings" && !win._focusInSettings && !win._focusOnControl
                  && !win._typing && !win._focusInPopup && !win._overlayOpen && !win._panelOpen && !win._modalOpen
-                 && !win._dimmerShown && !hotkeys.isCapturing && !splash.waiting && AppController.selectionCount === 0
+                 && !win._dimmerShown && !win.shortcutRecording && !splash.waiting && AppController.selectionCount === 0
         onActivated: win.leaveSettings()
     }
     // Esc backs out one layer at a time and never drops a dirty layout.
@@ -4392,7 +4360,7 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: Workspace.editMode && !win._typing && !win._focusInPopup && !win._overlayOpen
                  && !win._panelOpen && !win._modalOpen && !win._dimmerShown
-                 && !hotkeys.isCapturing && !splash.waiting && !AppController.immersion
+                 && !win.shortcutRecording && !splash.waiting && !AppController.immersion
         onActivated: {
             if (Workspace.selectedTarget.length > 0) Workspace.clearSelection();
             else win.finishLayout(null);
@@ -4405,7 +4373,7 @@ ApplicationWindow {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         enabled: win._panelOpen && !win._focusInPanel && !win._typing && !win._focusInPopup && !win._overlayOpen
-                 && !win._dimmerShown && !hotkeys.isCapturing && !splash.waiting
+                 && !win._dimmerShown && !win.shortcutRecording && !splash.waiting
         onActivated: win.focusActiveView()
     }
     Shortcut {
@@ -5085,14 +5053,6 @@ ApplicationWindow {
             }
             AppController.selectedDate = AppController.today;
         }
-    }
-
-    // The Hotkeys popover (opened from the side rail). Re-clamped whenever
-    // its height settles: on the first open it measures itself after it is
-    // placed.
-    HotkeysPanel {
-        id: hotkeys
-        onHeightChanged: if (opened && parent) win._placePopover(hotkeys, parent)
     }
 
     // ── Profile import / export via JSON file ──────────────────────────

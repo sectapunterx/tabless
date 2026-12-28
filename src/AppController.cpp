@@ -20658,10 +20658,8 @@ QVariantList AppController::commandPaletteEntries() const {
     return id;
   };
 
-  // Full-text search (HEAP-80): each entry carries a `body` of the searchable
-  // text that is NOT already in label/sub (task descriptions, note/doc/snippet
-  // bodies, …). The palette scores over label+sub+body and shows a snippet when
-  // the hit is in the body. Kept bounded so rebuilding the list stays cheap.
+  // Only the command list's preview is capped. The local index keeps
+  // complete notes, pages, snippets, links and contact details.
   constexpr int kBodyCap = 8000;
   const auto cap = [](QString s) {
     if(s.size() > kBodyCap) {
@@ -20702,66 +20700,6 @@ QVariantList AppController::commandPaletteEntries() const {
       m["taskId"] = t.id;
       m["color"] = p.color;
       out.append(m);
-    }
-    // Docs / snippets / contacts (parsed from docsState JSON blob)
-    if(!p.docsState.isEmpty()) {
-      const QJsonDocument d = QJsonDocument::fromJson(p.docsState.toUtf8());
-      if(!d.isNull() && d.isObject()) {
-        const QJsonObject root = d.object();
-        for(const auto& sIt : root["sections"].toArray()) {
-          const QJsonObject sec = sIt.toObject();
-          const QString secId = sec["id"].toString();
-          const QString secTitle = sec["title"].toString();
-          for(const auto& iIt : sec["items"].toArray()) {
-            const QJsonObject it = iIt.toObject();
-            QVariantMap m;
-            m["kind"] = "doc";
-            m["label"] = QString("%1 · %2").arg(it["ref"].toString(), it["title"].toString());
-            m["title"] = it["title"].toString();
-            m["sub"] = QString("%1 · %2").arg(p.name, secTitle);
-            m["body"] = cap(it["desc"].toString() + QChar(' ') + it["source"].toString());
-            m["profileId"] = p.id;
-            m["sectionId"] = secId;
-            m["color"] = p.color;
-            out.append(m);
-          }
-        }
-        int snipIdx = 0;
-        for(const auto& snIt : root["snippets"].toArray()) {
-          const QJsonObject sn = snIt.toObject();
-          QVariantMap m;
-          m["kind"] = "snippet";
-          m["label"] = sn["title"].toString();
-          m["sub"] = QString("%1 · %2").arg(p.name, sn["lang"].toString());
-          // Full-text (HEAP-79): language + tags + code so the palette can find
-          // a snippet by tag or language, not just its title.
-          QStringList tagList;
-          for(const auto& tg : sn["tags"].toArray()) {
-            const QString s = tg.toString().trimmed();
-            if(!s.isEmpty()) {
-              tagList << s;
-            }
-          }
-          m["body"] = cap(sn["lang"].toString() + QChar(' ') + tagList.join(QChar(' ')) + QChar(' ') + sn["code"].toString());
-          m["profileId"] = p.id;
-          m["idx"] = snipIdx++;
-          m["color"] = p.color;
-          out.append(m);
-        }
-        int contactIdx = 0;
-        for(const auto& cIt : root["contacts"].toArray()) {
-          const QJsonObject c = cIt.toObject();
-          QVariantMap m;
-          m["kind"] = "contact";
-          m["label"] = c["name"].toString();
-          m["sub"] = QString("%1 · %2").arg(p.name, c["role"].toString());
-          m["body"] = cap(c["channel"].toString() + QChar(' ') + c["mattermost"].toString());
-          m["profileId"] = p.id;
-          m["idx"] = contactIdx++;
-          m["color"] = p.color;
-          out.append(m);
-        }
-      }
     }
     // People (pending contacts list)
     for(const Person& person : p.people) {

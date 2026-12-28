@@ -296,34 +296,13 @@ function _en(i18n, key) {
     return String(i18n.tLang("en", key));
 }
 
-// One entry per row of Settings → Keys (dogfood 2026-10-19): found by the
-// action's name in either language, or by any of its keys typed as keys
-// ("ctrl+k", "g b", "F2", "del"); `keys` are the catalogue sequences of the
-// action and its second keys, in the scheme that is on. The rows are the
-// Keys section's own (one per name, SettingsView keysRoot.rows).
+// The same row as Settings → Keys, including its alternate shortcuts.
 function shortcutItems(shortcuts) {
-    const out = [];
-    const byName = {};
-    const list = shortcuts || [];
-    for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        const name = String(a.label || a.id);
-        const seq = String(a.sequence || "");
-        if ((a.id === "view.docs" || a.id === "view.notes") && seq.length === 0) continue;
-        let it = byName[name];
-        if (!it) {
-            it = {
-                id: "shortcuts:key:" + a.id, section: "shortcuts", kind: "key", key: "",
-                objectName: "settings-key-" + a.id,
-                title: name, titleEn: String(a.labelEn || ""),
-                hint: String(a.description || ""), hintEn: "", also: "", keys: []
-            };
-            byName[name] = it;
-            out.push(it);
-        }
-        if (seq.length > 0) it.keys.push(seq);
-    }
-    return out;
+    return KeyRules.shortcutRows(shortcuts).map(a => ({
+        id: "shortcuts:key:" + a.id, section: "shortcuts", kind: "key", key: "",
+        objectName: "settings-key-" + a.id,
+        title: a.label, titleEn: a.labelEn, hint: a.description, hintEn: "", also: "", keys: a.keys
+    }));
 }
 
 function serverAliases(prov) {

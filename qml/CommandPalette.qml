@@ -40,11 +40,6 @@ Popup {
     // Dimmed backdrop so the underlying app stays visible behind the popup.
     Overlay.modal: ModalScrim {}
 
-    // Catalogue entries are found in the Knowledge list (DG-070): the text
-    // to search it for.
-    signal navigateToDoc(string text)
-    signal navigateToSnippets(string text)
-    signal navigateToContacts(string text)
     signal openTask(string taskId)
     signal openMemoryHit(var hit)
     // The host settles unsaved work before opening another profile.
@@ -53,7 +48,7 @@ Popup {
     signal openMeeting(string eventId)
     // A note hit carries the line its section starts on, so opening it lands
     // the reader where the words were rather than at the top of the note.
-    signal openDocument(string profileId, string kind, string id, int line)
+    signal openDocument(string profileId, string kind, string id, int line, var hit)
     // Words met only in notes' bodies: the notes list, filtered by them (A4-8).
     signal searchNotes(string text)
 
@@ -96,8 +91,8 @@ Popup {
         page.rows = page.rows.map(entry => {
             const row = Object.assign({}, entry);
             const line = row.matchLine === undefined ? row.line : row.matchLine;
-            row._snippet = root._snippetFor(row.body, first) || root._escapeHtml(row.body.trim());
-            row.keys = "L" + (line + 1);
+            row._snippet = root._snippetFor(row.body, row.matchText || first) || root._escapeHtml(row.body.trim());
+            row.keys = line >= 0 ? "L" + (line + 1) : "";
             return row;
         });
         return page;
@@ -335,6 +330,7 @@ Popup {
     readonly property int _recentMax: 8
     function _key(e) {
         if (!e) return "";
+        if (e.catalogKey) return e.kind + ":" + (e.profileId || "") + "#" + e.catalogKey;
         const local = e.taskId || e.personId || e.eventId;
         const id = e.commandId || (local && e.profileId ? e.profileId + "#" + local : local) || e.templateName
                 // Which note and which heading in it: profile + line alone
@@ -469,7 +465,7 @@ Popup {
             let snippet = "";
             // Full-text (HEAP-80): every word in the body, with a context
             // snippet. A body hit floors the entry at tier 5, below head matches.
-            const isNote = e.kind === "note" || e.kind === "docPage";
+            const isNote = e.kind === "note" || e.kind === "docPage" || !!e.catalogKey;
             if (!commandsOnly && !bodyNotesOnly && foldedTerms.length > 0 && (isNote || e.body)) {
                 let body = "";
                 if (isNote) {
@@ -518,13 +514,13 @@ Popup {
             return;
         }
         const kind = entry.kind;
-        if (kind === "note" || kind === "docPage") {
-            const id = entry.hitId || entry.noteId || entry.pageId || "";
+        if (kind === "note" || kind === "docPage" || entry.catalogKey) {
+            const id = entry.catalogKey || entry.hitId || entry.noteId || entry.pageId || "";
             const profile = entry.profileId || AppController.activeProfileId;
             const line = entry.matchLine === undefined ? entry.line || 0 : entry.matchLine;
             _remember(entry);
             root.close();
-            Qt.callLater(() => root.openDocument(profile, kind, id, Math.max(0, line)));
+            Qt.callLater(() => root.openDocument(profile, kind, id, line, entry));
             return;
         }
         const other = entry.profileId && entry.profileId !== AppController.activeProfileId;
@@ -562,15 +558,6 @@ Popup {
                 if (root._taskViews.indexOf(AppController.currentView) < 0)
                     AppController.currentView = "board";
                 root.openTask(entry.taskId);
-            } else if (entry.kind === "doc") {
-                AppController.currentView = "docs";
-                root.navigateToDoc(entry.title || entry.label);
-            } else if (entry.kind === "snippet") {
-                AppController.currentView = "docs";
-                root.navigateToSnippets(entry.label);
-            } else if (entry.kind === "contact") {
-                AppController.currentView = "docs";
-                root.navigateToContacts(entry.label);
             } else if (entry.kind === "person") {
                 root.openPerson(entry.personId);
             } else if (entry.kind === "dailyNote") {

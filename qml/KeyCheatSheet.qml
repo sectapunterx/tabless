@@ -7,8 +7,7 @@ import "KeyRules.js" as KeyRules
 
 // The keyboard cheat sheet (APP-272, sheet X-Keys / N-Keys): "?" or Ctrl+/
 // anywhere. Every key of the catalogue by area, in columns, with a search
-// by action or by key; read only — "Change shortcuts…" opens the panel that
-// rebinds. The keys come from the one catalogue (AppController.shortcuts),
+// by action or by key. Editing opens Settings. Both views use AppController.shortcuts,
 // so a rebinding changes them here, in the menus and in the hints alike.
 Popup {
     PopupArrival { popup: root }
@@ -24,7 +23,7 @@ Popup {
     Overlay.modal: ModalScrim {}
     background: ModalSurface {}
 
-    // "Change shortcuts…": Main opens the rebinding panel.
+    // The full editor lives in Settings.
     signal editRequested()
 
     property alias query: search.text
@@ -255,13 +254,25 @@ Popup {
             Layout.rightMargin: Theme.sp2xl
             Layout.topMargin: Theme.sp2xl
             spacing: Theme.spMd
-            Text {
-                textFormat: Text.PlainText
-                text: I18n.t("keys.sheet.title")
-                color: Theme.text
-                font.family: Theme.fontDisplay
-                font.pixelSize: Theme.fsXl
-                font.weight: Theme.fwHeading
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: I18n.t("keys.sheet.title")
+                    color: Theme.text
+                    font.family: Theme.fontDisplay
+                    font.pixelSize: Theme.fsXl
+                    font.weight: Theme.fwHeading
+                    elide: Text.ElideRight
+                }
+                IconButton {
+                    objectName: "hotkeys-close"
+                    glyph: "×"
+                    label: I18n.t("common.close")
+                    restColor: "transparent"
+                    onActivated: root.close()
+                }
             }
             Text {
                 Layout.fillWidth: true
@@ -275,11 +286,14 @@ Popup {
                 font.pixelSize: Theme.fsSm
             }
             RowLayout {
+                Layout.fillWidth: true
                 spacing: Theme.spLg
                 TextField {
                     id: search
                     objectName: "key-sheet-search"
-                    Layout.preferredWidth: Theme.px(420)
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Theme.px(420)
+                    Accessible.name: placeholderText
                     placeholderText: I18n.t("keys.sheet.search")
                     color: Theme.text
                     placeholderTextColor: Theme.textDim
@@ -298,6 +312,9 @@ Popup {
                 }
                 Text {
                     textFormat: Text.PlainText
+                    visible: root.availableWidth > Theme.px(670)
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
                     text: I18n.t(root.vim ? "keys.sheet.searchHint" : "keys.sheet.searchHint.classic")
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -462,6 +479,7 @@ Popup {
                 font.pixelSize: Theme.fsXs
                 ClickArea {
                     id: editCA
+                    objectName: "hotkeys-edit"
                     label: parent.text
                     onActivated: {
                         root.close();

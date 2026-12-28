@@ -134,6 +134,71 @@ TestCase {
         cmd.close();
     }
 
+    function test_catalog_hits_use_the_exact_entry_and_reveal_deep_code_in_another_profile() {
+        const home = AppController.activeProfileId;
+        const other = AppController.createProfile("Catalog owner", "");
+        verify(!!other);
+        try {
+            AppController.activeProfileId = other;
+            const needle = "zqvfarsnippet";
+            const prefix = "echo checking\n".repeat(900) + "x".repeat(520) + " ";
+            const code = prefix + needle;
+            const data = {snippets: [
+                {title: "Release", lang: "sh", code: "echo wrong"},
+                {title: "Release", lang: "sh", code}
+            ]};
+            AppController.docsState = JSON.stringify(data);
+            AppController.activeProfileId = home;
+            AppController.currentView = "board";
+            const cmd = openWith(needle);
+            tryVerify(() => cmd._matches.some(m => m.kind === "snippet" && m.matchLine === 900));
+            const i = cmd._matches.findIndex(m => m.kind === "snippet" && m.matchLine === 900);
+            const hit = cmd._matches[i];
+            compare(hit.profileId, other);
+            verify(hit.body.includes(needle) && hit.body.length < 200);
+            compare(hit.matchOffset, prefix.length);
+            cmd._selectedIdx = i;
+            keyClick(Qt.Key_Return);
+            tryCompare(AppController, "activeProfileId", other);
+            tryCompare(AppController, "currentView", "docs");
+            tryVerify(() => !!findChild(tc.win.contentItem, "docs-item-text")?.visible);
+            const editor = findChild(tc.win.contentItem, "docs-item-text");
+            tryCompare(editor, "text", code);
+            tryCompare(editor, "selectedText", needle);
+            const scroll = findChild(tc.win.contentItem, "docs-snippet-find").flickable;
+            tryVerify(() => scroll.contentY > 0 && scroll.contentX > 0);
+            const recents = JSON.parse(AppController.appSettingsJson).paletteRecents || [];
+            verify(recents.some(k => k.includes(hit.catalogKey) && k.includes(other)));
+            verify(!recents.some(k => k.includes(needle)));
+        } finally {
+            AppController.activeProfileId = home;
+            AppController.deleteProfile(other);
+        }
+    }
+
+    function test_catalog_links_and_contacts_focus_the_selected_result_without_opening_it() {
+        const keep = AppController.docsState;
+        try {
+            const url = "https://example.invalid/zqvexactref";
+            AppController.docsState = JSON.stringify({
+                sections: [{items: [{title: "Ops", url: "https://other.invalid"}, {title: "Ops", url}]}],
+                contacts: [{name: "Sam", mattermost: "@one"}, {name: "Sam", mattermost: "@zqvexactuser"}]
+            });
+            for (const [q, kind, key, value] of [["zqvexactref", "doc", "url", url],
+                    ["zqvexactuser", "contact", "mm", "@zqvexactuser"]]) {
+                const cmd = openWith(q);
+                tryVerify(() => cmd._matches.some(m => m.kind === kind && m.catalogKey));
+                cmd._selectedIdx = cmd._matches.findIndex(m => m.kind === kind);
+                keyClick(Qt.Key_Return);
+                tryCompare(AppController, "currentView", "docs");
+                tryVerify(() => findChild(tc.win.contentItem, "notes-list-pane")?.listTarget()?.[key] === value);
+                tryVerify(() => findChild(tc.win.contentItem, "note-list").activeFocus);
+            }
+        } finally {
+            AppController.docsState = keep;
+        }
+    }
+
     function test_body_hit_in_another_profile_opens_the_real_document_and_line() {
         const home = AppController.activeProfileId;
         const other = AppController.createProfile("Palette target", "");

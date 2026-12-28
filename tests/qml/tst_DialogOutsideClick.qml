@@ -17,8 +17,6 @@ TestCase {
     height: 900
 
     Item { id: host; anchors.fill: parent }
-    // The rail button a popover hangs off (see Main._togglePopover).
-    Item { id: railButton; x: 1100; y: 800; width: 24; height: 24 }
 
     function _make(qml) {
         const o = createTemporaryQmlObject('import TodoCpp; ' + qml, host);
@@ -35,7 +33,7 @@ TestCase {
     function test_a_press_beside_closes_the_dialog_data() {
         return [
             { tag: "CommandPalette", qml: "CommandPalette { }" },
-            { tag: "HotkeysPanel", qml: "HotkeysPanel { }", popover: true },
+            { tag: "KeyCheatSheet", qml: "KeyCheatSheet { }" },
             { tag: "WeeklyRecapDialog", qml: "WeeklyRecapDialog { }" },
             { tag: "SeriesScopeDialog", qml: "SeriesScopeDialog { }" },
             { tag: "SavedViewNameDialog", qml: "SavedViewNameDialog { }" },
@@ -53,8 +51,6 @@ TestCase {
 
     function test_a_press_beside_closes_the_dialog(row) {
         const p = _make(row.qml);
-        if (row.popover)
-            p.parent = railButton;
         if (row.fn === "task")
             p.showFor(AppController.newTaskDraft("todo"));
         else if (row.fn === "event")

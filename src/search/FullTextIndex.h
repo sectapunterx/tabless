@@ -47,10 +47,19 @@ class FullTextIndex {
     QVector<Section> sections;
   };
 
+  struct CachedCatalog {
+    QString state;
+    QString profileName;
+    QHash<QString, CachedDoc> documents;
+    QVector<QString> order;
+  };
+
+  void syncCatalog(const Profile& p) const;
   void syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel) const;
   static CachedDoc buildDoc(
       const QString& kind, const QString& idKey, const QString& title, const QString& folder, const QString& where, const QString& body);
 
+  mutable QHash<QString, CachedCatalog> m_catalogByProfile;
   mutable QHash<QString, QHash<QString, CachedDoc>> m_notesByProfile;
   mutable QHash<QString, QHash<QString, CachedDoc>> m_docsByProfile;
   mutable QHash<QString, QVector<QString>> m_noteOrder;

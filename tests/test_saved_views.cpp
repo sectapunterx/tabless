@@ -382,7 +382,7 @@ TEST_F(SavedViewsTest, TheToastsUndoTakesBackItsOwnDeleteEvenOutOfOrder) {
 
 TEST_F(SavedViewsTest, LegacyPriorityChipsAgreeWithTheQueryAndThePersonalOverride) {
   clearViews();
-  Task legacy = makeTask(QStringLiteral("C-1"), QStringLiteral("todo"), QStringLiteral("p1"));
+  const Task legacy = makeTask(QStringLiteral("C-1"), QStringLiteral("todo"), QStringLiteral("p1"));
   Task local = makeTask(QStringLiteral("C-2"), QStringLiteral("todo"), QStringLiteral("P0"));
   local.local.myPriority = QStringLiteral("p1");
   app_->tasks()->reset({legacy, local});

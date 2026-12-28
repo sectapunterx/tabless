@@ -163,14 +163,16 @@ Rectangle {
             root.revealMatch(root.current < 0 ? -1 : root.matches[root.current]);
             return;
         }
+        if (root.current >= 0) root.revealPosition(root.matches[root.current], root.query.length);
+    }
+    function revealPosition(pos: int, length: int) {
         const f = root.flickable;
-        if (root.current < 0 || !f) return;
-        const pos = root.matches[root.current];
+        if (!f) return;
         const r = root.editor.positionToRectangle(pos);
         // Keep both ends of a match visible in horizontally scrollable code.
         // Leave the reader's scroll position alone when the hit is in view.
         if (f.width > 0 && f.contentWidth > f.width) {
-            const end = root.editor.positionToRectangle(Math.min(root.editor.length, pos + root.query.length));
+            const end = root.editor.positionToRectangle(Math.min(root.editor.length, pos + length));
             const x = root.editor.x + r.x;
             const other = end.y === r.y ? root.editor.x + end.x : x;
             const left = Math.min(x, other);

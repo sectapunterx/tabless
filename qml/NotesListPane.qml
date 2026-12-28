@@ -108,7 +108,7 @@ Rectangle {
         root.setFilter("");
         list.positionViewAtBeginning();
     }
-    onModeChanged: rebuildNow()
+    onModeChanged: root.loadMode()
     // The doc page open in the document, so its row reads as the open one.
     property string openPageId: ""
 
@@ -118,7 +118,7 @@ Rectangle {
     signal noteActivated(string id)
     signal noteMatchActivated(string id, int offset)
     // A note's "Экспорт в .md" (R2-062): where to, then one file.
-    function exportNote(id, title) {
+    function exportNote(id: string, title: string) {
         noteExportDialog.noteId = id;
         noteExportDialog.currentFile = "file:///" + (title.replace(/[\\/:*?"<>|]/g, " ").trim() || "note") + ".md";
         noteExportDialog.open();
@@ -173,10 +173,45 @@ Rectangle {
     }
     function editItem(kind, data) { docDialog.openFor(kind, data); }
 
-    function _docs() {
-        const raw = AppController.docsState || "";
-        if (!raw.length) return ({ sections: [], snippets: [], contacts: [] });
-        try { return JSON.parse(raw) || ({}); } catch (e) { return ({}); }
+    // Never use the position alone as the identity of a saved draft,
+    // a palette result or the snippet on screen. Parsing is shared with
+    // the local search index and only repeated when the source changes.
+    property var catalog: []
+    function loadMode() {
+        // mode changes before dependent bindings finish. Read the new
+        // catalogue before building the first tab, even without a filter.
+        root.catalog = root.mode === "docs" ? DocsCatalog.rows(AppController.docsState) : [];
+        root.rebuildNow();
+    }
+    signal snippetSaved(string previousKey, string itemId)
+    function catalogItem(key) {
+        return key ? root.catalog.find(r => r.catalogKey === key) || null : null;
+    }
+    function resolveSnippet(at) {
+        if (!at) return null;
+        const live = root.catalogItem(at.catalogKey) || root.catalogItem(at.previousKey);
+        if (live) return live;
+        // Pre-id catalogues may be edited externally in place. Follow only
+        // an unambiguous change of code, never a neighbour after removal.
+        if (at.itemId || !at.unique || root.catalog.length !== at.count) return null;
+        const possible = root.catalog.filter(r => r.kind === "snippet" && !r.itemId
+            && r.title === at.title && r.lang === at.lang);
+        return possible.length === 1 && possible[0].idx === at.idx ? possible[0] : null;
+    }
+    function snapshotSnippet(r, previousKey) {
+        return {catalogKey: r.catalogKey, previousKey: previousKey || "", itemId: r.itemId, idx: r.idx,
+            title: r.title, lang: r.lang, count: root.catalog.length,
+            unique: !r.itemId && root.catalog.filter(sn => sn.kind === "snippet"
+                && sn.title === r.title && sn.lang === r.lang).length === 1};
+    }
+    function revealCatalogItem(key) {
+        root.setFilter("");
+        root.rebuildNow();
+        const i = root.displayRows.findIndex(r => r.catalogKey === key);
+        if (i < 0) return;
+        list.currentIndex = i;
+        list.positionViewAtIndex(i, ListView.Contain);
+        if (root.docTab !== "snippet") list.forceActiveFocus(Qt.TabFocusReason);
     }
     // "RFC 9110" → tag "RFC", number "9110"; a ref without a number is its tag.
     // Only a short code is a tag: "OpenAPI 3.1" was cut to "Open" (R3-089);
@@ -192,30 +227,46 @@ Rectangle {
     // stand in Закреплено at rest; the rest come up in the search and Ctrl+K.
     // The blob is rewritten as read, with only this one flag changed.
     function setRefPinned(sectionIdx, itemIdx, pinned) {
-        const raw = AppController.docsState || "";
-        if (!raw.length) return;
-        let d;
-        try { d = JSON.parse(raw); } catch (e) { return; }
-        const sec = (d.sections || [])[sectionIdx];
+        const d = root._docsForWrite();
+        if (!d) return;
+        const sec = d.sections[sectionIdx];
         const it = sec && (sec.items || [])[itemIdx];
-        if (!it) return;
+        if (!it || !!it.pinned === pinned) return;
         if (pinned) it.pinned = true;
         else delete it.pinned;
-        AppController.docsState = JSON.stringify(d);
+        root._writeDocs(d, pinned ? "docs.toast.linkPinned" : "docs.toast.linkUnpinned", it.title || it.url);
+    }
+    function pinItem(row) {
+        const current = root.catalogItem(row.catalogKey);
+        if (!current || current.kind !== "ref" || row.pinned !== current.pinned) return;
+        root.setRefPinned(current.sec, current.item, !current.pinned);
+    }
+    function deleteItem(row) {
+        const current = root.catalogItem(row.catalogKey);
+        if (!current || current.kind !== row.kind) return;
+        if (row.kind === "snippet") root.deleteSnippet(current.idx);
+        else if (row.kind === "ref") root.deleteRef(current.sec, current.item);
+        else if (row.kind === "contact") root.deleteContact(current.idx);
     }
 
     // Snippets are kept in the same catalogue blob; `idx` is the place in its
     // `snippets`, -1 for a new one at the end. Undoable, like the old Docs.
     function _docsForWrite() {
         const raw = AppController.docsState || "";
-        let d = ({});
-        if (raw.length) {
-            try { d = JSON.parse(raw) || ({}); } catch (e) { return null; }
-        }
-        if (!Array.isArray(d.sections)) d.sections = [];
-        if (!Array.isArray(d.snippets)) d.snippets = [];
-        if (!Array.isArray(d.contacts)) d.contacts = [];
-        return d;
+        try {
+            const d = raw.length ? JSON.parse(raw) : {};
+            if (d && typeof d === "object" && !Array.isArray(d)
+                && ["sections", "snippets", "contacts"].every(k => d[k] === undefined || Array.isArray(d[k]))
+                && (d.sections || []).every(s => s && typeof s === "object" && !Array.isArray(s)
+                    && (s.items === undefined || Array.isArray(s.items)))) {
+                if (!d.sections) d.sections = [];
+                if (!d.snippets) d.snippets = [];
+                if (!d.contacts) d.contacts = [];
+                return d;
+            }
+        } catch (e) {}
+        AppController.showToast(I18n.t("docs.catalogUnreadable"));
+        return null;
     }
     function _writeDocs(d, toastKey, name) {
         const label = I18n.t(toastKey).arg(name);
@@ -225,13 +276,17 @@ Rectangle {
     function saveSnippet(idx, title, lang, code) {
         const d = root._docsForWrite();
         if (!d) return;
-        const isNew = idx < 0 || idx >= d.snippets.length;
+        const isNew = idx < 0;
         const sn = isNew ? ({}) : d.snippets[idx];
+        if (!sn) return;
+        const original = !isNew && root.catalog.find(r => r.kind === "snippet" && r.idx === idx);
+        if (!sn.id) sn.id = DocsCatalog.newItemId();
         sn.title = title;
         sn.lang = lang;
         sn.code = code;
         if (isNew) d.snippets.push(sn);
         root._writeDocs(d, isNew ? "docs.toast.snippet.created" : "docs.toast.snippet.saved", title);
+        if (original) root.snippetSaved(original.catalogKey, String(sn.id));
     }
     function deleteSnippet(idx) {
         const d = root._docsForWrite();
@@ -249,6 +304,7 @@ Rectangle {
         if (sec >= 0 && d.sections[sec] && (d.sections[sec].items || [])[item]) {
             it = d.sections[sec].items[item];
         } else {
+            if (sec >= 0) return false;
             if (d.sections.some(s => s && (s.items || []).some(i => i && i.url === url
                     && i.title === title && String(i.ref || "") === ref))) {
                 AppController.showToast(I18n.t("docs.linkExists"));
@@ -257,7 +313,7 @@ Rectangle {
             if (d.sections.length === 0)
                 d.sections.push({ id: "links", title: I18n.t("knowledge.refs"), items: [] });
             if (!Array.isArray(d.sections[0].items)) d.sections[0].items = [];
-            it = ({});
+            it = {id: DocsCatalog.newItemId()};
             d.sections[0].items.push(it);
         }
         const isNew = sec < 0;
@@ -277,8 +333,9 @@ Rectangle {
     function saveContact(idx, name, role, handle) {
         const d = root._docsForWrite();
         if (!d) return;
-        const isNew = idx < 0 || idx >= d.contacts.length;
-        const c = isNew ? ({}) : d.contacts[idx];
+        const isNew = idx < 0;
+        const c = isNew ? {id: DocsCatalog.newItemId()} : d.contacts[idx];
+        if (!c) return;
         c.name = name;
         c.role = role;
         c.mattermost = handle;
@@ -420,42 +477,28 @@ Rectangle {
             const hay = fields.join(" ").toLowerCase();
             return words.every(w => hay.indexOf(w) >= 0);
         };
-        const docs = root._docs();
-        // Pinned references stand in Закреплено (DG-073), the others under
-        // Ссылки.
-        const refs = [], otherRefs = [];
+        const refs = [], otherRefs = [], contacts = [], snippets = [];
         let count = 0;
-        const secs = docs.sections || [];
-        for (let si = 0; si < secs.length; si++) {
-            const items = (secs[si] && secs[si].items) || [];
-            for (let ii = 0; ii < items.length; ii++) {
-                const it = items[ii];
-                if (!it || !(it.url || "").length) continue;
+        for (const entry of root.catalog) {
+            if (entry.kind === "ref") {
                 count++;
-                const pinnedRef = it.pinned === true;
-                if (!has(it.title, it.ref, it.desc, it.url)) continue;
-                const r = root._splitRef(it.ref);
-                const title = String(it.title || it.ref || it.url);
-                (pinnedRef ? refs : otherRefs).push({
-                    kind: "ref", tag: r.tag, rest: r.rest, name: title,
-                    title: title + (r.rest.length ? " · " + r.rest : ""),
-                    url: String(it.url), sec: si, item: ii, pinned: pinnedRef,
-                    refTitle: String(it.title || ""), ref: String(it.ref || ""),
-                    desc: String(it.desc || "")
-                });
+                if (!has(entry.refTitle, entry.ref, entry.desc, entry.url, entry.source)) continue;
+                const r = root._splitRef(entry.ref);
+                const name = entry.refTitle || entry.ref || entry.url;
+                (entry.pinned ? refs : otherRefs).push(Object.assign({}, entry, {
+                    tag: r.tag, rest: r.rest, name, title: name + (r.rest.length ? " · " + r.rest : "")
+                }));
+            } else if (entry.kind === "contact") {
+                if (!has(entry.name, entry.role, entry.channel, entry.mm)) continue;
+                const name = entry.name || entry.handle;
+                contacts.push(Object.assign({}, entry, {tag: "", title: name + (entry.role ? " · " + entry.role : "")}));
+            } else if (entry.kind === "snippet" && has(entry.title, entry.lang, entry.tags, entry.code)) {
+                const line = words.length && entry.code ? entry.code.split("\n").find(
+                    l => words.some(w => l.toLowerCase().includes(w))) : "";
+                snippets.push(Object.assign({}, entry, {tag: entry.lang || "txt", snippetLine: line || ""}));
             }
         }
         root.linkCount = count;
-        const contacts = [];
-        const cs = docs.contacts || [];
-        for (let ci = 0; ci < cs.length; ci++) {
-            const c = cs[ci];
-            if (!c || !has(c.name, c.role, c.channel, c.mattermost)) continue;
-            const handle = String(c.mattermost || c.channel || c.name || "");
-            contacts.push({ kind: "contact", tag: "", idx: ci, title: String(c.name || "") + (c.role ? " · " + c.role : ""),
-                            handle: handle, name: String(c.name || ""), role: String(c.role || ""),
-                            mm: String(c.mattermost || c.channel || "") });
-        }
         const pages = [];
         if (root.mode === "docs") {
             const tree = root._pageTree();
@@ -466,17 +509,6 @@ Rectangle {
                 pages.push(Object.assign({ kind: "page", title: p.name }, p));
             }
         }
-        const snippets = [];
-        const allSnippets = docs.snippets || [];
-        for (let si = 0; si < allSnippets.length; si++) {
-            const sn = allSnippets[si];
-            if (!sn || !has(sn.title, sn.lang, sn.code)) continue;
-            const line = words.length && sn.code ? String(sn.code).split("\n").find(
-                l => words.some(w => l.toLowerCase().includes(w))) : "";
-            snippets.push({ kind: "snippet", idx: si, tag: String(sn.lang || "txt"), lang: String(sn.lang || ""),
-                            title: String(sn.title || ""), code: String(sn.code || ""), snippetLine: line || "" });
-        }
-
         const rows = [];
         if (refs.length > 0) {
             rows.push({ kind: "header", label: I18n.t("notes.pinned") });
@@ -521,11 +553,13 @@ Rectangle {
         const key = JSON.stringify(next);
         if (key === root._rowsKey) return;
         const y = list.contentY;
-        const selected = root.docs && root.docTab === "page" ? root.displayRows[list.currentIndex] : null;
-        const selectedId = selected && selected.kind === "page" ? String(selected.id) : "";
+        const selected = root.docs ? root.displayRows[list.currentIndex] : null;
+        const selectedId = selected && selected.kind === "page" ? selected.id : "";
         root._rowsKey = key;
         root.rows = next;
         if (selectedId) list.currentIndex = root.displayRows.findIndex(r => r.id === selectedId);
+        else if (selected && selected.catalogKey)
+            list.currentIndex = root.displayRows.findIndex(r => r.catalogKey === selected.catalogKey);
         list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height));
     }
     function scheduleRebuild() {
@@ -543,7 +577,7 @@ Rectangle {
             filterTimer.restart();
         } else root.rebuildNow();
     }
-    Component.onCompleted: rebuildNow()
+    Component.onCompleted: root.loadMode()
     Connections {
         target: I18n
         function onLangChanged() { root.rebuildNow() }
@@ -580,8 +614,9 @@ Rectangle {
         if (root._rebuildQueued) return null;
         if (root.docs) {
             const row = root.displayRows[list.currentIndex];
-            return root.docTab === "page" && row && row.kind === "page" && AppController.docPages.indexOfId(row.id) >= 0
-                ? {kind: "page", id: row.id} : null;
+            if (!row || row.kind !== root.docTab) return null;
+            if (row.kind === "page") return AppController.docPages.indexOfId(row.id) >= 0 ? {kind: "page", id: row.id} : null;
+            return root.catalogItem(row.catalogKey);
         }
         const id = AppController.activeNoteId;
         if (id && AppController.notes.indexOfId(id) >= 0 && root.displayRows.some(row => row.kind === "note" && row.note.id === id))
@@ -592,7 +627,8 @@ Rectangle {
         if (!list.activeFocus) return false;
         const target = root.listTarget();
         if (target && target.kind === "page") root.renamePage(target.id);
-        else if (target) root.renameActive();
+        else if (target && target.kind === "note") root.renameActive();
+        else if (target) root.editItem(target.kind, target);
         return true;
     }
     function deleteTargetKind() {
@@ -605,6 +641,16 @@ Rectangle {
         if (!target) return;
         if (target.kind === "page") {
             root.askRemovePage(target.id);
+            return;
+        }
+        if (target.catalogKey) {
+            const at = list.currentIndex;
+            root.deleteItem(target);
+            root.rebuildNow();
+            list.currentIndex = Math.min(at, root.displayRows.length - 1);
+            if (list.currentIndex >= 0 && root.displayRows[list.currentIndex].kind === "header")
+                list.currentIndex = root.displayRows.findIndex(r => r.kind !== "header");
+            if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain);
             return;
         }
         root._reclaim = true;
@@ -768,7 +814,11 @@ Rectangle {
 
     Connections {
         target: AppController
-        function onDocsStateChanged() { if (root.docs) root.scheduleRebuild() }
+        function onDocsStateChanged() {
+            if (root.mode !== "docs") return;
+            root.catalog = DocsCatalog.rows(AppController.docsState);
+            root.scheduleRebuild();
+        }
     }
     Connections {
         target: AppController.docPages
@@ -799,7 +849,7 @@ Rectangle {
         enabled: !root.docs
         function onRowsInserted() { root.scheduleRebuild() }
         function onRowsRemoved()  { root.scheduleRebuild() }
-        function onDataChanged(top, bottom, roles) {
+        function onDataChanged(top: var, bottom: var, roles: var) {
             if (!root.filter && roles && roles.length === 2
                     && roles[0] === AppController.notes.roleOf("updated")
                     && roles[1] === AppController.notes.roleOf("excerpt")) return;
@@ -1379,7 +1429,7 @@ Rectangle {
                                 glyph: "star"
                                 label: I18n.t(drow.rowData.pinned ? "notes.unpin" : "notes.pin")
                                 highlighted: !!drow.rowData.pinned
-                                onActivated: root.setRefPinned(drow.rowData.sec, drow.rowData.item, !drow.rowData.pinned)
+                                onActivated: root.pinItem(drow.rowData)
                             }
                             LinkAction {
                                 objectName: "docs-link-copy"
@@ -1422,7 +1472,8 @@ Rectangle {
                     }
                     Timer {
                         id: refOpen
-                        interval: Qt.styleHints.mouseDoubleClickInterval
+                        readonly property var hints: Qt.styleHints
+                        interval: hints.mouseDoubleClickInterval
                         onTriggered: root.refActivated(drow.rowData.url)
                     }
                     // Right-click: pin a reference, rename or delete a page,
@@ -1454,7 +1505,7 @@ Rectangle {
                             visible: drow.rowData.kind === "ref"
                             height: visible ? implicitHeight : 0
                             text: drow.rowData.pinned ? I18n.t("notes.unpin") : I18n.t("notes.pin")
-                            onTriggered: root.setRefPinned(drow.rowData.sec, drow.rowData.item, !drow.rowData.pinned)
+                            onTriggered: root.pinItem(drow.rowData)
                         }
                         AppMenuItem {
                             objectName: "docs-new-child"
@@ -1496,12 +1547,7 @@ Rectangle {
                             height: visible ? implicitHeight : 0
                             text: I18n.t("common.delete")
                             danger: true
-                            onTriggered: {
-                                const r = drow.rowData;
-                                if (r.kind === "snippet") root.deleteSnippet(r.idx);
-                                else if (r.kind === "ref") root.deleteRef(r.sec, r.item);
-                                else if (r.kind === "contact") root.deleteContact(r.idx);
-                            }
+                            onTriggered: root.deleteItem(drow.rowData)
                         }
                     }
                 }
@@ -1967,18 +2013,19 @@ Rectangle {
         property bool saveCopy: false
         // Old catalogues use array positions. A sync may change the item at
         // that position while this draft is parked in another profile.
-        function sameEntry(d) {
+        function sameEntry(d: var, current: var): bool {
             const a = docDialog.at;
+            if (!current) return false;
             if (docDialog.kind === "snippet") {
-                const sn = d.snippets[a.idx];
+                const sn = d.snippets[current.idx];
                 return sn && (sn.title || "") === a.title && (sn.lang || "") === a.lang && (sn.code || "") === a.code;
             }
             if (docDialog.kind === "ref") {
-                const section = d.sections[a.sec];
-                const ref = section && (section.items || [])[a.item];
+                const section = d.sections[current.sec];
+                const ref = section && (section.items || [])[current.item];
                 return ref && ref.url === a.url && (ref.title || "") === a.refTitle && (ref.ref || "") === a.ref;
             }
-            const c = d.contacts[a.idx];
+            const c = d.contacts[current.idx];
             return c && (c.name || "") === a.name && (c.role || "") === a.role && (c.mattermost || c.channel || "") === a.mm;
         }
         readonly property bool canSave: docDialog.kind === "snippet"
@@ -1990,11 +2037,11 @@ Rectangle {
             const d = root._docsForWrite();
             if (!d) return;
             const create = docDialog.isNew || docDialog.saveCopy;
-            if (!create && !docDialog.sameEntry(d)) {
+            const a = !create && docDialog.at.catalogKey ? root.catalogItem(docDialog.at.catalogKey) : docDialog.at;
+            if (!create && !docDialog.sameEntry(d, a)) {
                 docDialog.saveCopy = true;
                 return;
             }
-            const a = docDialog.at;
             if (docDialog.kind === "snippet") {
                 const title = f1.text.trim().length > 0 ? f1.text.trim()
                                                         : codeArea.text.trim().split("\n")[0].slice(0, 60);

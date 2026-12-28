@@ -117,13 +117,13 @@ TestCase {
     }
 
     // ── Hotkeys ───────────────────────────────────────────────────────
-    function test_hotkeys_close_and_reset_are_tab_stops() {
-        const p = createTemporaryQmlObject('import TodoCpp; HotkeysPanel { }', host);
+    function test_hotkeys_close_and_edit_are_tab_stops() {
+        const p = createTemporaryQmlObject('import TodoCpp; KeyCheatSheet { }', host);
         p.open();
         tryVerify(function () { return p.opened; }, 2000);
         const edit = find(p.contentItem, "hotkeys-edit");
         verify(edit !== null);
-        compare(edit.Accessible.name, I18n.t("hotkeys.edit"));
+        compare(edit.Accessible.name, I18n.t("keys.sheet.edit"));
         const close = find(p.contentItem, "hotkeys-close");
         reachable(close, "Hotkeys close");
         tryVerify(function () { return !p.opened; }, 2000, "Return did not close Hotkeys");

@@ -148,19 +148,44 @@ TestCase {
         verify(findChild(doc, "task-doc-status").visible);
     }
 
-    function test_request_a_reply_from_the_properties_menu_and_dismiss_without_changes() {
+    function test_request_a_reply_from_the_properties_menu_and_dismiss_without_changes_data() {
+        return [{tag: "animated", reduced: false}, {tag: "reduced motion", reduced: true}];
+    }
+    function test_request_a_reply_from_the_properties_menu_and_dismiss_without_changes(row) {
+        const original = AppController.appSettingsJson;
+        const settings = JSON.parse(original || "{}");
+        settings.appearance = Object.assign({}, settings.appearance, {reducedMotion: row.reduced});
+        try {
+            AppController.appSettingsJson = JSON.stringify(settings);
+            checkReplyMenu();
+        } finally {
+            AppController.appSettingsJson = original;
+        }
+    }
+
+    function checkReplyMenu() {
         const id = mkTask("reply probe");
         const doc = make();
         doc.open(id);
         const add = findChild(doc, "task-doc-add");
+        // The Flow has valid implicit sizes before its first frame, while
+        // the chips are still at their unlaid-out positions. In reduced
+        // motion opacity is already 1, so it cannot be a layout barrier.
+        waitForRendering(doc, 1000);
         tryCompare(doc, "opacity", 1);
-        tryVerify(() => add.visible && add.width > 0 && add.height > 0);
+        tryVerify(() => add.visible && add.enabled && add.width > 0 && add.height > 0);
+        const clicked = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "clicked" }', host);
+        clicked.target = add;
         mouseClick(add);
+        tryCompare(clicked, "count", 1, 2000, "Add property did not receive the click");
         const menu = findChild(doc, "task-doc-add-menu");
         tryVerify(() => menu.opened);
         const entry = findChild(menu, "task-doc-add-waiting");
         verify(!!entry);
         tryVerify(() => entry.visible && entry.enabled && entry.width > 0 && entry.height > 0);
+        // A zero-duration popup can be open before its list has positioned
+        // the delegates. Click the real row after it has painted.
+        waitForRendering(entry, 1000);
         const activated = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "triggered" }', host);
         activated.target = entry;
         mouseClick(entry);

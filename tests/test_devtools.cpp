@@ -24,6 +24,7 @@
 #include <QDateTime>
 #include <QEventLoop>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -724,6 +725,48 @@ TEST(FullTextNavigation, CountsAllSectionsAndReturnsOnlyTheRequestedSliceAtTheEx
   hits = index.search({p}, "ZQVTARGET", 5, "Notes", "Docs", true, 1999, &total);
   ASSERT_EQ(hits.size(), 1);
   EXPECT_EQ(hits.first().toMap().value("matchLine").toInt(), 2);
+}
+
+TEST(FullTextNavigation, CatalogKeysSurviveReorderingAndBodyHitsUseTheOriginalSource) {
+  const heap::search::FullTextIndex index;
+  Profile p;
+  p.id = QStringLiteral("work");
+  p.name = QStringLiteral("Work");
+  const auto prefix = QStringLiteral("echo 🔧\n").repeated(1500);
+  const QJsonObject a{{"title", "Compile"}, {"lang", "sh"}, {"code", "echo old"}};
+  const QJsonObject b{
+      {"title", "Compile"}, {"lang", "sh"}, {"tags", QJsonArray{"delivery"}}, {"code", prefix + QStringLiteral("buildstep")}};
+  const auto state = [](const QJsonArray& rows) {
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"snippets", rows}}).toJson(QJsonDocument::Compact));
+  };
+  p.docsState = state({a, b});
+  const auto search = [&](const QString& query) {
+    return index.search({p}, query, 10, "Notes", "Docs", true);
+  };
+  const auto hits = search("compile delivery buildstep");
+  ASSERT_EQ(hits.size(), 1);
+  const auto hit = hits.front().toMap();
+  const auto key = hit.value("catalogKey").toString();
+  EXPECT_FALSE(key.isEmpty());
+  EXPECT_FALSE(key.contains(QStringLiteral("buildstep")));
+  EXPECT_EQ(hit.value("matchLine").toInt(), 1500);
+  EXPECT_EQ(hit.value("matchLength").toInt(), 9);
+  EXPECT_EQ(hit.value("matchOffset").toInt(), prefix.size());
+  EXPECT_EQ(hit.value("matchText").toString(), "buildstep");
+  EXPECT_LT(hit.value("body").toString().size(), 100);
+  EXPECT_EQ(search("delivery").value(0).toMap().value("matchLine").toInt(), -1);
+  EXPECT_TRUE(search("missing buildstep").isEmpty());
+  EXPECT_TRUE(search("compile").isEmpty());  // title-only hits have a separate ranking
+  EXPECT_TRUE(index.search({p}, "buildstep", 10, "Notes", "Docs").isEmpty());
+  p.docsState = state({b, a});
+  EXPECT_EQ(search("buildstep").value(0).toMap().value("catalogKey").toString(), key);
+  p.docsState = state({a});
+  EXPECT_TRUE(search("buildstep").isEmpty());
+  index.clear();
+  p.docsState = state({a, a});
+  const auto copies = search("old");
+  ASSERT_EQ(copies.size(), 2);
+  EXPECT_NE(copies.front().toMap().value("catalogKey"), copies.back().toMap().value("catalogKey"));
 }
 
 TEST(PerfOptimizations0131, AppSettingsCachedMapAndFullTextIndex) {

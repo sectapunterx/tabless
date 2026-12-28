@@ -354,6 +354,7 @@ qt_add_library(heap_core STATIC
     src/AppControllerSync.cpp
     src/platform/DeepLink.cpp
     src/notes/MeetingNotes.cpp
+    src/DocsCatalog.cpp
     src/git/RepoDiscovery.cpp
     src/sync/GitSyncEngine.cpp
     # ── audit-know: end ──
@@ -674,7 +675,6 @@ qt_add_qml_module(heap_core
         qml/PillButton.qml
         qml/ProfileEditor.qml
         qml/CommandPalette.qml
-        qml/HotkeysPanel.qml
         qml/KeyCheatSheet.qml
         qml/KeyPendingBar.qml
         qml/NotesView.qml
@@ -816,6 +816,7 @@ qt_add_qml_module(heap_core
         src/sync/GitSyncEngine.h
         src/platform/DeepLink.h
         src/notes/MeetingNotes.h
+        src/DocsCatalog.h
         src/git/RepoDiscovery.h
         src/update/Updater.h
         src/update/FeatureBuild.h

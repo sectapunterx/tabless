@@ -170,10 +170,10 @@ TEST_F(SelfReminder, CompoundMinutesOverrideMorningEvenOnFridayEvening) {
     const auto text = QStringLiteral("проверить ") + offset;
     const auto parsed = heap::capture::parse(text, ru, now);
     EXPECT_EQ(parsed.estimateMinutes, 0) << offset.toStdString();
-    EXPECT_EQ(parsed.when, now.addSecs(90 * 60)) << offset.toStdString();
+    EXPECT_EQ(parsed.when, now.addSecs(90LL * 60)) << offset.toStdString();
     EXPECT_EQ(parsed.title, "проверить") << offset.toStdString();
   }
-  EXPECT_EQ(read("remind me to check in 1 hour and 30 minutes", en, now).at, now.addSecs(90 * 60));
+  EXPECT_EQ(read("remind me to check in 1 hour and 30 minutes", en, now).at, now.addSecs(90LL * 60));
   EXPECT_EQ(read("напомни проверить завтра в 11:00", ru, now).at, QDateTime(now.date().addDays(1), QTime(11, 0)));
   EXPECT_EQ(reminderOptions(now, work).first().at, QDateTime(now.date().addDays(3), QTime(9, 0)));
 }
