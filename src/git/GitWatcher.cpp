@@ -5,6 +5,7 @@
 #include "safety/EndOfDay.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -199,6 +200,19 @@ void GitWatcher::removeRepo(const QString& path) {
       m_fsw->removePath(fp);
       m_watchedFileOwner.remove(fp);
     }
+    // Remove refs/heads and all watched subdirectories belonging to this repo.
+    const QString refsHeads = it->commonGitDir + QStringLiteral("/refs/heads");
+    const QString refsPrefix = refsHeads + QLatin1Char('/');
+    QStringList ownedPaths;
+    for(auto wit = m_watchedFileOwner.constBegin(); wit != m_watchedFileOwner.constEnd(); ++wit) {
+      if(wit.value() == path || wit.key() == refsHeads || wit.key().startsWith(refsPrefix)) {
+        ownedPaths.append(wit.key());
+      }
+    }
+    for(const QString& wp : ownedPaths) {
+      m_fsw->removePath(wp);
+      m_watchedFileOwner.remove(wp);
+    }
   }
   m_configs.erase(it);
   m_state.remove(path);
@@ -242,12 +256,22 @@ void GitWatcher::rewatchFiles(const RepoConfig& cfg) {
     }
     m_watchedFileOwner.insert(fp, cfg.path);
   }
-  // Also watch the refs/heads directory: branch SHA file is created on
-  // first checkout and may not exist yet.
+  // Also watch the refs/heads directory and its subdirectories (for slashed
+  // branch names like feature/foo/bar): branch SHA files are created on first
+  // checkout and may not exist yet.
   const QString refsHeads = cfg.commonGitDir + QStringLiteral("/refs/heads");
-  if(QFileInfo(refsHeads).isDir() && !m_fsw->directories().contains(refsHeads)) {
-    m_fsw->addPath(refsHeads);
-    m_watchedFileOwner.insert(refsHeads, cfg.path);
+  if(QFileInfo(refsHeads).isDir()) {
+    const auto watchDir = [this, &cfg](const QString& dir) {
+      if(!m_fsw->directories().contains(dir)) {
+        m_fsw->addPath(dir);
+      }
+      m_watchedFileOwner.insert(dir, cfg.path);
+    };
+    watchDir(refsHeads);
+    QDirIterator dit(refsHeads, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while(dit.hasNext()) {
+      watchDir(dit.next());
+    }
   }
 }
 
@@ -570,6 +594,59 @@ bool GitWatcher::createBranch(const QString& repoPath, const QString& branchName
   return true;
 }
 
+bool GitWatcher::checkoutBranch(const QString& repoPath, const QString& branchName, QString* errorOut) {
+  const auto fail = [&](const QString& e) {
+    if(errorOut) {
+      *errorOut = e;
+    }
+    emit branchSwitched(repoPath, branchName, false, e);
+    return false;
+  };
+  if(repoPath.isEmpty()) {
+    return fail(QStringLiteral("no repository selected"));
+  }
+  if(branchName.isEmpty()) {
+    return fail(QStringLiteral("empty branch name"));
+  }
+  const QString key = m_runners.contains(repoPath) ? repoPath : repoKey(repoPath);
+  GitRunner* runner = runnerFor(key);
+  GitRunner* oneShot = nullptr;
+  if(runner == nullptr && !m_gitPath.isEmpty()) {
+    runner = oneShot = new LocalGitRunner(m_gitPath, repoPath, this);
+  }
+  if(runner == nullptr || !runner->available()) {
+    return fail(runner != nullptr && runner->isRemote() ? QStringLiteral("ssh not found on PATH")
+                                                        : QStringLiteral("git not found on PATH"));
+  }
+  runner->run({QStringLiteral("checkout"), branchName},
+              30000,
+              [this, repoPath, key, branchName, oneShot](const GitResult& r) {
+                if(oneShot != nullptr) {
+                  oneShot->deleteLater();
+                }
+                if(r.code != 0) {
+                  QString err = QString::fromUtf8(r.err).trimmed();
+                  if(isRemote(key)) {
+                    const RemoteFailure f = classifyRemoteFailure(r.code < 0 ? 255 : 0, r.err);
+                    if(f != RemoteFailure::None && f != RemoteFailure::Other) {
+                      err = QStringLiteral("ssh: ") + remoteFailureKey(f);
+                    }
+                  }
+                  if(err.isEmpty()) {
+                    err = QStringLiteral("git checkout failed");
+                  }
+                  emit branchSwitched(repoPath, branchName, false, err);
+                  return;
+                }
+                if(m_configs.contains(key)) {
+                  rewatchFiles(m_configs.value(key));
+                  recomputeForRepo(key);
+                }
+                emit branchSwitched(repoPath, branchName, true, QString());
+              });
+  return true;
+}
+
 void GitWatcher::runGitAsync(const QString& repoPath, const QStringList& args, const std::function<void(int, const QByteArray&)>& done) {
   GitRunner* runner = runnerFor(repoPath);
   if(runner == nullptr) {
@@ -649,33 +726,95 @@ void GitWatcher::fetchAheadBehindAsync(const QString& repoPath, const QString& b
       });
 }
 
-QString GitWatcher::originUrlFromConfig(const QString& commonGitDir) {
+QString GitWatcher::remoteNameForBranch(const QString& commonGitDir, const QString& branch) {
+  QFile f(commonGitDir + QStringLiteral("/config"));
+  if(commonGitDir.isEmpty() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    return QStringLiteral("origin");
+  }
+  QTextStream ts(&f);
+  const QString branchHeader = QStringLiteral("[branch \"") + branch + QChar('"');
+  bool inBranch = false;
+  QString branchRemote;
+  bool hasOrigin = false;
+  QString firstRemote;
+  while(!ts.atEnd()) {
+    const QString line = ts.readLine().trimmed();
+    if(line.startsWith('[')) {
+      inBranch = !branch.isEmpty() && line.startsWith(branchHeader);
+      if(line.startsWith(QStringLiteral("[remote \"")) && line.endsWith(QStringLiteral("\"]"))) {
+        const QString name = line.mid(9, line.size() - 11);
+        if(name == QLatin1String("origin")) {
+          hasOrigin = true;
+        }
+        if(firstRemote.isEmpty() && !name.isEmpty()) {
+          firstRemote = name;
+        }
+      }
+      continue;
+    }
+    if(inBranch && line.startsWith(QStringLiteral("remote"))) {
+      const int eq = line.indexOf('=');
+      if(eq > 0 && line.left(eq).trimmed() == QLatin1String("remote")) {
+        branchRemote = line.mid(eq + 1).trimmed();
+      }
+    }
+  }
+  if(!branchRemote.isEmpty() && branchRemote != QLatin1String(".")) {
+    return branchRemote;
+  }
+  if(hasOrigin) {
+    return QStringLiteral("origin");
+  }
+  if(!firstRemote.isEmpty()) {
+    return firstRemote;
+  }
+  return QStringLiteral("origin");
+}
+
+QString GitWatcher::originUrlFromConfig(const QString& commonGitDir, const QString& branch) {
   QFile f(commonGitDir + QStringLiteral("/config"));
   if(commonGitDir.isEmpty() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) {
     return {};
   }
+  const QString wantRemote = remoteNameForBranch(commonGitDir, branch);
+  const QString wantHeader = QStringLiteral("[remote \"") + wantRemote + QStringLiteral("\"]");
   QTextStream ts(&f);
+  bool inWant = false;
   bool inOrigin = false;
+  QString firstRemoteUrl;
+  bool inAnyRemote = false;
+  QString originUrl;
   while(!ts.atEnd()) {
     const QString line = ts.readLine().trimmed();
     if(line.startsWith('[')) {
-      inOrigin = line == QLatin1String("[remote \"origin\"]");
+      inWant = (line == wantHeader);
+      inOrigin = (line == QLatin1String("[remote \"origin\"]"));
+      inAnyRemote = line.startsWith(QStringLiteral("[remote \""));
       continue;
     }
-    if(inOrigin && line.startsWith(QStringLiteral("url"))) {
+    if((inWant || inOrigin || inAnyRemote) && line.startsWith(QStringLiteral("url"))) {
       const int eq = line.indexOf('=');
       if(eq > 0 && line.left(eq).trimmed() == QLatin1String("url")) {
-        return line.mid(eq + 1).trimmed();
+        const QString u = line.mid(eq + 1).trimmed();
+        if(inWant) {
+          return u;
+        }
+        if(inOrigin && originUrl.isEmpty()) {
+          originUrl = u;
+        }
+        if(firstRemoteUrl.isEmpty()) {
+          firstRemoteUrl = u;
+        }
       }
     }
   }
-  return {};
+  return !originUrl.isEmpty() ? originUrl : firstRemoteUrl;
 }
 
 QString GitWatcher::forgeHostFor(const QString& repo) const {
   QString url = m_originUrl.value(repo);
   if(url.isEmpty() && !isRemote(repo)) {
-    url = originUrlFromConfig(m_configs.value(repo).commonGitDir);
+    url = originUrlFromConfig(m_configs.value(repo).commonGitDir, m_state.value(repo).branch);
   }
   return forgeRepoFromRemoteUrl(url).host.toLower();
 }
@@ -906,10 +1045,8 @@ void GitWatcher::fetchPrAsync(const QString& repoPath, const QString& branch, bo
   }
   const GitRunner* runner = runnerFor(repoPath);
   const QString workDir = runner != nullptr ? runner->localWorkDir() : repoPath;
-  // Whose move it is needs to know who "me" is: asked the first time a PR
-  // is looked at (and again after a failed ask), so a setup with no watched
-  // repo never runs the tool.
-  fetchLoginAsync(workDir, tool, glab);
+  // Whose move it is needs to know who "me" is: asked per (tool, host).
+  fetchLoginAsync(workDir, tool, glab, forgeHostFor(repoPath));
 
   QProcess* p = runForgeErr(
       workDir, tool, args, [this, key, ckey, repoPath, branch, emitOneShot, glab](int code, const QByteArray& out, const QByteArray& err) {
@@ -1002,15 +1139,35 @@ void GitWatcher::fetchOwnersFor(const QString& repoPath, const QString& branch, 
   }
 }
 
+QString GitWatcher::cliLoginKey(bool glab, const QString& host) {
+  return (glab ? QStringLiteral("glab|") : QStringLiteral("gh|")) + host.toLower();
+}
+
 QString GitWatcher::loginFor(const QString& repo) const {
   const auto api = m_repoAuth.constFind(repo);
-  return api != m_repoAuth.constEnd() ? m_apiLogins.value(api->apiBase) : m_myLogin;
+  if(api != m_repoAuth.constEnd()) {
+    return m_apiLogins.value(api->apiBase);
+  }
+  const QString host = forgeHostFor(repo);
+  bool glab = false;
+  if(const auto known = m_forgeByHost.constFind(host); known != m_forgeByHost.constEnd()) {
+    glab = *known;
+  } else if(host.contains(QLatin1String("gitlab"))) {
+    glab = true;
+  } else if(m_ghPath.isEmpty() && !m_glabPath.isEmpty()) {
+    glab = true;
+  }
+  const QString keyed = m_cliLogins.value(cliLoginKey(glab, host));
+  if(!keyed.isEmpty()) {
+    return keyed;
+  }
+  return m_myLogin;
 }
 
 ForgeRepo GitWatcher::forgeRepoOf(const QString& repo) const {
   QString url = m_originUrl.value(repo);
   if(url.isEmpty() && !isRemote(repo)) {
-    url = originUrlFromConfig(m_configs.value(repo).commonGitDir);
+    url = originUrlFromConfig(m_configs.value(repo).commonGitDir, m_state.value(repo).branch);
   }
   return forgeRepoFromRemoteUrl(url);
 }
@@ -1257,10 +1414,12 @@ void GitWatcher::readLocalOwners(const QString& repoPath,
     done({});
     return;
   }
-  // What the forge diffs: the target as origin has it, from where the MR
+  // What the forge diffs: the target as the remote has it, from where the MR
   // branched off, to the MR's head. --no-renames lists a renamed file under
   // both names, as the forge does.
-  const QString target = QStringLiteral("refs/remotes/origin/") + pr.baseRef;
+  const QString remoteName =
+      !isRemote(repoPath) ? remoteNameForBranch(m_configs.value(repoPath).commonGitDir, m_state.value(repoPath).branch) : QStringLiteral("origin");
+  const QString target = QStringLiteral("refs/remotes/") + remoteName + QLatin1Char('/') + pr.baseRef;
   const QStringList locations = codeOwnersLocations(glab ? OwnersFlavor::GitLab : OwnersFlavor::GitHub);
   QList<QStringList> cmds{{QStringLiteral("-c"),
                            QStringLiteral("core.quotePath=false"),
@@ -1299,11 +1458,12 @@ void GitWatcher::readLocalOwners(const QString& repoPath,
 
 void GitWatcher::fetchOwnersAsync(const QString& repoPath, const QString& branch, const PrInfo& pr, bool glab) {
   // Only my own PRs: on someone else's, who to ping is not my question.
-  // Until the login is known nothing is asked: setMyLogin() comes back here.
-  if(m_myLogin.isEmpty()) {
+  // Until the login is known nothing is asked: setMyLogin() / login callback comes back here.
+  const QString myLogin = loginFor(repoPath);
+  if(myLogin.isEmpty()) {
     return;
   }
-  if(!pr.author.isEmpty() && pr.author.compare(m_myLogin, Qt::CaseInsensitive) != 0) {
+  if(!pr.author.isEmpty() && pr.author.compare(myLogin, Qt::CaseInsensitive) != 0) {
     return;
   }
   const QString ckey = cacheKey(repoPath, branch);
@@ -1433,9 +1593,10 @@ void GitWatcher::finishOwners(const QString& repoPath, const QString& branch, co
   const QString baseRef = facts.baseRef.isEmpty() ? pr.baseRef : facts.baseRef;
   // The target branch as the remote has it first (what the forge reads),
   // then the local branch of that name, in the forge's order of places.
+  const QString remoteName = !isRemote(repoPath) ? remoteNameForBranch(m_configs.value(repoPath).commonGitDir, branch) : QStringLiteral("origin");
   QList<QStringList> cmds;
-  const QStringList refs =
-      baseRef.isEmpty() ? QStringList{QStringLiteral("HEAD")} : QStringList{QStringLiteral("refs/remotes/origin/") + baseRef, baseRef};
+  const QStringList refs = baseRef.isEmpty() ? QStringList{QStringLiteral("HEAD")}
+                                             : QStringList{QStringLiteral("refs/remotes/") + remoteName + QLatin1Char('/') + baseRef, baseRef};
   for(const QString& ref : refs) {
     for(const QString& loc : locations) {
       cmds.append({QStringLiteral("show"), ref + QLatin1Char(':') + loc});
@@ -1490,31 +1651,45 @@ void GitWatcher::applyMove(PrInfo& info, const QString& login) const {
   info.moveReason = v.reason;
 }
 
-void GitWatcher::fetchLoginAsync(const QString& workDir, const QString& tool, bool glab) {
-  if(m_loginAsked || tool.isEmpty() || QDateTime::currentMSecsSinceEpoch() < m_loginRetryAtMs) {
+void GitWatcher::fetchLoginAsync(const QString& workDir, const QString& tool, bool glab, const QString& host) {
+  const QString key = cliLoginKey(glab, host);
+  if(m_cliLogins.contains(key) || m_cliLoginAsked.contains(key) || tool.isEmpty() ||
+     QDateTime::currentMSecsSinceEpoch() < m_cliLoginRetryAtMs.value(key, 0)) {
     return;
   }
-  m_loginAsked = true;
+  m_cliLoginAsked.insert(key);
+  QStringList args = glab ? QStringList{QStringLiteral("api"), QStringLiteral("user")}
+                          : QStringList{QStringLiteral("api"), QStringLiteral("user"), QStringLiteral("--jq"), QStringLiteral(".login")};
+  if(!host.isEmpty()) {
+    if(glab) {
+      args << QStringLiteral("--hostname") << host;
+    } else if(host.compare(QLatin1String("github.com"), Qt::CaseInsensitive) != 0) {
+      args << QStringLiteral("--hostname") << host;
+    }
+  }
   runForgeErr(workDir,
               tool,
-              glab ? QStringList{QStringLiteral("api"), QStringLiteral("user")}
-                   : QStringList{QStringLiteral("api"), QStringLiteral("user"), QStringLiteral("--jq"), QStringLiteral(".login")},
-              [this, glab](int code, const QByteArray& out, const QByteArray& err) {
+              args,
+              [this, key, glab](int code, const QByteArray& out, const QByteArray& err) {
                 const QString login = code == 0 ? parseLogin(out, glab) : QString();
                 if(login.isEmpty()) {
                   // Asked again with a later PR. Timed out or the tool said why
                   // (offline, the forge failing, signed out): after the shared
                   // back-off, not with the next 60 s poll.
-                  m_loginAsked = false;
+                  m_cliLoginAsked.remove(key);
                   if(code < 0 || !err.trimmed().isEmpty()) {
-                    ++m_loginFailures;
-                    m_loginRetryAtMs = QDateTime::currentMSecsSinceEpoch() + heap::net::retryDelayMs(m_loginFailures);
+                    const int fails = m_cliLoginFailures.value(key, 0) + 1;
+                    m_cliLoginFailures.insert(key, fails);
+                    m_cliLoginRetryAtMs.insert(key, QDateTime::currentMSecsSinceEpoch() + heap::net::retryDelayMs(fails));
                   }
                   return;
                 }
-                m_loginFailures = 0;
-                m_loginRetryAtMs = 0;
-                setMyLogin(login);
+                m_cliLoginFailures.remove(key);
+                m_cliLoginRetryAtMs.remove(key);
+                if(m_cliLogins.value(key) != login) {
+                  m_cliLogins.insert(key, login);
+                  reapplyMoves();
+                }
               });
 }
 

@@ -354,3 +354,43 @@ TEST(PrChecks, OnlyAGithubPullNoTrackerCanAskIsAskedOfGh) {
   EXPECT_TRUE(ghChecksTarget(QStringLiteral("https://gitlab.com/a/b/-/merge_requests/3"), true, false, true).isEmpty()) << "GitLab: not gh";
   EXPECT_TRUE(ghChecksTarget(QString(), false, false, true).isEmpty());
 }
+
+TEST(GhPrFields, IncludesHeadRefOidForStaleCiAndLocalDiff) {
+  EXPECT_TRUE(heap::git::ghPrJsonFields().split(QLatin1Char(',')).contains(QStringLiteral("headRefOid")));
+  const heap::git::PrInfo info = heap::git::parsePrJson(
+      R"({"state":"OPEN","number":42,"url":"https://github.com/a/b/pull/42","headRefOid":"deadbeef1234","baseRefName":"main"})", false);
+  EXPECT_EQ(info.headSha, QStringLiteral("deadbeef1234"));
+}
+
+#include "integrations/CiNotify.h"
+#include "integrations/CiStatus.h"
+
+TEST(CiStatusUnified, ManualIsPendingRunningEverywhere) {
+  EXPECT_EQ(heap::ci::gitlabState(QStringLiteral("manual")), QStringLiteral("running"));
+  EXPECT_EQ(heap::git::ciDotOf(QStringLiteral("manual")), QStringLiteral("running"));
+  EXPECT_EQ(heap::ci::normalState(QStringLiteral("manual")), QStringLiteral("running"));
+}
+
+TEST(CiStatusExtras, ParsesManualJobsAndGithubAnnotations) {
+  const QByteArray glRaw = R"([
+    {"id":10,"name":"deploy-prod","stage":"deploy","duration":0,"status":"manual","web_url":"https://gl/j/10"},
+    {"id":11,"name":"unit","stage":"test","duration":45.2,"status":"failed","web_url":"https://gl/j/11"}
+  ])";
+  const QVariantList manual = heap::ci::gitlabManualJobs(glRaw);
+  ASSERT_EQ(manual.size(), 1);
+  EXPECT_EQ(manual.first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("deploy-prod"));
+  EXPECT_EQ(manual.first().toMap().value(QStringLiteral("status")).toString(), QStringLiteral("manual"));
+
+  const QVariantList failed = heap::ci::gitlabFailedJobs(glRaw);
+  ASSERT_EQ(failed.size(), 1);
+  EXPECT_EQ(failed.first().toMap().value(QStringLiteral("status")).toString(), QStringLiteral("failed"));
+
+  const QByteArray annRaw = R"([
+    {"path":"src/foo.cpp","start_line":42,"end_line":42,"annotation_level":"failure","title":"Build","message":"undefined ref"}
+  ])";
+  const QVariantList anns = heap::ci::githubCheckAnnotations(annRaw);
+  ASSERT_EQ(anns.size(), 1);
+  EXPECT_EQ(anns.first().toMap().value(QStringLiteral("path")).toString(), QStringLiteral("src/foo.cpp"));
+  EXPECT_EQ(anns.first().toMap().value(QStringLiteral("startLine")).toInt(), 42);
+  EXPECT_EQ(anns.first().toMap().value(QStringLiteral("message")).toString(), QStringLiteral("undefined ref"));
+}

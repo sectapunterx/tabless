@@ -2654,6 +2654,24 @@ class AppController : public QObject {
   // Create (and switch to) the task's branch from a task card. Honors the
   // configured integrations.github.branchTemplate; toasts the result.
   Q_INVOKABLE void createBranchForTask(const QString& taskId);
+  Q_INVOKABLE void createBranchForTaskInRepo(const QString& taskId, const QString& repoPath);
+  Q_INVOKABLE void switchBranchForTask(const QString& taskId);
+  Q_INVOKABLE QStringList watchedRepoPaths() const;
+
+  // ---- Opt-in forge write switch (PR/MR review & CI actions) ----
+  Q_INVOKABLE bool forgeWriteEnabled(const QString& providerId) const;
+  Q_INVOKABLE void setForgeWriteEnabled(const QString& providerId, bool enabled);
+  Q_INVOKABLE QString mrProviderOf(const QString& taskId) const;
+  Q_INVOKABLE void replyMrThread(const QString& taskId, const QString& threadId, const QString& body);
+  Q_INVOKABLE void resolveMrThread(const QString& taskId, const QString& threadId, bool resolve);
+  Q_INVOKABLE void approveMr(const QString& taskId);
+  Q_INVOKABLE void requestMrReviewers(const QString& taskId, const QStringList& handles);
+  Q_INVOKABLE void mergeMr(const QString& taskId);
+  Q_INVOKABLE void retryCiJob(const QString& taskId, const QString& jobId, const QString& runId = QString());
+  Q_INVOKABLE void playCiManualJob(const QString& taskId, const QString& jobId);
+  Q_INVOKABLE void cancelCiPipeline(const QString& taskId, const QString& runId = QString());
+  Q_INVOKABLE void fetchCiAnnotations(const QString& taskId, const QString& checkRunId);
+  Q_INVOKABLE void refreshWaitsNow();
 
   // ---- CODEOWNERS and SSH dev-server repos (AppControllerCodeOwners.cpp) ----
   // Who owns what the task's open PR/MR changes: GitWatcher's report
@@ -2799,6 +2817,8 @@ class AppController : public QObject {
  signals:
   void mrThreadsChanged();
   void codeOwnersChanged();
+  void forgeActionDone(const QString& action, const QString& target, bool ok, const QString& error);
+  void branchRepoPickerRequested(const QString& taskId, const QStringList& repos);
   void mrRevisionChanged();
   void remoteReposChanged();
   // `failure` is "" on success or a key: unreachable, auth, hostKey, noPath,
@@ -2905,6 +2925,7 @@ class AppController : public QObject {
   void trackerImagesChanged();
   void ciJobsLoaded(const QString& taskId, const QVariantList& jobs, const QString& error);
   void ciLogLoaded(const QString& taskId, const QString& jobId, const QString& text, const QString& error);
+  void ciAnnotationsLoaded(const QString& taskId, const QString& checkRunId, const QVariantList& annotations, const QString& error);
   void updateStatusChanged();
   void integrationStatesChanged();
   void integrationHealthChanged();
@@ -4129,7 +4150,7 @@ class AppController : public QObject {
   QSet<QString> m_dismissedBranches;  // in-memory only; per branch name
   // CODEOWNERS reports by repo + '\n' + branch, each with its "taskId".
   QHash<QString, QVariantMap> m_codeOwners;
-  QSet<QString> m_dismissedOwnerPings;  // prUrl + '|' + handle, in memory
+  QSet<QString> m_dismissedOwnerPings;  // prUrl + '|' + handle, persisted in state.json
   int m_mrRevision = 0;
   bool m_mrBumpQueued = false;
   void bumpMrRevision();
@@ -4176,6 +4197,10 @@ class AppController : public QObject {
     int number = 0;
     int notes = -1;
     bool open = false;
+    bool draft = false;
+    QString reviewDecision;
+    QString mergeable;
+    QString checks;
     QString me;  // tests only: my login, when no forge is connected
   };
 
@@ -4186,6 +4211,12 @@ class AppController : public QObject {
   int m_mrThreadsRev = 0;
   QString m_lastOpenedThreadUrl;
   QString m_lastOpenedExternalLink;
+  // Helper resolving target PR/MR ForgeAuth + ref for opt-in actions.
+  bool resolveForgeTarget(const QString& taskId,
+                          heap::git::ForgeAuth* authOut,
+                          QString* projectOut,
+                          int* numberOut,
+                          QString* urlOut) const;
   // Threads set aside: threadIgnoreKey(mrUrl, id) -> {note, at}. A root key
   // of the state with no schema rung, as taskHistory: absent means none.
   QJsonObject m_threadIgnores;

@@ -807,3 +807,62 @@ TEST(ForgeApiFeaturePause, AnUntaggedRequestIsNotHeldByAPausedFeature) {
   ASSERT_TRUE(heap::testing::waitFor(done));
   EXPECT_EQ(login, QStringLiteral("me")) << "another feature on the same host goes on";
 }
+
+TEST(ForgeApiForkLookup, FindsGithubForkPrByHeadRefWhenOwnerPrefixMisses) {
+  ForgeApi::resetPolitenessForTests();
+  FakeHttpServer server;
+  const ForgeAuth auth = githubAuth(server);
+  server.route("GET /api/v3/repos/acme/app/pulls?head=acme%3Afeat-1&state=open&per_page=1", ok("[]"));
+  server.route("GET /api/v3/repos/acme/app/pulls?head=acme%3Afeat-1&state=all&per_page=1", ok("[]"));
+  server.route("GET /api/v3/repos/acme/app/pulls?state=open&per_page=100",
+               ok(R"([{"number":99,"state":"open","html_url":"https://github.com/acme/app/pull/99","head":{"ref":"feat-1","sha":"abc"},"base":{"ref":"main"},"user":{"login":"contrib"}}])"));
+  server.route("GET /api/v3/repos/acme/app/pulls/99",
+               ok(R"({"number":99,"state":"open","html_url":"https://github.com/acme/app/pull/99","head":{"ref":"feat-1","sha":"abc"},"base":{"ref":"main"},"user":{"login":"contrib"}})"));
+  server.route("GET /api/v3/repos/acme/app/pulls/99/reviews?per_page=100", ok("[]"));
+  ForgeApi api;
+  PrInfo found;
+  int st = 0;
+  bool done = false;
+  api.fetchPrForBranch(auth, QStringLiteral("acme/app"), QStringLiteral("feat-1"), [&](const PrInfo& pr, int status) {
+    found = pr;
+    st = status;
+    done = true;
+  });
+  ASSERT_TRUE(heap::testing::waitFor(done));
+  EXPECT_EQ(st, 200);
+  EXPECT_EQ(found.number, 99);
+  EXPECT_EQ(found.author, QStringLiteral("contrib"));
+}
+
+TEST(ForgeApiWriteOptIn, RefusesMutationsUnlessExplicitlyAllowed) {
+  ForgeApi::resetPolitenessForTests();
+  FakeHttpServer server;
+  const ForgeAuth auth = githubAuth(server);
+  server.route("POST /api/v3/repos/acme/app/pulls/5/reviews", ok(R"({"id":1})"));
+  ForgeApi api;
+  bool refused = false;
+  api.postJson(auth, QStringLiteral("/repos/acme/app/pulls/5/reviews"), R"({"event":"APPROVE"})", [&](const ForgeApi::Reply& r) {
+    refused = (r.status == 0);
+  });
+  EXPECT_TRUE(refused);
+  EXPECT_TRUE(server.requests().isEmpty());
+
+  bool allowed = false;
+  api.postJson(
+      auth,
+      QStringLiteral("/repos/acme/app/pulls/5/reviews"),
+      R"({"event":"APPROVE"})",
+      [&](const ForgeApi::Reply& r) {
+        allowed = r.ok();
+      },
+      true);
+  ASSERT_TRUE(heap::testing::waitFor(allowed));
+  ASSERT_EQ(server.requests().size(), 1);
+  EXPECT_EQ(server.requests().first().method, QByteArray("POST"));
+}
+
+TEST(ForgeApiHelpers, ParseGitlabUserIdMatchesUsernameCaseInsensitively) {
+  const QByteArray raw = R"([{"id":10,"username":"other"},{"id":42,"username":"Alice"}])";
+  EXPECT_EQ(parseGitlabUserId(raw, QStringLiteral("@alice")), 42);
+  EXPECT_EQ(parseGitlabUserId(raw, QStringLiteral("missing")), 0);
+}

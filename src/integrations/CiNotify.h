@@ -26,7 +26,7 @@ inline QString normalState(const QString& s) {
   if(s == QLatin1String("failed") || s == QLatin1String("failing")) {
     return QStringLiteral("failed");
   }
-  if(s == QLatin1String("running") || s == QLatin1String("pending")) {
+  if(s == QLatin1String("running") || s == QLatin1String("pending") || s == QLatin1String("manual")) {
     return QStringLiteral("running");
   }
   if(s == QLatin1String("canceled")) {

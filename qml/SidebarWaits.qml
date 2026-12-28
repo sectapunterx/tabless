@@ -92,9 +92,12 @@ ColumnLayout {
         if (r.leaving) return I18n.t("waits.why." + (r.why || "resolved"));
         const parts = [];
         if (r.ci === "failed") parts.push("CI");
+        if (r.changesRequested) parts.push(I18n.t("waits.changesRequested"));
+        if (r.conflicts) parts.push(I18n.t("waits.conflicts"));
         if ((r.count || 0) === 1) parts.push(I18n.t("waits.thread"));
         else if ((r.count || 0) > 1) parts.push(I18n.count(r.count, "waits.threadsShort"));
         if (r.review) parts.push(I18n.t("waits.reviewYou"));
+        if (r.readyToMerge) parts.push(I18n.t("waits.readyToMerge"));
         return parts.join(" · ");
     }
     function hasCard(r) { return String(r.taskId || "").length > 0; }
@@ -190,7 +193,7 @@ ColumnLayout {
     Timer {
         id: closeTimer
         interval: 150
-        onTriggered: if (root._activeRows <= 0) root.detailIndex = -1
+        onTriggered: if (root._activeRows <= 0 && !detail.hovered) root.detailIndex = -1
     }
     onShownRowsChanged: if (root.detailIndex >= root.shownRows.length) root.detailIndex = -1
 
@@ -198,6 +201,7 @@ ColumnLayout {
         id: detail
         row: root.detailRow
         visible: root.detailRow !== null && root.visible
+        onHoveredChanged: if (hovered) closeTimer.stop(); else if (root._activeRows <= 0) closeTimer.restart()
     }
 
     // The row's menu (right button, the menu key).
@@ -277,6 +281,24 @@ ColumnLayout {
             Accessible.name: text
         }
         Text {
+            id: refreshBtn
+            objectName: "sidebar-waits-refresh"
+            anchors.right: waitsCount.left; anchors.rightMargin: Theme.spSm
+            anchors.top: parent.top
+            textFormat: Text.PlainText
+            text: "↻"
+            color: refreshCA.hovered || refreshCA.keyboardFocused ? Theme.text : Theme.textDim
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+            ClickArea {
+                id: refreshCA
+                label: I18n.t("waits.refresh")
+                tip: I18n.t("waits.refresh")
+                onActivated: AppController.refreshWaitsNow()
+            }
+        }
+        Text {
+            id: waitsCount
             objectName: "sidebar-waits-count"
             anchors.right: parent.right; anchors.rightMargin: Theme.spMd
             anchors.top: parent.top

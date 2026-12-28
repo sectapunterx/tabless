@@ -15,17 +15,22 @@
 #include "AppController.h"
 
 #include "git/ForgeApi.h"
+#include "git/GitWatcher.h"
 #include "git/MrThreads.h"
 #include "integrations/IntegrationTypes.h"
 #include "net/FeatureGate.h"
 #include "people/PingTime.h"
 
 #include <QDesktopServices>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
+#include <memory>
 
 namespace {
 
@@ -94,6 +99,27 @@ void AppController::noteThreadMrs(const QString& providerId, const QVector<heap:
     mr.notes = ext.commentCount;
     mr.number = QString(ext.externalId).remove(QChar('!')).remove(QChar('#')).toInt();
     mr.open = isOpenState(ext.details.value(QStringLiteral("state")).toString());
+    mr.draft = ext.details.value(QStringLiteral("draft")).toBool();
+    mr.reviewDecision = ext.details.value(QStringLiteral("reviewDecision")).toString();
+    mr.mergeable = ext.details.value(QStringLiteral("mergeable")).toString();
+    if(mr.mergeable.isEmpty()) {
+      const bool conflict = ext.details.value(QStringLiteral("conflicts")).toBool() ||
+                            ext.details.value(QStringLiteral("mergeStatus")).toString() == QLatin1String("conflict");
+      if(conflict) {
+        mr.mergeable = QStringLiteral("CONFLICTING");
+      } else if(ext.details.value(QStringLiteral("mergeStatus")).toString() == QLatin1String("mergeable")) {
+        mr.mergeable = QStringLiteral("MERGEABLE");
+      }
+    }
+    if(mr.reviewDecision.isEmpty()) {
+      const QString ms = ext.details.value(QStringLiteral("mergeStatus")).toString();
+      if(ms == QLatin1String("requested_changes")) {
+        mr.reviewDecision = QStringLiteral("CHANGES_REQUESTED");
+      } else if(ms == QLatin1String("not_approved")) {
+        mr.reviewDecision = QStringLiteral("REVIEW_REQUIRED");
+      }
+    }
+    mr.checks = ext.details.value(QStringLiteral("pipeline")).toString();
     for(const auto& r : ext.details.value(QStringLiteral("reviewers")).toArray()) {
       mr.reviewers << r.toString();
     }
@@ -226,9 +252,30 @@ bool AppController::judgeWaitMr(const ThreadMr& mr, heap::git::MrWaits* out) con
   brief.createdAt = mr.createdAt;
   brief.open = true;
   brief.reviewersPending = mr.provider == QLatin1String("github");
+  brief.draft = mr.draft;
+  brief.reviewDecision = mr.reviewDecision;
+  brief.mergeable = mr.mergeable;
+  brief.checks = mr.checks;
+  // Overlay richer facts from the git watcher / task model when available.
+  const QString taskId = taskIdForMrUrl(mr.url);
+  if(!taskId.isEmpty()) {
+    const QVariantMap git = m_tasks.gitFactsFor(taskId);
+    if(brief.reviewDecision.isEmpty()) {
+      brief.reviewDecision = git.value(QStringLiteral("prReviewDecision")).toString();
+    }
+    if(brief.mergeable.isEmpty()) {
+      brief.mergeable = git.value(QStringLiteral("prMergeable")).toString();
+    }
+    if(brief.checks.isEmpty()) {
+      brief.checks = git.value(QStringLiteral("prChecks")).toString();
+    }
+    if(!brief.draft && git.value(QStringLiteral("prDraft")).toBool()) {
+      brief.draft = true;
+    }
+  }
   *out = heap::git::summarizeWaits(brief, facts, me, threadIgnoresOf(mr.url));
-  // GitHub without its threads: a review still asked counts, a clear
-  // verdict does not (nothing was read).
+  // GitHub without its threads, or a PR with a direct whoseMove verdict:
+  // still counts; a clear verdict with no threads read does not.
   return facts.ok || out->waitsOnMe();
 }
 
@@ -360,6 +407,9 @@ QVariantList AppController::mrWaitRows() const {
                     {QStringLiteral("reason"), j.waits.reason},
                     {QStringLiteral("count"), j.waits.onMe},
                     {QStringLiteral("review"), j.waits.review},
+                    {QStringLiteral("changesRequested"), j.waits.changesRequested},
+                    {QStringLiteral("conflicts"), j.waits.conflicts},
+                    {QStringLiteral("readyToMerge"), j.waits.readyToMerge},
                     {QStringLiteral("who"), who},
                     {QStringLiteral("since"), j.waits.since},
                     {QStringLiteral("ago"), heap::people::agoShort(j.waits.since, now, ru)},
@@ -788,6 +838,20 @@ QVariantList AppController::mrThreadsOf(const QString& taskId) const {
       }
     }
     const bool lastMine = last.author.compare(me, Qt::CaseInsensitive) == 0;
+    QVariantList notesList;
+    notesList.reserve(t.notes.size());
+    for(const heap::git::ThreadNote& n : t.notes) {
+      const bool isMine = n.author.compare(me, Qt::CaseInsensitive) == 0;
+      notesList.append(QVariantMap{
+          {QStringLiteral("id"), n.id},
+          {QStringLiteral("author"), nameOf(n.author)},
+          {QStringLiteral("handle"), n.author},
+          {QStringLiteral("body"), n.body},
+          {QStringLiteral("at"), n.at},
+          {QStringLiteral("ago"), agoAtLeastMinute(n.at, now, ru)},
+          {QStringLiteral("url"), n.url},
+          {QStringLiteral("mine"), isMine}});
+    }
     out.append(QVariantMap{
         {QStringLiteral("wait"), item.verdict.wait == heap::git::ThreadWait::OnMe ? QStringLiteral("me") : QStringLiteral("them")},
         {QStringLiteral("reason"), item.verdict.reason},
@@ -795,6 +859,15 @@ QVariantList AppController::mrThreadsOf(const QString& taskId) const {
          t.path.isEmpty() ? QString()
          : t.line > 0     ? t.path + QLatin1Char(':') + QString::number(t.line)
                           : t.path},
+        {QStringLiteral("path"), t.path},
+        {QStringLiteral("line"), t.line},
+        {QStringLiteral("oldPath"), t.oldPath},
+        {QStringLiteral("oldLine"), t.oldLine},
+        {QStringLiteral("diffHunk"), t.diffHunk},
+        {QStringLiteral("resolvable"), t.resolvable},
+        {QStringLiteral("resolved"), t.resolved},
+        {QStringLiteral("notesList"), notesList},
+        {QStringLiteral("provider"), it->provider},
         {QStringLiteral("who"), lastMine ? QString() : nameOf(last.author)},
         {QStringLiteral("mine"), lastMine},
         {QStringLiteral("excerpt"), excerptOf(last.body)},
@@ -1006,4 +1079,399 @@ void AppController::clearMrThreadsForTest() {
   m_waitsClock = {};
   ++m_mrThreadsRev;
   emit mrThreadsChanged();
+}
+
+// ---- Opt-in PR/MR Review Write Actions & Manual Refresh ----
+
+bool AppController::forgeWriteEnabled(const QString& providerId) const {
+  if(providerId != QLatin1String("gitlab") && providerId != QLatin1String("github")) {
+    return false;
+  }
+  return settingsMap()
+      .value(QStringLiteral("integrations"))
+      .toMap()
+      .value(providerId)
+      .toMap()
+      .value(QStringLiteral("writeForge"))
+      .toBool();
+}
+
+void AppController::setForgeWriteEnabled(const QString& providerId, bool enabled) {
+  if((providerId != QLatin1String("gitlab") && providerId != QLatin1String("github")) || forgeWriteEnabled(providerId) == enabled) {
+    return;
+  }
+  setIntegrationField(providerId, QStringLiteral("writeForge"), enabled);
+  ++m_mrThreadsRev;
+  emit mrThreadsChanged();
+  bumpMrRevision();
+}
+
+QString AppController::mrProviderOf(const QString& taskId) const {
+  const QString url = mrUrlForTask(taskId);
+  const auto it = m_threadMrs.constFind(url);
+  if(it != m_threadMrs.constEnd() && !it->provider.isEmpty()) {
+    return it->provider;
+  }
+  const int row = taskId.isEmpty() ? -1 : m_tasks.indexOfId(taskId);
+  if(row >= 0) {
+    const Task& t = m_tasks.items().at(row);
+    if(t.externalProvider == QLatin1String("gitlab") || t.externalProvider == QLatin1String("github")) {
+      return t.externalProvider;
+    }
+    const QString prUrl = m_tasks.gitFactsFor(taskId).value(QStringLiteral("prUrl")).toString();
+    if(prUrl.contains(QStringLiteral("/-/merge_requests/"))) {
+      return QStringLiteral("gitlab");
+    }
+    if(prUrl.contains(QStringLiteral("/pull/"))) {
+      return QStringLiteral("github");
+    }
+  }
+  return {};
+}
+
+bool AppController::resolveForgeTarget(const QString& taskId,
+                                       heap::git::ForgeAuth* authOut,
+                                       QString* projectOut,
+                                       int* numberOut,
+                                       QString* urlOut) const {
+  QString url = mrUrlForTask(taskId);
+  if(url.isEmpty()) {
+    url = m_tasks.gitFactsFor(taskId).value(QStringLiteral("prUrl")).toString();
+  }
+  heap::git::ForgePrRef ref = heap::git::parseForgePrUrl(url);
+  const auto mit = m_threadMrs.constFind(url);
+  if(mit != m_threadMrs.constEnd()) {
+    if(ref.project.isEmpty()) {
+      ref.project = mit->project;
+    }
+    if(ref.number <= 0) {
+      ref.number = mit->number;
+    }
+    ref.glab = (mit->provider == QLatin1String("gitlab"));
+  }
+  const int row = taskId.isEmpty() ? -1 : m_tasks.indexOfId(taskId);
+  if(row >= 0) {
+    const Task& t = m_tasks.items().at(row);
+    if(ref.project.isEmpty() && !t.externalMeta.project.isEmpty()) {
+      ref.project = t.externalMeta.project;
+    }
+    if(ref.number <= 0) {
+      ref.number = QString(t.externalId).remove(QChar('!')).remove(QChar('#')).toInt();
+    }
+    if(t.externalProvider == QLatin1String("gitlab") || t.externalProvider == QLatin1String("github")) {
+      ref.glab = (t.externalProvider == QLatin1String("gitlab"));
+    }
+  }
+  if(ref.project.isEmpty() || ref.number <= 0) {
+    return false;
+  }
+  const QList<heap::git::ForgeAuth> creds = forgeCredentials();
+  for(const heap::git::ForgeAuth& a : creds) {
+    if(a.glab == ref.glab && (ref.host.isEmpty() || heap::git::forgeHostMatches(a, ref.host))) {
+      if(authOut) {
+        *authOut = a;
+      }
+      if(projectOut) {
+        *projectOut = ref.project;
+      }
+      if(numberOut) {
+        *numberOut = ref.number;
+      }
+      if(urlOut) {
+        *urlOut = url;
+      }
+      return true;
+    }
+  }
+  for(const heap::git::ForgeAuth& a : creds) {
+    if(a.glab == ref.glab) {
+      if(authOut) {
+        *authOut = a;
+      }
+      if(projectOut) {
+        *projectOut = ref.project;
+      }
+      if(numberOut) {
+        *numberOut = ref.number;
+      }
+      if(urlOut) {
+        *urlOut = url;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+void AppController::replyMrThread(const QString& taskId, const QString& threadId, const QString& body) {
+  const QString text = body.trimmed();
+  if(text.isEmpty() || threadId.isEmpty()) {
+    return;
+  }
+  heap::git::ForgeAuth auth;
+  QString project;
+  int number = 0;
+  QString url;
+  if(!resolveForgeTarget(taskId, &auth, &project, &number, &url)) {
+    emit forgeActionDone(QStringLiteral("replyThread"), threadId, false, QStringLiteral("not connected"));
+    return;
+  }
+  if(!forgeWriteEnabled(auth.providerId)) {
+    emit forgeActionDone(QStringLiteral("replyThread"), threadId, false, tr_("forge.writeDisabled"));
+    return;
+  }
+  const auto done = [this, url, threadId](const heap::git::ForgeApi::Reply& r) {
+    const bool hasGqlErr = r.ok() && QJsonDocument::fromJson(r.body).object().contains(QStringLiteral("errors"));
+    if(r.ok() && !hasGqlErr) {
+      if(m_threadWatch != nullptr) {
+        m_threadWatch->invalidate(url);
+      }
+      syncMrThreads();
+      emit toast(tr_("threads.replySent"));
+      emit forgeActionDone(QStringLiteral("replyThread"), threadId, true, QString());
+    } else {
+      const QString err = hasGqlErr ? QStringLiteral("GraphQL error") : QStringLiteral("HTTP %1").arg(r.status);
+      emit toast(tr_("threads.actionFailed").arg(err), QStringLiteral("error"));
+      emit forgeActionDone(QStringLiteral("replyThread"), threadId, false, err);
+    }
+  };
+  if(auth.glab) {
+    const QString path = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
+                         QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/discussions/") +
+                         threadId + QStringLiteral("/notes");
+    const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("body"), text}}).toJson(QJsonDocument::Compact);
+    forgeApi()->postJson(auth, path, payload, done, true);
+  } else {
+    forgeApi()->graphqlMutation(auth, heap::git::githubReplyThreadMutation(threadId, text), done, true);
+  }
+}
+
+void AppController::resolveMrThread(const QString& taskId, const QString& threadId, bool resolve) {
+  if(threadId.isEmpty()) {
+    return;
+  }
+  heap::git::ForgeAuth auth;
+  QString project;
+  int number = 0;
+  QString url;
+  if(!resolveForgeTarget(taskId, &auth, &project, &number, &url)) {
+    emit forgeActionDone(QStringLiteral("resolveThread"), threadId, false, QStringLiteral("not connected"));
+    return;
+  }
+  if(!forgeWriteEnabled(auth.providerId)) {
+    emit forgeActionDone(QStringLiteral("resolveThread"), threadId, false, tr_("forge.writeDisabled"));
+    return;
+  }
+  const auto done = [this, url, threadId, resolve](const heap::git::ForgeApi::Reply& r) {
+    const bool hasGqlErr = r.ok() && QJsonDocument::fromJson(r.body).object().contains(QStringLiteral("errors"));
+    if(r.ok() && !hasGqlErr) {
+      if(m_threadWatch != nullptr) {
+        m_threadWatch->invalidate(url);
+      }
+      syncMrThreads();
+      emit toast(resolve ? tr_("threads.resolvedToast") : tr_("threads.unresolvedToast"));
+      emit forgeActionDone(QStringLiteral("resolveThread"), threadId, true, QString());
+    } else {
+      const QString err = hasGqlErr ? QStringLiteral("GraphQL error") : QStringLiteral("HTTP %1").arg(r.status);
+      emit toast(tr_("threads.actionFailed").arg(err), QStringLiteral("error"));
+      emit forgeActionDone(QStringLiteral("resolveThread"), threadId, false, err);
+    }
+  };
+  if(auth.glab) {
+    const QString path = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
+                         QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/discussions/") +
+                         threadId;
+    const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("resolved"), resolve}}).toJson(QJsonDocument::Compact);
+    forgeApi()->putJson(auth, path, payload, done, true);
+  } else {
+    forgeApi()->graphqlMutation(auth, heap::git::githubResolveThreadMutation(threadId, resolve), done, true);
+  }
+}
+
+void AppController::approveMr(const QString& taskId) {
+  heap::git::ForgeAuth auth;
+  QString project;
+  int number = 0;
+  QString url;
+  if(!resolveForgeTarget(taskId, &auth, &project, &number, &url)) {
+    emit forgeActionDone(QStringLiteral("approve"), taskId, false, QStringLiteral("not connected"));
+    return;
+  }
+  if(!forgeWriteEnabled(auth.providerId)) {
+    emit forgeActionDone(QStringLiteral("approve"), taskId, false, tr_("forge.writeDisabled"));
+    return;
+  }
+  const QString path = auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
+                                       QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/approve")
+                                 : QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) +
+                                       QStringLiteral("/reviews");
+  const QByteArray payload = auth.glab ? QByteArrayLiteral("{}")
+                                       : QJsonDocument(QJsonObject{{QStringLiteral("event"), QStringLiteral("APPROVE")}})
+                                             .toJson(QJsonDocument::Compact);
+  forgeApi()->postJson(
+      auth,
+      path,
+      payload,
+      [this, taskId](const heap::git::ForgeApi::Reply& r) {
+        if(r.ok()) {
+          emit toast(tr_("mr.action.approved"));
+          refreshGitForTaskBranch(taskId);
+          bumpMrRevision();
+          emit forgeActionDone(QStringLiteral("approve"), taskId, true, QString());
+        } else {
+          const QString err = QStringLiteral("HTTP %1").arg(r.status);
+          emit toast(tr_("mr.action.failed").arg(err), QStringLiteral("error"));
+          emit forgeActionDone(QStringLiteral("approve"), taskId, false, err);
+        }
+      },
+      true);
+}
+
+void AppController::requestMrReviewers(const QString& taskId, const QStringList& handles) {
+  QStringList clean;
+  for(const QString& raw : handles) {
+    QString h = raw.trimmed();
+    if(h.startsWith(QLatin1Char('@'))) {
+      h = h.mid(1);
+    }
+    if(!h.isEmpty() && !clean.contains(h)) {
+      clean.append(h);
+    }
+  }
+  if(clean.isEmpty()) {
+    return;
+  }
+  heap::git::ForgeAuth auth;
+  QString project;
+  int number = 0;
+  QString url;
+  if(!resolveForgeTarget(taskId, &auth, &project, &number, &url)) {
+    emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, false, QStringLiteral("not connected"));
+    return;
+  }
+  if(!forgeWriteEnabled(auth.providerId)) {
+    emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, false, tr_("forge.writeDisabled"));
+    return;
+  }
+  if(!auth.glab) {
+    const QString path = QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) +
+                         QStringLiteral("/requested_reviewers");
+    const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("reviewers"), QJsonArray::fromStringList(clean)}})
+                                   .toJson(QJsonDocument::Compact);
+    forgeApi()->postJson(
+        auth,
+        path,
+        payload,
+        [this, taskId, clean](const heap::git::ForgeApi::Reply& r) {
+          if(r.ok()) {
+            emit toast(tr_("mr.action.reviewRequested").arg(clean.join(QStringLiteral(", "))));
+            refreshGitForTaskBranch(taskId);
+            emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, true, QString());
+          } else {
+            const QString err = QStringLiteral("HTTP %1").arg(r.status);
+            emit toast(tr_("mr.action.failed").arg(err), QStringLiteral("error"));
+            emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, false, err);
+          }
+        },
+        true);
+    return;
+  }
+  // GitLab requires numeric user_ids: resolve each username via GET /users?username=<h>.
+  auto ids = std::make_shared<QJsonArray>();
+  auto left = std::make_shared<int>(static_cast<int>(clean.size()));
+  for(const QString& h : clean) {
+    const QString lookup = QStringLiteral("/users?username=") + QString::fromUtf8(QUrl::toPercentEncoding(h));
+    forgeApi()->get(auth, lookup, [this, auth, project, number, taskId, clean, h, ids, left](const heap::git::ForgeApi::Reply& ur) {
+      if(ur.ok()) {
+        const qint64 uid = heap::git::parseGitlabUserId(ur.body, h);
+        if(uid > 0) {
+          ids->append(uid);
+        }
+      }
+      if(--(*left) > 0) {
+        return;
+      }
+      if(ids->isEmpty()) {
+        emit toast(tr_("mr.action.failed").arg(QStringLiteral("users not found")), QStringLiteral("error"));
+        emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, false, QStringLiteral("users not found"));
+        return;
+      }
+      const QString mrPath = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
+                             QStringLiteral("/merge_requests/") + QString::number(number);
+      const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("reviewer_ids"), *ids}}).toJson(QJsonDocument::Compact);
+      forgeApi()->putJson(
+          auth,
+          mrPath,
+          payload,
+          [this, taskId, clean](const heap::git::ForgeApi::Reply& pr) {
+            if(pr.ok()) {
+              emit toast(tr_("mr.action.reviewRequested").arg(clean.join(QStringLiteral(", "))));
+              refreshGitForTaskBranch(taskId);
+              emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, true, QString());
+            } else {
+              const QString err = QStringLiteral("HTTP %1").arg(pr.status);
+              emit toast(tr_("mr.action.failed").arg(err), QStringLiteral("error"));
+              emit forgeActionDone(QStringLiteral("requestReviewers"), taskId, false, err);
+            }
+          },
+          true);
+    });
+  }
+}
+
+void AppController::mergeMr(const QString& taskId) {
+  heap::git::ForgeAuth auth;
+  QString project;
+  int number = 0;
+  QString url;
+  if(!resolveForgeTarget(taskId, &auth, &project, &number, &url)) {
+    emit forgeActionDone(QStringLiteral("merge"), taskId, false, QStringLiteral("not connected"));
+    return;
+  }
+  if(!forgeWriteEnabled(auth.providerId)) {
+    emit forgeActionDone(QStringLiteral("merge"), taskId, false, tr_("forge.writeDisabled"));
+    return;
+  }
+  const QString path = auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
+                                       QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/merge")
+                                 : QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) +
+                                       QStringLiteral("/merge");
+  forgeApi()->putJson(
+      auth,
+      path,
+      QByteArrayLiteral("{}"),
+      [this, taskId, url](const heap::git::ForgeApi::Reply& r) {
+        if(r.ok()) {
+          if(auto it = m_threadMrs.find(url); it != m_threadMrs.end()) {
+            it->open = false;
+          }
+          emit toast(tr_("mr.action.merged"));
+          refreshGitForTaskBranch(taskId);
+          reconcileWaits(true);
+          ++m_mrThreadsRev;
+          emit mrThreadsChanged();
+          bumpMrRevision();
+          emit forgeActionDone(QStringLiteral("merge"), taskId, true, QString());
+        } else {
+          const QString err = QStringLiteral("HTTP %1").arg(r.status);
+          emit toast(tr_("mr.action.failed").arg(err), QStringLiteral("error"));
+          emit forgeActionDone(QStringLiteral("merge"), taskId, false, err);
+        }
+      },
+      true);
+}
+
+void AppController::refreshWaitsNow() {
+  if(m_gitWatcher) {
+    m_gitWatcher->refreshPrs();
+  }
+  if(m_threadWatch != nullptr) {
+    for(auto it = m_threadMrs.constBegin(); it != m_threadMrs.constEnd(); ++it) {
+      if(it->open) {
+        m_threadWatch->invalidate(it.key());
+      }
+    }
+  }
+  syncMrThreads();
+  reconcileWaits(false);
 }

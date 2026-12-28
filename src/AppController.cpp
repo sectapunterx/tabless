@@ -366,6 +366,21 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"git.noBranchName", {"Could not derive a branch name for %1", "Не удалось составить имя ветки для %1"}},
       {"git.branchFailed", {"Branch create failed: %1", "Не удалось создать ветку: %1"}},
       {"git.branchCreated", {"Created branch %1", "Создана ветка %1"}},
+      {"git.branchSwitched", {"Switched to branch %1", "Переключено на ветку %1"}},
+      {"taskmenu.why.noBranch", {"No linked branch", "Нет привязанной ветки"}},
+      {"forge.writeDisabled", {"Forge write actions are disabled in Settings", "Запись в forge отключена в Настройках"}},
+      {"threads.replySent", {"Reply posted", "Ответ отправлен"}},
+      {"threads.resolvedToast", {"Thread resolved", "Тред закрыт"}},
+      {"threads.unresolvedToast", {"Thread reopened", "Тред снова открыт"}},
+      {"threads.actionFailed", {"Action failed: %1", "Ошибка действия: %1"}},
+      {"mr.action.approved", {"Approved", "Одобрено"}},
+      {"mr.action.merged", {"Merged", "Слито"}},
+      {"mr.action.reviewRequested", {"Review requested from %1", "Ревью запрошено у %1"}},
+      {"mr.action.failed", {"Forge action failed: %1", "Ошибка действия forge: %1"}},
+      {"ci.action.retried", {"Job retry triggered", "Перезапуск джобы запущен"}},
+      {"ci.action.played", {"Manual job started", "Ручная джоба запущена"}},
+      {"ci.action.canceled", {"Pipeline canceled", "Пайплайн отменён"}},
+      {"ci.action.failed", {"CI action failed: %1", "Ошибка CI-действия: %1"}},
       {"contacts.updated", {"%1: %2 contact(s) updated", "%1: обновлено контактов — %2"}},
       {"event.editUndone", {"Event change undone: %1", "Изменение события отменено: %1"}},
       {"event.cannotMoveSeries",
@@ -11648,6 +11663,7 @@ void AppController::resetToFirstRun() {
   m_waitsDay = {};
   m_pingsRead = {};
   m_waitsKnown.clear();
+  m_dismissedOwnerPings.clear();
   m_settingsExtra = {};
   m_taskSeq.clear();
   m_events.reset({});
@@ -16380,6 +16396,7 @@ const QStringList& knownRootKeys() {
                                    QStringLiteral("mrThreadIgnores"),
                                    QStringLiteral("mrWaitSnoozes"),
                                    QStringLiteral("mrWaitsDay"),
+                                   QStringLiteral("dismissedOwnerPings"),
                                    // v1 flat collections
                                    QStringLiteral("tasks"),
                                    QStringLiteral("people"),
@@ -16687,6 +16704,15 @@ QJsonObject AppController::buildStateHead() {
   if(!waitsDay.isEmpty()) {
     head["mrWaitsDay"] = waitsDay;
   }
+  if(!m_dismissedOwnerPings.isEmpty()) {
+    QStringList sorted(m_dismissedOwnerPings.cbegin(), m_dismissedOwnerPings.cend());
+    sorted.sort();
+    QJsonArray arr;
+    for(const QString& k : sorted) {
+      arr.append(k);
+    }
+    head["dismissedOwnerPings"] = arr;
+  }
   return head;
 }
 
@@ -16931,6 +16957,7 @@ void AppController::reloadStateFromDisk() {
   m_waitsDay = {};
   m_pingsRead = {};
   m_waitsKnown.clear();
+  m_dismissedOwnerPings.clear();
   m_settingsExtra = {};
   m_taskSeq.clear();
   m_saveBlocked = false;
@@ -17129,6 +17156,13 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
     m_waitsDay = heap::waits::dayFromJson(day);
     m_pingsRead = day.value(QStringLiteral("pingsRead")).toObject();
     m_waitsKnown.clear();
+  }
+  m_dismissedOwnerPings.clear();
+  for(const QJsonValue& v : root.value(QStringLiteral("dismissedOwnerPings")).toArray()) {
+    const QString k = v.toString();
+    if(!k.isEmpty()) {
+      m_dismissedOwnerPings.insert(k);
+    }
   }
   m_taskSeq.clear();
   const QJsonObject seq = root.value("taskSeq").toObject();
@@ -20894,18 +20928,25 @@ void AppController::onGitBranchChanged(const QString& repo, const QString& branc
   // Settings → Git "link a branch to its task" off (DG-099): the branch is
   // shown, no task is picked from its name.
   const QString taskId = gitLinksBranches() ? taskIdForBranchMatch(matchedId) : QString();
-  m_focusedRepo = repo;
-  m_focusedBranch = branch;
-  m_focusedTaskId = taskId;
-  if(m_gitWatcher) {
-    m_focusedRepoState = m_gitWatcher->snapshot().value(repo).toMap();
-  }
-  m_dismissedBranches.remove(branch);  // re-arm banner on every branch change
-  emit focusedGitChanged();
   // The watcher reports each repo's branch once at launch: that is not a
   // switch the user just made, and no coach mark comes on startup.
   const bool launchReport = !m_gitReposReported.contains(repo);
   m_gitReposReported.insert(repo);
+
+  // Do not clobber m_focusedRepo from background polls / launch reports of
+  // another inactive repo when a repo is already focused.
+  const bool isRemoteRepo = m_gitWatcher && m_gitWatcher->snapshot().value(repo).toMap().value(QStringLiteral("remote")).toBool();
+  const bool shouldFocus = m_focusedRepo.isEmpty() || m_focusedRepo == repo || (!launchReport && !isRemoteRepo);
+  if(shouldFocus) {
+    m_focusedRepo = repo;
+    m_focusedBranch = branch;
+    m_focusedTaskId = taskId;
+    if(m_gitWatcher) {
+      m_focusedRepoState = m_gitWatcher->snapshot().value(repo).toMap();
+    }
+    m_dismissedBranches.remove(branch);  // re-arm banner on every branch change
+    emit focusedGitChanged();
+  }
 
   if(taskId.isEmpty() || branch == QStringLiteral("(detached HEAD)")) {
     return;
@@ -20916,15 +20957,32 @@ void AppController::onGitBranchChanged(const QString& repo, const QString& branc
     return;
   }
 
+  // Record the active linked branch reliably on checkout (even if already in progress).
+  Task task = m_tasks.items().at(row);
+  if(!launchReport && task.branch != branch && !branch.isEmpty()) {
+    task.branch = branch;
+    m_tasks.upsert(task);
+    scheduleSave();
+  }
+
   // Checking out a branch means work is starting — never that finished work
   // is starting again (PLAT-6). The watcher reports the current branch on
   // every launch, so moving a Done or In-review card back to In Progress
   // undid the user's own move (and told the tracker) each time the app
   // opened. Only a card in a column before In Progress moves forward; an
   // archived, done or in-review one is left alone, with no focus block.
-  const Task& task = m_tasks.items().at(row);
+  // Resolve the doing/in-progress column by category == "prog" (or doing == true),
+  // rather than a hardcoded literal column ID "prog".
+  QString progId;
+  for(const QVariant& sv : m_statuses) {
+    const QVariantMap sm = sv.toMap();
+    if(sm.value(QStringLiteral("category")).toString() == QLatin1String("prog") || sm.value(QStringLiteral("doing")).toBool()) {
+      progId = sm.value(QStringLiteral("id")).toString();
+      break;
+    }
+  }
   const int at = statusIndexOf(task.status);
-  const int prog = statusIndexOf(QStringLiteral("prog"));
+  const int prog = progId.isEmpty() ? -1 : statusIndexOf(progId);
   const QString cat = statusCategory(task.status);
   const bool finished =
       task.archived || cat == QLatin1String("done") || cat == QLatin1String("review") || (at >= 0 && at == m_statuses.size() - 1);
@@ -20946,8 +21004,8 @@ void AppController::onGitBranchChanged(const QString& repo, const QString& branc
                     {QStringLiteral("branch"), branch},
                     {QStringLiteral("moved"), move}});
   }
-  if(move) {
-    moveTask(taskId, QStringLiteral("prog"));
+  if(move && !progId.isEmpty()) {
+    moveTask(taskId, progId);
   }
   if(g.value("autoCreateFocusBlock", false).toBool()) {
     scheduleFocusBlockFor(taskId);
@@ -21049,7 +21107,29 @@ void AppController::refreshGitForTaskBranch(const QString& taskId) {
   refreshTrackerOwners(taskId, false);
 }
 
+QStringList AppController::watchedRepoPaths() const {
+  return m_gitWatcher ? m_gitWatcher->watchedRepos() : QStringList{};
+}
+
 void AppController::createBranchForTask(const QString& taskId) {
+  if(!m_gitWatcher) {
+    return;
+  }
+  const QStringList repos = m_gitWatcher->watchedRepos();
+  if(repos.isEmpty()) {
+    emit toast(tr_("git.noRepo"), QStringLiteral("warning"));
+    return;
+  }
+  if(repos.size() > 1) {
+    // Multi-repo: offer a repo picker so the user explicitly chooses which repo.
+    emit branchRepoPickerRequested(taskId, repos);
+    return;
+  }
+  const QString repo = !m_focusedRepo.isEmpty() ? m_focusedRepo : repos.first();
+  createBranchForTaskInRepo(taskId, repo);
+}
+
+void AppController::createBranchForTaskInRepo(const QString& taskId, const QString& repoPath) {
   if(!m_gitWatcher) {
     return;
   }
@@ -21059,11 +21139,10 @@ void AppController::createBranchForTask(const QString& taskId) {
   }
   const Task t = m_tasks.items().at(row);  // copy — mutated below on success
 
-  // Prefer the currently focused repo; otherwise the first watched repo.
-  QString repo = m_focusedRepo;
-  const QStringList repos = m_gitWatcher->snapshot().keys();
-  if(repo.isEmpty() && !repos.isEmpty()) {
-    repo = repos.first();
+  QString repo = repoPath.trimmed();
+  const QStringList repos = m_gitWatcher->watchedRepos();
+  if(repo.isEmpty()) {
+    repo = !m_focusedRepo.isEmpty() ? m_focusedRepo : (!repos.isEmpty() ? repos.first() : QString());
   }
   if(repo.isEmpty()) {
     emit toast(tr_("git.noRepo"), QStringLiteral("warning"));
@@ -21095,7 +21174,7 @@ void AppController::createBranchForTask(const QString& taskId) {
   *connection = connect(m_gitWatcher.get(),
                         &heap::git::GitWatcher::branchCreated,
                         this,
-                        [this, connection, pendingTaskId, branch](const QString&, const QString& created, bool ok, const QString& error) {
+                        [this, connection, pendingTaskId, branch, repo](const QString&, const QString& created, bool ok, const QString& error) {
                           if(created != branch) {
                             return;  // a different request
                           }
@@ -21106,6 +21185,10 @@ void AppController::createBranchForTask(const QString& taskId) {
                             emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
                             return;
                           }
+                          m_focusedRepo = repo;
+                          m_focusedBranch = branch;
+                          m_focusedTaskId = pendingTaskId;
+                          emit focusedGitChanged();
                           const int taskRow = m_tasks.indexOfId(pendingTaskId);
                           if(taskRow >= 0) {
                             Task updated = m_tasks.items().at(taskRow);
@@ -21124,28 +21207,77 @@ void AppController::createBranchForTask(const QString& taskId) {
   }
 }
 
+void AppController::switchBranchForTask(const QString& taskId) {
+  if(!m_gitWatcher) {
+    return;
+  }
+  const int row = m_tasks.indexOfId(taskId);
+  if(row < 0) {
+    return;
+  }
+  const Task& t = m_tasks.items().at(row);
+  if(t.branch.trimmed().isEmpty()) {
+    emit toast(tr_("taskmenu.why.noBranch"), QStringLiteral("warning"));
+    return;
+  }
+  QString repo = m_focusedRepo;
+  const QStringList repos = m_gitWatcher->watchedRepos();
+  if(repo.isEmpty() && !repos.isEmpty()) {
+    repo = repos.first();
+  }
+  if(repo.isEmpty()) {
+    emit toast(tr_("git.noRepo"), QStringLiteral("warning"));
+    return;
+  }
+  const QString branch = t.branch.trimmed();
+  const QString pendingTaskId = t.id;
+  auto* connection = new QMetaObject::Connection;
+  *connection = connect(m_gitWatcher.get(),
+                        &heap::git::GitWatcher::branchSwitched,
+                        this,
+                        [this, connection, pendingTaskId, branch, repo](const QString&, const QString& switched, bool ok, const QString& error) {
+                          if(switched != branch) {
+                            return;
+                          }
+                          disconnect(*connection);
+                          delete connection;
+                          if(!ok) {
+                            emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
+                            return;
+                          }
+                          m_focusedRepo = repo;
+                          m_focusedBranch = branch;
+                          m_focusedTaskId = pendingTaskId;
+                          emit focusedGitChanged();
+                          emit toast(tr_("git.branchSwitched").arg(branch));
+                        });
+  QString err;
+  m_gitWatcher->checkoutBranch(repo, branch, &err);
+}
+
 void AppController::onGitCommits(const QString& repo, const QVariantMap& commitsByTask) {
   Q_UNUSED(repo);
   for(auto it = commitsByTask.constBegin(); it != commitsByTask.constEnd(); ++it) {
-    // The newest commit naming a task is a sign of life (APP-157), and its
-    // commits are part of the standup draft (APP-170).
-    m_taskCommits.insert(taskIdForBranchMatch(it.key()), it.value().toList());
+    // Map through taskIdForBranchMatch() once so mirrored Jira/GitLab/GitHub
+    // tasks receive recentCommits, m_taskCommits, and m_lastCommitAt.
+    const QString resolvedId = taskIdForBranchMatch(it.key());
+    m_taskCommits.insert(resolvedId, it.value().toList());
     for(const QVariant& c : it.value().toList()) {
       const QDateTime at = c.toMap().value(QStringLiteral("at")).toDateTime();
       if(!at.isValid()) {
         continue;
       }
-      QDateTime& last = m_lastCommitAt[taskIdForBranchMatch(it.key())];
+      QDateTime& last = m_lastCommitAt[resolvedId];
       if(!last.isValid() || at > last) {
         last = at;
       }
     }
-    if(m_tasks.indexOfId(it.key()) < 0) {
+    if(m_tasks.indexOfId(resolvedId) < 0) {
       continue;
     }
     QVariantMap entry;
     entry["recentCommits"] = it.value();
-    m_tasks.setGitInfoForId(it.key(), entry);
+    m_tasks.setGitInfoForId(resolvedId, entry);
   }
 }
 

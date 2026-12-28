@@ -1,4 +1,5 @@
 #include "git/MrThreads.h"
+#include "git/PrFacts.h"
 #include "net/FeatureGate.h"
 
 #include <QJsonArray>
@@ -130,13 +131,27 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
         if(t.path.isEmpty()) {
           const QJsonObject pos = n.value(QStringLiteral("position")).toObject();
           if(!pos.isEmpty()) {
+            t.oldPath = pos.value(QStringLiteral("old_path")).toString();
+            t.oldLine = pos.value(QStringLiteral("old_line")).toInt();
             t.path = pos.value(QStringLiteral("new_path")).toString();
             if(t.path.isEmpty()) {
-              t.path = pos.value(QStringLiteral("old_path")).toString();
+              t.path = t.oldPath;
             }
             t.line = pos.value(QStringLiteral("new_line")).toInt();
             if(t.line <= 0) {
-              t.line = pos.value(QStringLiteral("old_line")).toInt();
+              t.line = t.oldLine;
+            }
+            if(t.diffHunk.isEmpty()) {
+              t.diffHunk = pos.value(QStringLiteral("diff_hunk")).toString();
+              if(t.diffHunk.isEmpty()) {
+                t.diffHunk = n.value(QStringLiteral("diff_hunk")).toString();
+              }
+              if(t.diffHunk.isEmpty() && (!t.oldPath.isEmpty() || !t.path.isEmpty()) && (t.oldLine > 0 || t.line > 0)) {
+                t.diffHunk = QStringLiteral("@@ -%1 +%2 @@ %3")
+                                 .arg(t.oldLine > 0 ? t.oldLine : 0)
+                                 .arg(t.line > 0 ? t.line : 0)
+                                 .arg(t.path.isEmpty() ? t.oldPath : t.path);
+              }
             }
           }
         }
@@ -166,22 +181,41 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
 }
 
 QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int number) {
-  // Read only: review threads (resolved or not, the file and line, who
-  // started it, the last 20 words), the general conversation's last 50, and
-  // the timeline's review requests, reviews and commits.
+  // Read only: review threads (resolved or not, the file, line, diffHunk, who
+  // started it, up to last 100 comments), the general conversation's last 100,
+  // and the timeline's review requests (users and teams), reviews and commits
+  // (preferring pushedDate over committedDate).
   static const QString kQuery = QStringLiteral(
       "query($owner:String!,$name:String!,$number:Int!){viewer{login}"
       "repository(owner:$owner,name:$name){pullRequest(number:$number){"
-      "reviewThreads(first:100){nodes{id isResolved path line "
+      "reviewThreads(first:100){nodes{id isResolved path line diffHunk "
       "head:comments(first:1){nodes{author{login}}} "
-      "comments(last:20){totalCount nodes{databaseId author{login} body createdAt url}}}}"
-      "comments(last:50){totalCount nodes{databaseId author{login} body createdAt url}}"
+      "comments(last:100){totalCount nodes{databaseId author{login} body createdAt url}}}}"
+      "comments(last:100){totalCount nodes{databaseId author{login} body createdAt url}}"
       "timelineItems(last:50,itemTypes:[REVIEW_REQUESTED_EVENT,PULL_REQUEST_REVIEW,PULL_REQUEST_COMMIT]){nodes{__typename "
-      "... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}} "
+      "... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login} ... on Team{name slug}}} "
       "... on PullRequestReview{author{login} submittedAt state} "
-      "... on PullRequestCommit{commit{committedDate}}}}}}}");
+      "... on PullRequestCommit{commit{pushedDate committedDate}}}}}}}");
   QJsonObject vars{{QStringLiteral("owner"), owner}, {QStringLiteral("name"), repo}, {QStringLiteral("number"), number}};
   return QJsonDocument(QJsonObject{{QStringLiteral("query"), kQuery}, {QStringLiteral("variables"), vars}}).toJson(QJsonDocument::Compact);
+}
+
+QByteArray githubReplyThreadMutation(const QString& threadId, const QString& body) {
+  static const QString kMutation = QStringLiteral(
+      "mutation($threadId:ID!,$body:String!){"
+      "addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){"
+      "comment{databaseId author{login} body createdAt url}}}");
+  QJsonObject vars{{QStringLiteral("threadId"), threadId}, {QStringLiteral("body"), body}};
+  return QJsonDocument(QJsonObject{{QStringLiteral("query"), kMutation}, {QStringLiteral("variables"), vars}})
+      .toJson(QJsonDocument::Compact);
+}
+
+QByteArray githubResolveThreadMutation(const QString& threadId, bool resolve) {
+  const QString mutation = resolve ? QStringLiteral("mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}")
+                                   : QStringLiteral("mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}");
+  QJsonObject vars{{QStringLiteral("threadId"), threadId}};
+  return QJsonDocument(QJsonObject{{QStringLiteral("query"), mutation}, {QStringLiteral("variables"), vars}})
+      .toJson(QJsonDocument::Compact);
 }
 
 MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
@@ -205,6 +239,7 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
     t.resolved = o.value(QStringLiteral("isResolved")).toBool();
     t.path = o.value(QStringLiteral("path")).toString();
     t.line = o.value(QStringLiteral("line")).toInt();
+    t.diffHunk = o.value(QStringLiteral("diffHunk")).toString();
     const QJsonArray head = o.value(QStringLiteral("head")).toObject().value(QStringLiteral("nodes")).toArray();
     if(!head.isEmpty()) {
       t.starter = head.first().toObject().value(QStringLiteral("author")).toObject().value(QStringLiteral("login")).toString();
@@ -234,7 +269,14 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
     const QJsonObject e = ev.toObject();
     const QString type = e.value(QStringLiteral("__typename")).toString();
     if(type == QLatin1String("ReviewRequestedEvent")) {
-      const QString who = e.value(QStringLiteral("requestedReviewer")).toObject().value(QStringLiteral("login")).toString();
+      const QJsonObject reviewer = e.value(QStringLiteral("requestedReviewer")).toObject();
+      QString who = reviewer.value(QStringLiteral("login")).toString();
+      if(who.isEmpty()) {
+        who = reviewer.value(QStringLiteral("slug")).toString();
+      }
+      if(who.isEmpty()) {
+        who = reviewer.value(QStringLiteral("name")).toString();
+      }
       if(!who.isEmpty()) {
         f.events.append({MrEvent::ReviewRequested, who, stamp(e.value(QStringLiteral("createdAt")))});
       }
@@ -243,8 +285,12 @@ MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok) {
       const bool approved = e.value(QStringLiteral("state")).toString() == QLatin1String("APPROVED");
       f.events.append({approved ? MrEvent::Approved : MrEvent::Reviewed, who, stamp(e.value(QStringLiteral("submittedAt")))});
     } else if(type == QLatin1String("PullRequestCommit")) {
-      f.events.append(
-          {MrEvent::Push, QString(), stamp(e.value(QStringLiteral("commit")).toObject().value(QStringLiteral("committedDate")))});
+      const QJsonObject commit = e.value(QStringLiteral("commit")).toObject();
+      QDateTime at = stamp(commit.value(QStringLiteral("pushedDate")));
+      if(!at.isValid()) {
+        at = stamp(commit.value(QStringLiteral("committedDate")));
+      }
+      f.events.append({MrEvent::Push, QString(), at});
     }
   }
   f.ok = true;
@@ -478,6 +524,28 @@ MrWaits summarizeWaits(const MrBrief& mr, const MrThreadFacts& facts, const QStr
     w.reviewSince = from.isValid() ? from : mr.createdAt;
   }
 
+  // Unify with PrFacts::whoseMove() for my own non-draft open PRs.
+  if(same(mr.author, me) && !mr.draft) {
+    PrInfo info;
+    info.state = QStringLiteral("open");
+    info.draft = mr.draft;
+    info.author = mr.author;
+    info.reviewRequests = mr.reviewers;
+    info.reviewDecision = mr.reviewDecision.toUpper();
+    info.mergeable = mr.mergeable.toUpper();
+    info.checks = mr.checks.toLower();
+    if(info.reviewDecision == QLatin1String("CHANGES_REQUESTED")) {
+      w.changesRequested = true;
+    }
+    if(info.mergeable == QLatin1String("CONFLICTING")) {
+      w.conflicts = true;
+    }
+    const MoveVerdict mv = whoseMove(info, me);
+    if(mv.move == Move::Mine && mv.reason == QLatin1String("readyToMerge")) {
+      w.readyToMerge = true;
+    }
+  }
+
   if(w.onMe >= 2) {
     w.reason = QStringLiteral("threads");
     w.since = onMe.first().verdict.since;
@@ -491,6 +559,18 @@ MrWaits summarizeWaits(const MrBrief& mr, const MrThreadFacts& facts, const QStr
   } else if(w.review) {
     w.reason = QStringLiteral("review");
     w.since = w.reviewSince;
+    w.url = mr.url;
+  } else if(w.changesRequested) {
+    w.reason = QStringLiteral("changesRequested");
+    w.since = mr.createdAt;
+    w.url = mr.url;
+  } else if(w.conflicts) {
+    w.reason = QStringLiteral("conflicts");
+    w.since = mr.createdAt;
+    w.url = mr.url;
+  } else if(w.readyToMerge) {
+    w.reason = QStringLiteral("readyToMerge");
+    w.since = mr.createdAt;
     w.url = mr.url;
   }
   // The row waits as long as its oldest reason has.
@@ -521,6 +601,13 @@ QString threadStamp(const QDateTime& updatedAt, int noteCount) {
 // ---- MrThreadWatch ----
 
 MrThreadWatch::MrThreadWatch(ForgeApi* api, QObject* parent) : QObject(parent), m_api(api) {
+}
+
+void MrThreadWatch::invalidate(const QString& url) {
+  auto it = m_entries.find(url);
+  if(it != m_entries.end()) {
+    it->readStamp.clear();
+  }
 }
 
 void MrThreadWatch::clear() {

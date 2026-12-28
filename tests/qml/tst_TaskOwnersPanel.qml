@@ -29,6 +29,7 @@ TestCase {
         tc.branch = d.branch;
     }
     function cleanup() {
+        AppController.setForgeWriteEnabled("github", false);
         AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, ({}));
         AppController.deleteTask(tc.taskId);
     }
@@ -151,5 +152,23 @@ TestCase {
         // Merged: the watcher sends an empty report, and the panel goes.
         AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, ({}));
         tryVerify(() => !p.visible, 1000);
+    }
+
+    function test_write_actions_hidden_by_default_and_shown_when_enabled() {
+        AppController.setForgeWriteEnabled("github", false);
+        const r = report(["@org/core"]);
+        r.source = "tracker";
+        const p = createTemporaryQmlObject('import TodoCpp; TaskOwnersPanel { width: 380 }', host);
+        p.taskId = tc.taskId;
+        AppController.setCodeOwnersReportForTest(tc.repo, tc.branch, r);
+        tryVerify(() => p.visible, 1000);
+        compare(p.writeEnabled, false, "write disabled by default");
+        compare(findChild(p, "task-owners-request").visible, false);
+        AppController.setForgeWriteEnabled("github", true);
+        tryVerify(() => p.writeEnabled, 1000);
+        tryVerify(() => findChild(p, "task-owners-request").visible, 1000);
+        AppController.setForgeWriteEnabled("github", false);
+        tryVerify(() => !p.writeEnabled, 1000);
+        tryVerify(() => !findChild(p, "task-owners-request").visible, 1000);
     }
 }

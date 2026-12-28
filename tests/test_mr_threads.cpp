@@ -641,3 +641,96 @@ TEST(MrThreadWatchRequests, PausedAfterFailingNothingIsReadForDaysButOneProbeADa
   EXPECT_FALSE(gate.isPaused(heap::net::features::mrThreads()));
   EXPECT_TRUE(watch.factsFor(glMr(server, "2026-10-21T09:00:00Z", 5000).url).ok);
 }
+
+TEST(MrThreadsEnhancements, GithubQueryIncludesDiffHunkTeamsPushedDateAndFullComments) {
+  const QByteArray body = githubThreadsQuery(QStringLiteral("acme"), QStringLiteral("app"), 12);
+  const QString query = QJsonDocument::fromJson(body).object().value(QStringLiteral("query")).toString();
+  EXPECT_TRUE(query.contains(QStringLiteral("diffHunk")));
+  EXPECT_TRUE(query.contains(QStringLiteral("... on Team{name slug}")));
+  EXPECT_TRUE(query.contains(QStringLiteral("pushedDate")));
+  EXPECT_TRUE(query.contains(QStringLiteral("comments(last:100)")));
+
+  const QByteArray raw = R"({
+    "data": {
+      "viewer": { "login": "me" },
+      "repository": {
+        "pullRequest": {
+          "reviewThreads": {
+            "nodes": [{
+              "id": "RT_1", "isResolved": false, "path": "src/a.cpp", "line": 15,
+              "diffHunk": "@@ -12,3 +12,4 @@\n+int x = 1;",
+              "head": { "nodes": [{ "author": { "login": "bob" } }] },
+              "comments": { "totalCount": 1, "nodes": [
+                { "databaseId": 100, "author": { "login": "bob" }, "body": "check this", "createdAt": "2026-10-20T10:00:00Z", "url": "https://gh/c/100" }
+              ]}
+            }]
+          },
+          "comments": { "totalCount": 0, "nodes": [] },
+          "timelineItems": { "nodes": [
+            { "__typename": "ReviewRequestedEvent", "createdAt": "2026-10-20T09:00:00Z", "requestedReviewer": { "slug": "platform-team", "name": "Platform" } },
+            { "__typename": "PullRequestCommit", "commit": { "pushedDate": "2026-10-20T11:30:00Z", "committedDate": "2026-10-19T08:00:00Z" } }
+          ]}
+        }
+      }
+    }
+  })";
+  bool ok = false;
+  const MrThreadFacts f = parseGithubThreads(raw, &ok);
+  ASSERT_TRUE(ok);
+  ASSERT_EQ(f.threads.size(), 1);
+  EXPECT_TRUE(f.threads.first().diffHunk.contains(QStringLiteral("+int x = 1;")));
+  ASSERT_EQ(f.events.size(), 2);
+  EXPECT_EQ(f.events.at(0).kind, MrEvent::ReviewRequested);
+  EXPECT_EQ(f.events.at(0).who, QStringLiteral("platform-team"));
+  EXPECT_EQ(f.events.at(1).kind, MrEvent::Push);
+  EXPECT_EQ(f.events.at(1).at, at("2026-10-20T11:30:00Z"));
+}
+
+TEST(MrThreadsEnhancements, MutationBuildersAreValidGraphqlMutations) {
+  const QByteArray reply = githubReplyThreadMutation(QStringLiteral("RT_1"), QStringLiteral("Done!"));
+  const QJsonObject ro = QJsonDocument::fromJson(reply).object();
+  EXPECT_TRUE(ro.value(QStringLiteral("query")).toString().startsWith(QStringLiteral("mutation")));
+  EXPECT_TRUE(ro.value(QStringLiteral("query")).toString().contains(QStringLiteral("addPullRequestReviewThreadReply")));
+
+  const QByteArray res = githubResolveThreadMutation(QStringLiteral("RT_1"), true);
+  EXPECT_TRUE(QJsonDocument::fromJson(res).object().value(QStringLiteral("query")).toString().contains(QStringLiteral("resolveReviewThread")));
+
+  const QByteArray unres = githubResolveThreadMutation(QStringLiteral("RT_1"), false);
+  EXPECT_TRUE(QJsonDocument::fromJson(unres).object().value(QStringLiteral("query")).toString().contains(QStringLiteral("unresolveReviewThread")));
+}
+
+TEST(MrThreadsEnhancements, SummarizeWaitsUnifiesWhoseMoveReasons) {
+  MrThreadFacts empty;
+  empty.ok = true;
+
+  MrBrief changes;
+  changes.url = QStringLiteral("https://gh/o/r/pull/1");
+  changes.author = QStringLiteral("me");
+  changes.open = true;
+  changes.reviewDecision = QStringLiteral("CHANGES_REQUESTED");
+  const MrWaits wc = summarizeWaits(changes, empty, QStringLiteral("me"));
+  EXPECT_TRUE(wc.waitsOnMe());
+  EXPECT_TRUE(wc.changesRequested);
+  EXPECT_EQ(wc.reason, QStringLiteral("changesRequested"));
+
+  MrBrief conflict;
+  conflict.url = QStringLiteral("https://gh/o/r/pull/2");
+  conflict.author = QStringLiteral("me");
+  conflict.open = true;
+  conflict.mergeable = QStringLiteral("CONFLICTING");
+  const MrWaits wcf = summarizeWaits(conflict, empty, QStringLiteral("me"));
+  EXPECT_TRUE(wcf.waitsOnMe());
+  EXPECT_TRUE(wcf.conflicts);
+  EXPECT_EQ(wcf.reason, QStringLiteral("conflicts"));
+
+  MrBrief ready;
+  ready.url = QStringLiteral("https://gh/o/r/pull/3");
+  ready.author = QStringLiteral("me");
+  ready.open = true;
+  ready.reviewDecision = QStringLiteral("APPROVED");
+  ready.mergeable = QStringLiteral("MERGEABLE");
+  const MrWaits wr = summarizeWaits(ready, empty, QStringLiteral("me"));
+  EXPECT_TRUE(wr.waitsOnMe());
+  EXPECT_TRUE(wr.readyToMerge);
+  EXPECT_EQ(wr.reason, QStringLiteral("readyToMerge"));
+}

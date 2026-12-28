@@ -39,8 +39,11 @@ struct MrThread {
   bool resolved = false;
   QString path;  // the file a diff thread is on, "" for a general one
   int line = 0;
+  QString oldPath;   // GitLab position old_path (when different or removed)
+  int oldLine = 0;   // GitLab position old_line
+  QString diffHunk;  // GitHub GraphQL diffHunk, or diff context from GitLab
   QList<ThreadNote> notes;  // chronological; what was read of it
-  int noteCount = 0;        // all of them, read or not (GitHub reads the last 20)
+  int noteCount = 0;        // all of them, read or not (GitHub reads the last 100)
   // Someone's first word is not in `notes` (GitHub: only the last ones are
   // read): its author still counts as a participant.
   QString starter;
@@ -70,6 +73,9 @@ MrThreadFacts parseGitlabDiscussions(const QByteArray& pages, const QString& mrU
 MrThreadFacts parseGithubThreads(const QByteArray& raw, bool* ok = nullptr);
 // The query, as the JSON body of POST /graphql: read only (a `query`).
 QByteArray githubThreadsQuery(const QString& owner, const QString& repo, int number);
+// Opt-in write mutations for GitHub GraphQL review threads.
+QByteArray githubReplyThreadMutation(const QString& threadId, const QString& body);
+QByteArray githubResolveThreadMutation(const QString& threadId, bool resolve);
 
 // Whether `body` names @login (a word boundary after it; any case).
 bool mentions(const QString& body, const QString& login);
@@ -102,6 +108,11 @@ struct MrBrief {
   // GitHub: `reviewers` lists only those still asked (a review takes one
   // off, a re-request puts them back), so a comment is not a review.
   bool reviewersPending = false;
+  // Optional PR facts to unify whoseMove() with SidebarWaits.
+  bool draft = false;
+  QString reviewDecision;  // "CHANGES_REQUESTED" | "APPROVED" | "REVIEW_REQUIRED" | ""
+  QString mergeable;       // "CONFLICTING" | "MERGEABLE" | ""
+  QString checks;          // "failing" | "pending" | "passing" | ""
 };
 
 struct ThreadItem {
@@ -117,15 +128,19 @@ struct MrWaits {
   int onMe = 0;
   bool review = false;  // a review is asked of me and not given since the last push
   QDateTime reviewSince;
+  bool changesRequested = false;  // my PR has CHANGES_REQUESTED
+  bool conflicts = false;         // my PR has merge conflicts
+  bool readyToMerge = false;      // my PR is approved/no-review and mergeable
   // The sidebar row: why ("review", "replied", "started", "mention",
-  // "threads" for several), since when, who, which link.
+  // "threads", "changesRequested", "conflicts", "readyToMerge"), since when,
+  // who, which link.
   QString reason;
   QDateTime since;
   QString who;
   QString url;
 
   bool waitsOnMe() const {
-    return review || onMe > 0;
+    return review || onMe > 0 || changesRequested || conflicts || readyToMerge;
   }
 };
 
@@ -194,6 +209,7 @@ class MrThreadWatch : public QObject {
   // more) is forgotten; one whose stamp moved since it was read is read
   // again — once, whatever the number of syncs — and nothing else is asked.
   void sync(const QList<WatchedMr>& mrs);
+  void invalidate(const QString& url);
   void clear();
 
   bool has(const QString& url) const {

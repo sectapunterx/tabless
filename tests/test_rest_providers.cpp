@@ -1581,7 +1581,7 @@ TEST(CiStatus, OneWordForAPipeline) {
   EXPECT_EQ(heap::ci::gitlabState(QStringLiteral("success")), QStringLiteral("success"));
   EXPECT_EQ(heap::ci::gitlabState(QStringLiteral("failed")), QStringLiteral("failed"));
   EXPECT_EQ(heap::ci::gitlabState(QStringLiteral("pending")), QStringLiteral("running"));
-  EXPECT_EQ(heap::ci::gitlabState(QStringLiteral("manual")), QString());
+  EXPECT_EQ(heap::ci::gitlabState(QStringLiteral("manual")), QStringLiteral("running"));
   const QJsonArray ok =
       QJsonDocument::fromJson(R"([{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"skipped"}])").array();
   const QJsonArray red = QJsonDocument::fromJson(R"([{"status":"in_progress"},{"status":"completed","conclusion":"failure"}])").array();

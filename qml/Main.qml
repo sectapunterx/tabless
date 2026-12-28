@@ -1483,6 +1483,11 @@ ApplicationWindow {
                     }}
                 ], 15, "info");
         }
+        function onBranchRepoPickerRequested(taskId, repos) {
+            branchRepoPicker.taskId = taskId;
+            branchRepoPicker.repos = repos;
+            branchRepoPicker.open();
+        }
         // "Next free window" found no room (APP-253): said as a fact, with
         // the next working day's window and this evening as choices. Nothing
         // is planned until one is pressed.
@@ -5153,6 +5158,55 @@ ApplicationWindow {
             target: splash; property: "opacity"; to: 0
             duration: Theme.durMoveOut; easing.type: Theme.easeExit
             onFinished: splash.visible = false
+        }
+    }
+
+    // Multi-repo picker when creating a branch with >1 watched repository.
+    QQC.Dialog {
+        id: branchRepoPicker
+        objectName: "branch-repo-picker"
+        property string taskId: ""
+        property var repos: []
+        modal: true
+        anchors.centerIn: QQC.Overlay.overlay
+        width: Theme.popupWidth(Theme.px(380), QQC.Overlay.overlay)
+        title: I18n.t("git.pickRepo")
+        standardButtons: QQC.Dialog.Cancel
+        contentItem: ColumnLayout {
+            spacing: Theme.spXs
+            Repeater {
+                model: branchRepoPicker.repos
+                delegate: Rectangle {
+                    id: repoChoice
+                    required property string modelData
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.px(32)
+                    radius: Theme.radiusSm
+                    color: repoChoiceCA.hovered ? Theme.surfaceCardHover : "transparent"
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spSm
+                        anchors.rightMargin: Theme.spSm
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideMiddle
+                        textFormat: Text.PlainText
+                        text: repoChoice.modelData
+                        color: Theme.text
+                        font.family: Theme.fontMono
+                        font.pixelSize: Theme.fsXs
+                    }
+                    ClickArea {
+                        id: repoChoiceCA
+                        label: repoChoice.modelData
+                        onActivated: {
+                            const tid = branchRepoPicker.taskId;
+                            const chosen = repoChoice.modelData;
+                            branchRepoPicker.close();
+                            AppController.createBranchForTaskInRepo(tid, chosen);
+                        }
+                    }
+                }
+            }
         }
     }
 }

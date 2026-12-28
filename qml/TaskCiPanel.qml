@@ -23,6 +23,8 @@ ColumnLayout {
     readonly property var ci: root.rev >= 0 && root.taskId.length > 0
         ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
     readonly property string ciState: String(root.ci.state || "")
+    readonly property string provider: String(root.ci.provider || (root.ci.gitlab ? "gitlab" : "github"))
+    readonly property bool writeEnabled: (root.provider === "gitlab" || root.provider === "github") && (AppController.mrThreadsRevision, AppController.appSettingsJson, AppController.forgeWriteEnabled(root.provider))
     visible: root.ciState.length > 0
     // Seen once: the CI feature hint (FeatureHintHost) is moot.
     onVisibleChanged: if (root.visible) AppController.noteFeatureUsed("ciPanel")
@@ -35,6 +37,15 @@ ColumnLayout {
     property string logText: ""
     property string logError: ""
     property bool logLoading: false
+    property string logFilter: ""
+    property var annotations: []
+    readonly property var _logLines: {
+        if (root.logText.length === 0) return [];
+        const all = root.logText.split("\n");
+        const q = root.logFilter.trim().toLowerCase();
+        if (q.length === 0) return all;
+        return all.filter(line => line.toLowerCase().indexOf(q) >= 0);
+    }
     readonly property var _openJob: {
         for (let i = 0; i < root.jobs.length; i++) if (root.jobs[i].id === root.logJob) return root.jobs[i];
         return ({});
@@ -56,6 +67,8 @@ ColumnLayout {
         root.logText = "";
         root.logError = "";
         root.logLoading = false;
+        root.logFilter = "";
+        root.annotations = [];
     }
     function loadJobs() {
         root.jobsLoading = true;
@@ -70,6 +83,11 @@ ColumnLayout {
         root.logJob = job.id;
         root.logText = "";
         root.logError = "";
+        root.logFilter = "";
+        root.annotations = [];
+        if (!root.ci.gitlab && String(job.id || "").length > 0) {
+            AppController.fetchCiAnnotations(root.taskId, String(job.id));
+        }
         if (!job.hasLog) return;
         root.logLoading = true;
         AppController.fetchCiLog(root.taskId, job.id);
@@ -89,6 +107,10 @@ ColumnLayout {
             root.logText = text;
             root.logError = error;
         }
+        function onCiAnnotationsLoaded(taskId, checkRunId, list, error) {
+            if (taskId !== root.taskId || checkRunId !== root.logJob) return;
+            if (!error) root.annotations = list || [];
+        }
     }
 
     // "CI · пайплайн #88412                Открыть ↗"
@@ -106,6 +128,22 @@ ColumnLayout {
             font.family: Theme.fontUi
             font.pixelSize: Theme.fsSm
             font.weight: Theme.fwTitle
+        }
+        // Opt-in cancel pipeline when running.
+        Text {
+            objectName: "task-ci-cancel"
+            visible: root.writeEnabled && root.ciState === "running" && String(root.ci.runRef || "").length > 0
+            textFormat: Text.PlainText
+            text: I18n.t("ci.action.cancel")
+            color: cancelCA.hovered ? Theme.danger : Theme.textMuted
+            font.family: Theme.fontUi
+            font.pixelSize: Theme.fsXs
+            font.underline: true
+            ClickArea {
+                id: cancelCA
+                label: parent.text
+                onActivated: AppController.cancelCiPipeline(root.taskId, String(root.ci.runRef || ""))
+            }
         }
         // Always there with a request: the run's link, else the request's
         // pipelines / checks page (GitLab keeps no link without web_url).
@@ -150,6 +188,7 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.sp2xs
             readonly property bool open: root.logJob === jobRow.modelData.id
+            readonly property bool isManual: String(jobRow.modelData.status || "") === "manual"
             // Something to unfold under it: a log, or the check's own words.
             readonly property bool readable: jobRow.modelData.hasLog !== false
                                              || String(jobRow.modelData.summary || "").length > 0
@@ -159,8 +198,8 @@ ColumnLayout {
                 spacing: Theme.spXs
                 Text {
                     textFormat: Text.PlainText
-                    text: "✕"
-                    color: Theme.danger
+                    text: jobRow.isManual ? "▷" : "✕"
+                    color: jobRow.isManual ? Theme.textMuted : Theme.danger
                     font.family: Theme.fontUi
                     font.pixelSize: Theme.fsSm
                     Accessible.ignored: true
@@ -196,6 +235,37 @@ ColumnLayout {
                     font.pixelSize: Theme.fsXs
                     font.underline: true
                     ClickArea { id: linkCA; label: jobRow.modelData.name; onActivated: AppController.openExternalLink(parent.url) }
+                }
+                // Opt-in Retry (failed) or Play (manual) action.
+                Text {
+                    objectName: "task-ci-job-retry"
+                    visible: root.writeEnabled && !jobRow.isManual
+                    textFormat: Text.PlainText
+                    text: I18n.t("ci.action.retry")
+                    color: retryCA.hovered ? Theme.accent : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: true
+                    ClickArea {
+                        id: retryCA
+                        label: I18n.t("ci.action.retry")
+                        onActivated: AppController.retryCiJob(root.taskId, String(jobRow.modelData.id || ""), String(jobRow.modelData.runId || ""))
+                    }
+                }
+                Text {
+                    objectName: "task-ci-job-play"
+                    visible: root.writeEnabled && jobRow.isManual && root.ci.gitlab
+                    textFormat: Text.PlainText
+                    text: I18n.t("ci.action.play")
+                    color: playCA.hovered ? Theme.accent : Theme.textMuted
+                    font.family: Theme.fontUi
+                    font.pixelSize: Theme.fsXs
+                    font.underline: true
+                    ClickArea {
+                        id: playCA
+                        label: I18n.t("ci.action.play")
+                        onActivated: AppController.playCiManualJob(root.taskId, String(jobRow.modelData.id || ""))
+                    }
                 }
                 // "лог ▸": the end of this job's log, here.
                 Text {
@@ -241,12 +311,71 @@ ColumnLayout {
         font.pixelSize: Theme.fsXs
     }
 
-    // The log's end: monospace, errors louder, copy and open.
+    // GitHub Check Run Annotations (inline file:line failure messages).
+    ColumnLayout {
+        objectName: "task-ci-annotations"
+        visible: root.logJob.length > 0 && root.annotations.length > 0
+        Layout.fillWidth: true
+        spacing: Theme.sp2xs
+        Repeater {
+            model: root.annotations
+            delegate: Text {
+                required property var modelData
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: String(modelData.level || "") === "failure" ? Theme.danger : Theme.textMuted
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fsXs
+                text: (String(modelData.path || "").length > 0
+                       ? modelData.path + (Number(modelData.startLine || 0) > 0 ? ":" + modelData.startLine : "") + " — "
+                       : "") + String(modelData.message || "")
+            }
+        }
+    }
+
+    // The log's end: monospace, errors louder, filter, copy and open.
     ColumnLayout {
         objectName: "task-ci-log"
         visible: root.logJob.length > 0
         Layout.fillWidth: true
         spacing: Theme.spXs
+        RowLayout {
+            visible: root.logText.length > 0
+            Layout.fillWidth: true
+            spacing: Theme.spXs
+            TextInput {
+                id: logFilterInput
+                objectName: "task-ci-log-filter"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Theme.px(24)
+                verticalAlignment: TextInput.AlignVCenter
+                color: Theme.text
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fsXs
+                selectByMouse: true
+                clip: true
+                text: root.logFilter
+                onTextChanged: root.logFilter = text
+                Text {
+                    anchors.fill: parent
+                    verticalAlignment: Text.AlignVCenter
+                    text: I18n.t("ci.logFilterPlaceholder")
+                    color: Theme.textDim
+                    font: parent.font
+                    visible: logFilterInput.text.length === 0
+                }
+            }
+            Text {
+                visible: root.logFilter.trim().length > 0
+                textFormat: Text.PlainText
+                text: root._logLines.length
+                color: Theme.textDim
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fsXs
+                font.features: Theme.tabularNums
+            }
+        }
         Text {
             visible: root.logLoading
             textFormat: Text.PlainText
@@ -269,7 +398,7 @@ ColumnLayout {
         Rectangle {
             visible: root.logText.length > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(Theme.px(320), logList.contentHeight + 2 * Theme.spSm)
+            Layout.preferredHeight: Math.min(Theme.px(320), Math.max(Theme.px(32), logList.contentHeight + 2 * Theme.spSm))
             radius: Theme.radiusSm
             color: Theme.codeBg
             border.width: 1
@@ -281,7 +410,7 @@ ColumnLayout {
                 anchors.margins: Theme.spSm
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: root.logText.length > 0 ? root.logText.split("\n") : []
+                model: root._logLines
                 // The end is what failed: it opens at the bottom.
                 onCountChanged: Qt.callLater(logList.positionViewAtEnd)
                 QQC.ScrollBar.vertical: ThinScrollBar {}
