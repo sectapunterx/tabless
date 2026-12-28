@@ -153,7 +153,9 @@ QVariantMap AppController::testGitSyncRemote(const QString& remoteUrl) {
     delete m_gitTestThread;
     m_gitTestThread = nullptr;
   }
-  m_gitTestThread = QThread::create([gitExe, target, result]() { *result = heap::sync::testGitRemote(gitExe, target); });
+  m_gitTestThread = QThread::create([gitExe, target, result]() {
+    *result = heap::sync::testGitRemote(gitExe, target);
+  });
   connect(m_gitTestThread, &QThread::finished, this, [self, result]() {
     if(!self) {
       return;
@@ -282,8 +284,8 @@ QVariantMap AppController::runPersonalGitSync() {
     m_gitSyncThread = nullptr;
   }
   m_gitSyncThread = QThread::create([gitExe, remote, workDir, baseDir, local, now, attachmentsDir, authorName, authorEmail, result]() {
-    *result = heap::sync::runGitSync(gitExe, remote, workDir, baseDir, local, now, attachmentsDir, /*forcePush=*/false, authorName,
-                                     authorEmail);
+    *result =
+        heap::sync::runGitSync(gitExe, remote, workDir, baseDir, local, now, attachmentsDir, /*forcePush=*/false, authorName, authorEmail);
   });
   connect(m_gitSyncThread, &QThread::finished, this, [self, result]() {
     if(!self) {
@@ -293,8 +295,15 @@ QVariantMap AppController::runPersonalGitSync() {
       self->m_gitSyncThread->deleteLater();
       self->m_gitSyncThread = nullptr;
     }
-    self->applyGitSyncResult(result->ok, result->changed, result->pushed, result->error, result->syncedAt, result->merged.profiles,
-                             result->merged.events, result->merged.taskSeq, conflictsToVariant(result->conflicts));
+    self->applyGitSyncResult(result->ok,
+                             result->changed,
+                             result->pushed,
+                             result->error,
+                             result->syncedAt,
+                             result->merged.profiles,
+                             result->merged.events,
+                             result->merged.taskSeq,
+                             conflictsToVariant(result->conflicts));
   });
   m_gitSyncThread->start();
 
@@ -338,11 +347,25 @@ bool AppController::runPersonalGitSyncBlocking(QVariantMap* outResult) {
   const QString authorName = syncCfg.value(QStringLiteral("authorName")).toString();
   const QString authorEmail = syncCfg.value(QStringLiteral("authorEmail")).toString();
 
-  const heap::sync::GitSyncResult res =
-      heap::sync::runGitSync(gitExe, remote, workDir, baseDir, local, QDateTime::currentDateTimeUtc(), attachmentsDir, /*forcePush=*/false,
-                             authorName, authorEmail);
-  const QVariantMap out = applyGitSyncResult(res.ok, res.changed, res.pushed, res.error, res.syncedAt, res.merged.profiles,
-                                             res.merged.events, res.merged.taskSeq, conflictsToVariant(res.conflicts));
+  const heap::sync::GitSyncResult res = heap::sync::runGitSync(gitExe,
+                                                               remote,
+                                                               workDir,
+                                                               baseDir,
+                                                               local,
+                                                               QDateTime::currentDateTimeUtc(),
+                                                               attachmentsDir,
+                                                               /*forcePush=*/false,
+                                                               authorName,
+                                                               authorEmail);
+  const QVariantMap out = applyGitSyncResult(res.ok,
+                                             res.changed,
+                                             res.pushed,
+                                             res.error,
+                                             res.syncedAt,
+                                             res.merged.profiles,
+                                             res.merged.events,
+                                             res.merged.taskSeq,
+                                             conflictsToVariant(res.conflicts));
   if(outResult) {
     *outResult = out;
   }
@@ -403,8 +426,8 @@ QVariantMap AppController::resolveGitSyncConflicts(const QVariantMap& choices) {
     m_gitSyncThread = nullptr;
   }
   m_gitSyncThread = QThread::create([gitExe, remote, workDir, baseDir, resolved, now, attachmentsDir, authorName, authorEmail, result]() {
-    *result = heap::sync::runGitSync(gitExe, remote, workDir, baseDir, resolved, now, attachmentsDir, /*forcePush=*/true, authorName,
-                                     authorEmail);
+    *result = heap::sync::runGitSync(
+        gitExe, remote, workDir, baseDir, resolved, now, attachmentsDir, /*forcePush=*/true, authorName, authorEmail);
   });
   connect(m_gitSyncThread, &QThread::finished, this, [self, result]() {
     if(!self) {
@@ -414,8 +437,15 @@ QVariantMap AppController::resolveGitSyncConflicts(const QVariantMap& choices) {
       self->m_gitSyncThread->deleteLater();
       self->m_gitSyncThread = nullptr;
     }
-    self->applyGitSyncResult(result->ok, /*changed=*/result->ok, result->pushed, result->error, result->syncedAt, result->merged.profiles,
-                             result->merged.events, result->merged.taskSeq, conflictsToVariant(result->conflicts));
+    self->applyGitSyncResult(result->ok,
+                             /*changed=*/result->ok,
+                             result->pushed,
+                             result->error,
+                             result->syncedAt,
+                             result->merged.profiles,
+                             result->merged.events,
+                             result->merged.taskSeq,
+                             conflictsToVariant(result->conflicts));
   });
   m_gitSyncThread->start();
 

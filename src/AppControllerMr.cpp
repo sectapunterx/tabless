@@ -729,14 +729,16 @@ void AppController::fetchCiAnnotations(const QString& taskId, const QString& che
     emit ciAnnotationsLoaded(taskId, checkRunId, {}, QStringLiteral("not connected"));
     return;
   }
-  const QString path = QStringLiteral("/repos/") + project + QStringLiteral("/check-runs/") + checkRunId + QStringLiteral("/annotations?per_page=50");
-  forgeApi()->get(auth.withFeature(heap::net::features::ci(auth.providerId)), path, [this, taskId, checkRunId](const heap::git::ForgeApi::Reply& r) {
-    if(!r.ok()) {
-      emit ciAnnotationsLoaded(taskId, checkRunId, {}, QStringLiteral("HTTP %1").arg(r.status));
-      return;
-    }
-    emit ciAnnotationsLoaded(taskId, checkRunId, heap::ci::githubCheckAnnotations(r.body), QString());
-  });
+  const QString path =
+      QStringLiteral("/repos/") + project + QStringLiteral("/check-runs/") + checkRunId + QStringLiteral("/annotations?per_page=50");
+  forgeApi()->get(
+      auth.withFeature(heap::net::features::ci(auth.providerId)), path, [this, taskId, checkRunId](const heap::git::ForgeApi::Reply& r) {
+        if(!r.ok()) {
+          emit ciAnnotationsLoaded(taskId, checkRunId, {}, QStringLiteral("HTTP %1").arg(r.status));
+          return;
+        }
+        emit ciAnnotationsLoaded(taskId, checkRunId, heap::ci::githubCheckAnnotations(r.body), QString());
+      });
 }
 
 void AppController::retryCiJob(const QString& taskId, const QString& jobId, const QString& runId) {
@@ -760,8 +762,8 @@ void AppController::retryCiJob(const QString& taskId, const QString& jobId, cons
   const bool gitlab = auth.glab;
   const QString path = gitlab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(proj)) + QStringLiteral("/jobs/") +
                                     jobId + QStringLiteral("/retry")
-                              : QStringLiteral("/repos/") + proj + QStringLiteral("/actions/runs/") +
-                                    (runId.isEmpty() ? jobId : runId) + QStringLiteral("/rerun-failed-jobs");
+                              : QStringLiteral("/repos/") + proj + QStringLiteral("/actions/runs/") + (runId.isEmpty() ? jobId : runId) +
+                                    QStringLiteral("/rerun-failed-jobs");
   forgeApi()->postJson(
       auth,
       path,
@@ -800,8 +802,8 @@ void AppController::playCiManualJob(const QString& taskId, const QString& jobId)
     emit forgeActionDone(QStringLiteral("ciPlay"), jobId, false, QStringLiteral("not connected"));
     return;
   }
-  const QString path = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(proj)) + QStringLiteral("/jobs/") +
-                       jobId + QStringLiteral("/play");
+  const QString path = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(proj)) + QStringLiteral("/jobs/") + jobId +
+                       QStringLiteral("/play");
   forgeApi()->postJson(
       auth,
       path,
@@ -841,10 +843,10 @@ void AppController::cancelCiPipeline(const QString& taskId, const QString& runId
     emit forgeActionDone(QStringLiteral("ciCancel"), targetRun, false, QStringLiteral("not connected"));
     return;
   }
-  const QString path = auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(proj)) +
-                                       QStringLiteral("/pipelines/") + targetRun + QStringLiteral("/cancel")
-                                 : QStringLiteral("/repos/") + proj + QStringLiteral("/actions/runs/") + targetRun +
-                                       QStringLiteral("/cancel");
+  const QString path = auth.glab
+                           ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(proj)) +
+                                 QStringLiteral("/pipelines/") + targetRun + QStringLiteral("/cancel")
+                           : QStringLiteral("/repos/") + proj + QStringLiteral("/actions/runs/") + targetRun + QStringLiteral("/cancel");
   forgeApi()->postJson(
       auth,
       path,

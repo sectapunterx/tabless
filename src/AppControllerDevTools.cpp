@@ -601,46 +601,49 @@ void AppController::scanBranchTodos(const QString& taskId) {
   baseCmds.append({QStringLiteral("merge-base"), headRef, QStringLiteral("main")});
   baseCmds.append({QStringLiteral("merge-base"), headRef, QStringLiteral("master")});
   const int timeoutMs = runner->isRemote() ? 15000 : 5000;
-  runner->runBatch(
-      baseCmds, timeoutMs, [this, runner, taskId, headRef, timeoutMs](const QList<heap::git::GitResult>& baseResults, const heap::git::GitResult&) {
-        QString baseRef = headRef + QStringLiteral("~1");
-        for(const heap::git::GitResult& br : baseResults) {
-          const QString sha = QString::fromUtf8(br.out).trimmed();
-          if(br.code == 0 && !sha.isEmpty()) {
-            baseRef = sha;
-            break;
-          }
-        }
-        // Include committed branch diff, staged diff, and unstaged working-tree diff.
-        const QList<QStringList> cmds = {
-            {QStringLiteral("diff"), QStringLiteral("--unified=0"), baseRef + QStringLiteral("..") + headRef},
-            {QStringLiteral("diff"), QStringLiteral("--cached"), QStringLiteral("--unified=0")},
-            {QStringLiteral("diff"), QStringLiteral("--unified=0")},
-        };
-        runner->runBatch(cmds, timeoutMs + 5000, [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
-          QVariantList list;
-          QSet<QString> seen;
-          for(const heap::git::GitResult& res : results) {
-            if(res.code != 0) {
-              continue;
-            }
-            const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
-            for(const heap::git::BranchTodo& todo : found) {
-              const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
-              if(seen.contains(key)) {
-                continue;
-              }
-              seen.insert(key);
-              list.append(QVariantMap{
-                  {QStringLiteral("file"), todo.file},
-                  {QStringLiteral("line"), todo.line},
-                  {QStringLiteral("tag"), todo.tag},
-                  {QStringLiteral("text"), todo.text},
-              });
-            }
-          }
-          emit branchTodosReady(taskId, list);
-          runner->deleteLater();
-        });
-      });
+  runner->runBatch(baseCmds,
+                   timeoutMs,
+                   [this, runner, taskId, headRef, timeoutMs](const QList<heap::git::GitResult>& baseResults, const heap::git::GitResult&) {
+                     QString baseRef = headRef + QStringLiteral("~1");
+                     for(const heap::git::GitResult& br : baseResults) {
+                       const QString sha = QString::fromUtf8(br.out).trimmed();
+                       if(br.code == 0 && !sha.isEmpty()) {
+                         baseRef = sha;
+                         break;
+                       }
+                     }
+                     // Include committed branch diff, staged diff, and unstaged working-tree diff.
+                     const QList<QStringList> cmds = {
+                         {QStringLiteral("diff"), QStringLiteral("--unified=0"), baseRef + QStringLiteral("..") + headRef},
+                         {QStringLiteral("diff"), QStringLiteral("--cached"), QStringLiteral("--unified=0")},
+                         {QStringLiteral("diff"), QStringLiteral("--unified=0")},
+                     };
+                     runner->runBatch(cmds,
+                                      timeoutMs + 5000,
+                                      [this, runner, taskId](const QList<heap::git::GitResult>& results, const heap::git::GitResult&) {
+                                        QVariantList list;
+                                        QSet<QString> seen;
+                                        for(const heap::git::GitResult& res : results) {
+                                          if(res.code != 0) {
+                                            continue;
+                                          }
+                                          const auto found = heap::git::parseAddedTodosFromDiff(QString::fromUtf8(res.out));
+                                          for(const heap::git::BranchTodo& todo : found) {
+                                            const QString key = QStringLiteral("%1:%2").arg(todo.file).arg(todo.line);
+                                            if(seen.contains(key)) {
+                                              continue;
+                                            }
+                                            seen.insert(key);
+                                            list.append(QVariantMap{
+                                                {QStringLiteral("file"), todo.file},
+                                                {QStringLiteral("line"), todo.line},
+                                                {QStringLiteral("tag"), todo.tag},
+                                                {QStringLiteral("text"), todo.text},
+                                            });
+                                          }
+                                        }
+                                        emit branchTodosReady(taskId, list);
+                                        runner->deleteLater();
+                                      });
+                   });
 }

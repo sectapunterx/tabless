@@ -32,11 +32,11 @@ struct VerbName {
 };
 
 constexpr VerbName kVerbNames[] = {
-    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status},   {"list", Verb::List},     {"today", Verb::Today},
-    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},       {"sched", Verb::Sched},   {"due", Verb::Due},
-    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},     {"next", Verb::Next},     {"timer", Verb::Timer},
-    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},         {"seen", Verb::Seen},     {"sync", Verb::Sync},
-    {"show", Verb::Show},       {"move", Verb::Move},       {"edit", Verb::Edit},       {"delete", Verb::Delete}, {"search", Verb::Search},
+    {"add", Verb::Add},         {"now", Verb::Now},         {"status", Verb::Status}, {"list", Verb::List},     {"today", Verb::Today},
+    {"standup", Verb::Standup}, {"done", Verb::Done},       {"open", Verb::Open},     {"sched", Verb::Sched},   {"due", Verb::Due},
+    {"est", Verb::Est},         {"someday", Verb::Someday}, {"waits", Verb::Waits},   {"next", Verb::Next},     {"timer", Verb::Timer},
+    {"focus", Verb::Focus},     {"note", Verb::Note},       {"log", Verb::Log},       {"seen", Verb::Seen},     {"sync", Verb::Sync},
+    {"show", Verb::Show},       {"move", Verb::Move},       {"edit", Verb::Edit},     {"delete", Verb::Delete}, {"search", Verb::Search},
     {"profile", Verb::Profile}, {"help", Verb::Help},
 };
 
@@ -166,8 +166,24 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption perfLog(QStringLiteral("perf-log"), QString());
   const QCommandLineOption capture(QStringLiteral("capture"), QString());
   const QCommandLineOption minimized(QStringLiteral("minimized"), QString());
-  parser.addOptions({help, version, dataDir, profile, status, format, json, fromPipe, title, priorityOpt, dueOpt, scheduledOpt, descOpt,
-                     yesOpt, archiveOpt, perfLog, capture, minimized});
+  parser.addOptions({help,
+                     version,
+                     dataDir,
+                     profile,
+                     status,
+                     format,
+                     json,
+                     fromPipe,
+                     title,
+                     priorityOpt,
+                     dueOpt,
+                     scheduledOpt,
+                     descOpt,
+                     yesOpt,
+                     archiveOpt,
+                     perfLog,
+                     capture,
+                     minimized});
 
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
@@ -1439,9 +1455,8 @@ Response answer(const Snapshot& s, const Request& r, const QDateTime& now) {
         if(t.archived) {
           continue;
         }
-        bool match = t.id.toLower().contains(needle) || shownKey(t).toLower().contains(needle) ||
-                     t.title.toLower().contains(needle) || t.desc.toLower().contains(needle) ||
-                     t.branch.toLower().contains(needle);
+        bool match = t.id.toLower().contains(needle) || shownKey(t).toLower().contains(needle) || t.title.toLower().contains(needle) ||
+                     t.desc.toLower().contains(needle) || t.branch.toLower().contains(needle);
         if(!match) {
           for(const Label& l : t.labels) {
             if(l.id.toLower().contains(needle)) {

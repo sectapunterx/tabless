@@ -58,6 +58,12 @@ Popup {
     property string _pickedProfileId: ""
     property string _openStatus: ""
     property string _overridePriority: ""
+    function _applyTemplate(title: string, desc: string) {
+        inputField.text = desc.length > 0 ? (title + "\n" + desc) : title;
+        inputField.cursorPosition = inputField.length;
+        root._refreshPreview();
+        Qt.callLater(() => inputField.forceActiveFocus());
+    }
     // "+" on a column: the input, already pointed at that column.
     function openIn(statusId) {
         root._openStatus = statusId || "";
@@ -852,10 +858,7 @@ Popup {
                             onTriggered: {
                                 const t = String(qcTplItem.modelData.title || "");
                                 const d = String(qcTplItem.modelData.desc || "");
-                                inputField.text = d.length > 0 ? (t + "\n" + d) : t;
-                                inputField.cursorPosition = inputField.length;
-                                root._refreshPreview();
-                                Qt.callLater(() => inputField.forceActiveFocus());
+                                root._applyTemplate(t, d);
                             }
                         }
                         onObjectAdded: (idx, obj) => qcTplMenu.insertItem(idx, obj)

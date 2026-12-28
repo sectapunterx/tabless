@@ -122,13 +122,12 @@ Task makeFullTask() {
       LocalLink{QStringLiteral("r2"), QStringLiteral("related"), QStringLiteral("APP-12"), QStringLiteral("work")}};
   t.local.commentDraft = QStringLiteral("Reproduced on 0.8.0, see notes.");
   t.local.doneFrom = QStringLiteral("review");
-  t.local.sessions = {
-      TimerSession{QStringLiteral("before-0.8.0"), QDateTime(), QDateTime(), 3600, QString()},
-      TimerSession{QStringLiteral("s1"),
-                   QDateTime(QDate(2026, 7, 10), QTime(23, 30, 0, 250)),
-                   QDateTime(QDate(2026, 7, 11), QTime(0, 45)),
-                   0,
-                   QStringLiteral("debug session")}};
+  t.local.sessions = {TimerSession{QStringLiteral("before-0.8.0"), QDateTime(), QDateTime(), 3600, QString()},
+                      TimerSession{QStringLiteral("s1"),
+                                   QDateTime(QDate(2026, 7, 10), QTime(23, 30, 0, 250)),
+                                   QDateTime(QDate(2026, 7, 11), QTime(0, 45)),
+                                   0,
+                                   QStringLiteral("debug session")}};
   t.local.remindAt = QDateTime(QDate(2026, 10, 16), QTime(15, 0));
   t.local.remindLead = 15;
   t.local.reminder = true;

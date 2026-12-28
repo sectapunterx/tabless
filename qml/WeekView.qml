@@ -820,7 +820,9 @@ Item {
         if (!root.secondaryTz || !root.weekStart || !root.weekStart.getFullYear) return "";
         try {
             const d = new Date(root.weekStart.getFullYear(), root.weekStart.getMonth(), root.weekStart.getDate(), h, 0, 0);
+            // qmllint disable unqualified
             const parts = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hour12: false, timeZone: root.secondaryTz }).formatToParts(d);
+            // qmllint enable unqualified
             for (let i = 0; i < parts.length; i++) if (parts[i].type === "hour") return parts[i].value;
         } catch (e) {}
         return "";

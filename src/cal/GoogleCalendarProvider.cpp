@@ -1,7 +1,6 @@
-#include "cal/GoogleCalendarProvider.h"
-
 #include "cal/EventSpan.h"
 #include "cal/EventZone.h"
+#include "cal/GoogleCalendarProvider.h"
 #include "cal/IcsSubscription.h"
 #include "cal/MeetingLink.h"
 #include "integrations/OAuthClients.h"
@@ -326,8 +325,7 @@ QByteArray rsvpPatchJson(const QString& selfEmail, const QString& response, cons
   return QJsonDocument(QJsonObject{{QStringLiteral("attendees"), att}}).toJson(QJsonDocument::Compact);
 }
 
-GoogleCalendarClient::GoogleCalendarClient(QObject* parent)
-    : QObject(parent), m_nam(heap::net::Network::instance().createManager(this)) {
+GoogleCalendarClient::GoogleCalendarClient(QObject* parent) : QObject(parent), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 void GoogleCalendarClient::setBaseUrl(const QUrl& baseUrl) {
@@ -435,12 +433,14 @@ void GoogleCalendarClient::createEvent(const QString& accessToken, const QString
   });
 }
 
-void GoogleCalendarClient::updateEvent(
-    const QString& accessToken, const QString& calendarId, const QString& remoteEventId, const CalEvent& event) {
+void GoogleCalendarClient::updateEvent(const QString& accessToken,
+                                       const QString& calendarId,
+                                       const QString& remoteEventId,
+                                       const CalEvent& event) {
   QUrl url = m_baseUrl;
-  url.setPath(m_baseUrl.path() + QStringLiteral("/calendars/%1/events/%2")
-                                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId)),
-                                          QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
+  url.setPath(m_baseUrl.path() +
+              QStringLiteral("/calendars/%1/events/%2")
+                  .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId)), QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
   QNetworkRequest req = authReq(url, accessToken);
   if(!event.etag.isEmpty()) {
     req.setRawHeader("If-Match", event.etag.toUtf8());
@@ -465,12 +465,14 @@ void GoogleCalendarClient::updateEvent(
   });
 }
 
-void GoogleCalendarClient::deleteEvent(
-    const QString& accessToken, const QString& calendarId, const QString& remoteEventId, const QString& etag) {
+void GoogleCalendarClient::deleteEvent(const QString& accessToken,
+                                       const QString& calendarId,
+                                       const QString& remoteEventId,
+                                       const QString& etag) {
   QUrl url = m_baseUrl;
-  url.setPath(m_baseUrl.path() + QStringLiteral("/calendars/%1/events/%2")
-                                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId)),
-                                          QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
+  url.setPath(m_baseUrl.path() +
+              QStringLiteral("/calendars/%1/events/%2")
+                  .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId)), QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
   QNetworkRequest req = authReq(url, accessToken);
   if(!etag.isEmpty()) {
     req.setRawHeader("If-Match", etag.toUtf8());
@@ -503,9 +505,9 @@ void GoogleCalendarClient::rsvpEvent(const QString& accessToken,
     return;
   }
   QUrl url = m_baseUrl;
-  url.setPath(m_baseUrl.path() + QStringLiteral("/calendars/%1/events/%2")
-                                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId)),
-                                          QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
+  url.setPath(m_baseUrl.path() +
+              QStringLiteral("/calendars/%1/events/%2")
+                  .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId)), QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
   QNetworkReply* reply = m_nam->sendCustomRequest(authReq(url, accessToken), "PATCH", payload);
   connect(reply, &QNetworkReply::finished, this, [this, reply, calendarId]() {
     reply->deleteLater();

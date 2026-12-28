@@ -60,10 +60,7 @@ ProcOut runGitCmd(const QString& gitExe, const QString& workDir, const QStringLi
   return r;
 }
 
-void resolveGitAuthor(const QString& gitExe,
-                      const QString& workDir,
-                      const QString& overrideName,
-                      const QString& overrideEmail) {
+void resolveGitAuthor(const QString& gitExe, const QString& workDir, const QString& overrideName, const QString& overrideEmail) {
   QString name = overrideName.trimmed();
   QString email = overrideEmail.trimmed();
   if(name.isEmpty()) {
@@ -248,10 +245,8 @@ void resolveTaskCollisions(const QString& profileId,
       const QString newId = allocateFreeTaskId(id, usedIds, taskSeq);
       t.insert(QStringLiteral("id"), newId);
       changed = true;
-      conflicts.append(MergeConflict{QStringLiteral("/profiles/%1/tasks/%2/id").arg(profileId, id),
-                                     QJsonValue::Undefined,
-                                     QJsonValue(id),
-                                     QJsonValue(newId)});
+      conflicts.append(MergeConflict{
+          QStringLiteral("/profiles/%1/tasks/%2/id").arg(profileId, id), QJsonValue::Undefined, QJsonValue(id), QJsonValue(newId)});
     }
     updatedRemote.append(t);
   }

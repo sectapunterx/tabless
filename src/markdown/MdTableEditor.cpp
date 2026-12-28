@@ -260,12 +260,14 @@ bool MdTableEditor::sortByColumn(int tableStart, int column, bool ascending) {
   if(lines.size() < 2) {
     return false;
   }
+
   struct SortRow {
     QString raw;
     QString key;
     double num = 0.0;
     bool isNum = false;
   };
+
   QVector<SortRow> rows;
   rows.reserve(lines.size());
   for(const QString& line : lines) {

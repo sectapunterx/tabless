@@ -27,11 +27,11 @@ struct CompiledView {
 };
 
 CompiledView compile(const SavedView& v,
-                      const QDate& today,
-                      const QVariantList& statuses,
-                      const QStringList& newIds = {},
-                      int weekStart = 1,
-                      const QStringList& meNames = {});
+                     const QDate& today,
+                     const QVariantList& statuses,
+                     const QStringList& newIds = {},
+                     int weekStart = 1,
+                     const QStringList& meNames = {});
 
 // `haystack` is the model's prebuilt lowercase search text for the task
 // (TaskModel::searchTextAt).

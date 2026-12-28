@@ -706,7 +706,7 @@ ColumnLayout {
                         text: I18n.t("inbox.src." + srcChip.modelData)
                         color: srcChip.active ? Theme.text : Theme.textDim
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fs2xs
+                        font.pixelSize: Theme.fsXs
                     }
                     ClickArea {
                         label: srcTxt.text
@@ -740,7 +740,7 @@ ColumnLayout {
                         text: I18n.t("inbox.kind." + kindChip.modelData)
                         color: kindChip.active ? Theme.text : Theme.textDim
                         font.family: Theme.fontUi
-                        font.pixelSize: Theme.fs2xs
+                        font.pixelSize: Theme.fsXs
                     }
                     ClickArea {
                         label: kindTxt.text
@@ -790,7 +790,7 @@ ColumnLayout {
                             text: String(iRow.modelData.source || "").toUpperCase()
                             color: Theme.textDim
                             font.family: Theme.fontMono
-                            font.pixelSize: Theme.fs2xs
+                            font.pixelSize: Theme.fsXs
                         }
                     }
 
@@ -815,7 +815,7 @@ ColumnLayout {
                                   ? I18n.t("inbox.open") : I18n.t("inbox.createTask")
                             color: Theme.textDim
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fs2xs
+                            font.pixelSize: Theme.fsXs
                             ClickArea {
                                 label: parent.text
                                 onActivated: {
@@ -836,7 +836,7 @@ ColumnLayout {
                             text: I18n.t("inbox.reply")
                             color: Theme.textDim
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fs2xs
+                            font.pixelSize: Theme.fsXs
                             ClickArea {
                                 label: parent.text
                                 onActivated: root._inboxReplyIndex = root._inboxReplyIndex === iRow.index ? -1 : iRow.index
@@ -848,7 +848,7 @@ ColumnLayout {
                             text: I18n.t("inbox.snooze")
                             color: Theme.textDim
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fs2xs
+                            font.pixelSize: Theme.fsXs
                             ClickArea {
                                 label: parent.text
                                 onActivated: AppController.snoozeInboxItem(String(iRow.modelData.id), 16)
@@ -860,7 +860,7 @@ ColumnLayout {
                             text: I18n.t("inbox.done")
                             color: Theme.textDim
                             font.family: Theme.fontUi
-                            font.pixelSize: Theme.fs2xs
+                            font.pixelSize: Theme.fsXs
                             ClickArea {
                                 label: parent.text
                                 onActivated: AppController.markInboxItemRead(String(iRow.modelData.id))

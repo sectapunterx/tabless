@@ -301,18 +301,19 @@ void AppController::replyToInboxItem(const QString& itemId, const QString& body)
     for(const auto& provider : m_syncProviders) {
       if(provider && provider->id() == instId && provider->canPostComments()) {
         auto* guard = new QObject(this);
-        connect(provider.get(),
-                &heap::integrations::IntegrationProvider::commentPosted,
-                guard,
-                [this, guard, itemId](const QString&, const QString&, bool ok, const QString& err, const heap::integrations::ExternalComment&) {
-                  guard->deleteLater();
-                  if(ok) {
-                    markInboxItemRead(itemId);
-                    emit toast(tr_("inbox.replySent"), QStringLiteral("success"));
-                  } else {
-                    emit toast(providerReason(err), QStringLiteral("error"));
-                  }
-                });
+        connect(
+            provider.get(),
+            &heap::integrations::IntegrationProvider::commentPosted,
+            guard,
+            [this, guard, itemId](const QString&, const QString&, bool ok, const QString& err, const heap::integrations::ExternalComment&) {
+              guard->deleteLater();
+              if(ok) {
+                markInboxItemRead(itemId);
+                emit toast(tr_("inbox.replySent"), QStringLiteral("success"));
+              } else {
+                emit toast(providerReason(err), QStringLiteral("error"));
+              }
+            });
         provider->postComment(it.externalId, it.project, body);
         return;
       }
@@ -614,7 +615,8 @@ void AppController::downloadTrackerAttachment(const QString& taskId, const QStri
                 }
                 guard->deleteLater();
                 if(!error.isEmpty() || bytes.isEmpty()) {
-                  emit trackerAttachmentDownloaded(taskId, QString(), providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
+                  emit trackerAttachmentDownloaded(
+                      taskId, QString(), providerReason(error.isEmpty() ? QStringLiteral("empty file") : error));
                   return;
                 }
                 QFile out(dest);
@@ -684,9 +686,10 @@ QString AppController::addIntegrationInstance(const QString& providerType, const
   while(integrations.contains(instId)) {
     instId = base + QLatin1Char('-') + QString::number(n++);
   }
-  setIntegrationFields(instId, {{QStringLiteral("instanceLabel"), label.trimmed().isEmpty() ? instId : label.trimmed()},
-                                {QStringLiteral("connected"), false},
-                                {QStringLiteral("enabled"), true}});
+  setIntegrationFields(instId,
+                       {{QStringLiteral("instanceLabel"), label.trimmed().isEmpty() ? instId : label.trimmed()},
+                        {QStringLiteral("connected"), false},
+                        {QStringLiteral("enabled"), true}});
   return instId;
 }
 

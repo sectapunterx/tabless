@@ -523,24 +523,26 @@ TEST(CalDavClient, PutAndDeleteSendIfMatchEtag) {
 
 TEST(MeetingLink, RespectsPriorityAndSkipsNoise) {
   EXPECT_EQ(heap::cal::extractMeetingLink(QStringLiteral("https://meet.google.com/abc-defg-hij"),
-                                            QStringLiteral("https://us02web.zoom.us/j/123"),
-                                            QStringLiteral("https://teams.microsoft.com/l/meetup-join/xyz"),
-                                            QStringLiteral("https://example.com/info")),
+                                          QStringLiteral("https://us02web.zoom.us/j/123"),
+                                          QStringLiteral("https://teams.microsoft.com/l/meetup-join/xyz"),
+                                          QStringLiteral("https://example.com/info")),
             QStringLiteral("https://meet.google.com/abc-defg-hij"));
 
   EXPECT_EQ(heap::cal::extractMeetingLink(QString(),
-                                            QStringLiteral("Room 4"),
-                                            QStringLiteral("Banner https://corp.example/logo.png and https://telemost.yandex.ru/j/999"),
-                                            QStringLiteral("https://safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com")),
+                                          QStringLiteral("Room 4"),
+                                          QStringLiteral("Banner https://corp.example/logo.png and https://telemost.yandex.ru/j/999"),
+                                          QStringLiteral("https://safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.com")),
             QStringLiteral("https://telemost.yandex.ru/j/999"));
 
   // SafeLink wrapping a known Teams meeting is unwrapped safely.
-  EXPECT_EQ(heap::cal::extractMeetingLink(
-                QString(),
-                QString(),
-                QStringLiteral("Join: https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fteams.microsoft.com%2Fl%2Fmeetup-join%2Fabc&data=1"),
-                QString()),
-            QStringLiteral("https://teams.microsoft.com/l/meetup-join/abc"));
+  EXPECT_EQ(
+      heap::cal::extractMeetingLink(
+          QString(),
+          QString(),
+          QStringLiteral(
+              "Join: https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fteams.microsoft.com%2Fl%2Fmeetup-join%2Fabc&data=1"),
+          QString()),
+      QStringLiteral("https://teams.microsoft.com/l/meetup-join/abc"));
 
   // Plain banner/safelink fallback yields empty instead of junk.
   EXPECT_TRUE(heap::cal::extractMeetingLink(QString(), QString(), QStringLiteral("https://corp.example/banner.png"), QString()).isEmpty());
@@ -569,8 +571,9 @@ TEST(GoogleAndGraphCalendar, ParsesSyncTokensAndBuildsRsvpPayloads) {
   EXPECT_EQ(gr.events.first().conferenceUrl, QStringLiteral("https://meet.google.com/aaa-bbbb-ccc"));
   EXPECT_EQ(gr.events.first().response, QStringLiteral("accepted"));
   EXPECT_EQ(gr.deletedIds, QStringList{QStringLiteral("sub:goog1:g2")});
-  EXPECT_TRUE(heap::cal::google::rsvpPatchJson(QStringLiteral("me@example.com"), QStringLiteral("tentative"), gr.events.first().attendeeList)
-                  .contains("\"tentative\""));
+  EXPECT_TRUE(
+      heap::cal::google::rsvpPatchJson(QStringLiteral("me@example.com"), QStringLiteral("tentative"), gr.events.first().attendeeList)
+          .contains("\"tentative\""));
 
   const QByteArray msEvents = R"({
     "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta?token=xyz",

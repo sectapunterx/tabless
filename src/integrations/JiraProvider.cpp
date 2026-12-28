@@ -2296,8 +2296,7 @@ void JiraProvider::editLoaded(const ContentEdit& edit, const QByteArray& issueJs
       return;
     }
     const QString prio = edit.value.trimmed();
-    const QJsonValue value = prio.isEmpty() ? QJsonValue(QJsonValue::Null)
-                                            : QJsonValue(QJsonObject{{QStringLiteral("name"), prio}});
+    const QJsonValue value = prio.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(QJsonObject{{QStringLiteral("name"), prio}});
     putEdit(edit, path, fieldsBody(QStringLiteral("priority"), value), prio, {});
     return;
   }
@@ -2329,8 +2328,8 @@ void JiraProvider::editLoaded(const ContentEdit& edit, const QByteArray& issueJs
     }
     bool okId = false;
     const qlonglong sprintId = edit.value.trimmed().toLongLong(&okId);
-    const QJsonValue value = edit.value.trimmed().isEmpty() ? QJsonValue(QJsonValue::Null)
-                                                            : (okId ? QJsonValue(sprintId) : QJsonValue(edit.value.trimmed()));
+    const QJsonValue value =
+        edit.value.trimmed().isEmpty() ? QJsonValue(QJsonValue::Null) : (okId ? QJsonValue(sprintId) : QJsonValue(edit.value.trimmed()));
     putEdit(edit, path, fieldsBody(sprintField, value), edit.value.trimmed(), {});
     return;
   }
@@ -2482,29 +2481,32 @@ void JiraProvider::postComment(const QString& externalId, const QString& project
     payload.insert(QStringLiteral("body"), markdownToAdf(body));
   }
   const QByteArray json = QJsonDocument(payload).toJson(QJsonDocument::Compact);
-  send("POST", QStringLiteral("/issue/") + externalId + QStringLiteral("/comment"), json, [this, externalId, project, body](const ApiResult& r) {
-    if(!r.ok) {
-      emit commentPosted(externalId, project, false, r.error, {});
-      return;
-    }
-    const QJsonObject o = QJsonDocument::fromJson(r.body).object();
-    const QJsonObject author = o.value(QStringLiteral("author")).toObject();
-    ExternalComment c;
-    c.author = author.value(QStringLiteral("displayName")).toString();
-    c.login = author.value(QStringLiteral("name")).toString();
-    c.email = author.value(QStringLiteral("emailAddress")).toString();
-    c.mine = true;
-    c.body = body;
-    c.createdAt = parseTrackerTimestamp(o.value(QStringLiteral("created")));
-    if(!c.createdAt.isValid()) {
-      c.createdAt = QDateTime::currentDateTimeUtc();
-    }
-    const QString cid = o.value(QStringLiteral("id")).toVariant().toString();
-    if(!cid.isEmpty()) {
-      c.anchor = QStringLiteral("?focusedCommentId=%1").arg(cid);
-    }
-    emit commentPosted(externalId, project, true, QString(), c);
-  });
+  send("POST",
+       QStringLiteral("/issue/") + externalId + QStringLiteral("/comment"),
+       json,
+       [this, externalId, project, body](const ApiResult& r) {
+         if(!r.ok) {
+           emit commentPosted(externalId, project, false, r.error, {});
+           return;
+         }
+         const QJsonObject o = QJsonDocument::fromJson(r.body).object();
+         const QJsonObject author = o.value(QStringLiteral("author")).toObject();
+         ExternalComment c;
+         c.author = author.value(QStringLiteral("displayName")).toString();
+         c.login = author.value(QStringLiteral("name")).toString();
+         c.email = author.value(QStringLiteral("emailAddress")).toString();
+         c.mine = true;
+         c.body = body;
+         c.createdAt = parseTrackerTimestamp(o.value(QStringLiteral("created")));
+         if(!c.createdAt.isValid()) {
+           c.createdAt = QDateTime::currentDateTimeUtc();
+         }
+         const QString cid = o.value(QStringLiteral("id")).toVariant().toString();
+         if(!cid.isEmpty()) {
+           c.anchor = QStringLiteral("?focusedCommentId=%1").arg(cid);
+         }
+         emit commentPosted(externalId, project, true, QString(), c);
+       });
 }
 
 void JiraProvider::createIssue(const QString& project,
@@ -2527,7 +2529,8 @@ void JiraProvider::createIssue(const QString& project,
   QJsonObject fields;
   fields.insert(QStringLiteral("project"), QJsonObject{{QStringLiteral("key"), project.trimmed().toUpper()}});
   fields.insert(QStringLiteral("summary"), title.trimmed());
-  fields.insert(QStringLiteral("issuetype"), QJsonObject{{QStringLiteral("name"), parentId.trimmed().isEmpty() ? QStringLiteral("Task") : QStringLiteral("Sub-task")}});
+  fields.insert(QStringLiteral("issuetype"),
+                QJsonObject{{QStringLiteral("name"), parentId.trimmed().isEmpty() ? QStringLiteral("Task") : QStringLiteral("Sub-task")}});
   if(!parentId.trimmed().isEmpty()) {
     fields.insert(QStringLiteral("parent"), QJsonObject{{QStringLiteral("key"), parentId.trimmed().toUpper()}});
   }
@@ -2605,8 +2608,7 @@ void JiraProvider::uploadAttachment(const QString& externalId, const QString& fi
   const QString shownName = fileName.trimmed().isEmpty() ? QFileInfo(filePath).fileName() : fileName.trimmed();
   auto* multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
   QHttpPart part;
-  part.setHeader(QNetworkRequest::ContentDispositionHeader,
-                 QStringLiteral("form-data; name=\"file\"; filename=\"%1\"").arg(shownName));
+  part.setHeader(QNetworkRequest::ContentDispositionHeader, QStringLiteral("form-data; name=\"file\"; filename=\"%1\"").arg(shownName));
   part.setBodyDevice(file);
   file->setParent(multi);
   multi->append(part);
@@ -2659,11 +2661,12 @@ void JiraProvider::fetchInbox() {
   QJsonObject body;
   body.insert(QStringLiteral("jql"), jql);
   body.insert(QStringLiteral("maxResults"), 30);
-  body.insert(QStringLiteral("fields"), QJsonArray{QStringLiteral("summary"),
-                                                   QStringLiteral("assignee"),
-                                                   QStringLiteral("project"),
-                                                   QStringLiteral("updated"),
-                                                   QStringLiteral("comment")});
+  body.insert(QStringLiteral("fields"),
+              QJsonArray{QStringLiteral("summary"),
+                         QStringLiteral("assignee"),
+                         QStringLiteral("project"),
+                         QStringLiteral("updated"),
+                         QStringLiteral("comment")});
   const QString searchPath = server ? QStringLiteral("/search") : QStringLiteral("/search/jql");
   send("POST", searchPath, QJsonDocument(body).toJson(QJsonDocument::Compact), [this, handles](const ApiResult& r) {
     if(!r.ok) {

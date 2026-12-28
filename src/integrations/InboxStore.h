@@ -12,6 +12,7 @@
 #include <QVector>
 
 struct Task;
+
 namespace heap::git {
 struct TicketWaitReason;
 }
@@ -21,20 +22,20 @@ namespace heap::integrations {
 // One unified tracker notification / action item stored locally in
 // `<dataDir>/inbox.json` (survives restarts, offline-first).
 struct InboxItem {
-  QString id;            // stable unique key, e.g. "gitlab:todo:42", "github:notif:123", "jira:mention:PROJ-9"
-  QString source;        // "jira" | "gitlab" | "github" | "linear" | "ci" | "mr" | "mattermost"
-  QString instanceId;    // provider instance key, e.g. "jira" or "jira@work"
-  QString kind;          // "mention" | "review" | "assigned" | "ci" | "question" | "comment"
-  QString title;         // issue/MR title or channel name
-  QString snippet;       // preview text / comment snippet
-  QString author;        // who triggered it
-  QString externalId;    // "PROJ-123", "42", "!17"
-  QString project;       // "owner/repo", "group/project", "PROJ"
-  QString taskId;        // linked local Task id when known
-  QString url;           // web link
-  QString remoteId;      // GitLab todo id or GitHub thread id for remote mark-read
-  QDateTime createdAt;   // when the event happened
-  QDateTime updatedAt;   // newest update timestamp
+  QString id;           // stable unique key, e.g. "gitlab:todo:42", "github:notif:123", "jira:mention:PROJ-9"
+  QString source;       // "jira" | "gitlab" | "github" | "linear" | "ci" | "mr" | "mattermost"
+  QString instanceId;   // provider instance key, e.g. "jira" or "jira@work"
+  QString kind;         // "mention" | "review" | "assigned" | "ci" | "question" | "comment"
+  QString title;        // issue/MR title or channel name
+  QString snippet;      // preview text / comment snippet
+  QString author;       // who triggered it
+  QString externalId;   // "PROJ-123", "42", "!17"
+  QString project;      // "owner/repo", "group/project", "PROJ"
+  QString taskId;       // linked local Task id when known
+  QString url;          // web link
+  QString remoteId;     // GitLab todo id or GitHub thread id for remote mark-read
+  QDateTime createdAt;  // when the event happened
+  QDateTime updatedAt;  // newest update timestamp
   QDateTime snoozedUntil;
   bool read = false;
   bool resolved = false;  // disappeared from a complete upstream poll
@@ -82,10 +83,7 @@ class InboxStore {
 
   // Return active (unread, unresolved, not currently snoozed) items filtered by
   // source ("all" or empty = any) and kind ("all" or empty = any), newest first.
-  QVector<InboxItem> filtered(const QString& sourceFilter,
-                              const QString& kindFilter,
-                              const QDateTime& now,
-                              bool includeRead = false) const;
+  QVector<InboxItem> filtered(const QString& sourceFilter, const QString& kindFilter, const QDateTime& now, bool includeRead = false) const;
 
   int unreadCount(const QDateTime& now) const;
 

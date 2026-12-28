@@ -154,7 +154,7 @@ Popup {
                 Rectangle {
                     id: cheatBtn
                     objectName: "hotkeys-open-cheatsheet"
-                    radius: Theme.radiusSm; height: 22; implicitWidth: cheatT.implicitWidth + 12
+                    radius: Theme.radiusSm; Layout.preferredHeight: Theme.px(22); implicitWidth: cheatT.implicitWidth + Theme.spLg
                     color: cheatMA.hovered ? Theme.panel3 : "transparent"
                     border.width: 1
                     border.color: Theme.border

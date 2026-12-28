@@ -1076,7 +1076,7 @@ TEST_F(AppControllerTest, TheCommandLineReadsTheSharedLanguage) {
   c.archived = true;
   app_->tasks()->reset({a, b, c});
 
-  const QVariantMap r = app_->commandLine(QStringLiteral("block p0 order"));
+  const QVariantMap r = app_->commandLine(QStringLiteral("status:block p0 order"));
   const QVariantList tokens = r.value(QStringLiteral("tokens")).toList();
   ASSERT_EQ(tokens.size(), 2);
   EXPECT_EQ(tokens.at(0).toMap().value(QStringLiteral("clause")).toString(), QStringLiteral("status:blocked"));
@@ -1087,6 +1087,11 @@ TEST_F(AppControllerTest, TheCommandLineReadsTheSharedLanguage) {
   ASSERT_EQ(tasks.size(), 2);
   EXPECT_EQ(tasks.at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("APP-105"));
   EXPECT_TRUE(tasks.at(1).toMap().value(QStringLiteral("archived")).toBool()) << "archived last";
+
+  // Bare status prefix word must stay plain search text (no hijacking into status:).
+  const QVariantMap bare = app_->commandLine(QStringLiteral("block p0 order"));
+  EXPECT_EQ(bare.value(QStringLiteral("tokens")).toList().size(), 1);
+  EXPECT_EQ(bare.value(QStringLiteral("text")).toString(), QStringLiteral("block order"));
 
   // The id typed comes first; a limit keeps the count.
   const QVariantMap byId = app_->commandLine(QStringLiteral("APP-106"), 1);

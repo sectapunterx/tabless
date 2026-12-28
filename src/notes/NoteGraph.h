@@ -428,11 +428,8 @@ inline QString retargetLinksTo(const QString& body,
 
 // Retarget `[[Note#OldHeading]]` (and `[[#OldHeading]]` when `isSelf` is true)
 // to `newHeading`, preserving any `|label` alias.
-inline QString retargetHeadingLinks(const QString& body,
-                                    const QString& noteTitle,
-                                    const QString& oldHeading,
-                                    const QString& newHeading,
-                                    bool isSelf) {
+inline QString retargetHeadingLinks(
+    const QString& body, const QString& noteTitle, const QString& oldHeading, const QString& newHeading, bool isSelf) {
   if(!body.contains(QStringLiteral("[[")) || oldHeading.trimmed().isEmpty() || newHeading.trimmed().isEmpty()) {
     return body;
   }

@@ -287,7 +287,8 @@ class ForgeApi : public QObject {
   };
 
   void enqueue(const ForgeAuth& auth, const QString& url, const QByteArray& accept, const QByteArray& body, const Done& done);
-  void sendWrite(const ForgeAuth& auth, const QString& url, const QByteArray& method, const QByteArray& body, const Done& done, bool writeAllowed);
+  void sendWrite(
+      const ForgeAuth& auth, const QString& url, const QByteArray& method, const QByteArray& body, const Done& done, bool writeAllowed);
 
   void send(const Pending& p);
   void drain(const QString& hostKey);

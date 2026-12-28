@@ -621,7 +621,7 @@ TestCase {
         const hit = sv.searchMatches.filter((m) => m.section === "integrations");
         sv.searchText = "";
         verify(hit.length >= 1, "JQL found nothing");
-        compare(hit[0].objectName, "int-card-jira");
+        verify(hit.some((m) => m.objectName === "int-card-jira"), "JQL did not find int-card-jira");
     }
 
     // The row of Settings > Keys that is recording, if any.

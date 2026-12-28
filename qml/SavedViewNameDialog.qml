@@ -42,6 +42,11 @@ SmallDialog {
                                  : I18n.t("savedview.dialog.fact2").arg(keys[0]).arg(keys[1]);
     }
 
+    function _insertAcField(field) {
+        const txt = String(queryField.text || "");
+        const idx = txt.lastIndexOf(" ");
+        queryField.text = (idx >= 0 ? txt.substring(0, idx + 1) : "") + field + ":";
+    }
     function openFor(mode, name, query, slot) {
         root.mode = mode;
         root.slot = slot || 0;
@@ -86,11 +91,7 @@ SmallDialog {
                 required property string modelData
                 small: true
                 text: acBtn.modelData + ":"
-                onClicked: {
-                    const txt = String(queryField.text || "");
-                    const idx = txt.lastIndexOf(" ");
-                    queryField.text = (idx >= 0 ? txt.substring(0, idx + 1) : "") + acBtn.modelData + ":";
-                }
+                onClicked: root._insertAcField(acBtn.modelData)
             }
         }
     }

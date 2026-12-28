@@ -8,7 +8,6 @@
 //     error memory, post-mortem note, context breadcrumb, deep work summary.
 
 #include "AppController.h"
-#include "git/GitWatcher.h"
 #include "DebugSeedData.h"
 
 #include "cli/CliCore.h"
@@ -16,6 +15,7 @@
 #include "devtools/CycleTime.h"
 #include "devtools/DevUtils.h"
 #include "git/BranchTodoScanner.h"
+#include "git/GitWatcher.h"
 #include "recap/PeriodRetro.h"
 #include "search/FullTextIndex.h"
 
@@ -209,12 +209,11 @@ TEST(PeriodRetroTest, AggregatesSessionsOnActualDatesAndUsesEffectivePriorityAnd
   t.local.myPriority = QStringLiteral("P0");
   t.local.tags = {LocalTag{QStringLiteral("mytag"), QStringLiteral("#ff0000")}};
   // Session ran on Dec 2, task closed on Dec 15.
-  t.local.sessions = {
-      TimerSession{QStringLiteral("s1"),
-                   QDateTime(QDate(2026, 12, 2), QTime(10, 0)),
-                   QDateTime(QDate(2026, 12, 2), QTime(12, 0)),
-                   0,
-                   QStringLiteral("deep work")}};
+  t.local.sessions = {TimerSession{QStringLiteral("s1"),
+                                   QDateTime(QDate(2026, 12, 2), QTime(10, 0)),
+                                   QDateTime(QDate(2026, 12, 2), QTime(12, 0)),
+                                   0,
+                                   QStringLiteral("deep work")}};
   t.trackedSeconds = 7200;
   t.statusChangedAt = QDateTime(QDate(2026, 12, 15), QTime(16, 0));
   p.tasks = {t};
@@ -353,8 +352,9 @@ TEST(DevToolsFixes, BreadcrumbPersistsInTaskLocalAndDeepWorkUsesWorkdayAndRecurr
   app.saveContextBreadcrumb(id, QStringLiteral("Paused at parser.cpp:120"));
   const int row = app.tasks()->indexOfId(id);
   ASSERT_GE(row, 0);
-  EXPECT_EQ(app.tasks()->items().at(row).local.extra.value(QStringLiteral("breadcrumb")).toObject().value(QStringLiteral("note")).toString(),
-            QStringLiteral("Paused at parser.cpp:120"));
+  EXPECT_EQ(
+      app.tasks()->items().at(row).local.extra.value(QStringLiteral("breadcrumb")).toObject().value(QStringLiteral("note")).toString(),
+      QStringLiteral("Paused at parser.cpp:120"));
 
   // Deep work respects workdayStart/workdayEnd and recurring events.
   app.setWorkdayStart(10);

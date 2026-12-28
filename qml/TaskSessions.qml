@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // The timer's sessions (APP-251), under the document's Time: each run with

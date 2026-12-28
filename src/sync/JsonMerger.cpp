@@ -29,21 +29,24 @@ bool isIdObject(const QJsonValue& v) {
 }
 
 // Forward decls for the mutual recursion.
-QJsonObject mergeObject(const QJsonObject& base, const QJsonObject& local, const QJsonObject& remote, const QString& path,
-                        QVector<MergeConflict>& conflicts);
-QJsonArray mergeArray(const QJsonArray& base, const QJsonArray& local, const QJsonArray& remote, const QString& path,
-                      QVector<MergeConflict>& conflicts);
+QJsonObject mergeObject(
+    const QJsonObject& base, const QJsonObject& local, const QJsonObject& remote, const QString& path, QVector<MergeConflict>& conflicts);
+QJsonArray mergeArray(
+    const QJsonArray& base, const QJsonArray& local, const QJsonArray& remote, const QString& path, QVector<MergeConflict>& conflicts);
 
-void recordConflict(QVector<MergeConflict>& conflicts, const QString& path, const QJsonValue& b, const QJsonValue& l,
-                    const QJsonValue& r) {
+void recordConflict(QVector<MergeConflict>& conflicts, const QString& path, const QJsonValue& b, const QJsonValue& l, const QJsonValue& r) {
   conflicts.append(MergeConflict{path, b, l, r});
 }
 
 // Resolve one value slot. Returns the chosen value; if the slot should be
 // absent from the parent (both sides deleted, or delete-vs-unchanged), returns
 // Undefined. `key` is the leaf name (for the createdAt special-case).
-QJsonValue mergeValue(const QString& key, const QString& path, const QJsonValue& b, const QJsonValue& l,
-                      const QJsonValue& r, QVector<MergeConflict>& conflicts) {
+QJsonValue mergeValue(const QString& key,
+                      const QString& path,
+                      const QJsonValue& b,
+                      const QJsonValue& l,
+                      const QJsonValue& r,
+                      QVector<MergeConflict>& conflicts) {
   if(l == r) {
     return l;  // both agree (Undefined == Undefined → key dropped)
   }
@@ -68,8 +71,8 @@ QJsonValue mergeValue(const QString& key, const QString& path, const QJsonValue&
   return l;  // keep local; conflict recorded
 }
 
-QJsonObject mergeObject(const QJsonObject& base, const QJsonObject& local, const QJsonObject& remote, const QString& path,
-                        QVector<MergeConflict>& conflicts) {
+QJsonObject mergeObject(
+    const QJsonObject& base, const QJsonObject& local, const QJsonObject& remote, const QString& path, QVector<MergeConflict>& conflicts) {
   QStringList keys;
   for(const QString& k : base.keys()) {
     keys << k;
@@ -87,8 +90,7 @@ QJsonObject mergeObject(const QJsonObject& base, const QJsonObject& local, const
 
   QJsonObject out;
   for(const QString& k : keys) {
-    const QJsonValue merged =
-        mergeValue(k, joinPath(path, k), base.value(k), local.value(k), remote.value(k), conflicts);
+    const QJsonValue merged = mergeValue(k, joinPath(path, k), base.value(k), local.value(k), remote.value(k), conflicts);
     if(!merged.isUndefined()) {
       out.insert(k, merged);
     }
@@ -97,8 +99,8 @@ QJsonObject mergeObject(const QJsonObject& base, const QJsonObject& local, const
 }
 
 // Element-level LWW for a task/person/event that both sides edited differently.
-QJsonValue lwwOrConflict(const QString& path, const QJsonValue& b, const QJsonValue& l, const QJsonValue& r,
-                         QVector<MergeConflict>& conflicts) {
+QJsonValue lwwOrConflict(
+    const QString& path, const QJsonValue& b, const QJsonValue& l, const QJsonValue& r, QVector<MergeConflict>& conflicts) {
   const QString lu = l.toObject().value(kUpdatedAt).toString();
   const QString ru = r.toObject().value(kUpdatedAt).toString();
   if(!lu.isEmpty() && !ru.isEmpty()) {
@@ -115,8 +117,8 @@ QJsonValue lwwOrConflict(const QString& path, const QJsonValue& b, const QJsonVa
   return l;
 }
 
-QJsonArray mergeArray(const QJsonArray& base, const QJsonArray& local, const QJsonArray& remote, const QString& path,
-                      QVector<MergeConflict>& conflicts) {
+QJsonArray mergeArray(
+    const QJsonArray& base, const QJsonArray& local, const QJsonArray& remote, const QString& path, QVector<MergeConflict>& conflicts) {
   // If any element isn't an id-carrying object, treat the whole array as opaque.
   auto allIdObjects = [](const QJsonArray& a) {
     for(const QJsonValue& v : a) {
@@ -224,8 +226,9 @@ QJsonArray mergeArray(const QJsonArray& base, const QJsonArray& local, const QJs
   }
 
   // Deterministic output — sort by id (matches SyncSerializer's stable order).
-  std::sort(kept.begin(), kept.end(),
-            [](const QJsonValue& a, const QJsonValue& b) { return idOf(a) < idOf(b); });
+  std::sort(kept.begin(), kept.end(), [](const QJsonValue& a, const QJsonValue& b) {
+    return idOf(a) < idOf(b);
+  });
   QJsonArray out;
   for(const QJsonValue& v : kept) {
     out.append(v);

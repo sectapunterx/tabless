@@ -321,7 +321,7 @@ class GitWatcher : public QObject {
   QSet<QString> m_apiLoginAsked;
 
   QString m_myLogin;
-  QHash<QString, QString> m_cliLogins;      // "glab|host" or "gh|host" → login
+  QHash<QString, QString> m_cliLogins;  // "glab|host" or "gh|host" → login
   QSet<QString> m_cliLoginAsked;
   QHash<QString, int> m_cliLoginFailures;
   QHash<QString, qint64> m_cliLoginRetryAtMs;

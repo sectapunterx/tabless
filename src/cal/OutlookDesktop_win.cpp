@@ -241,10 +241,7 @@ constexpr int kMaxItems = 5000;
 constexpr int kMaxFolderDepth = 6;
 constexpr int kMaxFolders = 64;
 
-void collectCalendarFolders(IDispatch* folder,
-                            int depth,
-                            std::vector<std::pair<QString, Disp>>& out,
-                            QSet<QString>& seenIds) {
+void collectCalendarFolders(IDispatch* folder, int depth, std::vector<std::pair<QString, Disp>>& out, QSet<QString>& seenIds) {
   if(folder == nullptr || depth > kMaxFolderDepth || static_cast<int>(out.size()) >= kMaxFolders) {
     return;
   }
@@ -332,8 +329,8 @@ void readFolderItems(IDispatch* folder,
               }
               const int type = getInt(r.get(), L"Type");  // 0=originator, 1=req, 2=opt
               a.organizer = (type == 0);
-              a.role = type == 0 ? QStringLiteral("CHAIR")
-                                 : (type == 2 ? QStringLiteral("OPT-PARTICIPANT") : QStringLiteral("REQ-PARTICIPANT"));
+              a.role =
+                  type == 0 ? QStringLiteral("CHAIR") : (type == 2 ? QStringLiteral("OPT-PARTICIPANT") : QStringLiteral("REQ-PARTICIPANT"));
               a.partstat = outlookResponse(getInt(r.get(), L"MeetingResponseStatus"));
               if(!a.name.isEmpty() || !a.email.isEmpty()) {
                 it.attendeeList.append(a);

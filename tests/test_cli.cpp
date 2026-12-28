@@ -1140,7 +1140,14 @@ TEST(CliCrudVerbs, MoveEditDeleteAndProfileSwitchRoundTrip) {
   ASSERT_EQ(execute(c, addP.request, now).exitCode, kExitOk);
   const QString id = c.tasks()->items().constLast().id;
 
-  const ParsedArgs editP = parseArgs({QStringLiteral("edit"), id, QStringLiteral("--title"), QStringLiteral("renamed"), QStringLiteral("--priority"), QStringLiteral("p0"), QStringLiteral("--desc"), QStringLiteral("details")});
+  const ParsedArgs editP = parseArgs({QStringLiteral("edit"),
+                                      id,
+                                      QStringLiteral("--title"),
+                                      QStringLiteral("renamed"),
+                                      QStringLiteral("--priority"),
+                                      QStringLiteral("p0"),
+                                      QStringLiteral("--desc"),
+                                      QStringLiteral("details")});
   ASSERT_TRUE(editP.ok) << qPrintable(editP.error);
   EXPECT_EQ(execute(c, editP.request, now).exitCode, kExitOk);
   EXPECT_EQ(c.taskById(id).value(QStringLiteral("title")).toString(), QStringLiteral("renamed"));

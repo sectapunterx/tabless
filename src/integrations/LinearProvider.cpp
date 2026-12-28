@@ -231,7 +231,8 @@ QVector<LinearState> parseLinearStates(const QByteArray& json) {
     return out;
   }
   const QJsonObject data = doc.object().value(QStringLiteral("data")).toObject();
-  QJsonArray nodes = data.value(QStringLiteral("team")).toObject().value(QStringLiteral("states")).toObject().value(QStringLiteral("nodes")).toArray();
+  QJsonArray nodes =
+      data.value(QStringLiteral("team")).toObject().value(QStringLiteral("states")).toObject().value(QStringLiteral("nodes")).toArray();
   if(nodes.isEmpty()) {
     nodes = data.value(QStringLiteral("workflowStates")).toObject().value(QStringLiteral("nodes")).toArray();
   }
@@ -251,8 +252,7 @@ QVector<LinearState> parseLinearStates(const QByteArray& json) {
 
 // ───────────────────────── LinearProvider ─────────────────────────
 
-LinearProvider::LinearProvider(QObject* parent) :
-    IntegrationProvider(parent), m_nam(heap::net::Network::instance().createManager(this)) {
+LinearProvider::LinearProvider(QObject* parent) : IntegrationProvider(parent), m_nam(heap::net::Network::instance().createManager(this)) {
 }
 
 LinearProvider::~LinearProvider() = default;
@@ -453,9 +453,10 @@ void LinearProvider::fetchStatuses() {
   if(!isConfigured()) {
     return;
   }
-  const QString gql = m_teamKey.isEmpty()
-                          ? QStringLiteral("query { workflowStates { nodes { id name type team { id key } } } }")
-                          : QStringLiteral("query($key: String!) { workflowStates(filter: { team: { key: { eq: $key } } }) { nodes { id name type team { id key } } } }");
+  const QString gql = m_teamKey.isEmpty() ? QStringLiteral("query { workflowStates { nodes { id name type team { id key } } } }")
+                                          : QStringLiteral(
+                                                "query($key: String!) { workflowStates(filter: { team: { key: { eq: $key } } }) { nodes { "
+                                                "id name type team { id key } } } }");
   const QJsonObject vars = m_teamKey.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("key"), m_teamKey}};
   query(gql, vars, [this](const GqlResult& r) {
     if(!r.ok) {
@@ -483,8 +484,8 @@ void LinearProvider::checkIssue(const QString& externalId, const QString& projec
     emit issueChecked(externalId, project, false, -1, QStringLiteral("not configured"), QString(), FilterUnknown);
     return;
   }
-  const QString gql = QStringLiteral(
-      "query($id: String!) { issue(id: $id) { id identifier state { name type } team { key } assignee { id } } }");
+  const QString gql =
+      QStringLiteral("query($id: String!) { issue(id: $id) { id identifier state { name type } team { key } assignee { id } } }");
   query(gql, QJsonObject{{QStringLiteral("id"), externalId}}, [this, externalId, project](const GqlResult& r) {
     if(!r.ok) {
       emit issueChecked(externalId, project, false, r.httpStatus, r.error, QString(), FilterUnknown);
@@ -518,8 +519,8 @@ void LinearProvider::lookUpIssues(const QStringList& externalIds) {
     emit issuesLookedUp({}, {});
     return;
   }
-  const QString gql = QStringLiteral("query($ids: [String!]) { issues(filter: { identifier: { in: $ids } }) { nodes { %1 } } }")
-                          .arg(linearIssueFields());
+  const QString gql =
+      QStringLiteral("query($ids: [String!]) { issues(filter: { identifier: { in: $ids } }) { nodes { %1 } } }").arg(linearIssueFields());
   QJsonArray ids;
   for(const QString& id : externalIds) {
     ids.append(id);
@@ -542,8 +543,9 @@ void LinearProvider::resolveTeamId(const QString& teamKey, const std::function<v
     done(m_teamIdsByKey.value(upper), QString());
     return;
   }
-  const QString gql = upper.isEmpty() ? QStringLiteral("query { teams(first: 1) { nodes { id key } } }")
-                                      : QStringLiteral("query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id key } } }");
+  const QString gql = upper.isEmpty()
+                          ? QStringLiteral("query { teams(first: 1) { nodes { id key } } }")
+                          : QStringLiteral("query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id key } } }");
   const QJsonObject vars = upper.isEmpty() ? QJsonObject{} : QJsonObject{{QStringLiteral("key"), upper}};
   query(gql, vars, [this, done](const GqlResult& r) {
     if(!r.ok) {
@@ -643,7 +645,12 @@ void LinearProvider::pushStatusChange(const QString& externalId, const QString& 
                 emit taskPushed(externalId, project, false, QStringLiteral("Linear rejected the status update"), QString());
                 return;
               }
-              const QString remote = upd.value(QStringLiteral("issue")).toObject().value(QStringLiteral("state")).toObject().value(QStringLiteral("name")).toString();
+              const QString remote = upd.value(QStringLiteral("issue"))
+                                         .toObject()
+                                         .value(QStringLiteral("state"))
+                                         .toObject()
+                                         .value(QStringLiteral("name"))
+                                         .toString();
               emit taskPushed(externalId, project, true, QString(), remote.isEmpty() ? target.name : remote);
             });
     });
@@ -741,11 +748,8 @@ void LinearProvider::createIssue(const QString& project,
         return;
       }
       const QJsonObject issue = res.value(QStringLiteral("issue")).toObject();
-      emit issueCreated(project,
-                        true,
-                        QString(),
-                        issue.value(QStringLiteral("identifier")).toString(),
-                        issue.value(QStringLiteral("url")).toString());
+      emit issueCreated(
+          project, true, QString(), issue.value(QStringLiteral("identifier")).toString(), issue.value(QStringLiteral("url")).toString());
     });
   });
 }

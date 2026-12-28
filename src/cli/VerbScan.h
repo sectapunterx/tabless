@@ -13,7 +13,8 @@
 namespace heap::cli {
 
 inline constexpr std::array<std::string_view, 28> kVerbs = {
-    "add", "now", "status", "list", "today", "standup", "done", "open", "sched", "due", "est", "someday", "waits", "next", "timer", "focus", "note", "log", "seen", "sync", "show", "move", "edit", "delete", "search", "profile", "help", "version"};
+    "add",   "now",   "status", "list", "today", "standup", "done", "open", "sched", "due",    "est",    "someday", "waits", "next",
+    "timer", "focus", "note",   "log",  "seen",  "sync",    "show", "move", "edit",  "delete", "search", "profile", "help",  "version"};
 
 namespace detail {
 
@@ -35,27 +36,9 @@ bool equalsAscii(std::basic_string_view<CharT> arg, std::string_view ascii) {
 template<typename CharT>
 bool takesValue(std::basic_string_view<CharT> arg) {
   static constexpr std::array<std::string_view, 21> kValued = {
-      "--data-dir",
-      "--title",
-      "--priority",
-      "--due",
-      "--scheduled",
-      "--desc",
-      "--view",
-      "--profile",
-      "--status",
-      "--format",
-      "-platform",
-      "-platformpluginpath",
-      "-platformtheme",
-      "-plugin",
-      "-style",
-      "-stylesheet",
-      "-session",
-      "-display",
-      "-geometry",
-      "-qwindowgeometry",
-      "-qwindowtitle",
+      "--data-dir", "--title",     "--priority", "--due",     "--scheduled",         "--desc",           "--view",
+      "--profile",  "--status",    "--format",   "-platform", "-platformpluginpath", "-platformtheme",   "-plugin",
+      "-style",     "-stylesheet", "-session",   "-display",  "-geometry",           "-qwindowgeometry", "-qwindowtitle",
   };
   return std::any_of(kValued.begin(), kValued.end(), [arg](std::string_view v) {
     return equalsAscii(arg, v);

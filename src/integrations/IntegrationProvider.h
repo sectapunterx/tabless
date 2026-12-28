@@ -26,13 +26,17 @@ class IntegrationProvider : public QObject {
   ~IntegrationProvider() override = default;
 
   virtual QString id() const = 0;  // "jira" | "github" | "gitlab" (or instanceId e.g. "jira@work")
+
   virtual QString providerType() const {
     return id();
   }
+
   virtual QString displayName() const = 0;
+
   void setInstanceId(const QString& instanceId) {
     m_instanceId = instanceId;
   }
+
   QString effectiveId(const QString& defaultId) const {
     return m_instanceId.isEmpty() ? defaultId : m_instanceId;
   }
@@ -174,6 +178,7 @@ class IntegrationProvider : public QObject {
   virtual bool canPostComments() const {
     return false;
   }
+
   virtual void postComment(const QString& externalId, const QString& project, const QString& /*body*/) {
     emit commentPosted(externalId, project, false, QStringLiteral("unsupported"), {});
   }
@@ -181,6 +186,7 @@ class IntegrationProvider : public QObject {
   virtual bool canCreateIssue() const {
     return false;
   }
+
   virtual void createIssue(const QString& project,
                            const QString& /*title*/,
                            const QString& /*body*/,
@@ -193,6 +199,7 @@ class IntegrationProvider : public QObject {
   virtual bool canLogWork() const {
     return false;
   }
+
   virtual void logWork(const QString& externalId, qint64 /*seconds*/, const QDateTime& /*startedAt*/, const QString& /*comment*/) {
     emit workLogged(externalId, false, QStringLiteral("unsupported"));
   }
@@ -200,6 +207,7 @@ class IntegrationProvider : public QObject {
   virtual bool canUploadAttachment() const {
     return false;
   }
+
   virtual void uploadAttachment(const QString& externalId, const QString& /*filePath*/, const QString& /*fileName*/) {
     emit attachmentUploaded(externalId, false, QStringLiteral("unsupported"), {});
   }
@@ -208,6 +216,7 @@ class IntegrationProvider : public QObject {
   virtual bool canFetchInbox() const {
     return false;
   }
+
   virtual void fetchInbox() {
     emit inboxFetched({}, QStringLiteral("unsupported"));
   }
@@ -215,6 +224,7 @@ class IntegrationProvider : public QObject {
   virtual bool canMarkInboxRead() const {
     return false;
   }
+
   virtual void markInboxRead(const QString& itemId, const QString& /*sourceKind*/) {
     emit inboxItemMarkedRead(itemId, false, QStringLiteral("unsupported"));
   }
@@ -292,11 +302,8 @@ class IntegrationProvider : public QObject {
                     const QString& error,
                     const QString& remoteStatus,
                     int filterMatch);
-  void commentPosted(const QString& externalId,
-                     const QString& project,
-                     bool ok,
-                     const QString& error,
-                     const heap::integrations::ExternalComment& comment);
+  void commentPosted(
+      const QString& externalId, const QString& project, bool ok, const QString& error, const heap::integrations::ExternalComment& comment);
   void issueCreated(const QString& project, bool ok, const QString& error, const QString& externalId, const QString& url);
   void workLogged(const QString& externalId, bool ok, const QString& error);
   void attachmentUploaded(const QString& externalId, bool ok, const QString& error, const QJsonObject& attachment);

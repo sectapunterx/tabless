@@ -408,6 +408,7 @@ Popup {
 
         // Embedded EndOfDayFindings (git dirt, stashes, stale WIP tasks)
         ColumnLayout {
+            id: eodFindingsBox
             objectName: "end-of-day-findings"
             readonly property var findings: root.summary.findings || ({})
             readonly property bool hasGit: (Number(findings.changedFiles || 0) > 0) || (Number(findings.stashes || 0) > 0)
@@ -454,7 +455,7 @@ Popup {
                 ClickArea {
                     label: I18n.t("taskmenu.open")
                     onActivated: {
-                        const first = parent.parent.stale[0];
+                        const first = eodFindingsBox.stale[0];
                         if (first && first.id) root.openTask(first.id);
                     }
                 }

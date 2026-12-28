@@ -285,11 +285,13 @@ class JiraProvider : public IntegrationProvider {
   bool canPostComments() const override {
     return true;
   }
+
   void postComment(const QString& externalId, const QString& project, const QString& body) override;
 
   bool canCreateIssue() const override {
     return true;
   }
+
   void createIssue(const QString& project,
                    const QString& title,
                    const QString& body,
@@ -300,16 +302,19 @@ class JiraProvider : public IntegrationProvider {
   bool canLogWork() const override {
     return true;
   }
+
   void logWork(const QString& externalId, qint64 seconds, const QDateTime& startedAt, const QString& comment) override;
 
   bool canUploadAttachment() const override {
     return true;
   }
+
   void uploadAttachment(const QString& externalId, const QString& filePath, const QString& fileName) override;
 
   bool canFetchInbox() const override {
     return true;
   }
+
   void fetchInbox() override;
 
  private:
@@ -321,9 +326,9 @@ class JiraProvider : public IntegrationProvider {
   // time a callback runs, because a retry may outlive it.
   struct ApiResult {
     bool ok = false;
-    int status = 0;   // 0 = the request never reached the server
-    QByteArray body;  // response body (valid on success and on failure)
-    QString error;    // human-readable, empty when ok
+    int status = 0;         // 0 = the request never reached the server
+    QByteArray body;        // response body (valid on success and on failure)
+    QString error;          // human-readable, empty when ok
     QByteArray retryAfter;  // the Retry-After header, raw; empty when none
   };
 

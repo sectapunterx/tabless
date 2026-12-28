@@ -1,4 +1,5 @@
 #include "Models.h"
+
 #include "query/TaskQuery.h"
 
 #include <QDate>
@@ -15,7 +16,10 @@ namespace {
 
 const QDate kToday(2026, 9, 20);  // Sunday (dayOfWeek == 7)
 
-Task makeTask(const QString& id, const QString& title, const QString& status = QStringLiteral("todo"), const QString& priority = QStringLiteral("P2")) {
+Task makeTask(const QString& id,
+              const QString& title,
+              const QString& status = QStringLiteral("todo"),
+              const QString& priority = QStringLiteral("P2")) {
   Task t;
   t.id = id;
   t.title = title;
@@ -60,7 +64,8 @@ TEST(TaskQueryAst, ParenthesesCaseInsensitiveAndOr) {
   const Task p2Blocked = makeTask(QStringLiteral("3"), QStringLiteral("Three"), QStringLiteral("blocked"), QStringLiteral("P2"));
   const Task p0Done = makeTask(QStringLiteral("4"), QStringLiteral("Four"), QStringLiteral("done"), QStringLiteral("P0"));
 
-  const TaskQuery q = TaskQuery::compile(QStringLiteral("(status:blocked or status:todo) and (priority:P0 OR priority:P1)"), kToday, cols());
+  const TaskQuery q =
+      TaskQuery::compile(QStringLiteral("(status:blocked or status:todo) and (priority:P0 OR priority:P1)"), kToday, cols());
   EXPECT_TRUE(q.matches(p0Blocked));
   EXPECT_TRUE(q.matches(p1Todo));
   EXPECT_FALSE(q.matches(p2Blocked));
@@ -84,8 +89,7 @@ TEST(TaskQueryAst, RussianFieldAliases) {
   t.labels = {Label{QStringLiteral("infra"), QString()}};
   t.dueAt = QDateTime(kToday, QTime(0, 0));
 
-  const TaskQuery q = TaskQuery::compile(
-      QString::fromUtf8("статус:blocked приоритет:P0 тег:infra срок:today"), kToday, cols());
+  const TaskQuery q = TaskQuery::compile(QString::fromUtf8("статус:blocked приоритет:P0 тег:infra срок:today"), kToday, cols());
   EXPECT_TRUE(q.unknownClauses().isEmpty());
   EXPECT_TRUE(q.matches(t));
   EXPECT_FALSE(q.matches(makeTask(QStringLiteral("2"), QStringLiteral("Other"), QStringLiteral("todo"), QStringLiteral("P2"))));

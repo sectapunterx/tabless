@@ -1517,7 +1517,7 @@ Popup {
                             ColumnLayout {
                                 id: rowTextCol
                                 Layout.fillWidth: true
-                                spacing: 2
+                                spacing: Theme.inset
                                 Text {
                                     id: rowLabel
                                     Layout.fillWidth: true

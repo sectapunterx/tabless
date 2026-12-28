@@ -424,41 +424,39 @@ void AppController::checkWaitingAt(const QDateTime& now) {
   const int days = qMax(1, s.value(QStringLiteral("waitingDays"), 2).toInt());
   // One profile's links against that profile's tasks and people; the active
   // one's live in the models, the others' in m_profiles (PLAT-9).
-  const auto remind = [&](QVector<WaitingOn>& links,
-                          const QVector<Task>& tasks,
-                          const QVector<Person>& people,
-                          const QVariantList& statuses) {
-    const QSet<QString> doneIds = heap::board::doneColumnIds(statuses);
-    bool changed = false;
-    for(WaitingOn& w : links) {
-      if(!heap::safety::waitingReminderDue(w, now, days)) {
-        continue;
-      }
-      const auto task = std::ranges::find_if(tasks, [&w](const Task& t) {
-        return t.id == w.taskId;
-      });
-      const auto person = std::ranges::find_if(people, [&w](const Person& p) {
-        return p.id == w.personId;
-      });
-      // Finished or archived work is not waiting on anyone any more.
-      if(task == tasks.cend() || person == people.cend() || task->archived || doneIds.contains(task->status)) {
-        continue;
-      }
-      w.remindedAt = now;
-      changed = true;
-      const int ago = heap::safety::waitingDays(w.since, now.date());
-      safetyNotify(
-          QStringLiteral("waiting"),
-          tr_(QStringLiteral("safety.waiting.title")),
-          // One multi-arg call: a name or title holding "%2" is
-          // not substituted into.
-          tr_(QStringLiteral("safety.waiting.body"))
-              .arg(person->name, QString::number(ago), heap::safety::plural(ago, tr_(QStringLiteral("safety.dayForms"))), task->title),
-          {task->id},
-          now);
-    }
-    return changed;
-  };
+  const auto remind =
+      [&](QVector<WaitingOn>& links, const QVector<Task>& tasks, const QVector<Person>& people, const QVariantList& statuses) {
+        const QSet<QString> doneIds = heap::board::doneColumnIds(statuses);
+        bool changed = false;
+        for(WaitingOn& w : links) {
+          if(!heap::safety::waitingReminderDue(w, now, days)) {
+            continue;
+          }
+          const auto task = std::ranges::find_if(tasks, [&w](const Task& t) {
+            return t.id == w.taskId;
+          });
+          const auto person = std::ranges::find_if(people, [&w](const Person& p) {
+            return p.id == w.personId;
+          });
+          // Finished or archived work is not waiting on anyone any more.
+          if(task == tasks.cend() || person == people.cend() || task->archived || doneIds.contains(task->status)) {
+            continue;
+          }
+          w.remindedAt = now;
+          changed = true;
+          const int ago = heap::safety::waitingDays(w.since, now.date());
+          safetyNotify(
+              QStringLiteral("waiting"),
+              tr_(QStringLiteral("safety.waiting.title")),
+              // One multi-arg call: a name or title holding "%2" is
+              // not substituted into.
+              tr_(QStringLiteral("safety.waiting.body"))
+                  .arg(person->name, QString::number(ago), heap::safety::plural(ago, tr_(QStringLiteral("safety.dayForms"))), task->title),
+              {task->id},
+              now);
+        }
+        return changed;
+      };
   bool changed = remind(m_waitingOn, m_tasks.items(), m_people.items(), m_statuses);
   if(changed) {
     emit waitingOnChanged();

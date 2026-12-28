@@ -770,7 +770,10 @@ Response deleteCmd(AppController& c, const Request& req, const QDateTime& now) {
     c.setSoundMuted(false);
     Response r;
     if(req.json) {
-      r.out = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("deleted"), true}}).toJson(QJsonDocument::Compact)) + QChar('\n');
+      r.out =
+          QString::fromUtf8(
+              QJsonDocument(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("deleted"), true}}).toJson(QJsonDocument::Compact)) +
+          QChar('\n');
     } else {
       r.out = QStringLiteral("Deleted %1\n").arg(name);
     }
@@ -793,7 +796,9 @@ Response profileCmd(AppController& c, const Request& req, const QDateTime& now) 
     c.setActiveProfileId(target.id);
     Response r;
     if(req.json) {
-      r.out = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), target.id}, {QStringLiteral("name"), target.name}}).toJson(QJsonDocument::Compact)) + QChar('\n');
+      r.out = QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("id"), target.id}, {QStringLiteral("name"), target.name}})
+                                    .toJson(QJsonDocument::Compact)) +
+              QChar('\n');
     } else {
       r.out = QStringLiteral("Switched to %1 (%2)\n").arg(target.name.isEmpty() ? target.id : target.name, target.id);
     }

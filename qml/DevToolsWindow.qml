@@ -3,7 +3,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as QQC
 import TodoCpp
 
 // Floating offline Dev Utilities launcher summoned from anywhere by the global

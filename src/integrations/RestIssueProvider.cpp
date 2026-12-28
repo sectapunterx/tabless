@@ -853,10 +853,7 @@ void RestIssueProvider::fetchCiJobs(const QString& externalId, const QString& pr
       if(gitlab) {
         jobs.append(heap::ci::gitlabManualJobs(merged));
       }
-      emit ciJobsFetched(externalId,
-                         jobs,
-                         QString(),
-                         gitlab ? heap::ci::gitlabJobCounts(merged) : heap::ci::githubCheckCounts(merged));
+      emit ciJobsFetched(externalId, jobs, QString(), gitlab ? heap::ci::gitlabJobCounts(merged) : heap::ci::githubCheckCounts(merged));
     });
   };
   (*fetchPage)(firstUrl, 0);

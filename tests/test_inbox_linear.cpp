@@ -126,8 +126,7 @@ TEST(InboxStore, TicketWaitsIntegration) {
   c.body = QStringLiteral("Hey @alex, is this ready?");
   c.createdAt = QDateTime::fromString(QStringLiteral("2026-12-28T09:00:00Z"), Qt::ISODate);
 
-  const heap::git::TicketWaitReason w =
-      heap::git::judgeTicketWait(t, {c}, {QStringLiteral("alex")}, QDateTime(), /*isDoneColumn=*/false);
+  const heap::git::TicketWaitReason w = heap::git::judgeTicketWait(t, {c}, {QStringLiteral("alex")}, QDateTime(), /*isDoneColumn=*/false);
   ASSERT_TRUE(w.waiting);
   EXPECT_TRUE(w.mentioned);
 
@@ -165,7 +164,9 @@ TEST(InboxParsers, ParsesGitlabTodosGithubNotificationsJiraAndMattermost) {
     {"key":"PROJ-9","fields":{"summary":"Ping test","updated":"2026-12-28T10:00:00Z",
      "project":{"key":"PROJ"},"assignee":{"displayName":"Alex","name":"alex"},
      "comment":{"comments":[{"author":{"name":"maria","displayName":"Maria"},"body":"@alex please check","created":"2026-12-28T10:05:00Z"}]}}}
-  ]})", QStringLiteral("https://acme.atlassian.net"), {QStringLiteral("alex")});
+  ]})",
+                                         QStringLiteral("https://acme.atlassian.net"),
+                                         {QStringLiteral("alex")});
   ASSERT_EQ(jira.size(), 1);
   EXPECT_EQ(jira[0].kind, QStringLiteral("mention"));
   EXPECT_EQ(jira[0].url, QStringLiteral("https://acme.atlassian.net/browse/PROJ-9"));
@@ -176,7 +177,10 @@ TEST(InboxParsers, ParsesGitlabTodosGithubNotificationsJiraAndMattermost) {
       "p1":{"id":"p1","user_id":"other","message":"@alex check build","create_at":1700000000000},
       "p2":{"id":"p2","user_id":"me","message":"self mention","create_at":1700000001000}
     }
-  })", QStringLiteral("https://mm.acme.com"), QStringLiteral("eng"), QStringLiteral("me"));
+  })",
+                                          QStringLiteral("https://mm.acme.com"),
+                                          QStringLiteral("eng"),
+                                          QStringLiteral("me"));
   ASSERT_EQ(mm.size(), 1);
   EXPECT_EQ(mm[0].url, QStringLiteral("https://mm.acme.com/eng/pl/p1"));
 }
@@ -191,15 +195,24 @@ TEST(ProviderRegistry, PortfolioSplitAndParityFixes) {
   ASSERT_FALSE(providerCatalog().isEmpty());
   EXPECT_EQ(providerCatalog().first().id, QStringLiteral("github"));
 
-  for(const QString& id : {QStringLiteral("jira"), QStringLiteral("gitlab"), QStringLiteral("github"),
-                           QStringLiteral("linear"), QStringLiteral("gitea"), QStringLiteral("forgejo"),
-                           QStringLiteral("sentry"), QStringLiteral("mattermost")}) {
+  for(const QString& id : {QStringLiteral("jira"),
+                           QStringLiteral("gitlab"),
+                           QStringLiteral("github"),
+                           QStringLiteral("linear"),
+                           QStringLiteral("gitea"),
+                           QStringLiteral("forgejo"),
+                           QStringLiteral("sentry"),
+                           QStringLiteral("mattermost")}) {
     const auto* d = findDescriptor(id);
     ASSERT_NE(d, nullptr) << id.toStdString();
     EXPECT_TRUE(d->flagship) << id.toStdString();
   }
-  for(const QString& id : {QStringLiteral("clickup"), QStringLiteral("bitbucket"), QStringLiteral("asana"),
-                           QStringLiteral("todoist"), QStringLiteral("trello"), QStringLiteral("redmine")}) {
+  for(const QString& id : {QStringLiteral("clickup"),
+                           QStringLiteral("bitbucket"),
+                           QStringLiteral("asana"),
+                           QStringLiteral("todoist"),
+                           QStringLiteral("trello"),
+                           QStringLiteral("redmine")}) {
     const auto* d = findDescriptor(id);
     ASSERT_NE(d, nullptr) << id.toStdString();
     EXPECT_FALSE(d->flagship) << id.toStdString();
@@ -262,7 +275,9 @@ TEST(LinearProvider, PureParsers) {
   const auto comments = parseLinearComments(R"({"data":{"issue":{"comments":{"nodes":[
     {"body":"older","createdAt":"2026-12-27T10:00:00Z","user":{"name":"Olga","email":"o@a.com"}},
     {"body":"newer","createdAt":"2026-12-28T10:00:00Z","user":{"name":"Alex","email":"a@a.com"}}
-  ]}}}})", &total, QStringLiteral("a@a.com"));
+  ]}}}})",
+                                            &total,
+                                            QStringLiteral("a@a.com"));
   ASSERT_EQ(comments.size(), 2);
   EXPECT_EQ(total, 2);
   EXPECT_EQ(comments[0].body, QStringLiteral("newer"));
@@ -272,9 +287,12 @@ TEST(LinearProvider, PureParsers) {
 TEST(LinearProvider, NetworkPullAndOptInWrites) {
   ensureApp();
   FakeHttpServer srv;
-  srv.route("POST /graphql", {200, R"({"data":{"viewer":{"assignedIssues":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+  srv.route("POST /graphql",
+            {200,
+             R"({"data":{"viewer":{"assignedIssues":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
     {"id":"u1","identifier":"ENG-7","title":"Test","state":{"id":"s1","name":"Todo","type":"unstarted"},"team":{"id":"t1","key":"ENG"}}
-  ]}}}})", {}});
+  ]}}}})",
+             {}});
 
   LinearProvider p;
   p.setConfig(QStringLiteral("lin_api_key"), QString(), false, srv.base() + QStringLiteral("/graphql"));
@@ -372,7 +390,9 @@ TEST(OAuthManager, DynamicLoopbackPortFallbackWhenPreferredPortIsBusy) {
     params.redirectPort = busyPort;
     params.allowDynamicPortFallback = true;
     QUrl opened;
-    mgr.setUrlOpener([&](const QUrl& u) { opened = u; });
+    mgr.setUrlOpener([&](const QUrl& u) {
+      opened = u;
+    });
     mgr.start(params);
     ASSERT_TRUE(opened.isValid());
     EXPECT_FALSE(opened.toString().contains(QString::number(busyPort)));

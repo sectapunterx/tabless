@@ -12,6 +12,7 @@
 #include "local/Effective.h"
 #include "local/Sessions.h"
 #include "query/TaskQuery.h"
+#include "text/LocaleFormat.h"
 
 #include <QClipboard>
 #include <QGuiApplication>
@@ -1169,7 +1170,8 @@ int AppController::weekStartDay_() const {
 }
 
 heap::query::TaskQuery AppController::compileTaskQuery_(const QString& text) const {
-  heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, isStrictQuery_(text), weekStartDay_());
+  heap::query::TaskQuery q =
+      heap::query::TaskQuery::compile(text, m_today, m_statuses, m_syncNewIds, isStrictQuery_(text), weekStartDay_());
   if(q.usesBlocked()) {
     q.setBlockedIds(heap::query::openlyBlockedIds(m_tasks.items(), [this](const Task& t) {
       return statusCategory(t.status) == QStringLiteral("done");
@@ -1222,11 +1224,8 @@ bool AppController::addTaskSession(const QString& id, const QDateTime& start, co
   return true;
 }
 
-bool AppController::updateTaskSession(const QString& id,
-                                      const QString& sessionId,
-                                      const QDateTime& start,
-                                      const QDateTime& end,
-                                      const QString& note) {
+bool AppController::updateTaskSession(
+    const QString& id, const QString& sessionId, const QDateTime& start, const QDateTime& end, const QString& note) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0 || !start.isValid() || !end.isValid() || end <= start) {
     return false;
@@ -1253,10 +1252,7 @@ bool AppController::updateTaskSession(const QString& id,
   return true;
 }
 
-bool AppController::resolveTimerIdle(const QString& id,
-                                     const QString& action,
-                                     const QDateTime& idleStart,
-                                     const QDateTime& resumeAt) {
+bool AppController::resolveTimerIdle(const QString& id, const QString& action, const QDateTime& idleStart, const QDateTime& resumeAt) {
   const int row = m_tasks.indexOfId(id);
   if(row < 0) {
     return false;
@@ -1286,10 +1282,7 @@ bool AppController::resolveTimerIdle(const QString& id,
   return true;
 }
 
-QString AppController::exportTimesheet(const QString& format,
-                                       const QDate& fromDate,
-                                       const QDate& toDate,
-                                       bool allProfiles) const {
+QString AppController::exportTimesheet(const QString& format, const QDate& fromDate, const QDate& toDate, bool allProfiles) const {
   const_cast<AppController*>(this)->snapshotActiveProfile();
   const QDate to = toDate.isValid() ? toDate : QDate::currentDate();
   const QDate from = fromDate.isValid() ? fromDate : to.addDays(-30);
@@ -1375,8 +1368,8 @@ QString AppController::exportTimesheet(const QString& format,
                          csvEsc(r.profile),
                          csvEsc(r.key),
                          csvEsc(r.title),
-                         r.start.toString(QStringLiteral("HH:mm")),
-                         r.end.toString(QStringLiteral("HH:mm")),
+                         heap::text::formatTime(r.start.time(), false),
+                         heap::text::formatTime(r.end.time(), false),
                          QString::number(qRound(r.seconds / 60.0)),
                          csvEsc(r.note)}
                  .join(QLatin1Char(','));
@@ -1396,8 +1389,8 @@ QString AppController::exportTimesheet(const QString& format,
                  .arg(r.date.toString(Qt::ISODate),
                       r.key,
                       title,
-                      r.start.toString(QStringLiteral("HH:mm")),
-                      r.end.toString(QStringLiteral("HH:mm")),
+                      heap::text::formatTime(r.start.time(), false),
+                      heap::text::formatTime(r.end.time(), false),
                       fmtDur(r.seconds),
                       note);
     }

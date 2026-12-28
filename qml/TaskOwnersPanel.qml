@@ -24,12 +24,14 @@ ColumnLayout {
         if (root.taskId.length > 0) AppController.refreshGitForTaskBranch(root.taskId);
     }
     onTaskIdChanged: root.refresh()
-    Component.onCompleted: root.refresh()
+    Component.onCompleted: { root._syncWriteEnabled(); root.refresh(); }
 
     property int _rev: 0
     Connections {
         target: AppController
-        function onCodeOwnersChanged() { root._rev++; }
+        function onCodeOwnersChanged() { root._rev++; root._syncWriteEnabled(); }
+        function onMrThreadsChanged() { root._syncWriteEnabled(); }
+        function onAppSettingsJsonChanged() { root._syncWriteEnabled(); }
     }
     readonly property var report: root._rev >= 0 && root.taskId.length > 0 ? AppController.codeOwnersOf(root.taskId) : ({})
     readonly property bool known: root.report.found !== undefined
@@ -37,7 +39,9 @@ ColumnLayout {
     readonly property var toPing: root.report.toPing || []
     readonly property bool gitlab: root.report.flavor === "gitlab"
     readonly property string provider: root.gitlab ? "gitlab" : "github"
-    readonly property bool writeEnabled: (AppController.mrThreadsRevision, AppController.appSettingsJson, AppController.forgeWriteEnabled(root.provider))
+    property bool writeEnabled: false
+    function _syncWriteEnabled() { root.writeEnabled = AppController.forgeWriteEnabled(root.provider); }
+    onProviderChanged: root._syncWriteEnabled()
     readonly property var mr: root._rev >= 0 && root.taskId.length > 0
         ? (AppController.mrRevision, AppController.mrOf({ id: root.taskId })) : ({})
     readonly property bool mrOpen: String(root.mr.state || "") === "open"
@@ -263,7 +267,9 @@ ColumnLayout {
         id: confirmPopup
         objectName: "task-owners-confirm"
         modal: true
-        anchors.centerIn: QQC.Overlay.overlay
+        parent: QQC.Overlay.overlay
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
         title: root._confirmAction === "merge" ? I18n.t("mr.action.mergeConfirmTitle") : I18n.t("mr.action.approveConfirmTitle")
         standardButtons: QQC.Dialog.Ok | QQC.Dialog.Cancel
         onAccepted: {

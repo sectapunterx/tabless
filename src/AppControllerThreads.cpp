@@ -842,15 +842,14 @@ QVariantList AppController::mrThreadsOf(const QString& taskId) const {
     notesList.reserve(t.notes.size());
     for(const heap::git::ThreadNote& n : t.notes) {
       const bool isMine = n.author.compare(me, Qt::CaseInsensitive) == 0;
-      notesList.append(QVariantMap{
-          {QStringLiteral("id"), n.id},
-          {QStringLiteral("author"), nameOf(n.author)},
-          {QStringLiteral("handle"), n.author},
-          {QStringLiteral("body"), n.body},
-          {QStringLiteral("at"), n.at},
-          {QStringLiteral("ago"), agoAtLeastMinute(n.at, now, ru)},
-          {QStringLiteral("url"), n.url},
-          {QStringLiteral("mine"), isMine}});
+      notesList.append(QVariantMap{{QStringLiteral("id"), n.id},
+                                   {QStringLiteral("author"), nameOf(n.author)},
+                                   {QStringLiteral("handle"), n.author},
+                                   {QStringLiteral("body"), n.body},
+                                   {QStringLiteral("at"), n.at},
+                                   {QStringLiteral("ago"), agoAtLeastMinute(n.at, now, ru)},
+                                   {QStringLiteral("url"), n.url},
+                                   {QStringLiteral("mine"), isMine}});
     }
     out.append(QVariantMap{
         {QStringLiteral("wait"), item.verdict.wait == heap::git::ThreadWait::OnMe ? QStringLiteral("me") : QStringLiteral("them")},
@@ -1087,13 +1086,7 @@ bool AppController::forgeWriteEnabled(const QString& providerId) const {
   if(providerId != QLatin1String("gitlab") && providerId != QLatin1String("github")) {
     return false;
   }
-  return settingsMap()
-      .value(QStringLiteral("integrations"))
-      .toMap()
-      .value(providerId)
-      .toMap()
-      .value(QStringLiteral("writeForge"))
-      .toBool();
+  return settingsMap().value(QStringLiteral("integrations")).toMap().value(providerId).toMap().value(QStringLiteral("writeForge")).toBool();
 }
 
 void AppController::setForgeWriteEnabled(const QString& providerId, bool enabled) {
@@ -1129,11 +1122,8 @@ QString AppController::mrProviderOf(const QString& taskId) const {
   return {};
 }
 
-bool AppController::resolveForgeTarget(const QString& taskId,
-                                       heap::git::ForgeAuth* authOut,
-                                       QString* projectOut,
-                                       int* numberOut,
-                                       QString* urlOut) const {
+bool AppController::resolveForgeTarget(
+    const QString& taskId, heap::git::ForgeAuth* authOut, QString* projectOut, int* numberOut, QString* urlOut) const {
   QString url = mrUrlForTask(taskId);
   if(url.isEmpty()) {
     url = m_tasks.gitFactsFor(taskId).value(QStringLiteral("prUrl")).toString();
@@ -1237,8 +1227,8 @@ void AppController::replyMrThread(const QString& taskId, const QString& threadId
   };
   if(auth.glab) {
     const QString path = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
-                         QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/discussions/") +
-                         threadId + QStringLiteral("/notes");
+                         QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/discussions/") + threadId +
+                         QStringLiteral("/notes");
     const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("body"), text}}).toJson(QJsonDocument::Compact);
     forgeApi()->postJson(auth, path, payload, done, true);
   } else {
@@ -1279,8 +1269,7 @@ void AppController::resolveMrThread(const QString& taskId, const QString& thread
   };
   if(auth.glab) {
     const QString path = QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
-                         QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/discussions/") +
-                         threadId;
+                         QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/discussions/") + threadId;
     const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("resolved"), resolve}}).toJson(QJsonDocument::Compact);
     forgeApi()->putJson(auth, path, payload, done, true);
   } else {
@@ -1301,13 +1290,13 @@ void AppController::approveMr(const QString& taskId) {
     emit forgeActionDone(QStringLiteral("approve"), taskId, false, tr_("forge.writeDisabled"));
     return;
   }
-  const QString path = auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
-                                       QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/approve")
-                                 : QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) +
-                                       QStringLiteral("/reviews");
-  const QByteArray payload = auth.glab ? QByteArrayLiteral("{}")
-                                       : QJsonDocument(QJsonObject{{QStringLiteral("event"), QStringLiteral("APPROVE")}})
-                                             .toJson(QJsonDocument::Compact);
+  const QString path =
+      auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) + QStringLiteral("/merge_requests/") +
+                      QString::number(number) + QStringLiteral("/approve")
+                : QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) + QStringLiteral("/reviews");
+  const QByteArray payload =
+      auth.glab ? QByteArrayLiteral("{}")
+                : QJsonDocument(QJsonObject{{QStringLiteral("event"), QStringLiteral("APPROVE")}}).toJson(QJsonDocument::Compact);
   forgeApi()->postJson(
       auth,
       path,
@@ -1354,10 +1343,10 @@ void AppController::requestMrReviewers(const QString& taskId, const QStringList&
     return;
   }
   if(!auth.glab) {
-    const QString path = QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) +
-                         QStringLiteral("/requested_reviewers");
-    const QByteArray payload = QJsonDocument(QJsonObject{{QStringLiteral("reviewers"), QJsonArray::fromStringList(clean)}})
-                                   .toJson(QJsonDocument::Compact);
+    const QString path =
+        QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) + QStringLiteral("/requested_reviewers");
+    const QByteArray payload =
+        QJsonDocument(QJsonObject{{QStringLiteral("reviewers"), QJsonArray::fromStringList(clean)}}).toJson(QJsonDocument::Compact);
     forgeApi()->postJson(
         auth,
         path,
@@ -1432,10 +1421,10 @@ void AppController::mergeMr(const QString& taskId) {
     emit forgeActionDone(QStringLiteral("merge"), taskId, false, tr_("forge.writeDisabled"));
     return;
   }
-  const QString path = auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) +
-                                       QStringLiteral("/merge_requests/") + QString::number(number) + QStringLiteral("/merge")
-                                 : QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) +
-                                       QStringLiteral("/merge");
+  const QString path =
+      auth.glab ? QStringLiteral("/projects/") + QString::fromUtf8(QUrl::toPercentEncoding(project)) + QStringLiteral("/merge_requests/") +
+                      QString::number(number) + QStringLiteral("/merge")
+                : QStringLiteral("/repos/") + project + QStringLiteral("/pulls/") + QString::number(number) + QStringLiteral("/merge");
   forgeApi()->putJson(
       auth,
       path,

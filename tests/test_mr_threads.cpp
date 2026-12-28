@@ -693,10 +693,12 @@ TEST(MrThreadsEnhancements, MutationBuildersAreValidGraphqlMutations) {
   EXPECT_TRUE(ro.value(QStringLiteral("query")).toString().contains(QStringLiteral("addPullRequestReviewThreadReply")));
 
   const QByteArray res = githubResolveThreadMutation(QStringLiteral("RT_1"), true);
-  EXPECT_TRUE(QJsonDocument::fromJson(res).object().value(QStringLiteral("query")).toString().contains(QStringLiteral("resolveReviewThread")));
+  EXPECT_TRUE(
+      QJsonDocument::fromJson(res).object().value(QStringLiteral("query")).toString().contains(QStringLiteral("resolveReviewThread")));
 
   const QByteArray unres = githubResolveThreadMutation(QStringLiteral("RT_1"), false);
-  EXPECT_TRUE(QJsonDocument::fromJson(unres).object().value(QStringLiteral("query")).toString().contains(QStringLiteral("unresolveReviewThread")));
+  EXPECT_TRUE(
+      QJsonDocument::fromJson(unres).object().value(QStringLiteral("query")).toString().contains(QStringLiteral("unresolveReviewThread")));
 }
 
 TEST(MrThreadsEnhancements, SummarizeWaitsUnifiesWhoseMoveReasons) {

@@ -1315,19 +1315,13 @@ class AppController : public QObject {
   // first. Edits recompute the task's total.
   Q_INVOKABLE QVariantList taskSessions(const QString& id) const;
   Q_INVOKABLE bool addTaskSession(const QString& id, const QDateTime& start, const QDateTime& end, const QString& note = QString());
-  Q_INVOKABLE bool updateTaskSession(const QString& id,
-                                     const QString& sessionId,
-                                     const QDateTime& start,
-                                     const QDateTime& end,
-                                     const QString& note = QString());
+  Q_INVOKABLE bool updateTaskSession(
+      const QString& id, const QString& sessionId, const QDateTime& start, const QDateTime& end, const QString& note = QString());
   Q_INVOKABLE void removeTaskSession(const QString& id, const QString& sessionId);
   // Idle/sleep recovery for a running timer: "keep" | "discard" | "split".
   Q_INVOKABLE bool resolveTimerIdle(const QString& id, const QString& action, const QDateTime& idleStart, const QDateTime& resumeAt);
   // Timesheet export across tasks ("csv" | "markdown").
-  Q_INVOKABLE QString exportTimesheet(const QString& format,
-                                      const QDate& fromDate,
-                                      const QDate& toDate,
-                                      bool allProfiles = false) const;
+  Q_INVOKABLE QString exportTimesheet(const QString& format, const QDate& fromDate, const QDate& toDate, bool allProfiles = false) const;
   // Seconds on the timer on `day` across the profile, a running timer
   // included up to now.
   Q_INVOKABLE int trackedSecondsOn(const QDate& day) const;
@@ -2619,6 +2613,7 @@ class AppController : public QObject {
   // Non-empty when one or more OS global hotkeys failed to register (e.g.
   // RegisterHotKey conflict with another application on Windows).
   Q_PROPERTY(QStringList globalHotkeyFailures READ globalHotkeyFailures NOTIFY globalHotkeyFailuresChanged)
+
   QStringList globalHotkeyFailures() const {
     return m_globalHotkeyFailures;
   }
@@ -4011,7 +4006,7 @@ class AppController : public QObject {
   // Merge a provider's non-secret settings with its keychain secrets.
   QVariantMap integrationConfig(const QString& providerId) const;
   // Write one non-secret integration field into the settings blob and persist.
-  void setIntegrationField(const QString& providerId, const QString& field, const QVariant& value);
+  Q_INVOKABLE void setIntegrationField(const QString& providerId, const QString& field, const QVariant& value);
   // The user's status → column choices for this provider, as StatusMap wants
   // them. Keys are the tracker's own status strings.
   QHash<QString, QString> statusOverridesFor(const QString& providerId) const;
@@ -4389,11 +4384,7 @@ class AppController : public QObject {
   QString m_lastOpenedThreadUrl;
   QString m_lastOpenedExternalLink;
   // Helper resolving target PR/MR ForgeAuth + ref for opt-in actions.
-  bool resolveForgeTarget(const QString& taskId,
-                          heap::git::ForgeAuth* authOut,
-                          QString* projectOut,
-                          int* numberOut,
-                          QString* urlOut) const;
+  bool resolveForgeTarget(const QString& taskId, heap::git::ForgeAuth* authOut, QString* projectOut, int* numberOut, QString* urlOut) const;
   // Threads set aside: threadIgnoreKey(mrUrl, id) -> {note, at}. A root key
   // of the state with no schema rung, as taskHistory: absent means none.
   QJsonObject m_threadIgnores;
@@ -4575,11 +4566,8 @@ class AppController : public QObject {
  signals:
   // A safety-net notice for the in-app toast. `taskIds` are the tasks its
   // "Show" opens the board on (may be empty).
-  void timerIdleDetected(const QString& taskId,
-                         const QString& taskTitle,
-                         const QDateTime& idleStart,
-                         const QDateTime& resumeAt,
-                         int idleMinutes);
+  void timerIdleDetected(
+      const QString& taskId, const QString& taskTitle, const QDateTime& idleStart, const QDateTime& resumeAt, int idleMinutes);
   void endOfDayFindingsUpdated();
   void safetyNotice(const QString& kind, const QString& title, const QString& body, const QStringList& taskIds);
   // Bring the board up narrowed to these tasks (a notice was clicked).

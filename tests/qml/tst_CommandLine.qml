@@ -127,7 +127,7 @@ TestCase {
     // The ticket's check: "block p0" → one task → "Mark done" closes it.
     function test_block_p0_finds_one_task_and_d_closes_it() {
         const cmd = openLine();
-        type("block p0 cmdlprobe");
+        type("status:block p0 cmdlprobe");
         tryVerify(function () { return cmd.chips.length === 2; }, 1000, "chips: " + JSON.stringify(cmd.chips));
         compare(cmd.chips[0].clause, "status:blocked");
         compare(cmd.chips[1].clause, "priority:P0");
@@ -232,7 +232,7 @@ TestCase {
     // Ctrl+Enter: everything found, as a list in Tasks.
     function test_ctrl_enter_shows_all_as_a_list() {
         const cmd = openLine();
-        type("block ");
+        type("status:block ");
         tryVerify(function () { return cmd._parse.total >= 2; }, 1000);
         keyClick(Qt.Key_Return, Qt.ControlModifier);
         tryCompare(cmd, "opened", false);

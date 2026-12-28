@@ -4,8 +4,8 @@
 // long enough; these are ordinary members.
 
 #include "AppController.h"
-
 #include "CodeHighlighter.h"
+
 #include "integrations/TrackerImages.h"
 #include "markdown/LogSyntax.h"
 #include "markdown/TableImport.h"
@@ -93,22 +93,22 @@ FileKind kindOf(const QString& name) {
     return FileKind::Log;
   }
   static const QSet<QString> kTextExts = {
-      QStringLiteral("txt"),        QStringLiteral("md"),         QStringLiteral("markdown"),   QStringLiteral("json"),
-      QStringLiteral("jsonc"),      QStringLiteral("json5"),      QStringLiteral("yaml"),       QStringLiteral("yml"),
-      QStringLiteral("toml"),       QStringLiteral("ini"),        QStringLiteral("cfg"),        QStringLiteral("conf"),
-      QStringLiteral("properties"), QStringLiteral("xml"),        QStringLiteral("html"),       QStringLiteral("htm"),
-      QStringLiteral("css"),        QStringLiteral("scss"),       QStringLiteral("less"),       QStringLiteral("diff"),
-      QStringLiteral("patch"),      QStringLiteral("c"),          QStringLiteral("h"),          QStringLiteral("cc"),
-      QStringLiteral("cpp"),        QStringLiteral("cxx"),        QStringLiteral("hpp"),        QStringLiteral("hxx"),
-      QStringLiteral("py"),         QStringLiteral("pyw"),        QStringLiteral("js"),         QStringLiteral("mjs"),
-      QStringLiteral("cjs"),        QStringLiteral("jsx"),        QStringLiteral("ts"),         QStringLiteral("tsx"),
-      QStringLiteral("qml"),        QStringLiteral("rs"),         QStringLiteral("go"),         QStringLiteral("java"),
-      QStringLiteral("kt"),         QStringLiteral("kts"),        QStringLiteral("scala"),      QStringLiteral("cs"),
-      QStringLiteral("swift"),      QStringLiteral("dart"),       QStringLiteral("rb"),         QStringLiteral("php"),
-      QStringLiteral("lua"),        QStringLiteral("sh"),         QStringLiteral("bash"),       QStringLiteral("zsh"),
-      QStringLiteral("fish"),       QStringLiteral("ps1"),        QStringLiteral("psm1"),       QStringLiteral("bat"),
-      QStringLiteral("cmd"),        QStringLiteral("sql"),        QStringLiteral("cmake"),      QStringLiteral("proto"),
-      QStringLiteral("graphql"),    QStringLiteral("gql"),        QStringLiteral("tf"),         QStringLiteral("hcl"),
+      QStringLiteral("txt"),        QStringLiteral("md"),         QStringLiteral("markdown"), QStringLiteral("json"),
+      QStringLiteral("jsonc"),      QStringLiteral("json5"),      QStringLiteral("yaml"),     QStringLiteral("yml"),
+      QStringLiteral("toml"),       QStringLiteral("ini"),        QStringLiteral("cfg"),      QStringLiteral("conf"),
+      QStringLiteral("properties"), QStringLiteral("xml"),        QStringLiteral("html"),     QStringLiteral("htm"),
+      QStringLiteral("css"),        QStringLiteral("scss"),       QStringLiteral("less"),     QStringLiteral("diff"),
+      QStringLiteral("patch"),      QStringLiteral("c"),          QStringLiteral("h"),        QStringLiteral("cc"),
+      QStringLiteral("cpp"),        QStringLiteral("cxx"),        QStringLiteral("hpp"),      QStringLiteral("hxx"),
+      QStringLiteral("py"),         QStringLiteral("pyw"),        QStringLiteral("js"),       QStringLiteral("mjs"),
+      QStringLiteral("cjs"),        QStringLiteral("jsx"),        QStringLiteral("ts"),       QStringLiteral("tsx"),
+      QStringLiteral("qml"),        QStringLiteral("rs"),         QStringLiteral("go"),       QStringLiteral("java"),
+      QStringLiteral("kt"),         QStringLiteral("kts"),        QStringLiteral("scala"),    QStringLiteral("cs"),
+      QStringLiteral("swift"),      QStringLiteral("dart"),       QStringLiteral("rb"),       QStringLiteral("php"),
+      QStringLiteral("lua"),        QStringLiteral("sh"),         QStringLiteral("bash"),     QStringLiteral("zsh"),
+      QStringLiteral("fish"),       QStringLiteral("ps1"),        QStringLiteral("psm1"),     QStringLiteral("bat"),
+      QStringLiteral("cmd"),        QStringLiteral("sql"),        QStringLiteral("cmake"),    QStringLiteral("proto"),
+      QStringLiteral("graphql"),    QStringLiteral("gql"),        QStringLiteral("tf"),       QStringLiteral("hcl"),
       QStringLiteral("gradle"),     QStringLiteral("dockerfile"), QStringLiteral("makefile"),
   };
   if(kTextExts.contains(ext)) {

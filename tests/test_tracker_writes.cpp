@@ -950,6 +950,7 @@ TEST_F(TrackerWrites, Review_FoldingTurnedOff_BringsTheFoldedCardBack) {
 // The coach mark is offered once, on the first live issue a review folds
 // into, and never again once read.
 TEST_F(TrackerWrites, Review_FoldHint_IsOfferedOnce) {
+  app_->setHintsMode(QStringLiteral("all"));
   app_->setCoachMarksEnabled(true);
   app_->forgetCoachMarks();
   QSignalSpy changed(app_.get(), &AppController::coachMarkChanged);

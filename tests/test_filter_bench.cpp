@@ -128,7 +128,7 @@ TEST_F(FilterBench, SearchKeystrokeAcrossAllColumnsWithinBudget) {
   board.type(QStringLiteral("x"));  // warm the haystack cache the first render would
   board.type(QString());
 
-  const qint64 search = worstKeystroke(board, QStringLiteral("scale 12"));
+  const qint64 search = worstKeystroke(board, QStringLiteral("\"scale 12\""));
   const int hits = board.visible();
   board.type(QString());
   const qint64 query = worstKeystroke(board, QStringLiteral("priority:p0 deadline:<7d"));
@@ -170,7 +170,7 @@ TEST_F(FilterBench, SingleRowEditIsCheapAndRefreshesTheHaystack) {
   EXPECT_EQ(board.visible(), 1);
   app->tasks()->removeById(QStringLiteral("SC-10"));
   EXPECT_EQ(board.visible(), 1);
-  board.type(QStringLiteral("scale 11 refactor"));
+  board.type(QStringLiteral("\"scale 11 refactor\""));
   EXPECT_EQ(board.visible(), 1) << "rows after a removed one read their neighbour's haystack";  // SC-12 only
   app->tasks()->removeById(QStringLiteral("NEW-1"));
   board.type(QStringLiteral("zebra"));

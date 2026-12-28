@@ -321,8 +321,9 @@ Item {
         menuHost.openMenu();
     }
     function openTaskMenu(id, profileId) {
-        if (profileId && profileId.length > 0 && profileId !== AppController.activeProfileId) {
-            root.otherProfileTaskClicked(id, profileId);
+        const pid = String(profileId || "");
+        if (pid.length > 0 && pid !== AppController.activeProfileId) {
+            root.otherProfileTaskClicked(id, pid);
             return;
         }
         menuHost.taskId = id;
@@ -682,7 +683,7 @@ Item {
                             readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)
                             readonly property int days: d ? TaskDates.daysFrom(d.date, AppController.today) : NaN
                             textFormat: Text.PlainText
-                            text: (I18n.lang, row.isGroup || !d) ? "" : root.rowDateText(row.modelData)
+                            text: (I18n.lang.length >= 0 && (row.isGroup || !d)) ? "" : root.rowDateText(row.modelData)
                             color: days < 0 && row.modelData.category !== "done" ? Theme.signalUrgent
                                  : days === 0 ? Theme.signalNow : Theme.textMuted
                             font.family: Theme.fontUi

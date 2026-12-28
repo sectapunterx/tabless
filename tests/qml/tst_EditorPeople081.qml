@@ -35,10 +35,16 @@ TestCase {
         verify(menu);
         const names = [];
         for (let i = 0; i < menu.count; i++) names.push(menu.itemAt(i).objectName);
-        compare(names, ["md-slash-check", "md-slash-code", "md-slash-task", "md-slash-file", "md-slash-table", "md-slash-ref", "md-slash-hyp", "md-slash-log"]);
+        compare(names, [
+            "md-slash-check", "md-slash-h1", "md-slash-h2", "md-slash-h3",
+            "md-slash-code", "md-slash-callout", "md-slash-quote", "md-slash-hr",
+            "md-slash-math", "md-slash-task", "md-slash-file", "md-slash-table",
+            "md-slash-ref", "md-slash-template", "md-slash-hyp", "md-slash-log"
+        ]);
         compare(menu.itemAt(0).keyText, "[]");
-        compare(menu.itemAt(1).keyText, "```");
-        compare(menu.itemAt(2).keyText, "[[");
+        compare(menu.itemAt(1).keyText, "#");
+        compare(menu.itemAt(4).keyText, "```");
+        compare(menu.itemAt(9).keyText, "[[");
     }
 
     // The "/" is typed; Esc leaves it, a pick replaces it.
@@ -52,7 +58,12 @@ TestCase {
         tryVerify(() => menu.opened, 1000);
         compare(field.text, "/");
         compare(menu.currentIndex, 0, "the first row is preselected");
-        menu.itemAt(5).triggered();
+        let refItem = null;
+        for (let i = 0; i < menu.count; i++) {
+            if (menu.itemAt(i).objectName === "md-slash-ref") { refItem = menu.itemAt(i); break; }
+        }
+        verify(refItem !== null);
+        refItem.triggered();
         compare(field.text, "[](https://)");
         compare(field.cursorPosition, 1);
     }

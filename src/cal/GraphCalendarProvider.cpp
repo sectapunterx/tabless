@@ -1,7 +1,6 @@
-#include "cal/GraphCalendarProvider.h"
-
 #include "cal/EventSpan.h"
 #include "cal/EventZone.h"
+#include "cal/GraphCalendarProvider.h"
 #include "cal/IcsSubscription.h"
 #include "cal/MeetingLink.h"
 #include "integrations/OAuthClients.h"
@@ -125,7 +124,8 @@ CalEvent parseGraphEvent(const QJsonObject& o, const QString& calendarId, const 
   QDateTime en = parseGraphDateTime(o.value(QStringLiteral("end")).toObject(), display);
   if(s.isValid()) {
     if(e.allDay) {
-      e.date = QDate::fromString(o.value(QStringLiteral("start")).toObject().value(QStringLiteral("dateTime")).toString().left(10), Qt::ISODate);
+      e.date =
+          QDate::fromString(o.value(QStringLiteral("start")).toObject().value(QStringLiteral("dateTime")).toString().left(10), Qt::ISODate);
       const QDate excl =
           QDate::fromString(o.value(QStringLiteral("end")).toObject().value(QStringLiteral("dateTime")).toString().left(10), Qt::ISODate);
       const QDate last = excl.isValid() && excl > e.date ? excl.addDays(-1) : e.date;
@@ -283,9 +283,8 @@ QByteArray eventToGraphJson(const CalEvent& e, const QTimeZone& display) {
   const QDate last = e.endDate.isValid() && e.endDate > e.date ? e.endDate : e.date;
   if(e.allDay) {
     o[QStringLiteral("isAllDay")] = true;
-    o[QStringLiteral("start")] =
-        QJsonObject{{QStringLiteral("dateTime"), e.date.toString(Qt::ISODate) + QStringLiteral("T00:00:00")},
-                    {QStringLiteral("timeZone"), QStringLiteral("UTC")}};
+    o[QStringLiteral("start")] = QJsonObject{{QStringLiteral("dateTime"), e.date.toString(Qt::ISODate) + QStringLiteral("T00:00:00")},
+                                             {QStringLiteral("timeZone"), QStringLiteral("UTC")}};
     o[QStringLiteral("end")] =
         QJsonObject{{QStringLiteral("dateTime"), last.addDays(1).toString(Qt::ISODate) + QStringLiteral("T00:00:00")},
                     {QStringLiteral("timeZone"), QStringLiteral("UTC")}};
@@ -356,8 +355,8 @@ void GraphCalendarClient::fetchEvents(const QString& accessToken,
     url = QUrl(deltaOrNextLink);
   } else {
     url = m_baseUrl;
-    url.setPath(m_baseUrl.path() + QStringLiteral("/me/calendars/%1/calendarView/delta")
-                                       .arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId))));
+    url.setPath(m_baseUrl.path() +
+                QStringLiteral("/me/calendars/%1/calendarView/delta").arg(QString::fromUtf8(QUrl::toPercentEncoding(calendarId))));
     QUrlQuery q;
     q.addQueryItem(QStringLiteral("startDateTime"), from.toUTC().toString(Qt::ISODate));
     q.addQueryItem(QStringLiteral("endDateTime"), to.toUTC().toString(Qt::ISODate));
@@ -417,8 +416,10 @@ void GraphCalendarClient::createEvent(const QString& accessToken, const QString&
   });
 }
 
-void GraphCalendarClient::updateEvent(
-    const QString& accessToken, const QString& calendarId, const QString& remoteEventId, const CalEvent& event) {
+void GraphCalendarClient::updateEvent(const QString& accessToken,
+                                      const QString& calendarId,
+                                      const QString& remoteEventId,
+                                      const CalEvent& event) {
   QUrl url = m_baseUrl;
   url.setPath(m_baseUrl.path() + QStringLiteral("/me/events/%1").arg(QString::fromUtf8(QUrl::toPercentEncoding(remoteEventId))));
   QNetworkReply* reply = m_nam->sendCustomRequest(authReq(url, accessToken), "PATCH", eventToGraphJson(event));

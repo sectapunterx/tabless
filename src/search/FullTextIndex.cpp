@@ -323,6 +323,7 @@ QString FullTextIndex::makeSnippet(const QString& text, const QStringList& terms
     qsizetype a = 0;
     qsizetype b = 0;
   };
+
   QVector<Span> spans;
   const auto collectNeedle = [&](const QString& n) {
     if(n.isEmpty()) {
@@ -495,10 +496,7 @@ FullTextIndex::CachedDoc FullTextIndex::buildSimpleDoc(const QString& kind,
   return doc;
 }
 
-bool FullTextIndex::syncProfile(const Profile& p,
-                                const QString& notesLabel,
-                                const QString& docsLabel,
-                                const QString& snippetsLabel) const {
+bool FullTextIndex::syncProfile(const Profile& p, const QString& notesLabel, const QString& docsLabel, const QString& snippetsLabel) const {
   bool dirty = false;
 
   // ── Notes ──
@@ -515,13 +513,13 @@ bool FullTextIndex::syncProfile(const Profile& p,
     const QString where = n.folder.isEmpty() ? QStringLiteral("%1 · %2").arg(p.name, notesLabel)
                                              : QStringLiteral("%1 · %2 / %3").arg(p.name, notesLabel, n.folder);
     auto it = noteMap.find(n.id);
-    if(it != noteMap.end() && it->rawBody == n.body && it->title == n.title && it->folder == n.folder &&
-       it->rawExtra == n.frontmatter && it->whereSub == where && it->color == p.color) {
+    if(it != noteMap.end() && it->rawBody == n.body && it->title == n.title && it->folder == n.folder && it->rawExtra == n.frontmatter &&
+       it->whereSub == where && it->color == p.color) {
       continue;
     }
-    noteMap.insert(n.id,
-                   buildMarkdownDoc(QStringLiteral("note"), QStringLiteral("noteId"), p.id, p.color, n.title, n.folder, where, n.body,
-                                    n.frontmatter));
+    noteMap.insert(
+        n.id,
+        buildMarkdownDoc(QStringLiteral("note"), QStringLiteral("noteId"), p.id, p.color, n.title, n.folder, where, n.body, n.frontmatter));
     dirty = true;
   }
   if(noteMap.size() != seenNotes.size()) {
@@ -552,8 +550,8 @@ bool FullTextIndex::syncProfile(const Profile& p,
       continue;
     }
     docMap.insert(d.id,
-                  buildMarkdownDoc(QStringLiteral("docPage"), QStringLiteral("pageId"), p.id, p.color, d.title, QString(), docWhere, d.body,
-                                   QString()));
+                  buildMarkdownDoc(
+                      QStringLiteral("docPage"), QStringLiteral("pageId"), p.id, p.color, d.title, QString(), docWhere, d.body, QString()));
     dirty = true;
   }
   if(docMap.size() != seenDocs.size()) {
@@ -600,10 +598,19 @@ bool FullTextIndex::syncProfile(const Profile& p,
        it->color == p.color) {
       continue;
     }
-    taskMap.insert(
-        t.id,
-        buildSimpleDoc(QStringLiteral("task"), QStringLiteral("taskId"), p.id, p.color, label, heading, where, label, body, heading,
-                       QString(), dispKey));
+    taskMap.insert(t.id,
+                   buildSimpleDoc(QStringLiteral("task"),
+                                  QStringLiteral("taskId"),
+                                  p.id,
+                                  p.color,
+                                  label,
+                                  heading,
+                                  where,
+                                  label,
+                                  body,
+                                  heading,
+                                  QString(),
+                                  dispKey));
     dirty = true;
   }
   if(taskMap.size() != seenTasks.size()) {
@@ -651,9 +658,9 @@ bool FullTextIndex::syncProfile(const Profile& p,
            it->color == p.color) {
           continue;
         }
-        snipMap.insert(sid,
-                       buildSimpleDoc(QStringLiteral("snippet"), QStringLiteral("idx"), p.id, p.color, title, heading, where, title, body,
-                                      heading));
+        snipMap.insert(
+            sid,
+            buildSimpleDoc(QStringLiteral("snippet"), QStringLiteral("idx"), p.id, p.color, title, heading, where, title, body, heading));
         dirty = true;
       }
     }
@@ -715,8 +722,17 @@ bool FullTextIndex::syncEvents(const QVector<CalEvent>& events, const QVector<Pr
       continue;
     }
     m_events.insert(e.id,
-                    buildSimpleDoc(QStringLiteral("event"), QStringLiteral("eventId"), e.profileId, pm.second, e.title, heading, where,
-                                   e.title, body, heading, dateStr));
+                    buildSimpleDoc(QStringLiteral("event"),
+                                   QStringLiteral("eventId"),
+                                   e.profileId,
+                                   pm.second,
+                                   e.title,
+                                   heading,
+                                   where,
+                                   e.title,
+                                   body,
+                                   heading,
+                                   dateStr));
     dirty = true;
   }
   if(m_events.size() != seen.size()) {
@@ -935,6 +951,7 @@ QVariantList FullTextIndex::search(const QVector<Profile>& profiles,
     int entryIdx = -1;
     double score = 0.0;
   };
+
   QVector<Scored> scored;
   const int nDocs = static_cast<int>(m_entries.size());
   const double totalCandidates = haveCandidates ? static_cast<double>(candidates.size()) : static_cast<double>(nDocs);

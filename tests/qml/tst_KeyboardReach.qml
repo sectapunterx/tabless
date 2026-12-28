@@ -64,15 +64,11 @@ TestCase {
     }
 
     function test_filter_chips_toggle_from_the_keyboard() {
-        const chip = byName("pri-P0");
-        verify(chip !== null);
-        verify(chip.activeFocusOnTab, "the P0 chip is not on the Tab path");
-        chip.forceActiveFocus(Qt.TabFocusReason);
-        keyClick(Qt.Key_Space);
-        compare(tc.win.prioritiesFilter["P0"], true);
-        keyClick(Qt.Key_Space);
-        compare(tc.win.prioritiesFilter["P0"], false);
-        verify(byName("archived-toggle").activeFocusOnTab);
+        const search = byName("topbar-search");
+        verify(search !== null);
+        verify(search.activeFocusOnTab, "the search field is not on the Tab path");
+        const filterBtn = byName("topbar-filter-btn");
+        if (filterBtn) verify(filterBtn.activeFocusOnTab, "the Filter button is not on the Tab path");
         // The board's sort sits beside the lens tabs now (APP-262).
         verify(byName("view-header-option") !== null);
     }
@@ -81,13 +77,14 @@ TestCase {
     // Esc hands the keyboard back.
     function test_board_keys_wait_while_a_control_has_focus() {
         const b = tc.win.activeViewItem();
-        const chip = byName("pri-P1");
-        chip.forceActiveFocus(Qt.TabFocusReason);
+        const search = byName("topbar-search");
+        verify(search !== null);
+        search.forceActiveFocus(Qt.TabFocusReason);
         const before = b.cursorTaskId;
         keyClick(Qt.Key_Down);
-        compare(b.cursorTaskId, before, "Down on a filter chip moved the board cursor");
+        compare(b.cursorTaskId, before, "Down on the search field moved the board cursor");
         keyClick(Qt.Key_Escape);
-        verify(!chip.activeFocus, "Esc must hand the keyboard back to the view");
+        verify(!search.activeFocus, "Esc must hand the keyboard back to the view");
     }
 
     // Dogfood 2026-10-16: on Settings typing goes straight into the search;

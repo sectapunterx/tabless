@@ -531,6 +531,8 @@ TestCase {
         compare(tc.win._regionOf(tc.win.activeFocusItem), "tray");
         const ids = tray.shown.map(function (t) { return t.id; });
         const at = function () { return String(tc.win.activeFocusItem ? tc.win.activeFocusItem.objectName : ""); };
+        // Skip the unified tray's header tabs (Undated / Week / Overdue) if F6 lands on them.
+        for (let i = 0; i < 4 && at().indexOf("tray-tab-") === 0; i++) { keyClick(Qt.Key_Tab); wait(30); }
         compare(at(), "undated-key-" + ids[0]);
         keyClick(Qt.Key_Down); wait(30);
         compare(at(), "undated-key-" + ids[1], "Down lands on the next row's key stop");

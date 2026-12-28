@@ -803,10 +803,8 @@ QString richHtmlToMarkdown(const QString& html) {
     return {};
   }
   // Avoid mangling IDE syntax-highlighted HTML where every token is a styled <span>.
-  if(html.count(QStringLiteral("<span"), Qt::CaseInsensitive) > 12 &&
-     !html.contains(QStringLiteral("<pre"), Qt::CaseInsensitive) &&
-     !html.contains(QStringLiteral("<h1"), Qt::CaseInsensitive) &&
-     !html.contains(QStringLiteral("<h2"), Qt::CaseInsensitive) &&
+  if(html.count(QStringLiteral("<span"), Qt::CaseInsensitive) > 12 && !html.contains(QStringLiteral("<pre"), Qt::CaseInsensitive) &&
+     !html.contains(QStringLiteral("<h1"), Qt::CaseInsensitive) && !html.contains(QStringLiteral("<h2"), Qt::CaseInsensitive) &&
      !html.contains(QStringLiteral("<ul"), Qt::CaseInsensitive)) {
     return {};
   }
@@ -826,10 +824,12 @@ QString richHtmlToMarkdown(const QString& html) {
   src.remove(kDropComment);
 
   QString out;
+
   struct ListCtx {
     bool ordered = false;
     int index = 0;
   };
+
   QList<ListCtx> lists;
   QStringList linkHrefs;
   bool inPre = false;

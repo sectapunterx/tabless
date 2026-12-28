@@ -39,9 +39,9 @@ struct MrThread {
   bool resolved = false;
   QString path;  // the file a diff thread is on, "" for a general one
   int line = 0;
-  QString oldPath;   // GitLab position old_path (when different or removed)
-  int oldLine = 0;   // GitLab position old_line
-  QString diffHunk;  // GitHub GraphQL diffHunk, or diff context from GitLab
+  QString oldPath;          // GitLab position old_path (when different or removed)
+  int oldLine = 0;          // GitLab position old_line
+  QString diffHunk;         // GitHub GraphQL diffHunk, or diff context from GitLab
   QList<ThreadNote> notes;  // chronological; what was read of it
   int noteCount = 0;        // all of them, read or not (GitHub reads the last 100)
   // Someone's first word is not in `notes` (GitHub: only the last ones are

@@ -199,7 +199,9 @@ TEST(SyncSerializer, TaskUuidAndUpdatedAtRoundTrip) {
   const auto back = SyncSerializer::deserializeProfile(SyncSerializer::serializeProfile(p));
   ASSERT_TRUE(back.has_value());
   const QString targetId = p.tasks[0].id;
-  auto it = std::find_if(back->tasks.cbegin(), back->tasks.cend(), [&](const Task& t) { return t.id == targetId; });
+  auto it = std::find_if(back->tasks.cbegin(), back->tasks.cend(), [&](const Task& t) {
+    return t.id == targetId;
+  });
   ASSERT_NE(it, back->tasks.cend());
   EXPECT_EQ(it->uuid, p.tasks[0].uuid);
   EXPECT_EQ(it->updatedAt, p.tasks[0].updatedAt);

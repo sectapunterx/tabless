@@ -2499,7 +2499,7 @@
   "settings.data.interval.hourly": "Каждый час",
   "settings.data.interval.daily": "Каждый день",
   "settings.data.interval.weekly": "Раз в неделю",
-  "settings.data.backups.unifiedSummary": "Снимков Time Machine (history/): %1 · Полных бэкапов (backups/): %2",
+  "settings.data.backups.unifiedSummary": "Снимков Time Machine (history/): %1 · Полных резервных копий (backups/): %2",
   "settings.data.restore": "Восстановить из резервной копии",
   "settings.data.restore.empty": "Резервных копий пока нет. Появятся здесь после первой автоматической копии.",
   "settings.data.restore.button": "Восстановить",

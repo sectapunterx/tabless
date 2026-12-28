@@ -69,16 +69,17 @@ void CalDavClient::getEvent(const QUrl& origin, const QUrl& eventUrl, const QStr
   m_bytes = 0;
   m_done = false;
   m_writeMode = true;
-  send("GET",
-       eventUrl,
-       0,
-       {},
-       [this](int status, const QByteArray& body, const QUrl& finalUrl, const QString& etag) {
-         const bool ok = status >= 200 && status < 300;
-         finishWrite(ok, status, ok ? QString() : QStringLiteral("HTTP %1").arg(status), etag, body, finalUrl);
-       },
-       0,
-       QByteArray());
+  send(
+      "GET",
+      eventUrl,
+      0,
+      {},
+      [this](int status, const QByteArray& body, const QUrl& finalUrl, const QString& etag) {
+        const bool ok = status >= 200 && status < 300;
+        finishWrite(ok, status, ok ? QString() : QStringLiteral("HTTP %1").arg(status), etag, body, finalUrl);
+      },
+      0,
+      QByteArray());
 }
 
 void CalDavClient::putEvent(const QUrl& origin,
@@ -93,49 +94,48 @@ void CalDavClient::putEvent(const QUrl& origin,
   m_bytes = 0;
   m_done = false;
   m_writeMode = true;
-  send("PUT",
-       eventUrl,
-       0,
-       icsBody,
-       [this](int status, const QByteArray& body, const QUrl& finalUrl, const QString& newEtag) {
-         const bool ok = status >= 200 && status < 300;
-         QString err;
-         if(!ok) {
-           err = status == 412 ? QStringLiteral("conflict") : QStringLiteral("HTTP %1").arg(status);
-         }
-         finishWrite(ok, status, err, newEtag, body, finalUrl);
-       },
-       0,
-       QByteArrayLiteral("text/calendar; charset=utf-8"),
-       etag);
+  send(
+      "PUT",
+      eventUrl,
+      0,
+      icsBody,
+      [this](int status, const QByteArray& body, const QUrl& finalUrl, const QString& newEtag) {
+        const bool ok = status >= 200 && status < 300;
+        QString err;
+        if(!ok) {
+          err = status == 412 ? QStringLiteral("conflict") : QStringLiteral("HTTP %1").arg(status);
+        }
+        finishWrite(ok, status, err, newEtag, body, finalUrl);
+      },
+      0,
+      QByteArrayLiteral("text/calendar; charset=utf-8"),
+      etag);
 }
 
-void CalDavClient::deleteEvent(const QUrl& origin,
-                               const QUrl& eventUrl,
-                               const QString& etag,
-                               const QString& user,
-                               const QString& password) {
+void CalDavClient::deleteEvent(
+    const QUrl& origin, const QUrl& eventUrl, const QString& etag, const QString& user, const QString& password) {
   m_address = origin;
   m_user = user;
   m_password = password;
   m_bytes = 0;
   m_done = false;
   m_writeMode = true;
-  send("DELETE",
-       eventUrl,
-       0,
-       {},
-       [this](int status, const QByteArray& body, const QUrl& finalUrl, const QString& newEtag) {
-         const bool ok = (status >= 200 && status < 300) || status == 404;
-         QString err;
-         if(!ok) {
-           err = status == 412 ? QStringLiteral("conflict") : QStringLiteral("HTTP %1").arg(status);
-         }
-         finishWrite(ok, status, err, newEtag, body, finalUrl);
-       },
-       0,
-       QByteArray(),
-       etag);
+  send(
+      "DELETE",
+      eventUrl,
+      0,
+      {},
+      [this](int status, const QByteArray& body, const QUrl& finalUrl, const QString& newEtag) {
+        const bool ok = (status >= 200 && status < 300) || status == 404;
+        QString err;
+        if(!ok) {
+          err = status == 412 ? QStringLiteral("conflict") : QStringLiteral("HTTP %1").arg(status);
+        }
+        finishWrite(ok, status, err, newEtag, body, finalUrl);
+      },
+      0,
+      QByteArray(),
+      etag);
 }
 
 void CalDavClient::send(const QByteArray& verb,
@@ -394,8 +394,7 @@ void CalDavClient::finish(bool ok, const QString& error) {
   emit finished(m_result);
 }
 
-void CalDavClient::finishWrite(
-    bool ok, int status, const QString& error, const QString& etag, const QByteArray& body, const QUrl& url) {
+void CalDavClient::finishWrite(bool ok, int status, const QString& error, const QString& etag, const QByteArray& body, const QUrl& url) {
   if(m_done) {
     return;
   }

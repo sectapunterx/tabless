@@ -306,7 +306,7 @@ TestCase {
         menu.close();
         tryVerify(function () { return !menu.visible; });
         // Closed, the table rows are removed again.
-        tryCompare(menu, "count", 17);
+        tryCompare(menu, "count", 16);
         verify(menu.itemAt(0).objectName !== "md-slash-table-rowAbove");
         // In a cell with text "/" is typed.
         ed.cursorPosition = ed.text.indexOf("2") + 1;

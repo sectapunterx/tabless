@@ -1066,12 +1066,13 @@ Item {
         Repeater {
             model: ["none", "priority", "epic", "tracker"]
             delegate: PillButton {
+                id: swimBtn
                 required property string modelData
-                objectName: "kanban-swimlane-" + modelData
+                objectName: "kanban-swimlane-" + swimBtn.modelData
                 small: true
-                selected: root.swimlaneMode === modelData
-                text: I18n.t("kanban.swimlane." + modelData)
-                onClicked: root.setSwimlaneMode(modelData)
+                selected: root.swimlaneMode === swimBtn.modelData
+                text: I18n.t("kanban.swimlane." + swimBtn.modelData)
+                onClicked: root.setSwimlaneMode(swimBtn.modelData)
             }
         }
     }
@@ -1189,7 +1190,7 @@ Item {
                                         delegate: Rectangle {
                                             id: lCard
                                             required property var modelData
-                                            width: laneCardsCol.width
+                                            width: parent ? parent.width : 0
                                             height: lCardCol.implicitHeight + 2 * Theme.spSm
                                             radius: Theme.radiusSm
                                             color: lCardCA.hovered ? Theme.surfaceCardHover : Theme.surfaceCard
@@ -1202,7 +1203,7 @@ Item {
                                                 id: lDrag
                                                 target: null
                                                 onActiveChanged: {
-                                                    if (active) root._laneDragId = lCard.modelData.id;
+                                                    if (lDrag.active) root._laneDragId = lCard.modelData.id;
                                                     else if (root._laneDragId === lCard.modelData.id) root._laneDragId = "";
                                                 }
                                             }

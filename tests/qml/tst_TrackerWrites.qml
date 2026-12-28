@@ -86,7 +86,7 @@ TestCase {
             verify(sw.asSwitch, id + ": no way to switch it on");
             verify(find(sw, "int-write-status-" + id + "-switch") !== null, id + ": the row draws no switch");
         }
-        compare(writable, 5, "GitHub, GitLab, Gitea, Forgejo and Jira");
+        compare(writable, 6, "GitHub, GitLab, Gitea, Forgejo, Jira and Linear");
     }
 
     function test_switch_turns_on_only_its_own_tracker() {

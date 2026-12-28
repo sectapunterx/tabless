@@ -986,7 +986,8 @@ inline IcsImport parseIcs(const QString& text,
       // RFC 7986 CONFERENCE;VALUE=URI:https://... (only fill if X-GOOGLE-CONFERENCE absent)
       const QString val = cl.value.trimmed();
       if(conferenceUrl.isEmpty() && !val.isEmpty() &&
-         (val.startsWith(QLatin1String("https://"), Qt::CaseInsensitive) || val.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))) {
+         (val.startsWith(QLatin1String("https://"), Qt::CaseInsensitive) ||
+          val.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))) {
         conferenceUrl = val;
       }
     } else if(cl.name == QLatin1String("ATTENDEE")) {
@@ -1038,8 +1039,8 @@ inline IcsImport parseIcs(const QString& text,
           }
         }
         if(!found) {
-          attendeeList.append(
-              Attendee{.email = email, .name = name, .partstat = QStringLiteral("accepted"), .role = QStringLiteral("CHAIR"), .organizer = true});
+          attendeeList.append(Attendee{
+              .email = email, .name = name, .partstat = QStringLiteral("accepted"), .role = QStringLiteral("CHAIR"), .organizer = true});
         }
       }
     } else if(cl.name == QLatin1String("X-HEAP-TYPE")) {

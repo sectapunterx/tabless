@@ -110,6 +110,7 @@ TestCase {
 
     // The coach mark (0.9.4): two steps, and every way out marks it read.
     function test_fold_coachmark_walks_two_steps() {
+        AppController.hintsMode = "all";
         AppController.setCoachMarksEnabled(true);
         AppController.forgetCoachMarks("");
         verify(AppController.offerCoachMark("reviewFold", { taskId: "jira-HT-1" }));

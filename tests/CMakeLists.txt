@@ -1317,17 +1317,17 @@ endif ()
 set_tests_properties(heap_perf_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
 
 # ─── CI's qmllint, locally ───
-# CI judges QML with Qt 6.9.1's qmllint (the qmllint ratchet). A newer local
+# CI judges QML with Qt 6.11.2's qmllint (the qmllint ratchet). A newer local
 # Qt reports different findings, so a PR that built and tested green here
-# went red on its first CI run nearly every time. With a Qt 6.9 install
+# went red on its first CI run nearly every time. With a Qt 6.11.2 install
 # present (HEAP_QMLLINT_QT, or found under ~/Qt or C:/Qt), ctest runs the
 # same ratchet on the lines changed since origin/master: green here, green
 # there. Install: see .github/scripts/qmllint_local.py --help.
 if (NOT HEAP_QMLLINT_QT)
-    set(_heap_qt69_globs "C:/Qt/6.9.1/*/bin/qmllint*")
+    set(_heap_qt69_globs "C:/Qt/6.11.2/*/bin/qmllint*")
     foreach (_root IN ITEMS "$ENV{USERPROFILE}" "$ENV{HOME}")
         if (_root)
-            list(APPEND _heap_qt69_globs "${_root}/Qt/6.9.1/*/bin/qmllint*")
+            list(APPEND _heap_qt69_globs "${_root}/Qt/6.11.2/*/bin/qmllint*")
         endif ()
     endforeach ()
     set(_heap_qt69_lint "")

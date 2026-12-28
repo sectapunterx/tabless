@@ -814,10 +814,12 @@ TEST(ForgeApiForkLookup, FindsGithubForkPrByHeadRefWhenOwnerPrefixMisses) {
   const ForgeAuth auth = githubAuth(server);
   server.route("GET /api/v3/repos/acme/app/pulls?head=acme%3Afeat-1&state=open&per_page=1", ok("[]"));
   server.route("GET /api/v3/repos/acme/app/pulls?head=acme%3Afeat-1&state=all&per_page=1", ok("[]"));
-  server.route("GET /api/v3/repos/acme/app/pulls?state=open&per_page=100",
-               ok(R"([{"number":99,"state":"open","html_url":"https://github.com/acme/app/pull/99","head":{"ref":"feat-1","sha":"abc"},"base":{"ref":"main"},"user":{"login":"contrib"}}])"));
-  server.route("GET /api/v3/repos/acme/app/pulls/99",
-               ok(R"({"number":99,"state":"open","html_url":"https://github.com/acme/app/pull/99","head":{"ref":"feat-1","sha":"abc"},"base":{"ref":"main"},"user":{"login":"contrib"}})"));
+  server.route(
+      "GET /api/v3/repos/acme/app/pulls?state=open&per_page=100",
+      ok(R"([{"number":99,"state":"open","html_url":"https://github.com/acme/app/pull/99","head":{"ref":"feat-1","sha":"abc"},"base":{"ref":"main"},"user":{"login":"contrib"}}])"));
+  server.route(
+      "GET /api/v3/repos/acme/app/pulls/99",
+      ok(R"({"number":99,"state":"open","html_url":"https://github.com/acme/app/pull/99","head":{"ref":"feat-1","sha":"abc"},"base":{"ref":"main"},"user":{"login":"contrib"}})"));
   server.route("GET /api/v3/repos/acme/app/pulls/99/reviews?per_page=100", ok("[]"));
   ForgeApi api;
   PrInfo found;

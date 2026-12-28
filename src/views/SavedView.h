@@ -33,8 +33,8 @@ struct SavedView {
   bool archived = false;  // the filter bar's Archived toggle
   bool showDone = false;  // the timeline's Show done
   QString view = QStringLiteral("board");
-  QString groupBy;                           // List view grouping (empty = default)
-  QString scope = QStringLiteral("profile"); // "profile" | "all"
+  QString groupBy;                            // List view grouping (empty = default)
+  QString scope = QStringLiteral("profile");  // "profile" | "all"
 
   bool operator==(const SavedView& o) const = default;
 };
@@ -212,9 +212,8 @@ inline bool sameFilters(const SavedView& a, const SavedView& b) {
   const QString qb = normalizeQuery(b.query);
   const bool aHasPri = qa.contains(QLatin1String("priority:"), Qt::CaseInsensitive);
   const bool bHasPri = qb.contains(QLatin1String("priority:"), Qt::CaseInsensitive);
-  const bool queryMatch = (aHasPri != bHasPri)
-                              ? effectiveFilterQuery(a.query, a.priorities) == effectiveFilterQuery(b.query, b.priorities)
-                              : (qa == qb && normalizePriorities(a.priorities) == normalizePriorities(b.priorities));
+  const bool queryMatch = (aHasPri != bHasPri) ? effectiveFilterQuery(a.query, a.priorities) == effectiveFilterQuery(b.query, b.priorities)
+                                               : (qa == qb && normalizePriorities(a.priorities) == normalizePriorities(b.priorities));
   return queryMatch && normalizeSort(a.sort) == normalizeSort(b.sort) && a.archived == b.archived && a.showDone == b.showDone &&
          normalizeView(a.view) == normalizeView(b.view) && normalizeGroupBy(a.groupBy) == normalizeGroupBy(b.groupBy) &&
          normalizeScope(a.scope) == normalizeScope(b.scope);

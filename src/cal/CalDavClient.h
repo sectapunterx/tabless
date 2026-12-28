@@ -73,11 +73,7 @@ class CalDavClient : public QObject {
                 const QString& etag,
                 const QString& user,
                 const QString& password);
-  void deleteEvent(const QUrl& origin,
-                   const QUrl& eventUrl,
-                   const QString& etag,
-                   const QString& user,
-                   const QString& password);
+  void deleteEvent(const QUrl& origin, const QUrl& eventUrl, const QString& etag, const QString& user, const QString& password);
 
   static constexpr qint64 kMaxBytes = 20LL * 1024 * 1024;
   static constexpr int kMaxHops = 4;  // address -> principal -> home -> calendars

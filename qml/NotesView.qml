@@ -1700,7 +1700,7 @@ Item {
                 Row {
                     objectName: "notes-mode-switch"
                     visible: root._noteShown
-                    spacing: 2
+                    spacing: Theme.inset
                     Repeater {
                         model: [
                             { id: "rich",  label: I18n.t("notes.mode.rich") },
@@ -1708,12 +1708,13 @@ Item {
                             { id: "edit",  label: I18n.t("notes.mode.source") }
                         ]
                         delegate: PillButton {
+                            id: modeBtn
                             required property var modelData
-                            objectName: "notes-mode-" + modelData.id
+                            objectName: "notes-mode-" + modeBtn.modelData.id
                             small: true
-                            selected: root.viewMode === modelData.id
-                            text: modelData.label
-                            onClicked: root.viewMode = modelData.id
+                            selected: root.viewMode === modeBtn.modelData.id
+                            text: modeBtn.modelData.label
+                            onClicked: root.viewMode = modeBtn.modelData.id
                         }
                     }
                 }
@@ -1799,13 +1800,14 @@ Item {
                 Repeater {
                     model: root._openTabs
                     delegate: Rectangle {
+                        id: tabItem
                         required property string modelData
-                        readonly property bool active: modelData === AppController.activeNoteId
+                        readonly property bool active: tabItem.modelData === AppController.activeNoteId
                         implicitHeight: Theme.px(24)
                         implicitWidth: Math.min(Theme.px(160), tabRow.implicitWidth + 2 * Theme.spSm)
                         radius: Theme.radiusSm
-                        color: active ? Theme.accentSoft : (tabMA.containsMouse ? Theme.panel2 : "transparent")
-                        border.color: active ? Theme.accent : Theme.border
+                        color: tabItem.active ? Theme.accentSoft : (tabMA.containsMouse ? Theme.panel2 : "transparent")
+                        border.color: tabItem.active ? Theme.accent : Theme.border
                         border.width: 1
                         RowLayout {
                             id: tabRow
@@ -1816,9 +1818,9 @@ Item {
                             Text {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
-                                text: root._noteTitleById(modelData)
+                                text: root._noteTitleById(tabItem.modelData)
                                 elide: Text.ElideRight
-                                color: active ? Theme.text : Theme.textMuted
+                                color: tabItem.active ? Theme.text : Theme.textMuted
                                 font.pixelSize: Theme.fsXs
                             }
                             Text {
@@ -1828,7 +1830,7 @@ Item {
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root._closeTab(modelData)
+                                    onClicked: root._closeTab(tabItem.modelData)
                                 }
                             }
                         }
@@ -1838,7 +1840,7 @@ Item {
                             anchors.rightMargin: Theme.px(18)
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: AppController.activeNoteId = modelData
+                            onClicked: AppController.activeNoteId = tabItem.modelData
                         }
                     }
                 }
@@ -2544,12 +2546,13 @@ Item {
                                 { id: "unresolved", label: I18n.t("notes.rail.unresolved") }
                             ]
                             delegate: PillButton {
+                                id: railTabBtn
                                 required property var modelData
-                                objectName: "notes-rail-tab-" + modelData.id
+                                objectName: "notes-rail-tab-" + railTabBtn.modelData.id
                                 small: true
-                                selected: root.rightTab === modelData.id
-                                text: modelData.label + (modelData.id === "unresolved" && root._unresolved.length > 0 ? " (" + root._unresolved.length + ")" : "")
-                                onClicked: root.rightTab = modelData.id
+                                selected: root.rightTab === railTabBtn.modelData.id
+                                text: railTabBtn.modelData.label + (railTabBtn.modelData.id === "unresolved" && root._unresolved.length > 0 ? " (" + root._unresolved.length + ")" : "")
+                                onClicked: root.rightTab = railTabBtn.modelData.id
                             }
                         }
                     }
@@ -2743,7 +2746,7 @@ Item {
                 delegate: ColumnLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: Theme.inset
                     LinksItem {
                         objectName: "incoming-" + modelData.noteId
                         text: modelData.title

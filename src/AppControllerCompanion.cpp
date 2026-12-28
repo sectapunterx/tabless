@@ -394,12 +394,8 @@ QImage fastBlurredImage(const QImage& input) {
   return small.scaledToWidth(qMin(1280, qMax(640, input.width())), Qt::SmoothTransformation);
 }
 
-bool loadAndScaleWorkspaceImage(const QString& dataDirPath,
-                                 const QString& sourceUrlOrPath,
-                                 int maxDim,
-                                 QImage* outImg,
-                                 QDir* outWsDir,
-                                 QString* outError) {
+bool loadAndScaleWorkspaceImage(
+    const QString& dataDirPath, const QString& sourceUrlOrPath, int maxDim, QImage* outImg, QDir* outWsDir, QString* outError) {
   const QString raw = sourceUrlOrPath.trimmed();
   if(raw.isEmpty()) {
     *outError = QStringLiteral("Empty path");

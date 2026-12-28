@@ -618,32 +618,30 @@ bool GitWatcher::checkoutBranch(const QString& repoPath, const QString& branchNa
     return fail(runner != nullptr && runner->isRemote() ? QStringLiteral("ssh not found on PATH")
                                                         : QStringLiteral("git not found on PATH"));
   }
-  runner->run({QStringLiteral("checkout"), branchName},
-              30000,
-              [this, repoPath, key, branchName, oneShot](const GitResult& r) {
-                if(oneShot != nullptr) {
-                  oneShot->deleteLater();
-                }
-                if(r.code != 0) {
-                  QString err = QString::fromUtf8(r.err).trimmed();
-                  if(isRemote(key)) {
-                    const RemoteFailure f = classifyRemoteFailure(r.code < 0 ? 255 : 0, r.err);
-                    if(f != RemoteFailure::None && f != RemoteFailure::Other) {
-                      err = QStringLiteral("ssh: ") + remoteFailureKey(f);
-                    }
-                  }
-                  if(err.isEmpty()) {
-                    err = QStringLiteral("git checkout failed");
-                  }
-                  emit branchSwitched(repoPath, branchName, false, err);
-                  return;
-                }
-                if(m_configs.contains(key)) {
-                  rewatchFiles(m_configs.value(key));
-                  recomputeForRepo(key);
-                }
-                emit branchSwitched(repoPath, branchName, true, QString());
-              });
+  runner->run({QStringLiteral("checkout"), branchName}, 30000, [this, repoPath, key, branchName, oneShot](const GitResult& r) {
+    if(oneShot != nullptr) {
+      oneShot->deleteLater();
+    }
+    if(r.code != 0) {
+      QString err = QString::fromUtf8(r.err).trimmed();
+      if(isRemote(key)) {
+        const RemoteFailure f = classifyRemoteFailure(r.code < 0 ? 255 : 0, r.err);
+        if(f != RemoteFailure::None && f != RemoteFailure::Other) {
+          err = QStringLiteral("ssh: ") + remoteFailureKey(f);
+        }
+      }
+      if(err.isEmpty()) {
+        err = QStringLiteral("git checkout failed");
+      }
+      emit branchSwitched(repoPath, branchName, false, err);
+      return;
+    }
+    if(m_configs.contains(key)) {
+      rewatchFiles(m_configs.value(key));
+      recomputeForRepo(key);
+    }
+    emit branchSwitched(repoPath, branchName, true, QString());
+  });
   return true;
 }
 
@@ -1417,8 +1415,9 @@ void GitWatcher::readLocalOwners(const QString& repoPath,
   // What the forge diffs: the target as the remote has it, from where the MR
   // branched off, to the MR's head. --no-renames lists a renamed file under
   // both names, as the forge does.
-  const QString remoteName =
-      !isRemote(repoPath) ? remoteNameForBranch(m_configs.value(repoPath).commonGitDir, m_state.value(repoPath).branch) : QStringLiteral("origin");
+  const QString remoteName = !isRemote(repoPath)
+                                 ? remoteNameForBranch(m_configs.value(repoPath).commonGitDir, m_state.value(repoPath).branch)
+                                 : QStringLiteral("origin");
   const QString target = QStringLiteral("refs/remotes/") + remoteName + QLatin1Char('/') + pr.baseRef;
   const QStringList locations = codeOwnersLocations(glab ? OwnersFlavor::GitLab : OwnersFlavor::GitHub);
   QList<QStringList> cmds{{QStringLiteral("-c"),
@@ -1593,10 +1592,12 @@ void GitWatcher::finishOwners(const QString& repoPath, const QString& branch, co
   const QString baseRef = facts.baseRef.isEmpty() ? pr.baseRef : facts.baseRef;
   // The target branch as the remote has it first (what the forge reads),
   // then the local branch of that name, in the forge's order of places.
-  const QString remoteName = !isRemote(repoPath) ? remoteNameForBranch(m_configs.value(repoPath).commonGitDir, branch) : QStringLiteral("origin");
+  const QString remoteName =
+      !isRemote(repoPath) ? remoteNameForBranch(m_configs.value(repoPath).commonGitDir, branch) : QStringLiteral("origin");
   QList<QStringList> cmds;
-  const QStringList refs = baseRef.isEmpty() ? QStringList{QStringLiteral("HEAD")}
-                                             : QStringList{QStringLiteral("refs/remotes/") + remoteName + QLatin1Char('/') + baseRef, baseRef};
+  const QStringList refs = baseRef.isEmpty()
+                               ? QStringList{QStringLiteral("HEAD")}
+                               : QStringList{QStringLiteral("refs/remotes/") + remoteName + QLatin1Char('/') + baseRef, baseRef};
   for(const QString& ref : refs) {
     for(const QString& loc : locations) {
       cmds.append({QStringLiteral("show"), ref + QLatin1Char(':') + loc});
@@ -1667,30 +1668,27 @@ void GitWatcher::fetchLoginAsync(const QString& workDir, const QString& tool, bo
       args << QStringLiteral("--hostname") << host;
     }
   }
-  runForgeErr(workDir,
-              tool,
-              args,
-              [this, key, glab](int code, const QByteArray& out, const QByteArray& err) {
-                const QString login = code == 0 ? parseLogin(out, glab) : QString();
-                if(login.isEmpty()) {
-                  // Asked again with a later PR. Timed out or the tool said why
-                  // (offline, the forge failing, signed out): after the shared
-                  // back-off, not with the next 60 s poll.
-                  m_cliLoginAsked.remove(key);
-                  if(code < 0 || !err.trimmed().isEmpty()) {
-                    const int fails = m_cliLoginFailures.value(key, 0) + 1;
-                    m_cliLoginFailures.insert(key, fails);
-                    m_cliLoginRetryAtMs.insert(key, QDateTime::currentMSecsSinceEpoch() + heap::net::retryDelayMs(fails));
-                  }
-                  return;
-                }
-                m_cliLoginFailures.remove(key);
-                m_cliLoginRetryAtMs.remove(key);
-                if(m_cliLogins.value(key) != login) {
-                  m_cliLogins.insert(key, login);
-                  reapplyMoves();
-                }
-              });
+  runForgeErr(workDir, tool, args, [this, key, glab](int code, const QByteArray& out, const QByteArray& err) {
+    const QString login = code == 0 ? parseLogin(out, glab) : QString();
+    if(login.isEmpty()) {
+      // Asked again with a later PR. Timed out or the tool said why
+      // (offline, the forge failing, signed out): after the shared
+      // back-off, not with the next 60 s poll.
+      m_cliLoginAsked.remove(key);
+      if(code < 0 || !err.trimmed().isEmpty()) {
+        const int fails = m_cliLoginFailures.value(key, 0) + 1;
+        m_cliLoginFailures.insert(key, fails);
+        m_cliLoginRetryAtMs.insert(key, QDateTime::currentMSecsSinceEpoch() + heap::net::retryDelayMs(fails));
+      }
+      return;
+    }
+    m_cliLoginFailures.remove(key);
+    m_cliLoginRetryAtMs.remove(key);
+    if(m_cliLogins.value(key) != login) {
+      m_cliLogins.insert(key, login);
+      reapplyMoves();
+    }
+  });
 }
 
 void GitWatcher::setMyLogin(const QString& login) {

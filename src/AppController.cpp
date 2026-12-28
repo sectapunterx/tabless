@@ -11,13 +11,13 @@
 #include "board/Rank.h"
 #include "cal/CalDavClient.h"
 #include "cal/EventClamp.h"
+#include "cal/EventSpan.h"
 #include "cal/GoogleCalendarProvider.h"
 #include "cal/GraphCalendarProvider.h"
-#include "cal/MeetingLink.h"
-#include "cal/EventSpan.h"
 #include "cal/IcsCodec.h"
 #include "cal/IcsSubscription.h"
 #include "cal/MeetingChimes.h"
+#include "cal/MeetingLink.h"
 #include "cal/Occurrences.h"
 #include "cal/OutlookDesktop.h"
 #include "cal/OutlookWatch.h"
@@ -6118,11 +6118,8 @@ QVariantMap occurrenceToVariant(const CalEvent& e) {
   m["joinUrl"] = heap::cal::extractMeetingLink(e);
   QVariantList attList;
   for(const Attendee& a : e.attendeeList) {
-    attList.append(QVariantMap{{"email", a.email},
-                               {"name", a.name},
-                               {"partstat", a.partstat},
-                               {"role", a.role},
-                               {"organizer", a.organizer}});
+    attList.append(
+        QVariantMap{{"email", a.email}, {"name", a.name}, {"partstat", a.partstat}, {"role", a.role}, {"organizer", a.organizer}});
   }
   m["attendeeList"] = attList;
   return m;
@@ -7656,41 +7653,40 @@ bool AppController::rsvpEvent(const QString& eventId, const QString& response) {
       const QString pass = m_secretStore ? m_secretStore->value(kCalSubSecretProvider, subId) : QString();
       const QStringList davSelf = calendarSelfAddresses(user);
       auto* getter = new heap::cal::dav::CalDavClient(this);
-      connect(getter,
-              &heap::cal::dav::CalDavClient::writeFinished,
-              this,
-              [this, getter, origin, eventUrl, user, pass, davSelf, normalized, eventId](const heap::cal::dav::WriteResult& gr) {
-                getter->deleteLater();
-                if(!gr.ok) {
-                  emit toast(tr_("rsvp.syncFailed").arg(gr.error), QStringLiteral("warning"));
-                  return;
-                }
-                const QString updatedIcs = heap::cal::dav::updateAttendeePartstat(QString::fromUtf8(gr.body), davSelf, normalized);
-                if(updatedIcs.isEmpty()) {
-                  return;
-                }
-                auto* putter = new heap::cal::dav::CalDavClient(this);
-                connect(putter,
-                        &heap::cal::dav::CalDavClient::writeFinished,
-                        this,
-                        [this, putter, eventId](const heap::cal::dav::WriteResult& pr) {
-                          putter->deleteLater();
-                          if(!pr.ok) {
-                            emit toast(tr_("rsvp.syncFailed").arg(pr.error), QStringLiteral("warning"));
-                            return;
-                          }
-                          if(!pr.etag.isEmpty()) {
-                            const int r = m_events.indexOfId(eventId);
-                            if(r >= 0) {
-                              CalEvent cur = m_events.items().at(r);
-                              cur.etag = pr.etag;
-                              m_events.upsert(cur);
-                              scheduleSave();
-                            }
-                          }
-                        });
-                putter->putEvent(origin, eventUrl, updatedIcs.toUtf8(), gr.etag, user, pass);
-              });
+      connect(
+          getter,
+          &heap::cal::dav::CalDavClient::writeFinished,
+          this,
+          [this, getter, origin, eventUrl, user, pass, davSelf, normalized, eventId](const heap::cal::dav::WriteResult& gr) {
+            getter->deleteLater();
+            if(!gr.ok) {
+              emit toast(tr_("rsvp.syncFailed").arg(gr.error), QStringLiteral("warning"));
+              return;
+            }
+            const QString updatedIcs = heap::cal::dav::updateAttendeePartstat(QString::fromUtf8(gr.body), davSelf, normalized);
+            if(updatedIcs.isEmpty()) {
+              return;
+            }
+            auto* putter = new heap::cal::dav::CalDavClient(this);
+            connect(
+                putter, &heap::cal::dav::CalDavClient::writeFinished, this, [this, putter, eventId](const heap::cal::dav::WriteResult& pr) {
+                  putter->deleteLater();
+                  if(!pr.ok) {
+                    emit toast(tr_("rsvp.syncFailed").arg(pr.error), QStringLiteral("warning"));
+                    return;
+                  }
+                  if(!pr.etag.isEmpty()) {
+                    const int r = m_events.indexOfId(eventId);
+                    if(r >= 0) {
+                      CalEvent cur = m_events.items().at(r);
+                      cur.etag = pr.etag;
+                      m_events.upsert(cur);
+                      scheduleSave();
+                    }
+                  }
+                });
+            putter->putEvent(origin, eventUrl, updatedIcs.toUtf8(), gr.etag, user, pass);
+          });
       getter->getEvent(origin, eventUrl, user, pass);
     }
   }
@@ -8475,8 +8471,7 @@ QVariantMap AppController::planNotesImport(const QUrl& folderUrl, QVector<heap::
   for(const QString& rel : relatives) {
     // Keep exported Knowledge docPages (`_docs/`) and user templates (`templates/`)
     // separate from regular Notes when scanning a vault folder.
-    if(rel.startsWith(QStringLiteral("_docs/"), Qt::CaseInsensitive) ||
-       rel.startsWith(QStringLiteral("templates/"), Qt::CaseInsensitive)) {
+    if(rel.startsWith(QStringLiteral("_docs/"), Qt::CaseInsensitive) || rel.startsWith(QStringLiteral("templates/"), Qt::CaseInsensitive)) {
       continue;
     }
     QFile f(root.filePath(rel));
@@ -9818,8 +9813,26 @@ int AppController::taskBlockMinutes(const QString& taskId) const {
   // Without an estimate, the focus-block duration from settings is the better
   // guess than a hardcoded 60 minutes.
   const int row = m_tasks.indexOfId(taskId);
+  const Task* task = row >= 0 ? &m_tasks.items().at(row) : nullptr;
+  // Prefer an explicit TimeBlock duration for this task (never overwrites estimateMinutes).
+  const TimeBlock* matchedBlock = nullptr;
+  for(const TimeBlock& b : m_timeBlocks) {
+    if(b.taskId != taskId || b.end <= b.start) {
+      continue;
+    }
+    if(task != nullptr && task->scheduledAt.isValid() && b.date == task->scheduledAt.date()) {
+      matchedBlock = &b;
+      break;
+    }
+    if(matchedBlock == nullptr) {
+      matchedBlock = &b;
+    }
+  }
+  if(matchedBlock != nullptr) {
+    return qMax(15, static_cast<int>(std::lround((matchedBlock->end - matchedBlock->start) * 60.0)));
+  }
   const int fallbackMin = settingsMap().value("calendar").toMap().value("focusBlockDuration", 90).toInt();
-  const int est = row >= 0 ? heap::integrations::planMinutes(m_tasks.items().at(row)) : 0;
+  const int est = task != nullptr ? heap::integrations::planMinutes(*task) : 0;
   return est > 0 ? est : qMax(15, fallbackMin);
 }
 
@@ -10381,10 +10394,18 @@ QVariantMap AppController::calendarPlanningItems(const QDate& from, const QDate&
   QVariantList overdue;
   const int maxRank = 9;
   const auto prioRank = [](const QString& p) {
-    if(p == QLatin1String("P0")) return 0;
-    if(p == QLatin1String("P1")) return 1;
-    if(p == QLatin1String("P2")) return 2;
-    if(p == QLatin1String("P3")) return 3;
+    if(p == QLatin1String("P0")) {
+      return 0;
+    }
+    if(p == QLatin1String("P1")) {
+      return 1;
+    }
+    if(p == QLatin1String("P2")) {
+      return 2;
+    }
+    if(p == QLatin1String("P3")) {
+      return 3;
+    }
     return 9;
   };
   for(int row = 0; row < m_tasks.rowCount(); ++row) {
@@ -10447,17 +10468,27 @@ QVariantList AppController::fitTasksForGap(int gapMinutes, int limit) const {
     return {};
   }
   const auto prioRank = [](const QString& p) {
-    if(p == QLatin1String("P0")) return 0;
-    if(p == QLatin1String("P1")) return 1;
-    if(p == QLatin1String("P2")) return 2;
-    if(p == QLatin1String("P3")) return 3;
+    if(p == QLatin1String("P0")) {
+      return 0;
+    }
+    if(p == QLatin1String("P1")) {
+      return 1;
+    }
+    if(p == QLatin1String("P2")) {
+      return 2;
+    }
+    if(p == QLatin1String("P3")) {
+      return 3;
+    }
     return 9;
   };
+
   struct Cand {
     int score = 0;
     int est = 0;
     QVariantMap map;
   };
+
   QVector<Cand> cands;
   const QDate todayDate = m_today.isValid() ? m_today : QDate::currentDate();
   for(const Task& t : m_tasks.items()) {
@@ -10473,12 +10504,14 @@ QVariantList AppController::fitTasksForGap(int gapMinutes, int limit) const {
     const bool urgent = due.isValid() && due.date() <= todayDate.addDays(2);
     const int waste = gapMinutes - est;
     const int score = (hasExplicitEst ? 0 : 1000) + (urgent ? 0 : 300) + (prioRank(heap::local::effectivePriority(t)) * 40) + waste;
-    cands.append({score, est, QVariantMap{{"id", t.id},
-                                          {"title", t.title},
-                                          {"priority", heap::local::effectivePriority(t)},
-                                          {"estimateMinutes", est},
-                                          {"hasEstimate", hasExplicitEst},
-                                          {"fits", true}}});
+    cands.append({score,
+                  est,
+                  QVariantMap{{"id", t.id},
+                              {"title", t.title},
+                              {"priority", heap::local::effectivePriority(t)},
+                              {"estimateMinutes", est},
+                              {"hasEstimate", hasExplicitEst},
+                              {"fits", true}}});
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
     return a.score != b.score ? a.score < b.score : a.est > b.est;
@@ -15559,7 +15592,8 @@ void AppController::applyIntegrationSettings() {
     }
     if(provider) {
       const QString customLabel = cfg.value(QStringLiteral("instanceLabel")).toString().trimmed();
-      const QString shownLabel = customLabel.isEmpty() ? d.displayName : (d.displayName + QStringLiteral(" (") + customLabel + QLatin1Char(')'));
+      const QString shownLabel =
+          customLabel.isEmpty() ? d.displayName : (d.displayName + QStringLiteral(" (") + customLabel + QLatin1Char(')'));
       wire(provider.get(), instId + QStringLiteral("-"), shownLabel);
       m_syncProviderKeys.insert(instId, buildKey);
       m_syncProviders.push_back(std::move(provider));
@@ -15609,9 +15643,8 @@ void AppController::applyIntegrationSettings() {
 
   // Optional periodic auto-sync (integrations.autoSyncMinutes: default 5 min
   // for connected trackers, 0 = manual/off, up to a month).
-  const int rawMins = integrations.contains(QStringLiteral("autoSyncMinutes"))
-                          ? integrations.value(QStringLiteral("autoSyncMinutes")).toInt()
-                          : 5;
+  const int rawMins =
+      integrations.contains(QStringLiteral("autoSyncMinutes")) ? integrations.value(QStringLiteral("autoSyncMinutes")).toInt() : 5;
   const int mins = qBound(0, rawMins, heap::integrations::kMaxAutoSyncMinutes);
   if(m_syncTimer) {
     if(mins > 0 && !m_syncProviders.empty()) {
@@ -21916,9 +21949,8 @@ void AppController::saveLastTrackerSync() const {
 
 void AppController::autoSyncTickAt(const QDateTime& now) {
   const QVariantMap integrations = settingsMap().value(QStringLiteral("integrations")).toMap();
-  const int rawMins = integrations.contains(QStringLiteral("autoSyncMinutes"))
-                          ? integrations.value(QStringLiteral("autoSyncMinutes")).toInt()
-                          : 5;
+  const int rawMins =
+      integrations.contains(QStringLiteral("autoSyncMinutes")) ? integrations.value(QStringLiteral("autoSyncMinutes")).toInt() : 5;
   const int mins = qBound(0, rawMins, heap::integrations::kMaxAutoSyncMinutes);
   if(m_syncProviders.empty() || !heap::integrations::autoSyncDue(m_lastTrackerSync, now, mins)) {
     return;
@@ -22445,33 +22477,34 @@ void AppController::createBranchForTaskInRepo(const QString& taskId, const QStri
   // that does not exist if the checkout fails.
   const QString pendingTaskId = t.id;
   auto* connection = new QMetaObject::Connection;
-  *connection = connect(m_gitWatcher.get(),
-                        &heap::git::GitWatcher::branchCreated,
-                        this,
-                        [this, connection, pendingTaskId, branch, repo](const QString&, const QString& created, bool ok, const QString& error) {
-                          if(created != branch) {
-                            return;  // a different request
-                          }
-                          disconnect(*connection);
-                          delete connection;
+  *connection =
+      connect(m_gitWatcher.get(),
+              &heap::git::GitWatcher::branchCreated,
+              this,
+              [this, connection, pendingTaskId, branch, repo](const QString&, const QString& created, bool ok, const QString& error) {
+                if(created != branch) {
+                  return;  // a different request
+                }
+                disconnect(*connection);
+                delete connection;
 
-                          if(!ok) {
-                            emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
-                            return;
-                          }
-                          m_focusedRepo = repo;
-                          m_focusedBranch = branch;
-                          m_focusedTaskId = pendingTaskId;
-                          emit focusedGitChanged();
-                          const int taskRow = m_tasks.indexOfId(pendingTaskId);
-                          if(taskRow >= 0) {
-                            Task updated = m_tasks.items().at(taskRow);
-                            updated.branch = branch;
-                            m_tasks.upsert(updated);
-                            scheduleSave();
-                          }
-                          emit toast(tr_("git.branchCreated").arg(branch));
-                        });
+                if(!ok) {
+                  emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
+                  return;
+                }
+                m_focusedRepo = repo;
+                m_focusedBranch = branch;
+                m_focusedTaskId = pendingTaskId;
+                emit focusedGitChanged();
+                const int taskRow = m_tasks.indexOfId(pendingTaskId);
+                if(taskRow >= 0) {
+                  Task updated = m_tasks.items().at(taskRow);
+                  updated.branch = branch;
+                  m_tasks.upsert(updated);
+                  scheduleSave();
+                }
+                emit toast(tr_("git.branchCreated").arg(branch));
+              });
 
   QString err;
   if(!m_gitWatcher->createBranch(repo, branch, &err)) {
@@ -22506,25 +22539,26 @@ void AppController::switchBranchForTask(const QString& taskId) {
   const QString branch = t.branch.trimmed();
   const QString pendingTaskId = t.id;
   auto* connection = new QMetaObject::Connection;
-  *connection = connect(m_gitWatcher.get(),
-                        &heap::git::GitWatcher::branchSwitched,
-                        this,
-                        [this, connection, pendingTaskId, branch, repo](const QString&, const QString& switched, bool ok, const QString& error) {
-                          if(switched != branch) {
-                            return;
-                          }
-                          disconnect(*connection);
-                          delete connection;
-                          if(!ok) {
-                            emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
-                            return;
-                          }
-                          m_focusedRepo = repo;
-                          m_focusedBranch = branch;
-                          m_focusedTaskId = pendingTaskId;
-                          emit focusedGitChanged();
-                          emit toast(tr_("git.branchSwitched").arg(branch));
-                        });
+  *connection =
+      connect(m_gitWatcher.get(),
+              &heap::git::GitWatcher::branchSwitched,
+              this,
+              [this, connection, pendingTaskId, branch, repo](const QString&, const QString& switched, bool ok, const QString& error) {
+                if(switched != branch) {
+                  return;
+                }
+                disconnect(*connection);
+                delete connection;
+                if(!ok) {
+                  emit toast(tr_("git.branchFailed").arg(error), QStringLiteral("error"));
+                  return;
+                }
+                m_focusedRepo = repo;
+                m_focusedBranch = branch;
+                m_focusedTaskId = pendingTaskId;
+                emit focusedGitChanged();
+                emit toast(tr_("git.branchSwitched").arg(branch));
+              });
   QString err;
   m_gitWatcher->checkoutBranch(repo, branch, &err);
 }

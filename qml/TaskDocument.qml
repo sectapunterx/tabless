@@ -1664,6 +1664,7 @@ FocusScope {
                                 }
                             }
                             TextChip {
+                                id: labelsChip
                                 objectName: "task-doc-labels"
                                 visible: root._visible("labels")
                                 key: root._key(I18n.t("taskdoc.prop.labels"))
@@ -1671,8 +1672,8 @@ FocusScope {
                                 // Keep tracker labels read-only; local tasks expose ONE unified Tags field.
                                 onClicked: {
                                     if (root._isTicket) return;
-                                    _editing = true;
-                                    forceActiveFocus();
+                                    labelsChip._editing = true;
+                                    labelsChip.focusInput();
                                 }
                                 onCommitted: (text) => {
                                     if (root._isTicket) return;
@@ -3710,7 +3711,8 @@ FocusScope {
         id: tc
         signal committed(string text)
         property bool _editing: false
-        onClicked: { tc._editing = true; tcField.text = tc.value; tcField.forceActiveFocus(); tcField.selectAll(); }
+        function focusInput() { tcField.forceActiveFocus(); tcField.selectAll(); }
+        onClicked: { tc._editing = true; tcField.text = tc.value; tc.focusInput(); }
         DesktopField {
             id: tcField
             visible: tc._editing
@@ -3730,14 +3732,13 @@ FocusScope {
         }
     }
     // A date chip: opens DatePickerPopup, with NLP text entry inside the picker.
-    component DateChip: TextChip {
+    component DateChip: PropertyChip {
         id: dc
         property string field: ""
         onClicked: {
             const cur = dc.field === "due" ? root.task.dueAt : root.task.scheduledAt;
             dcPicker.openAt(root._valid(cur) ? cur : null, dc);
         }
-        onCommitted: (text) => root._applyDate(dc.field, text)
         DatePickerPopup {
             id: dcPicker
             objectName: "task-doc-date-picker-" + dc.field

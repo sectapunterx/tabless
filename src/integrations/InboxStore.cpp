@@ -536,8 +536,7 @@ QVector<InboxItem> parseJiraInboxIssues(const QByteArray& json,
       }
     }
 
-    const bool assignedToMe = heap::git::isSelfAuthor(assigneeName, myHandles) ||
-                              heap::git::isSelfAuthor(assignee, myHandles) ||
+    const bool assignedToMe = heap::git::isSelfAuthor(assigneeName, myHandles) || heap::git::isSelfAuthor(assignee, myHandles) ||
                               heap::git::isSelfAuthor(assigneeEmail, myHandles);
     if(mentioned) {
       item.kind = QStringLiteral("mention");
@@ -552,11 +551,8 @@ QVector<InboxItem> parseJiraInboxIssues(const QByteArray& json,
   return out;
 }
 
-QVector<InboxItem> parseMattermostMentions(const QByteArray& json,
-                                           const QString& host,
-                                           const QString& teamName,
-                                           const QString& myUserId,
-                                           const QString& instanceId) {
+QVector<InboxItem> parseMattermostMentions(
+    const QByteArray& json, const QString& host, const QString& teamName, const QString& myUserId, const QString& instanceId) {
   QVector<InboxItem> out;
   const QJsonDocument doc = QJsonDocument::fromJson(json);
   if(!doc.isObject()) {

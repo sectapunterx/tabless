@@ -175,8 +175,9 @@ Rectangle {
         } else if (fld === "assignee" || fld === "author" || fld === "исполнитель" || fld === "автор") {
             cands = ["me", "none"];
             const peopleModel = AppController.people;
-            if (peopleModel && peopleModel.count !== undefined) {
-                for (let pi = 0; pi < peopleModel.count && pi < 12; pi++) {
+            if (peopleModel && typeof peopleModel.rowCount === "function") {
+                const n = peopleModel.rowCount();
+                for (let pi = 0; pi < n && pi < 12; pi++) {
                     const idx = peopleModel.index(pi, 0);
                     const nm = String(peopleModel.data(idx, Qt.DisplayRole) || "").trim();
                     if (nm.length > 0 && cands.indexOf(nm) < 0) cands.push(nm.indexOf(" ") >= 0 ? "\"" + nm + "\"" : nm);
@@ -763,7 +764,7 @@ Rectangle {
                 visible: searchField.activeFocus && root._acItems.length > 0 && !seenHint.shown
                 background: PopupSurface {}
                 contentItem: Column {
-                    spacing: 2
+                    spacing: Theme.inset
                     Repeater {
                         model: root._acItems
                         delegate: Rectangle {
@@ -807,6 +808,7 @@ Rectangle {
                 closePolicy: QQC.Popup.CloseOnEscape | QQC.Popup.CloseOnPressOutside
                 background: PopupSurface {}
                 function openFor(idx, raw, anchorItem) {
+                    if (!anchorItem) return;
                     const s = String(raw || "");
                     chipEditor.targetIdx = idx;
                     chipEditor.neg = s.length > 1 && s.charAt(0) === "-";

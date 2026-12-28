@@ -21,7 +21,7 @@ QString displayKey(const StandupTask* t, const QString& id) {
 
 QString taskLine(const StandupTask* t, const QString& id, StandupFormat format) {
   const QString shown = displayKey(t, id);
-  const QString key = format == StandupFormat::Slack ? QStringLiteral("`%1`").arg(shown)
+  const QString key = format == StandupFormat::Slack      ? QStringLiteral("`%1`").arg(shown)
                       : format == StandupFormat::Markdown ? QStringLiteral("**%1**").arg(shown)
                                                           : shown;
   if(t == nullptr || t->title.isEmpty()) {

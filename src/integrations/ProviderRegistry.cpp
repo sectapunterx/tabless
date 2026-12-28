@@ -765,9 +765,10 @@ ProviderDescriptor linear() {
   d.bespokeStatusWrite = true;
   d.bespokeCommentWrite = true;
   d.bespokeCreateIssue = true;
-  d.uiFields = {secret(QStringLiteral("token"), QStringLiteral("API key")),
-                plain(QStringLiteral("teamKey"), QStringLiteral("Team key (optional)"), QStringLiteral("ENG — blank = assigned to me"), true),
-                plain(QStringLiteral("host"), QStringLiteral("Endpoint (optional)"), QStringLiteral("https://api.linear.app/graphql"))};
+  d.uiFields = {
+      secret(QStringLiteral("token"), QStringLiteral("API key")),
+      plain(QStringLiteral("teamKey"), QStringLiteral("Team key (optional)"), QStringLiteral("ENG — blank = assigned to me"), true),
+      plain(QStringLiteral("host"), QStringLiteral("Endpoint (optional)"), QStringLiteral("https://api.linear.app/graphql"))};
   d.uiFields += publicOAuthAppFields();
   d.requiredKeys = {QStringLiteral("token")};
   d.secretKeys = {QStringLiteral("token")};

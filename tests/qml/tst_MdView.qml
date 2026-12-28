@@ -179,7 +179,7 @@ and a paragraph
         showMarkdown("");
         wait(50);
         const names = delegateNames();
-        verify(names.length === 0 || names.every(function (n) { return n === "mdBlank"; }),
+        verify(names.length === 0 || names.every(function (n) { return n === "mdBlank" || n === "mdview-find-match"; }),
                "built: [" + names.join(", ") + "]");
     }
 }

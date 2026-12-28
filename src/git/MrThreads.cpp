@@ -211,8 +211,9 @@ QByteArray githubReplyThreadMutation(const QString& threadId, const QString& bod
 }
 
 QByteArray githubResolveThreadMutation(const QString& threadId, bool resolve) {
-  const QString mutation = resolve ? QStringLiteral("mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}")
-                                   : QStringLiteral("mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}");
+  const QString mutation =
+      resolve ? QStringLiteral("mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}")
+              : QStringLiteral("mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}");
   QJsonObject vars{{QStringLiteral("threadId"), threadId}};
   return QJsonDocument(QJsonObject{{QStringLiteral("query"), mutation}, {QStringLiteral("variables"), vars}})
       .toJson(QJsonDocument::Compact);

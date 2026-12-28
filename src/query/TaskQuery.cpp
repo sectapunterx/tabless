@@ -307,10 +307,18 @@ bool compareInt(int lhs, Op op, int rhs) {
 
 int priorityRank(const QString& p) {
   const QString l = p.toLower();
-  if(l == QLatin1String("p0")) return 0;
-  if(l == QLatin1String("p1")) return 1;
-  if(l == QLatin1String("p2")) return 2;
-  if(l == QLatin1String("p3")) return 3;
+  if(l == QLatin1String("p0")) {
+    return 0;
+  }
+  if(l == QLatin1String("p1")) {
+    return 1;
+  }
+  if(l == QLatin1String("p2")) {
+    return 2;
+  }
+  if(l == QLatin1String("p3")) {
+    return 3;
+  }
   return -1;
 }
 
@@ -643,8 +651,8 @@ TaskQuery TaskQuery::compile(const QString& text,
           cl.op = Op::Eq;
         }
       }
-    } else if(cl.field == QLatin1String("deadline") || cl.field == QLatin1String("scheduled") ||
-              cl.field == QLatin1String("created") || cl.field == QLatin1String("updated")) {
+    } else if(cl.field == QLatin1String("deadline") || cl.field == QLatin1String("scheduled") || cl.field == QLatin1String("created") ||
+              cl.field == QLatin1String("updated")) {
       const QString v = cl.values.first();
       if(v == QLatin1String("none")) {
         cl.special = QStringLiteral("none");
@@ -877,9 +885,13 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
     const QString a = foldSearch(t.assignee);
     for(const QString& v : c.values) {
       if(v == QLatin1String("none")) {
-        if(a.isEmpty()) return true;
+        if(a.isEmpty()) {
+          return true;
+        }
       } else if(v == QLatin1String("me")) {
-        if(!a.isEmpty() && (m_meNames.isEmpty() ? false : m_meNames.contains(a))) return true;
+        if(!a.isEmpty() && (m_meNames.isEmpty() ? false : m_meNames.contains(a))) {
+          return true;
+        }
       } else if(!a.isEmpty() && a.contains(v)) {
         return true;
       }
@@ -890,9 +902,13 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
     const QString a = foldSearch(t.externalMeta.author);
     for(const QString& v : c.values) {
       if(v == QLatin1String("none")) {
-        if(a.isEmpty()) return true;
+        if(a.isEmpty()) {
+          return true;
+        }
       } else if(v == QLatin1String("me")) {
-        if(!a.isEmpty() && (m_meNames.isEmpty() ? false : m_meNames.contains(a))) return true;
+        if(!a.isEmpty() && (m_meNames.isEmpty() ? false : m_meNames.contains(a))) {
+          return true;
+        }
       } else if(!a.isEmpty() && a.contains(v)) {
         return true;
       }
@@ -1027,8 +1043,8 @@ bool TaskQuery::clauseMatches(const Clause& c, const Task& t, const QString& hay
     }
     return false;
   }
-  if(c.field == QLatin1String("deadline") || c.field == QLatin1String("scheduled") ||
-     c.field == QLatin1String("created") || c.field == QLatin1String("updated")) {
+  if(c.field == QLatin1String("deadline") || c.field == QLatin1String("scheduled") || c.field == QLatin1String("created") ||
+     c.field == QLatin1String("updated")) {
     QDateTime at;
     if(c.field == QLatin1String("scheduled")) {
       at = t.scheduledAt;

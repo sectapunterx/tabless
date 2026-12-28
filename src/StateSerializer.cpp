@@ -604,14 +604,15 @@ CalEvent eventFromJson(const QJsonObject& o, const QString& fallbackProfileId) {
   e.etag = o["etag"].toString();
   e.remoteHref = o["remoteHref"].toString();
   e.conferenceUrl = o["conferenceUrl"].toString();
-  static const QSet<QString> kKnown = {
-      QStringLiteral("id"),           QStringLiteral("title"),        QStringLiteral("type"),            QStringLiteral("start"),
-      QStringLiteral("end"),          QStringLiteral("attendees"),    QStringLiteral("date"),            QStringLiteral("taskId"),
-      QStringLiteral("profileId"),    QStringLiteral("context"),      QStringLiteral("allDay"),          QStringLiteral("endDate"),
-      QStringLiteral("rrule"),        QStringLiteral("exdates"),      QStringLiteral("masterId"),        QStringLiteral("originalDate"),
-      QStringLiteral("tz"),           QStringLiteral("location"),     QStringLiteral("notes"),           QStringLiteral("url"),
-      QStringLiteral("reminderMinutes"), QStringLiteral("response"),  QStringLiteral("attendeeList"),    QStringLiteral("calendarId"),
-      QStringLiteral("etag"),         QStringLiteral("remoteHref"),   QStringLiteral("conferenceUrl")};
+  static const QSet<QString> kKnown = {QStringLiteral("id"),           QStringLiteral("title"),        QStringLiteral("type"),
+                                       QStringLiteral("start"),        QStringLiteral("end"),          QStringLiteral("attendees"),
+                                       QStringLiteral("date"),         QStringLiteral("taskId"),       QStringLiteral("profileId"),
+                                       QStringLiteral("context"),      QStringLiteral("allDay"),       QStringLiteral("endDate"),
+                                       QStringLiteral("rrule"),        QStringLiteral("exdates"),      QStringLiteral("masterId"),
+                                       QStringLiteral("originalDate"), QStringLiteral("tz"),           QStringLiteral("location"),
+                                       QStringLiteral("notes"),        QStringLiteral("url"),          QStringLiteral("reminderMinutes"),
+                                       QStringLiteral("response"),     QStringLiteral("attendeeList"), QStringLiteral("calendarId"),
+                                       QStringLiteral("etag"),         QStringLiteral("remoteHref"),   QStringLiteral("conferenceUrl")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }

@@ -153,7 +153,7 @@ TestCase {
         tryCompare(tc.win.activeFocusItem, "objectName", "md-block-field");
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier);
         wait(40);
-        compare(focusWithin(), tc.win.smallScreen ? "task-doc-meta-more-area" : "task-doc-add", "Shift+Tab from the text");
+        compare(focusWithin(), "task-doc-att-add", "Shift+Tab from the text");
         compare(AppController.taskById("R3T-1").desc || "", data.desc, "Shift+Tab changed the text");
         // On backward past the top: round to the document's end, never to
         // the board behind it.

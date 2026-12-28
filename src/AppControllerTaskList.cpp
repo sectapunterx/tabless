@@ -17,11 +17,8 @@ QVariant dateOrNull(const QDateTime& d) {
 
 }  // namespace
 
-QVariantList AppController::taskListRows(const QString& query,
-                                         const QStringList& priorities,
-                                         bool showArchived,
-                                         const QString& groupBy,
-                                         const QString& sortBy) const {
+QVariantList AppController::taskListRows(
+    const QString& query, const QStringList& priorities, bool showArchived, const QString& groupBy, const QString& sortBy) const {
   heap::savedviews::SavedView v;
   v.query = query;
   v.priorities = priorities;

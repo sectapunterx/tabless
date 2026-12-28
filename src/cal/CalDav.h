@@ -57,7 +57,7 @@ struct CalendarInfo {
 };
 
 struct Multistatus {
-  bool ok = false;  // a DAV:multistatus document at all
+  bool ok = false;    // a DAV:multistatus document at all
   QString syncToken;  // collection-level <d:sync-token> (RFC 6578)
   QVector<Response> responses;
 };

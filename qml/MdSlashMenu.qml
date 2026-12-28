@@ -148,8 +148,8 @@ AppMenu {
             if (/[A-Za-z0-9А-Яа-яЁё_-]/.test(ch)) {
                 menu.filterText += ch;
                 for (let i = 0; i < menu.count; i++) {
-                    const it = menu.itemAt(i);
-                    if (it && it.visible && it.enabled && it.triggered !== undefined) {
+                    const it = menu.itemAt(i) as QQC.MenuItem;
+                    if (it && it.visible && it.enabled) {
                         menu.currentIndex = i;
                         break;
                     }
@@ -207,6 +207,23 @@ AppMenu {
     // Qt 6.9): run that late, this cleared the new slashAt and took the
     // keyboard back, which closed the menu just opened and left the "/" in
     // the text.
+    property var _filterHeader: null
+    Component {
+        id: filterHeaderComp
+        AppMenuHeader {
+            text: "/" + menu.filterText
+        }
+    }
+    onFilterTextChanged: {
+        if (menu.filterText.length > 0 && !menu._filterHeader) {
+            menu._filterHeader = filterHeaderComp.createObject(menu);
+            if (menu._filterHeader) menu.insertItem(0, menu._filterHeader);
+        } else if (menu.filterText.length === 0 && menu._filterHeader) {
+            menu.removeItem(menu._filterHeader);
+            menu._filterHeader.destroy();
+            menu._filterHeader = null;
+        }
+    }
     onClosed: {
         // The table's rows go with it, unless it is open again already.
         if (!menu.visible) {
@@ -220,11 +237,6 @@ AppMenu {
             menu.slashAt = -1;
             if (menu.live && menu.field.visible && !menu.field.activeFocus) menu.field.forceActiveFocus();
         });
-    }
-    AppMenuHeader {
-        visible: menu.filterText.length > 0
-        height: visible ? implicitHeight : 0
-        text: "/" + menu.filterText
     }
     AppMenuItem { objectName: "md-slash-check"; text: I18n.t("md.slash.checklist"); keyText: "[]"; visible: menu._matches("checklist task todo [] check " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("- [ ] ") }
     AppMenuItem { objectName: "md-slash-h1"; text: I18n.t("md.slash.h1"); keyText: "#"; visible: menu._matches("h1 heading title header # " + text); height: visible ? implicitHeight : 0; onTriggered: menu.put("# ") }

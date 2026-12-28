@@ -2550,8 +2550,9 @@ ApplicationWindow {
     Connections {
         target: AppController
         function onImmersionChanged() {
+            const cw = companionLoader.item as CompanionWindow;
             if (AppController.immersion && immersionView.compactMode) win._showFocusPill();
-            else if (!AppController.immersion && companionLoader.item && companionLoader.item.isPill) companionLoader.item.hide();
+            else if (!AppController.immersion && cw && cw.isPill) cw.hide();
         }
         function onTimerIdleDetected(taskId, taskTitle, idleStart, resumeAt, idleMinutes) {
             timerIdleDialog.showFor(taskId, taskTitle, idleStart, resumeAt, idleMinutes);
@@ -2560,8 +2561,9 @@ ApplicationWindow {
     Connections {
         target: immersionView
         function onCompactModeChanged() {
+            const cw = companionLoader.item as CompanionWindow;
             if (AppController.immersion && immersionView.compactMode) win._showFocusPill();
-            else if (companionLoader.item && companionLoader.item.isPill) companionLoader.item.hide();
+            else if (cw && cw.isPill) cw.hide();
         }
     }
     function _showFocusPill() {
@@ -3109,6 +3111,7 @@ ApplicationWindow {
 
     CommandPalette {
         id: cmdPalette
+        onClosed: Qt.callLater(function () { if (!win._modalOpen && !win._focusInPopup) win.focusActiveView(); })
         onCommandRequested: (id) => win.runCommand(id)
         // The command line (APP-267): the task the cursor was on, the found
         // filter shown in Tasks or saved as a view, nothing found → a task.
@@ -4481,8 +4484,9 @@ ApplicationWindow {
         target: retroDialogLoader.item
         ignoreUnknownSignals: true
         function onTaskActivated(id, profileId) {
-            if (profileId && profileId.length > 0 && profileId !== AppController.activeProfileId)
-                win.openInProfile(id, profileId);
+            const pid = String(profileId || "");
+            if (pid.length > 0 && pid !== AppController.activeProfileId)
+                win.openInProfile(id, pid);
             else
                 win.showTask(AppController.taskById(id));
         }

@@ -444,12 +444,12 @@ TestCase {
         const a = note("Filter alpha", "# Filter alpha\n\n");
         note("Filter beta", "# Filter beta\n\n");
         const nv = liveNotes(a);
-        nv.focusSearch();
+        findChild(nv, "notes-list-pane").focusFilter();
         typeStr("Filter beta");
         keyClick(Qt.Key_Return);
         tryVerify(function () { return focusedField() !== null; });
         compare(nv._activeTitle, "Filter beta");
-        nv.focusSearch();
+        findChild(nv, "notes-list-pane").focusFilter();
         keyClick(Qt.Key_Escape);
         compare(findChild(nv, "note-filter").text, "");
         keyClick(Qt.Key_Escape);

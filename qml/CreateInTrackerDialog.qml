@@ -81,8 +81,8 @@ Popup {
         spacing: Theme.spMd
 
         DialogHeader {
-            title: I18n.t("tracker.create.title")
-            onCloseClicked: root.close()
+            Layout.fillWidth: true
+            text: I18n.t("tracker.create.title")
         }
 
         ColumnLayout {
@@ -206,24 +206,26 @@ Popup {
 
         DialogFooter {
             Layout.fillWidth: true
-            Layout.bottomMargin: Theme.inset
-            Layout.leftMargin: Theme.inset
-            Layout.rightMargin: Theme.inset
-            cancelLabel: I18n.t("common.cancel")
-            okLabel: root._busy ? I18n.t("tracker.create.creating") : I18n.t("tracker.create.submit")
-            okEnabled: !root._busy && root.providerId.length > 0 && titleField.text.trim().length > 0
-            onCanceled: root.close()
-            onAccepted: {
-                root._busy = true;
-                root._error = "";
-                const labels = labelsField.text.split(",").map(s => s.trim()).filter(s => s.length > 0);
-                AppController.createIssueInTracker(root.providerId,
-                                                     projectField.text.trim(),
-                                                     titleField.text.trim(),
-                                                     bodyField.text,
-                                                     parentField.text.trim(),
-                                                     labels,
-                                                     "");
+            PillButton {
+                text: I18n.t("common.cancel")
+                onClicked: root.close()
+            }
+            PillButton {
+                primary: true
+                text: root._busy ? I18n.t("tracker.create.creating") : I18n.t("tracker.create.submit")
+                enabled: !root._busy && root.providerId.length > 0 && titleField.text.trim().length > 0
+                onClicked: {
+                    root._busy = true;
+                    root._error = "";
+                    const labels = labelsField.text.split(",").map(s => s.trim()).filter(s => s.length > 0);
+                    AppController.createIssueInTracker(root.providerId,
+                                                         projectField.text.trim(),
+                                                         titleField.text.trim(),
+                                                         bodyField.text,
+                                                         parentField.text.trim(),
+                                                         labels,
+                                                         "");
+                }
             }
         }
     }

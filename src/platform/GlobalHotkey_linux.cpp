@@ -382,12 +382,8 @@ class PortalHotkey : public GlobalHotkey {
                                                                 {QStringLiteral("preferred_trigger"), it.value()}}});
     }
     const QString token = newToken();
-    QDBusConnection::sessionBus().connect(kPortalService,
-                                          requestPath(token),
-                                          kRequestInterface,
-                                          QStringLiteral("Response"),
-                                          this,
-                                          SLOT(onBindResponse(uint, QVariantMap)));
+    QDBusConnection::sessionBus().connect(
+        kPortalService, requestPath(token), kRequestInterface, QStringLiteral("Response"), this, SLOT(onBindResponse(uint, QVariantMap)));
     QDBusMessage call = QDBusMessage::createMethodCall(kPortalService, kPortalPath, kShortcutsInterface, QStringLiteral("BindShortcuts"));
     call << QVariant::fromValue(QDBusObjectPath(session_)) << QVariant::fromValue(shortcuts) << QString()
          << QVariantMap{{QStringLiteral("handle_token"), token}};

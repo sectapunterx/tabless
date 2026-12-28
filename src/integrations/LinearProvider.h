@@ -41,6 +41,7 @@ struct LinearState {
   QString type;
   QString teamId;
 };
+
 QVector<LinearState> parseLinearStates(const QByteArray& json);
 
 // Linear GraphQL provider (https://api.linear.app/graphql).
@@ -58,9 +59,11 @@ class LinearProvider : public IntegrationProvider {
   QString id() const override {
     return effectiveId(QStringLiteral("linear"));
   }
+
   QString providerType() const override {
     return QStringLiteral("linear");
   }
+
   QString displayName() const override {
     return QStringLiteral("Linear");
   }
@@ -71,6 +74,7 @@ class LinearProvider : public IntegrationProvider {
   void checkIssue(const QString& externalId, const QString& project) override;
   void fetchComments(const QString& externalId, const QString& project) override;
   void fetchStatuses() override;
+
   void setStatusOverrides(const QHash<QString, QString>& overrides) override {
     m_statusOverrides = overrides;
   }
@@ -78,16 +82,19 @@ class LinearProvider : public IntegrationProvider {
   bool canLookUpIssues() const override {
     return true;
   }
+
   void lookUpIssues(const QStringList& externalIds) override;
 
   bool canPostComments() const override {
     return true;
   }
+
   void postComment(const QString& externalId, const QString& project, const QString& body) override;
 
   bool canCreateIssue() const override {
     return true;
   }
+
   void createIssue(const QString& project,
                    const QString& title,
                    const QString& body,
