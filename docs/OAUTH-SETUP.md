@@ -48,7 +48,7 @@ restriction the provider imposes, not Tabless.
 
 ### Jira Cloud — `HEAP_OAUTH_JIRA_CLIENT_ID` + `_CLIENT_SECRET`
 
-1. <https://developer.atlassian.com/console/myapps/> → **Create → OAuth 2.0 integration**, name it `heap`.
+1. <https://developer.atlassian.com/console/myapps/> → **Create → OAuth 2.0 integration**, name it `Tabless`.
    Pick **Access type: Resource-level** — the token is then scoped to the one
    site the user selects while authorizing, which is exactly what
    `pickJiraSite()` expects. Account-level would hand Tabless every site on the
@@ -90,7 +90,7 @@ anything. Create or join one first, then come back.
 
 1. <https://trello.com/power-ups/admin> → **New**. Pick *"My app doesn't use
    Power-Up capabilities"* — a REST integration needs no Power-Up, and choosing
-   it also drops the mandatory iframe-connector URL. Name it `heap` and pick
+   it also drops the mandatory iframe-connector URL. Name it `Tabless` and pick
    your Workspace. **Email, Support contact and Author are all required**; the
    Create button stays disabled until they are filled.
 2. In the app, **Authorization → Trello Auth → Generate a new Trello Auth API
@@ -183,7 +183,7 @@ Only if you want to point Tabless at your *own* Sentry application:
    application at all — the credentials panel shows a Client ID and nothing
    else. (The type is fixed at creation: an existing Confidential application
    cannot be converted, so this has to be a new one.)
-3. Sentry auto-fills a random two-word Name; replace it with `heap`. Authorized
+3. Sentry auto-fills a random two-word Name; replace it with `Tabless`. Authorized
    Redirect URIs: `http://127.0.0.1:51789/`. Both fields save on blur — a green
    *Changes applied* toast is the confirmation, there is no Save button.
 4. Put the Client ID in the card's **OAuth client ID** field under Advanced, or
@@ -206,7 +206,7 @@ page below simply will not exist.
    It used to be called *OAuth consumers*; older docs and the URL
    `/workspace/settings/api` are both dead — the page is now
    `/workspace/settings/oauth-clients`.
-2. **Details** tab: Name `heap`. The other fields (description, EULA, privacy
+2. **Details** tab: Name `Tabless`. The other fields (description, EULA, privacy
    URL) are optional.
 3. **Authorization** tab: tick **Authorization code**. *Refresh token* then
    ticks itself and greys out, and a **Callback URL** field appears — fill in

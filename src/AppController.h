@@ -10,6 +10,7 @@
 #include "i18n/I18nCatalog.h"
 #include "integrations/CiNotify.h"
 #include "integrations/FetchBackoff.h"
+#include "integrations/InboxStore.h"
 #include "integrations/IntegrationTypes.h"
 #include "integrations/LiveSync.h"
 #include "integrations/SyncHealth.h"
@@ -949,6 +950,57 @@ class AppController : public QObject {
   // unless the user turned it on; ignored for a tracker that cannot.
   Q_INVOKABLE bool trackerContentWriteEnabled(const QString& providerId) const;
   Q_INVOKABLE void setTrackerContentWriteEnabled(const QString& providerId, bool enabled);
+  // ── Unified Tracker Inbox & Opt-in Write-Back ──
+  Q_PROPERTY(int inboxUnreadCount READ inboxUnreadCount NOTIFY inboxChanged)
+  Q_INVOKABLE QVariantList inboxItems(const QString& sourceFilter = QStringLiteral("all"),
+                                      const QString& kindFilter = QStringLiteral("all"),
+                                      bool includeRead = false) const;
+  Q_INVOKABLE int inboxUnreadCount() const;
+  Q_INVOKABLE void refreshInboxNow();
+  Q_INVOKABLE bool markInboxItemRead(const QString& itemId);
+  Q_INVOKABLE int markAllInboxRead(const QString& sourceFilter = QStringLiteral("all"));
+  Q_INVOKABLE bool snoozeInboxItem(const QString& itemId, int hours = 16);
+  Q_INVOKABLE bool unsnoozeInboxItem(const QString& itemId);
+  Q_INVOKABLE void replyToInboxItem(const QString& itemId, const QString& body);
+  Q_INVOKABLE QString createTaskFromInboxItem(const QString& itemId);
+
+  // Opt-in write-back switches (read-only by default, per tracker/instance).
+  Q_INVOKABLE bool trackerCanPostComments(const QString& providerId) const;
+  Q_INVOKABLE bool trackerCommentWriteEnabled(const QString& providerId) const;
+  Q_INVOKABLE bool taskCommentWriteEnabled(const QString& taskId) const;
+  Q_INVOKABLE void setTrackerCommentWriteEnabled(const QString& providerId, bool enabled);
+  Q_INVOKABLE void postTrackerComment(const QString& taskId, const QString& body);
+
+  Q_INVOKABLE bool trackerCanCreateIssue(const QString& providerId) const;
+  Q_INVOKABLE bool trackerCreateIssueEnabled(const QString& providerId) const;
+  Q_INVOKABLE void setTrackerCreateIssueEnabled(const QString& providerId, bool enabled);
+  Q_INVOKABLE void createIssueInTracker(const QString& providerId,
+                                        const QString& project,
+                                        const QString& title,
+                                        const QString& body,
+                                        const QString& parentId = QString(),
+                                        const QStringList& labels = {},
+                                        const QString& priority = QString());
+
+  Q_INVOKABLE bool trackerCanLogWork(const QString& providerId) const;
+  Q_INVOKABLE bool trackerWorklogWriteEnabled(const QString& providerId) const;
+  Q_INVOKABLE void setTrackerWorklogWriteEnabled(const QString& providerId, bool enabled);
+  Q_INVOKABLE void pushTaskWorklog(const QString& taskId, qint64 seconds, const QString& comment = QString());
+
+  Q_INVOKABLE bool trackerCanUploadAttachment(const QString& providerId) const;
+  Q_INVOKABLE bool trackerAttachmentWriteEnabled(const QString& providerId) const;
+  Q_INVOKABLE void setTrackerAttachmentWriteEnabled(const QString& providerId, bool enabled);
+  Q_INVOKABLE void uploadTrackerAttachment(const QString& taskId, const QString& filePath);
+  Q_INVOKABLE void downloadTrackerAttachment(const QString& taskId, const QString& attachmentId, const QString& fileName);
+
+  Q_INVOKABLE bool trackerInboxReadWriteEnabled(const QString& providerId) const;
+  Q_INVOKABLE void setTrackerInboxReadWriteEnabled(const QString& providerId, bool enabled);
+
+  // Multi-instance / multi-account support (backward compatible with legacy bare provider IDs).
+  Q_INVOKABLE QVariantList integrationInstances() const;
+  Q_INVOKABLE QString addIntegrationInstance(const QString& providerType, const QString& label);
+  Q_INVOKABLE bool removeIntegrationInstance(const QString& instanceId);
+
   // This card's ticket can be edited from here now: an issue (not a merge /
   // pull request), still in the filter, its tracker connected, able and
   // switched on.
@@ -2932,6 +2984,12 @@ class AppController : public QObject {
   // A picture of a tracker ticket's text arrived or failed (dogfood
   // 2026-10-20): trackerDescription reads differently now.
   void trackerImagesChanged();
+  void inboxChanged();
+  void trackerCommentPosted(const QString& taskId, bool ok, const QString& error);
+  void trackerIssueCreated(const QString& providerId, bool ok, const QString& error, const QString& externalId, const QString& url);
+  void trackerWorklogPushed(const QString& taskId, bool ok, const QString& error);
+  void trackerAttachmentUploaded(const QString& taskId, bool ok, const QString& error);
+  void trackerAttachmentDownloaded(const QString& taskId, const QString& localPath, const QString& error);
   void ciJobsLoaded(const QString& taskId, const QVariantList& jobs, const QString& error);
   void ciLogLoaded(const QString& taskId, const QString& jobId, const QString& text, const QString& error);
   void ciAnnotationsLoaded(const QString& taskId, const QString& checkRunId, const QVariantList& annotations, const QString& error);
@@ -3818,6 +3876,13 @@ class AppController : public QObject {
   QTimer* m_syncTimer = nullptr;
   QDateTime m_lastTrackerSync;
   QString autoSyncFilePath() const;
+  // Persistent unified tracker inbox (inbox.json).
+  mutable heap::integrations::InboxStore m_inbox;
+  mutable bool m_inboxLoaded = false;
+  QString inboxFilePath() const;
+  void ensureInboxLoaded() const;
+  void saveInbox() const;
+  void evaluateLocalTicketWaits();
   void loadLastTrackerSync();
   void saveLastTrackerSync() const;
 

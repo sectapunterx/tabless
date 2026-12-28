@@ -12,6 +12,8 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <memory>
+
 namespace heap::integrations {
 
 namespace {
@@ -191,7 +193,7 @@ void TrelloProvider::fetchCards(const QHash<QString, QString>& listNames) {
   const QUrl url = trelloUrl(path,
                              m_key,
                              m_token,
-                             {{QStringLiteral("fields"), QStringLiteral("name,desc,idList,url,dateLastActivity,labels,due,badges")},
+                             {{QStringLiteral("fields"), QStringLiteral("name,desc,idList,idBoard,url,dateLastActivity,labels,due,badges")},
                               {QStringLiteral("members"), QStringLiteral("true")},
                               {QStringLiteral("member_fields"), QStringLiteral("fullName")}});
   QNetworkReply* reply = m_nam->get(trelloRequest(url));
@@ -201,8 +203,45 @@ void TrelloProvider::fetchCards(const QHash<QString, QString>& listNames) {
       emit pullFailed(replyHttpStatus(reply), describeReplyError(reply));
       return;
     }
+    const QByteArray raw = reply->readAll();
+    // When no single board is configured, resolve list names from each unique
+    // board present in the returned cards so statuses aren't left empty.
+    if(m_board.isEmpty() && listNames.isEmpty()) {
+      QStringList boardIds;
+      const QJsonArray arr = QJsonDocument::fromJson(raw).array();
+      for(const QJsonValue& v : arr) {
+        const QString bid = v.toObject().value(QStringLiteral("idBoard")).toString();
+        if(!bid.isEmpty() && !boardIds.contains(bid) && boardIds.size() < 10) {
+          boardIds.append(bid);
+        }
+      }
+      if(!boardIds.isEmpty()) {
+        auto merged = std::make_shared<QHash<QString, QString>>();
+        auto pending = std::make_shared<int>(static_cast<int>(boardIds.size()));
+        for(const QString& bid : boardIds) {
+          QNetworkReply* lr = m_nam->get(trelloRequest(trelloUrl(QStringLiteral("/boards/") + bid + QStringLiteral("/lists"),
+                                                                 m_key,
+                                                                 m_token,
+                                                                 {{QStringLiteral("fields"), QStringLiteral("name")}})));
+          connect(lr, &QNetworkReply::finished, this, [this, lr, raw, merged, pending]() {
+            lr->deleteLater();
+            if(lr->error() == QNetworkReply::NoError) {
+              const QHash<QString, QString> names = parseTrelloLists(lr->readAll());
+              for(auto it = names.constBegin(); it != names.constEnd(); ++it) {
+                merged->insert(it.key(), it.value());
+              }
+            }
+            if(--(*pending) == 0) {
+              setLastPullComplete(true);
+              emit tasksFetched(parseTrelloCards(raw, *merged));
+            }
+          });
+        }
+        return;
+      }
+    }
     setLastPullComplete(true);
-    emit tasksFetched(parseTrelloCards(reply->readAll(), listNames));
+    emit tasksFetched(parseTrelloCards(raw, listNames));
   });
 }
 

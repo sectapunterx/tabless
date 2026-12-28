@@ -1,5 +1,6 @@
 #pragma once
 
+#include "integrations/InboxStore.h"
 #include "integrations/IntegrationTypes.h"
 
 #include <QByteArray>
@@ -74,11 +75,14 @@ class MattermostClient : public QObject {
   void logout();
   // Walk my teams → channels → members → users. Emits contactsFetched.
   void fetchContacts();
+  // Opt-in @mentions polling across my teams (POST /teams/{id}/posts/search).
+  void fetchMentions();
 
  signals:
   void connectionTested(bool ok, const QString& error);
   void loggedIn(bool ok, const QString& token, const QString& error);
   void contactsFetched(const QVector<heap::integrations::ExternalContact>& contacts);
+  void mentionsFetched(const QVector<heap::integrations::InboxItem>& items, const QString& error);
   void failed(int httpStatus, const QString& error);
 
  private:

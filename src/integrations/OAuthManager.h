@@ -108,6 +108,8 @@ class OAuthManager : public QObject {
     quint16 redirectPort = kRedirectPort;
     // Which loopback literal to advertise — see OAuthConfig::redirectHost.
     QString redirectHost = QStringLiteral("127.0.0.1");
+    // RFC 8252 §7.3 fallback: when true and redirectPort is busy, bind port 0.
+    bool allowDynamicPortFallback = false;
   };
 
   // Fixed loopback port for the OAuth redirect. Users must register

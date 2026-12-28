@@ -1,6 +1,7 @@
 #include "integrations/GithubProvider.h"
 #include "integrations/GitlabProvider.h"
 #include "integrations/JiraProvider.h"
+#include "integrations/LinearProvider.h"
 #include "integrations/OAuthClients.h"
 #include "integrations/ProviderRegistry.h"
 #include "integrations/RestIssueProvider.h"
@@ -147,15 +148,18 @@ ProviderDescriptor github() {
   d.color = QStringLiteral("#5a6371");
   d.icon = QStringLiteral("GH");
   d.descKey = QStringLiteral("settings.int.github.desc");
-  d.uiFields = {plain(QStringLiteral("repo"), QStringLiteral("Repo"), QStringLiteral("org/name"), true),
+  d.flagship = true;
+  d.uiFields = {plain(QStringLiteral("host"), QStringLiteral("Host (Enterprise)"), QStringLiteral("https://api.github.com")),
+                plain(QStringLiteral("repo"), QStringLiteral("Repo"), QStringLiteral("org/name"), true),
                 secret(QStringLiteral("token"), QStringLiteral("Access token")),
                 plain(QStringLiteral("clientId"), QStringLiteral("OAuth client ID"), QStringLiteral("Iv1.… (for browser sign-in)"), true),
                 secret(QStringLiteral("clientSecret"), QStringLiteral("OAuth client secret")),
                 plain(QStringLiteral("branchTemplate"), QStringLiteral("Branch template"), QStringLiteral("feature/{id}-{slug}"), true)};
-  // repo is optional: blank pulls issues assigned to the signed-in user.
+  // repo and host are optional: blank pulls issues assigned to the signed-in user on github.com.
   d.requiredKeys = {QStringLiteral("token")};
   d.secretKeys = {QStringLiteral("token"), QStringLiteral("clientSecret")};
-  d.baseUrlTemplate = QStringLiteral("https://api.github.com");
+  d.baseUrlTemplate = QStringLiteral("{host}");
+  d.baseUrlFallback = QStringLiteral("https://api.github.com");
   d.auth.kind = AuthKind::HeaderToken;
   d.auth.tokenPrefix = "token ";
   d.auth.extraHeaders = {{"Accept", "application/vnd.github+json"}, {"X-GitHub-Api-Version", "2022-11-28"}};
@@ -189,6 +193,13 @@ ProviderDescriptor github() {
   d.pushPathTemplate = QStringLiteral("/repos/{repo}/issues/{externalId}");
   d.pushBodyTemplate = R"({"state":"{state}"})";
   d.pushMap = githubStateForColumn;
+  d.postCommentPathTemplate = QStringLiteral("/repos/{repo}/issues/{externalId}/comments");
+  d.createIssuePathTemplate = QStringLiteral("/repos/{repo}/issues");
+  d.probePathTemplate = QStringLiteral("/repos/{repo}/issues?since={since:enc}&sort=updated&direction=desc&per_page=1");
+  d.probeSelfPathTemplate = QStringLiteral("/issues?filter=assigned&since={since:enc}&sort=updated&direction=desc&per_page=1");
+  d.probeUpdatedField = QStringLiteral("updated_at");
+  d.probeUseEtag = true;
+  d.inboxStyle = QStringLiteral("github");
   d.issuePathTemplate = QStringLiteral("/repos/{repo}/issues/{externalId}");
   d.selfUserPath = QStringLiteral("/user");
   d.selfLoginKey = QStringLiteral("login");
@@ -210,6 +221,7 @@ ProviderDescriptor gitlab() {
   d.color = QStringLiteral("#e2683c");
   d.icon = QStringLiteral("▲");
   d.descKey = QStringLiteral("settings.int.gitlab.desc");
+  d.flagship = true;
   d.uiFields = {plain(QStringLiteral("host"), QStringLiteral("Host"), QStringLiteral("https://gitlab.com")),
                 plain(QStringLiteral("projectId"), QStringLiteral("Project"), QStringLiteral("12345 or group/name"), true),
                 secret(QStringLiteral("token"), QStringLiteral("Access token")),
@@ -251,6 +263,14 @@ ProviderDescriptor gitlab() {
   d.pushMethod = QStringLiteral("PUT");
   d.pushPathTemplate = QStringLiteral("/api/v4/projects/{projectId:enc}/issues/{externalId}?state_event={state}");
   d.pushMap = gitlabStateEventForColumn;
+  d.postCommentPathTemplate = QStringLiteral("/api/v4/projects/{projectId:enc}/issues/{externalId}/notes");
+  d.createIssuePathTemplate = QStringLiteral("/api/v4/projects/{projectId:enc}/issues");
+  d.probePathTemplate =
+      QStringLiteral("/api/v4/projects/{projectId:enc}/issues?updated_after={since:enc}&order_by=updated_at&sort=desc&per_page=1");
+  d.probeSelfPathTemplate =
+      QStringLiteral("/api/v4/issues?scope=assigned_to_me&updated_after={since:enc}&order_by=updated_at&sort=desc&per_page=1");
+  d.probeUpdatedField = QStringLiteral("updated_at");
+  d.inboxStyle = QStringLiteral("gitlab");
   d.issuePathTemplate = QStringLiteral("/api/v4/projects/{projectId:enc}/issues/{externalId}");
   d.selfUserPath = QStringLiteral("/api/v4/user");
   d.selfLoginKey = QStringLiteral("username");
@@ -279,6 +299,7 @@ ProviderDescriptor giteaLike(const QString& id,
   d.color = color;
   d.icon = icon;
   d.descKey = descKey;
+  d.flagship = true;
   d.uiFields = {plain(QStringLiteral("host"), QStringLiteral("Host"), hostPlaceholder),
                 plain(QStringLiteral("repo"), QStringLiteral("Repo"), QStringLiteral("owner/name"), true),
                 secret(QStringLiteral("token"), QStringLiteral("Access token")),
@@ -291,7 +312,7 @@ ProviderDescriptor giteaLike(const QString& id,
   d.auth.tokenPrefix = "token ";
   d.auth.extraHeaders = {{"Accept", "application/json"}};
   d.listPathTemplate = QStringLiteral("/api/v1/repos/{repo}/issues?state=all&type=issues&limit=50");
-  d.selfListPathTemplate = QStringLiteral("/api/v1/repos/issues/search?state=all&type=issues&limit=50");
+  d.selfListPathTemplate = QStringLiteral("/api/v1/repos/issues/search?state=all&type=issues&assigned=true&limit=50");
   d.paging.style = PageStyle::LinkHeader;
   d.scopeKey = QStringLiteral("repo");
   // Gitea/Forgejo support OAuth 2.0 with PKCE.
@@ -327,6 +348,8 @@ ProviderDescriptor giteaLike(const QString& id,
   d.pushPathTemplate = QStringLiteral("/api/v1/repos/{repo}/issues/{externalId}");
   d.pushBodyTemplate = R"({"state":"{state}"})";
   d.pushMap = githubStateForColumn;  // Gitea state is "open"/"closed" like GitHub
+  d.postCommentPathTemplate = QStringLiteral("/api/v1/repos/{repo}/issues/{externalId}/comments");
+  d.createIssuePathTemplate = QStringLiteral("/api/v1/repos/{repo}/issues");
   d.issuePathTemplate = QStringLiteral("/api/v1/repos/{repo}/issues/{externalId}");
   d.selfUserPath = QStringLiteral("/api/v1/user");
   d.selfLoginKey = QStringLiteral("login");
@@ -369,6 +392,8 @@ ProviderDescriptor redmine() {
   d.fields.issueType = QStringLiteral("tracker.name");
   d.fields.project = QStringLiteral("project.name");
   d.fields.milestone = QStringLiteral("fixed_version.name");
+  // Closed issues vanish from status_id=open; look them up before marking goneUpstream.
+  d.issuePathTemplate = QStringLiteral("/issues/{externalId}.json");
   // The journal (comment) count needs include=journals on a per-issue GET.
   return d;  // pull-only
 }
@@ -537,6 +562,7 @@ ProviderDescriptor sentry() {
   d.color = QStringLiteral("#8d5494");
   d.icon = QStringLiteral("S");
   d.descKey = QStringLiteral("settings.int.sentry.desc");
+  d.flagship = true;
   d.uiFields = {secret(QStringLiteral("token"), QStringLiteral("Auth token")),
                 plain(QStringLiteral("org"), QStringLiteral("Org slug"), QStringLiteral("acme")),
                 plain(QStringLiteral("project"), QStringLiteral("Project slug"), QStringLiteral("backend"))};
@@ -618,6 +644,7 @@ ProviderDescriptor bitbucket() {
                               QStringLiteral("https://bitbucket.org/site/oauth2/access_token"),
                               QString(),
                               TokenStyle::BasicAuthForm);
+  d.oauth.dynamicLoopbackPort = true;
   return d;  // pull-only
 }
 
@@ -629,8 +656,12 @@ ProviderDescriptor jira() {
   d.icon = QStringLiteral("J");
   d.descKey = QStringLiteral("settings.int.jira.desc");
   d.bespoke = true;
+  d.flagship = true;
   // Status goes back through the issue's workflow transitions (JiraProvider).
   d.bespokeStatusWrite = true;
+  d.bespokeCommentWrite = true;
+  d.bespokeCreateIssue = true;
+  d.inboxStyle = QStringLiteral("jira");
   d.uiFields = {plain(QStringLiteral("baseUrl"), QStringLiteral("Base URL"), QStringLiteral("https://acme.atlassian.net")),
                 // Cloud authenticates an email + API token pair; Server/DC
                 // authenticates a Personal Access Token on its own, so there
@@ -705,6 +736,7 @@ ProviderDescriptor mattermost() {
   d.descKey = QStringLiteral("settings.int.mattermost.desc");
   d.kind = ProviderKind::Directory;
   d.bespoke = true;  // not a RestIssueProvider: there are no issues here
+  d.flagship = true;
   d.uiFields = {plain(QStringLiteral("host"), QStringLiteral("Server URL"), QStringLiteral("https://mm.acme.com")),
                 secret(QStringLiteral("token"), QStringLiteral("Personal access token")),
                 plain(QStringLiteral("channels"),
@@ -718,6 +750,33 @@ ProviderDescriptor mattermost() {
                    plain(QStringLiteral("mfaToken"), QStringLiteral("MFA code (if enabled)"), QStringLiteral("123456"), true)};
   d.requiredKeys = {QStringLiteral("host"), QStringLiteral("token")};
   d.secretKeys = {QStringLiteral("token")};
+  return d;
+}
+
+ProviderDescriptor linear() {
+  ProviderDescriptor d;
+  d.id = QStringLiteral("linear");
+  d.displayName = QStringLiteral("Linear");
+  d.color = QStringLiteral("#5e6ad2");
+  d.icon = QStringLiteral("L");
+  d.descKey = QStringLiteral("settings.int.linear.desc");
+  d.bespoke = true;
+  d.flagship = true;
+  d.bespokeStatusWrite = true;
+  d.bespokeCommentWrite = true;
+  d.bespokeCreateIssue = true;
+  d.uiFields = {secret(QStringLiteral("token"), QStringLiteral("API key")),
+                plain(QStringLiteral("teamKey"), QStringLiteral("Team key (optional)"), QStringLiteral("ENG — blank = assigned to me"), true),
+                plain(QStringLiteral("host"), QStringLiteral("Endpoint (optional)"), QStringLiteral("https://api.linear.app/graphql"))};
+  d.uiFields += publicOAuthAppFields();
+  d.requiredKeys = {QStringLiteral("token")};
+  d.secretKeys = {QStringLiteral("token")};
+  d.oauth = publicOAuth("",
+                        QStringLiteral("https://linear.app/oauth/authorize"),
+                        QStringLiteral("https://linear.app/oauth/token"),
+                        QStringLiteral("read write"),
+                        TokenStyle::FormBody);
+  d.oauth.dynamicLoopbackPort = true;
   return d;
 }
 
@@ -749,13 +808,19 @@ const QVector<ProviderDescriptor>& providerCatalog() {
       bitbucket(),
       // Appended: the catalog order is load-bearing (a test pins github at 0).
       mattermost(),
+      linear(),
   };
   return kCatalog;
 }
 
+QString providerTypeOf(const QString& instanceId) {
+  return instanceId.section(QChar('@'), 0, 0);
+}
+
 const ProviderDescriptor* findDescriptor(const QString& id) {
+  const QString type = providerTypeOf(id);
   for(const ProviderDescriptor& d : providerCatalog()) {
-    if(d.id == id) {
+    if(d.id == type) {
       return &d;
     }
   }
@@ -772,9 +837,13 @@ bool writesStatus(const QString& id) {
 }
 
 std::unique_ptr<IntegrationProvider> makeBespokeProvider(const QString& id, const QVariantMap& cfg, QObject* parent) {
+  const QString type = providerTypeOf(id);
   const bool oauth = cfg.value(QStringLiteral("authMode")).toString() == QStringLiteral("oauth");
-  if(id == QStringLiteral("jira")) {
+  if(type == QStringLiteral("jira")) {
     auto p = std::make_unique<JiraProvider>(parent);
+    if(id != type) {
+      p->setInstanceId(id);
+    }
     if(oauth) {
       // cloudId was resolved from accessible-resources when the browser flow
       // finished; without it there is no API base to talk to.
@@ -790,8 +859,11 @@ std::unique_ptr<IntegrationProvider> makeBespokeProvider(const QString& id, cons
     }
     return p->isConfigured() ? std::move(p) : nullptr;
   }
-  if(id == QStringLiteral("trello")) {
+  if(type == QStringLiteral("trello")) {
     auto p = std::make_unique<TrelloProvider>(parent);
+    if(id != type) {
+      p->setInstanceId(id);
+    }
     // A browser sign-in only hands back the token; the key is the app's own,
     // which the user never sees.
     QString key = cfg.value(QStringLiteral("key")).toString();
@@ -799,6 +871,17 @@ std::unique_ptr<IntegrationProvider> makeBespokeProvider(const QString& id, cons
       key = QString::fromLatin1(HEAP_OAUTH_TRELLO_CLIENT_ID);
     }
     p->setConfig(key, cfg.value(QStringLiteral("token")).toString(), cfg.value(QStringLiteral("board")).toString());
+    return p->isConfigured() ? std::move(p) : nullptr;
+  }
+  if(type == QStringLiteral("linear")) {
+    auto p = std::make_unique<LinearProvider>(parent);
+    if(id != type) {
+      p->setInstanceId(id);
+    }
+    p->setConfig(cfg.value(QStringLiteral("token")).toString(),
+                 cfg.value(QStringLiteral("teamKey")).toString(),
+                 oauth,
+                 cfg.value(QStringLiteral("host")).toString());
     return p->isConfigured() ? std::move(p) : nullptr;
   }
   return nullptr;

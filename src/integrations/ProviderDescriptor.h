@@ -148,6 +148,9 @@ struct OAuthConfig {
   // the IP. The listener binds 127.0.0.1 and accepts either Host header, so
   // this only changes what is advertised.
   QString redirectHost = QStringLiteral("127.0.0.1");
+  // True when the provider follows RFC 8252 dynamic loopback port matching,
+  // allowing fallback to an OS-assigned port if 51789 is busy.
+  bool dynamicLoopbackPort = false;
 
   // The grant this descriptor actually runs. Until every provider is migrated
   // off the `deviceFlow` bool, that bool wins when it is set.
@@ -242,6 +245,7 @@ struct ProviderDescriptor {
   QStringList manualRequiredKeys;
 
   bool bespoke = false;
+  bool flagship = false;  // shown at the top of Settings → Integrations
   ProviderKind kind = ProviderKind::Tracker;
   // Inputs for signing in with a password, rendered apart from uiFields and
   // never persisted anywhere — see AppController::connectWithCredentials.
@@ -295,6 +299,23 @@ struct ProviderDescriptor {
   // Empty path = membership in such a filter cannot be checked.
   QString selfUserPath;
   QString selfLoginKey;
+
+  // Live change probing (integrations/LiveSync.h).
+  QString probePathTemplate;
+  QString probeSelfPathTemplate;
+  QString probeUpdatedField = QStringLiteral("updated_at");
+  QString probeArrayPointer;  // "" = root array
+  bool probeUseEtag = false;
+
+  // Opt-in write-back endpoints (all gated by per-tracker settings, default false).
+  QString postCommentPathTemplate;
+  QString postCommentBodyKey = QStringLiteral("body");
+  bool bespokeCommentWrite = false;
+  QString createIssuePathTemplate;
+  bool bespokeCreateIssue = false;
+
+  // Unified tracker inbox style: "github" | "gitlab" | "jira" | "".
+  QString inboxStyle;
 
   // Optional browser OAuth (see OAuthConfig).
   OAuthConfig oauth;

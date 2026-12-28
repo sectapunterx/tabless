@@ -207,7 +207,7 @@ ColumnLayout {
     // Why nothing here goes back to the tracker, said once and quietly.
     Text {
         Layout.fillWidth: true
-        visible: root.showHead
+        visible: root.showHead && !AppController.taskCommentWriteEnabled(root.taskId)
         textFormat: Text.PlainText
         text: I18n.t("taskdoc.comments.readOnly")
         elide: Text.ElideRight

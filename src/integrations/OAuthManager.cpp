@@ -385,8 +385,10 @@ void OAuthManager::startAuthCode(const Params& params) {
   const QByteArray state = randomToken();
   m_receiver = new LoopbackReceiver(fragment ? LoopbackReceiver::Mode::Fragment : LoopbackReceiver::Mode::Query, state, this);
   if(!m_receiver->listen(params.redirectPort)) {
-    report({false, {}, {}, {}, QStringLiteral("redirect port %1 is busy — close the other app and retry").arg(params.redirectPort)});
-    return;
+    if(!params.allowDynamicPortFallback || params.redirectPort == 0 || !m_receiver->listen(0)) {
+      report({false, {}, {}, {}, QStringLiteral("redirect port %1 is busy — close the other app and retry").arg(params.redirectPort)});
+      return;
+    }
   }
   const QString redirect = redirectUriFor(m_receiver->port(), params.redirectHost);
 

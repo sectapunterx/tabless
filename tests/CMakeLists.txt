@@ -890,6 +890,7 @@ target_link_libraries(heap_update_tests PRIVATE
         Qt6::Qml
         Qt6::Network
         Qt6::NetworkAuth
+        Qt6::Qml
         heap_markdown
         GTest::gtest
         GTest::gtest_main
@@ -914,6 +915,7 @@ target_link_libraries(heap_github_tests PRIVATE
         Qt6::Core
         Qt6::Network
         Qt6::NetworkAuth
+        Qt6::Qml
         heap_markdown
         GTest::gtest
         GTest::gtest_main
@@ -926,6 +928,8 @@ add_executable(heap_jira_tests
         test_jira_status_time.cpp
         test_jira_edit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/InboxStore.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/TicketWaits.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
@@ -946,6 +950,7 @@ target_link_libraries(heap_jira_tests PRIVATE
         Qt6::Core
         Qt6::Network
         Qt6::NetworkAuth
+        Qt6::Qml
         heap_markdown
         GTest::gtest
         GTest::gtest_main
@@ -967,6 +972,7 @@ target_link_libraries(heap_gitlab_tests PRIVATE
         Qt6::Core
         Qt6::Network
         Qt6::NetworkAuth
+        Qt6::Qml
         heap_markdown
         GTest::gtest
         GTest::gtest_main
@@ -981,6 +987,8 @@ add_test(NAME heap_gitlab_tests COMMAND heap_gitlab_tests)
 add_executable(heap_rest_providers_tests
         test_rest_providers.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/InboxStore.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/TicketWaits.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.h
@@ -989,6 +997,8 @@ add_executable(heap_rest_providers_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrackerFields.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrackerFields.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ProviderRegistry.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/LinearProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/StatusMap.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ProviderRegistry.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ProviderDescriptor.h
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrelloProvider.cpp
@@ -1002,7 +1012,6 @@ add_executable(heap_rest_providers_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklistEdit.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraContentWrite.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/StatusMap.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/IntegrationProvider.h
 )
 set_target_properties(heap_rest_providers_tests PROPERTIES AUTOMOC ON)
@@ -1014,6 +1023,7 @@ target_link_libraries(heap_rest_providers_tests PRIVATE
         Qt6::Core
         Qt6::Network
         Qt6::NetworkAuth
+        Qt6::Qml
         heap_markdown
         GTest::gtest
         GTest::gtest_main
@@ -1134,7 +1144,9 @@ target_link_libraries(heap_oauth_tests PRIVATE
         Qt6::Gui
         Qt6::Network
         Qt6::NetworkAuth
+        Qt6::Qml
         Qt6::Test
+        heap_markdown
         GTest::gtest
         GTest::gtest_main
 )
@@ -1146,6 +1158,9 @@ add_test(NAME heap_oauth_tests COMMAND heap_oauth_tests)
 add_executable(heap_mattermost_tests
         test_mattermost.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/MattermostClient.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/InboxStore.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrackerFields.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/TicketWaits.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/MattermostClient.h
@@ -1158,11 +1173,60 @@ target_include_directories(heap_mattermost_tests PRIVATE
 target_link_libraries(heap_mattermost_tests PRIVATE
         Qt6::Core
         Qt6::Network
+        Qt6::Qml
         Qt6::Test
+        heap_markdown
         GTest::gtest
         GTest::gtest_main
 )
 add_test(NAME heap_mattermost_tests COMMAND heap_mattermost_tests)
+
+# ─── Unified Inbox, Linear, Registry & OAuth dynamic port tests ───
+add_executable(heap_inbox_linear_tests
+        test_inbox_linear.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/InboxStore.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/LinearProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraContentWrite.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrelloProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/GithubProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/GitlabProvider.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/ProviderRegistry.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/StatusMap.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklist.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/SmartChecklistEdit.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrackerFields.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OAuthManager.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/git/TicketWaits.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/FeatureGate.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/InboxStore.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/IntegrationProvider.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/LinearProvider.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/RestIssueProvider.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/JiraProvider.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/TrelloProvider.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/integrations/OAuthManager.h
+)
+set_target_properties(heap_inbox_linear_tests PROPERTIES AUTOMOC ON)
+target_include_directories(heap_inbox_linear_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_link_libraries(heap_inbox_linear_tests PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Network
+        Qt6::NetworkAuth
+        Qt6::Qml
+        Qt6::Test
+        heap_markdown
+        GTest::gtest
+        GTest::gtest_main
+)
+add_test(NAME heap_inbox_linear_tests COMMAND heap_inbox_linear_tests)
 
 # ─── AppController (shortcuts / scheduling / date + wrapper logic) tests ───
 # Same headless boot + source set as the other AppController suites (offscreen

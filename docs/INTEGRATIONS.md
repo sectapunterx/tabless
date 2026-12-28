@@ -130,7 +130,7 @@ A `client_id` is **public by design** (it ships in every binary — the GitHub C
 does the same), so the ones for public clients are committed in
 [`OAuthClients.h`](../src/integrations/OAuthClients.h). A **client secret is
 not**, and is never committed. But several providers (Atlassian, Todoist,
-ClickUp, Bitbucket, Sentry) refuse a public client and will not do PKCE-only, so
+ClickUp, Bitbucket) refuse a public client and will not do PKCE-only, so
 for those the choice is "ship a secret" or "no browser sign-in at all". Release
 builds take them from CI:
 
@@ -171,17 +171,17 @@ GitHub OAuth Apps can't do PKCE and would need a client secret for the web flow,
 which is unsafe to embed. Instead, Tabless uses the **Device Authorization Grant**
 (client ID only, no secret). The app is registered:
 
-- OAuth App **heap**, owner `sectapunterx` — <https://github.com/settings/applications/3713650>
+- OAuth App **Tabless**, owner `sectapunterx` — <https://github.com/settings/applications/3713650>
 - **Enable Device Flow** is checked; scope `repo`.
 
-To recreate: <https://github.com/settings/applications/new> → name `heap`,
+To recreate: <https://github.com/settings/applications/new> → name `Tabless`,
 homepage `https://github.com/sectapunterx/tabless`, callback `http://127.0.0.1:51789/`,
 tick **Enable Device Flow** → Register → copy the **Client ID** into
 `HEAP_OAUTH_GITHUB_CLIENT_ID` in `OAuthClients.h`.
 
 ### GitLab — done (PKCE, no secret)
 
-Registered on gitlab.com as app **heap** (owner `sectapunterx`), Confidential=No,
+Registered on gitlab.com as app **Tabless** (owner `sectapunterx`), Confidential=No,
 scope `api`, callback `http://127.0.0.1:51789/`; the Application ID is committed
 as `HEAP_OAUTH_GITLAB_CLIENT_ID`. To recreate:
 
@@ -200,9 +200,18 @@ These are self-hosted, so there is no single client ID to ship. Users create an
 OAuth2 application under **Settings → Applications** on their instance
 (redirect `http://127.0.0.1:51789/`) and paste the client ID under **Advanced**.
 
-### The confidential five
+### Sentry — done (PKCE, public client)
 
-Todoist, Asana, ClickUp, Sentry and Bitbucket all refuse a public client, so each
+Sentry accepts a **public** client with PKCE (no secret), so its client ID is
+committed in `OAuthClients.h` as `HEAP_OAUTH_SENTRY_CLIENT_ID` (scopes
+`org:read project:read event:read`). To register your own, create a **Public**
+OAuth application under **Settings → Account → API → Applications** with
+redirect URI `http://127.0.0.1:51789/` and paste the Client ID under
+**Advanced**.
+
+### The confidential four
+
+Todoist, Asana, ClickUp and Bitbucket all refuse a public client, so each
 needs both halves in `HEAP_OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET`.
 Register at:
 
@@ -211,7 +220,6 @@ Register at:
 | Todoist | <https://developer.todoist.com/appconsole.html> | Scope `data:read`; the token never expires |
 | Asana | <https://app.asana.com/0/my-apps> | PKCE *and* a secret; 1h token + refresh |
 | ClickUp | Workspace **Settings → Apps** | Scopes are picked on ClickUp's consent screen, not in the URL; token exchange is JSON |
-| Sentry | **Settings → Developer Settings → New Public Integration** | Scopes `org:read project:read event:read` |
 | Bitbucket | Workspace **Settings → OAuth consumers** | Client credentials go in an HTTP Basic header; tick the `issue` permission; 2h token + refresh |
 
 ### Jira — Atlassian 3LO
@@ -454,9 +462,10 @@ merged and a second toast says how far it got — losing 100 real issues because
 page 3 timed out would be the worse answer. Hitting the 20-page cap reports the
 same way, so a truncated sync is never silent.
 
-**Rate limits.** A `429` or a `5xx` is retried up to three times, waiting as
-long as the server's `Retry-After` header asks (in either the seconds or the
-HTTP-date form) and otherwise backing off 1s, 2s, 4s, capped at 30s. A rate
-limit that clears this way is not reported — nothing went wrong. A `401`,
-`403` or `404` is not retried: it will answer the same however long you wait,
-and retrying only delays the message telling you what to fix.
+**Rate limits.** Inside one pull, a `429` or a `5xx` is retried at most once,
+and only when the server sends a `Retry-After` header asking for a short wait
+(at most 30s, in seconds or HTTP-date form). Otherwise, retries happen on
+subsequent syncs using shared exponential backoff (5m, 10m, 20m… capped at 24h
+via `net/Backoff.h`). A `401`, `403` or `404` is not retried: it will answer the
+same however long you wait, and retrying only delays the message telling you
+what to fix.

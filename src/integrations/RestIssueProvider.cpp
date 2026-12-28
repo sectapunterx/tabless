@@ -1,4 +1,5 @@
 #include "integrations/CiStatus.h"
+#include "integrations/InboxStore.h"
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
 #include "net/FeatureGate.h"
@@ -945,13 +946,46 @@ void RestIssueProvider::fetchComments(const QString& externalId, const QString& 
   const QString url = resolvedBaseUrl() + expand(tmpl, extra);
 
   QNetworkReply* reply = m_nam->get(buildRequest(url));
-  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId]() {
+  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, url]() {
     reply->deleteLater();
     if(reply->error() != QNetworkReply::NoError) {
       emit commentsFetched(externalId, {}, describeReplyError(reply));
       return;
     }
-    QVector<ExternalComment> comments = parseCommentsWithMap(reply->readAll(), m_desc.comments);
+    const QByteArray raw = reply->readAll();
+    const QByteArray link = reply->rawHeader("Link");
+    // GitHub / Gitea / Forgejo return oldest-first with no sort=desc parameter.
+    // When the response carries Link: <...>; rel="last", fetch the last page so
+    // we display the newest comments instead of the 30 oldest.
+    if(m_desc.comments.newestLast && !link.isEmpty()) {
+      QString lastUrl;
+      const QUrl origUrl(url);
+      for(const QByteArray& part : link.split(',')) {
+        const qsizetype lt = part.indexOf('<');
+        const qsizetype gt = part.indexOf('>');
+        if(lt >= 0 && gt > lt && part.mid(gt).contains("rel=\"last\"")) {
+          const QString candidate = QString::fromUtf8(part.mid(lt + 1, gt - lt - 1));
+          const QUrl candUrl(candidate);
+          if(candUrl.isValid() && candUrl.host() == origUrl.host() && candUrl.scheme() == origUrl.scheme() && candUrl != origUrl) {
+            lastUrl = candidate;
+          }
+          break;
+        }
+      }
+      if(!lastUrl.isEmpty()) {
+        QNetworkReply* lastReply = m_nam->get(buildRequest(lastUrl));
+        connect(lastReply, &QNetworkReply::finished, this, [this, lastReply, externalId, raw]() {
+          lastReply->deleteLater();
+          QVector<ExternalComment> comments = lastReply->error() == QNetworkReply::NoError
+                                                  ? parseCommentsWithMap(lastReply->readAll(), m_desc.comments)
+                                                  : parseCommentsWithMap(raw, m_desc.comments);
+          std::reverse(comments.begin(), comments.end());
+          emit commentsFetched(externalId, comments, QString());
+        });
+        return;
+      }
+    }
+    QVector<ExternalComment> comments = parseCommentsWithMap(raw, m_desc.comments);
     // GitHub and Gitea have no sort parameter and answer oldest-first.
     if(m_desc.comments.newestLast) {
       std::reverse(comments.begin(), comments.end());
@@ -1133,6 +1167,325 @@ void RestIssueProvider::pushStatusChange(const QString& externalId, const QStrin
     const QVector<ExternalTask> parsed =
         m_desc.parser ? m_desc.parser(issue, base) : parseWithFieldMap(issue, m_desc.fields, m_desc.id, base);
     emit taskPushed(externalId, project, true, QString(), parsed.size() == 1 ? parsed.first().status : QString());
+  });
+}
+
+bool RestIssueProvider::canLookUpIssues() const {
+  return !m_desc.issuePathTemplate.isEmpty() && m_desc.scopeKey.isEmpty();
+}
+
+void RestIssueProvider::lookUpIssues(const QStringList& externalIds) {
+  if(!canLookUpIssues() || !isConfigured() || externalIds.isEmpty()) {
+    emit issuesLookedUp({}, {});
+    return;
+  }
+  const QString base = resolvedBaseUrl();
+  auto found = std::make_shared<QVector<ExternalTask>>();
+  auto missing = std::make_shared<QStringList>();
+  auto queue = std::make_shared<QStringList>(externalIds);
+  auto step = std::make_shared<std::function<void()>>();
+  *step = [this, base, found, missing, queue, step]() {
+    if(retired()) {
+      return;
+    }
+    if(queue->isEmpty()) {
+      emit issuesLookedUp(*found, *missing);
+      return;
+    }
+    const QString extId = queue->takeFirst();
+    QVariantMap extra{{QStringLiteral("externalId"), extId}};
+    QNetworkReply* reply = m_nam->get(buildRequest(base + expand(m_desc.issuePathTemplate, extra)));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, base, extId, found, missing, step]() {
+      reply->deleteLater();
+      const int status = replyHttpStatus(reply);
+      if(status == 404 || status == 410) {
+        missing->append(extId);
+      } else if(reply->error() == QNetworkReply::NoError) {
+        const QByteArray raw = reply->readAll().trimmed();
+        // Redmine wraps single issue responses in {"issue":{...}}.
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        QByteArray wrapped;
+        if(doc.isObject() && doc.object().contains(QStringLiteral("issue")) && !m_desc.fields.arrayPointer.isEmpty()) {
+          wrapped = QJsonDocument(QJsonObject{{m_desc.fields.arrayPointer, QJsonArray{doc.object().value(QStringLiteral("issue"))}}})
+                        .toJson(QJsonDocument::Compact);
+        } else if(raw.startsWith('{')) {
+          wrapped = '[' + raw + ']';
+        } else {
+          wrapped = raw;
+        }
+        const QVector<ExternalTask> parsed =
+            m_desc.parser ? m_desc.parser(wrapped, base) : parseWithFieldMap(wrapped, m_desc.fields, m_desc.id, base);
+        if(!parsed.isEmpty()) {
+          found->append(parsed.first());
+        }
+      }
+      (*step)();
+    });
+  };
+  (*step)();
+}
+
+bool RestIssueProvider::canProbeChanges() const {
+  return !m_desc.probePathTemplate.isEmpty() || !m_desc.probeSelfPathTemplate.isEmpty();
+}
+
+void RestIssueProvider::probeChanges(int withinMinutes) {
+  if(!canProbeChanges() || !isConfigured()) {
+    emit changesProbed(false, 0, 0, QDateTime(), QStringLiteral("unsupported"));
+    return;
+  }
+  const QString tmpl = (inSelfScope() && !m_desc.probeSelfPathTemplate.isEmpty()) ? m_desc.probeSelfPathTemplate : m_desc.probePathTemplate;
+  if(tmpl.isEmpty()) {
+    emit changesProbed(false, 0, 0, QDateTime(), QStringLiteral("unsupported"));
+    return;
+  }
+  const QDateTime since = QDateTime::currentDateTimeUtc().addSecs(-static_cast<qint64>(qMax(1, withinMinutes)) * 60);
+  QVariantMap extra{{QStringLiteral("since"), since.toString(Qt::ISODate)}};
+  const QString url = resolvedBaseUrl() + expand(tmpl, extra);
+  QNetworkRequest req = buildRequest(url);
+  if(m_desc.probeUseEtag && !m_probeEtag.isEmpty()) {
+    req.setRawHeader("If-None-Match", m_probeEtag);
+  }
+  QNetworkReply* reply = m_nam->get(req);
+  connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    reply->deleteLater();
+    const int status = replyHttpStatus(reply);
+    if(status == 304) {
+      // Not Modified: costs zero rate limit on GitHub.
+      emit changesProbed(true, 304, 0, QDateTime(), QString());
+      return;
+    }
+    const int retryAfter = retryAfterMs(reply->rawHeader("Retry-After"), QDateTime::currentDateTime()) / 1000;
+    if(reply->error() != QNetworkReply::NoError) {
+      emit changesProbed(false, status, retryAfter, QDateTime(), describeReplyError(reply));
+      return;
+    }
+    const QByteArray etag = reply->rawHeader("ETag");
+    if(m_desc.probeUseEtag && !etag.isEmpty()) {
+      m_probeEtag = etag;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+    QJsonArray arr;
+    if(m_desc.probeArrayPointer.isEmpty()) {
+      arr = doc.array();
+    } else {
+      arr = valueAtPath(doc.object(), m_desc.probeArrayPointer).toArray();
+    }
+    QDateTime newest;
+    for(const QJsonValue& v : arr) {
+      const QDateTime dt = parseTrackerTimestamp(valueAtPath(v.toObject(), m_desc.probeUpdatedField));
+      if(dt.isValid() && (!newest.isValid() || dt > newest)) {
+        newest = dt;
+      }
+    }
+    emit changesProbed(true, status, 0, newest, QString());
+  });
+}
+
+bool RestIssueProvider::canPostComments() const {
+  return !m_desc.postCommentPathTemplate.isEmpty();
+}
+
+void RestIssueProvider::postComment(const QString& externalId, const QString& project, const QString& body) {
+  if(!canPostComments()) {
+    emit commentPosted(externalId, project, false, QStringLiteral("unsupported"), {});
+    return;
+  }
+  const bool ownProject = !project.isEmpty() && !m_desc.scopeKey.isEmpty();
+  if(inSelfScope() && !ownProject) {
+    emit commentPosted(externalId, project, false, QStringLiteral("the issue's repo is unknown — sync it again first"), {});
+    return;
+  }
+  if(!isConfigured() || externalId.isEmpty() || body.trimmed().isEmpty()) {
+    emit commentPosted(externalId, project, false, QStringLiteral("invalid comment"), {});
+    return;
+  }
+  QVariantMap extra;
+  QString tmpl = m_desc.postCommentPathTemplate;
+  if(externalId.startsWith(QChar('!'))) {
+    extra.insert(QStringLiteral("externalId"), externalId.mid(1));
+    tmpl.replace(QStringLiteral("/issues/"), QStringLiteral("/merge_requests/"));
+  } else {
+    extra.insert(QStringLiteral("externalId"), externalId);
+  }
+  if(ownProject) {
+    extra.insert(m_desc.scopeKey, project);
+  }
+  QNetworkRequest req = buildRequest(resolvedBaseUrl() + expand(tmpl, extra));
+  req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+  QJsonObject payload;
+  payload.insert(m_desc.postCommentBodyKey, body);
+  QNetworkReply* reply = m_nam->post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+  connect(reply, &QNetworkReply::finished, this, [this, reply, externalId, project]() {
+    reply->deleteLater();
+    if(reply->error() != QNetworkReply::NoError) {
+      emit commentPosted(externalId, project, false, describeReplyError(reply), {});
+      return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+    ExternalComment c;
+    c.author = fieldStr(o, m_desc.comments.author);
+    c.body = fieldStr(o, m_desc.comments.body);
+    if(c.body.isEmpty()) {
+      c.body = QString();
+    }
+    c.createdAt = parseTrackerTimestamp(valueAtPath(o, m_desc.comments.createdAt));
+    if(!c.createdAt.isValid()) {
+      c.createdAt = QDateTime::currentDateTimeUtc();
+    }
+    c.url = fieldStr(o, m_desc.comments.url);
+    c.mine = true;
+    emit commentPosted(externalId, project, true, QString(), c);
+  });
+}
+
+bool RestIssueProvider::canCreateIssue() const {
+  return !m_desc.createIssuePathTemplate.isEmpty();
+}
+
+void RestIssueProvider::createIssue(const QString& project,
+                                    const QString& title,
+                                    const QString& body,
+                                    const QString& /*parentId*/,
+                                    const QStringList& labels,
+                                    const QString& /*priority*/) {
+  if(!canCreateIssue()) {
+    emit issueCreated(project, false, QStringLiteral("unsupported"), QString(), QString());
+    return;
+  }
+  if(!isConfigured() || title.trimmed().isEmpty()) {
+    emit issueCreated(project, false, QStringLiteral("title is required"), QString(), QString());
+    return;
+  }
+  QVariantMap extra;
+  if(!project.trimmed().isEmpty() && !m_desc.scopeKey.isEmpty()) {
+    extra.insert(m_desc.scopeKey, project.trimmed());
+  }
+  const QString scoped = expand(m_desc.scopeKey.isEmpty() ? QString() : QStringLiteral("{%1}").arg(m_desc.scopeKey), extra);
+  if(!m_desc.scopeKey.isEmpty() && scoped.isEmpty()) {
+    emit issueCreated(project, false, QStringLiteral("project or repo is required"), QString(), QString());
+    return;
+  }
+  QNetworkRequest req = buildRequest(resolvedBaseUrl() + expand(m_desc.createIssuePathTemplate, extra));
+  req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+  QJsonObject payload;
+  payload.insert(QStringLiteral("title"), title.trimmed());
+  const bool isGitlab = m_desc.id == QLatin1String("gitlab");
+  if(!body.isEmpty()) {
+    payload.insert(isGitlab ? QStringLiteral("description") : QStringLiteral("body"), body);
+  }
+  if(!labels.isEmpty()) {
+    if(isGitlab) {
+      payload.insert(QStringLiteral("labels"), labels.join(QLatin1Char(',')));
+    } else {
+      QJsonArray arr;
+      for(const QString& l : labels) {
+        if(!l.trimmed().isEmpty()) {
+          arr.append(l.trimmed());
+        }
+      }
+      payload.insert(QStringLiteral("labels"), arr);
+    }
+  }
+  QNetworkReply* reply = m_nam->post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+  connect(reply, &QNetworkReply::finished, this, [this, reply, project]() {
+    reply->deleteLater();
+    if(reply->error() != QNetworkReply::NoError) {
+      emit issueCreated(project, false, describeReplyError(reply), QString(), QString());
+      return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
+    const QString extId = o.contains(QStringLiteral("iid")) ? o.value(QStringLiteral("iid")).toVariant().toString()
+                                                            : o.value(QStringLiteral("number")).toVariant().toString();
+    const QString url = o.contains(QStringLiteral("web_url")) ? o.value(QStringLiteral("web_url")).toString()
+                                                              : o.value(QStringLiteral("html_url")).toString();
+    emit issueCreated(project, true, QString(), extId, url);
+  });
+}
+
+bool RestIssueProvider::canFetchInbox() const {
+  return m_desc.inboxStyle == QLatin1String("gitlab") || m_desc.inboxStyle == QLatin1String("github");
+}
+
+void RestIssueProvider::fetchInbox() {
+  if(!canFetchInbox() || !isConfigured()) {
+    emit inboxFetched({}, QStringLiteral("unsupported"));
+    return;
+  }
+  const QString base = resolvedBaseUrl();
+  if(m_desc.inboxStyle == QLatin1String("gitlab")) {
+    QNetworkReply* reply = m_nam->get(buildRequest(base + QStringLiteral("/api/v4/todos?state=pending&per_page=100")));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+      reply->deleteLater();
+      if(reply->error() != QNetworkReply::NoError) {
+        emit inboxFetched({}, describeReplyError(reply));
+        return;
+      }
+      emit inboxFetched(parseGitlabTodos(reply->readAll(), id()), QString());
+    });
+    return;
+  }
+  // GitHub: respect X-Poll-Interval and If-Modified-Since so 304 costs 0 rate limit.
+  const QDateTime now = QDateTime::currentDateTimeUtc();
+  if(m_inboxNextPollAt.isValid() && now < m_inboxNextPollAt) {
+    emit inboxFetched({}, QStringLiteral("not_due"));
+    return;
+  }
+  QNetworkRequest req = buildRequest(base + QStringLiteral("/notifications?all=false&per_page=50"));
+  if(!m_inboxLastModified.isEmpty()) {
+    req.setRawHeader("If-Modified-Since", m_inboxLastModified);
+  }
+  QNetworkReply* reply = m_nam->get(req);
+  connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    reply->deleteLater();
+    const QByteArray pollHdr = reply->rawHeader("X-Poll-Interval").trimmed();
+    bool okPoll = false;
+    const int pollSecs = pollHdr.toInt(&okPoll);
+    if(okPoll && pollSecs > 0) {
+      m_inboxNextPollAt = QDateTime::currentDateTimeUtc().addSecs(pollSecs);
+    }
+    const int status = replyHttpStatus(reply);
+    if(status == 304) {
+      emit inboxFetched({}, QStringLiteral("not_modified"));
+      return;
+    }
+    if(reply->error() != QNetworkReply::NoError) {
+      emit inboxFetched({}, describeReplyError(reply));
+      return;
+    }
+    const QByteArray lastMod = reply->rawHeader("Last-Modified");
+    if(!lastMod.isEmpty()) {
+      m_inboxLastModified = lastMod;
+    }
+    emit inboxFetched(parseGithubNotifications(reply->readAll(), id()), QString());
+  });
+}
+
+bool RestIssueProvider::canMarkInboxRead() const {
+  return m_desc.inboxStyle == QLatin1String("gitlab") || m_desc.inboxStyle == QLatin1String("github");
+}
+
+void RestIssueProvider::markInboxRead(const QString& itemId, const QString& /*sourceKind*/) {
+  if(!canMarkInboxRead() || !isConfigured() || itemId.trimmed().isEmpty()) {
+    emit inboxItemMarkedRead(itemId, false, QStringLiteral("unsupported"));
+    return;
+  }
+  const QString base = resolvedBaseUrl();
+  const QString enc = QString::fromLatin1(QUrl::toPercentEncoding(itemId.trimmed()));
+  QNetworkRequest req;
+  QByteArray method;
+  if(m_desc.inboxStyle == QLatin1String("gitlab")) {
+    req = buildRequest(base + QStringLiteral("/api/v4/todos/%1/mark_as_done").arg(enc));
+    method = "POST";
+  } else {
+    req = buildRequest(base + QStringLiteral("/notifications/threads/%1").arg(enc));
+    method = "PATCH";
+  }
+  QNetworkReply* reply = m_nam->sendCustomRequest(req, method);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, itemId]() {
+    reply->deleteLater();
+    const bool ok = reply->error() == QNetworkReply::NoError;
+    emit inboxItemMarkedRead(itemId, ok, ok ? QString() : describeReplyError(reply));
   });
 }
 

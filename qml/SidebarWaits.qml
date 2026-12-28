@@ -63,6 +63,7 @@ ColumnLayout {
         function onMrThreadsChanged() { root._rev++; }
         // "✕ CI" follows the card's CI (dogfood 2026-10-22).
         function onMrRevisionChanged() { root._rev++; }
+        function onInboxChanged() { root._rev++; }
         function onAppSettingsJsonChanged() { root._rev++; }
         function onLanguageChanged() { root._rev++; }
     }
@@ -74,6 +75,13 @@ ColumnLayout {
         onTriggered: root._rev++
     }
     readonly property var rows: root._rev >= 0 ? AppController.mrWaitRows() : []
+    // Unified Tracker Inbox items (persisted inbox.json: Jira, GitLab, GitHub, CI, TicketWaits).
+    property string inboxSourceFilter: "all"
+    property string inboxKindFilter: "all"
+    property int _inboxReplyIndex: -1
+    readonly property var inboxRows: root._rev >= 0
+        ? AppController.inboxItems(root.inboxSourceFilter, root.inboxKindFilter, false) : []
+    readonly property int inboxUnread: root._rev >= 0 ? AppController.inboxUnreadCount : 0
     // What went today ("ушло N"), and the last sync that landed.
     readonly property var gone: root._rev >= 0 ? AppController.mrWaitsGoneToday() : []
     readonly property var syncedAt: root._rev >= 0 ? AppController.mrWaitsSyncedAt() : null
@@ -81,7 +89,7 @@ ColumnLayout {
     property bool showGone: false
     // The header's count: the rows still waiting (not one fading out).
     readonly property int liveCount: root.rows.filter(r => !r.leaving).length
-    readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
+    readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0 || root.inboxUnread > 0 || root.inboxRows.length > 0
     readonly property var shownRows: root.inPopover && !root.visible ? []
                                     : root.inPopover || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
     visible: root.hasAny
@@ -294,7 +302,10 @@ ColumnLayout {
                 id: refreshCA
                 label: I18n.t("waits.refresh")
                 tip: I18n.t("waits.refresh")
-                onActivated: AppController.refreshWaitsNow()
+                onActivated: {
+                    AppController.refreshWaitsNow();
+                    AppController.refreshInboxNow();
+                }
             }
         }
         Text {
@@ -625,6 +636,268 @@ ColumnLayout {
                     objectName: "sidebar-waits-gone-back-btn"
                     label: I18n.t("waits.gone.back") + " " + goneRow.modelData.title
                     onActivated: AppController.returnMrWait(String(goneRow.modelData.url || ""))
+                }
+            }
+        }
+    }
+
+    // ── Unified Tracker Inbox (persistent inbox.json) ──
+    ColumnLayout {
+        id: inboxSection
+        objectName: "sidebar-inbox"
+        visible: !root.narrow && (root.inboxUnread > 0 || root.inboxRows.length > 0 || root.inboxSourceFilter !== "all" || root.inboxKindFilter !== "all")
+        Layout.fillWidth: true
+        Layout.topMargin: root.rows.length > 0 ? Theme.spMd : 0
+        spacing: Theme.sp2xs
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spMd
+            Layout.rightMargin: Theme.spMd
+            spacing: Theme.spSm
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: I18n.t("inbox.title") + (root.inboxUnread > 0 ? " · " + root.inboxUnread : "")
+                color: Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                font.features: Theme.tabularNums
+            }
+            Text {
+                objectName: "sidebar-inbox-mark-all"
+                visible: root.inboxUnread > 0
+                textFormat: Text.PlainText
+                text: I18n.t("inbox.markAllRead")
+                color: markAllCA.hovered ? Theme.text : Theme.textDim
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsXs
+                ClickArea {
+                    id: markAllCA
+                    label: I18n.t("inbox.markAllRead")
+                    onActivated: AppController.markAllInboxRead(root.inboxSourceFilter)
+                }
+            }
+        }
+
+        // Source filter pills.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spMd
+            Layout.rightMargin: Theme.spMd
+            spacing: Theme.sp2xs
+            Repeater {
+                model: ["all", "jira", "gitlab", "github", "ci"]
+                delegate: Rectangle {
+                    id: srcChip
+                    required property string modelData
+                    readonly property bool active: root.inboxSourceFilter === modelData
+                    objectName: "sidebar-inbox-src-" + modelData
+                    height: Theme.px(20)
+                    width: srcTxt.implicitWidth + Theme.spSm * 2
+                    radius: height / 2
+                    color: active ? Theme.surfaceCardHover : "transparent"
+                    border.width: active ? 1 : 0
+                    border.color: Theme.border
+                    Text {
+                        id: srcTxt
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: I18n.t("inbox.src." + srcChip.modelData)
+                        color: srcChip.active ? Theme.text : Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fs2xs
+                    }
+                    ClickArea {
+                        label: srcTxt.text
+                        onActivated: root.inboxSourceFilter = srcChip.modelData
+                    }
+                }
+            }
+        }
+
+        // Kind filter pills.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spMd
+            Layout.rightMargin: Theme.spMd
+            spacing: Theme.sp2xs
+            Repeater {
+                model: ["all", "mention", "review", "assigned", "ci"]
+                delegate: Rectangle {
+                    id: kindChip
+                    required property string modelData
+                    readonly property bool active: root.inboxKindFilter === modelData
+                    objectName: "sidebar-inbox-kind-" + modelData
+                    height: Theme.px(18)
+                    width: kindTxt.implicitWidth + Theme.spSm
+                    radius: height / 2
+                    color: active ? Theme.panel2 : "transparent"
+                    Text {
+                        id: kindTxt
+                        anchors.centerIn: parent
+                        textFormat: Text.PlainText
+                        text: I18n.t("inbox.kind." + kindChip.modelData)
+                        color: kindChip.active ? Theme.text : Theme.textDim
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fs2xs
+                    }
+                    ClickArea {
+                        label: kindTxt.text
+                        onActivated: root.inboxKindFilter = kindChip.modelData
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: root.inPopover ? root.inboxRows : root.inboxRows.slice(0, 5)
+            delegate: Rectangle {
+                id: iRow
+                required property var modelData
+                required property int index
+                objectName: "sidebar-inbox-item-" + index
+                Layout.fillWidth: true
+                implicitHeight: iCol.implicitHeight + Theme.spSm * 2
+                radius: Theme.radiusSm
+                color: iHover.hovered ? Theme.surfaceCardHover : "transparent"
+
+                HoverHandler { id: iHover }
+
+                ColumnLayout {
+                    id: iCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Theme.spMd
+                    anchors.rightMargin: Theme.spMd
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Theme.sp2xs
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spXs
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: String(iRow.modelData.title || iRow.modelData.externalId || "")
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsSm
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: String(iRow.modelData.source || "").toUpperCase()
+                            color: Theme.textDim
+                            font.family: Theme.fontMono
+                            font.pixelSize: Theme.fs2xs
+                        }
+                    }
+
+                    Text {
+                        visible: String(iRow.modelData.snippet || "").length > 0
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: String(iRow.modelData.snippet || "")
+                        color: Theme.textMuted
+                        font.family: Theme.fontUi
+                        font.pixelSize: Theme.fsXs
+                        elide: Text.ElideRight
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spSm
+                        Text {
+                            objectName: "sidebar-inbox-open-" + iRow.index
+                            textFormat: Text.PlainText
+                            text: String(iRow.modelData.taskId || "").length > 0
+                                  ? I18n.t("inbox.open") : I18n.t("inbox.createTask")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fs2xs
+                            ClickArea {
+                                label: parent.text
+                                onActivated: {
+                                    const tid = String(iRow.modelData.taskId || "");
+                                    if (tid.length > 0) {
+                                        root.taskRequested(tid);
+                                    } else {
+                                        const created = AppController.createTaskFromInboxItem(String(iRow.modelData.id));
+                                        if (created.length > 0) root.taskRequested(created);
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            objectName: "sidebar-inbox-reply-toggle-" + iRow.index
+                            visible: iRow.modelData.canReply === true
+                            textFormat: Text.PlainText
+                            text: I18n.t("inbox.reply")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fs2xs
+                            ClickArea {
+                                label: parent.text
+                                onActivated: root._inboxReplyIndex = root._inboxReplyIndex === iRow.index ? -1 : iRow.index
+                            }
+                        }
+                        Text {
+                            objectName: "sidebar-inbox-snooze-" + iRow.index
+                            textFormat: Text.PlainText
+                            text: I18n.t("inbox.snooze")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fs2xs
+                            ClickArea {
+                                label: parent.text
+                                onActivated: AppController.snoozeInboxItem(String(iRow.modelData.id), 16)
+                            }
+                        }
+                        Text {
+                            objectName: "sidebar-inbox-done-" + iRow.index
+                            textFormat: Text.PlainText
+                            text: I18n.t("inbox.done")
+                            color: Theme.textDim
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fs2xs
+                            ClickArea {
+                                label: parent.text
+                                onActivated: AppController.markInboxItemRead(String(iRow.modelData.id))
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        visible: root._inboxReplyIndex === iRow.index && iRow.modelData.canReply === true
+                        Layout.fillWidth: true
+                        spacing: Theme.sp2xs
+                        TextInput {
+                            id: replyInput
+                            objectName: "sidebar-inbox-reply-input-" + iRow.index
+                            Layout.fillWidth: true
+                            color: Theme.text
+                            font.family: Theme.fontUi
+                            font.pixelSize: Theme.fsXs
+                            clip: true
+                            Keys.onReturnPressed: {
+                                if (replyInput.text.trim().length > 0) {
+                                    AppController.replyToInboxItem(String(iRow.modelData.id), replyInput.text);
+                                    replyInput.text = "";
+                                    root._inboxReplyIndex = -1;
+                                }
+                            }
+                        }
+                        PillButton {
+                            text: I18n.t("local.draft.send")
+                            enabled: replyInput.text.trim().length > 0
+                            onClicked: {
+                                AppController.replyToInboxItem(String(iRow.modelData.id), replyInput.text);
+                                replyInput.text = "";
+                                root._inboxReplyIndex = -1;
+                            }
+                        }
+                    }
                 }
             }
         }
