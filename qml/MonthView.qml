@@ -52,6 +52,7 @@ Item {
     // "сбросить фильтр · Esc" under a search that finds nothing (R4-100).
     signal resetFilterRequested()
     signal dayRequested(date day)
+    signal eventCreateRequested(date day)
     // Heap 2 month: at most three things a day, then "+N more" (APP-264).
     readonly property int maxPerDay: root.chrome ? 99 : 3
 
@@ -780,14 +781,30 @@ Item {
                             }
                             AppController.selectedDate = dayCell.cell.date;
                         }
+                        onDoubleClicked: {
+                            AppController.selectedDate = dayCell.cell.date;
+                            root.eventCreateRequested(dayCell.cell.date);
+                        }
                     }
-                    // A task dragged from the tray lands on the day, as a date.
+                    // A task or event dropped on the day moves there.
                     DropArea {
                         objectName: "month-drop-" + dayCell.index
                         anchors.fill: parent
                         onDropped: (drop) => {
                             const src = drop.source;
-                            if (!src || !src.taskId) return;
+                            if (!src) return;
+                            if (src.eventOcc && src.eventFromDate) {
+                                const target = dayCell.cell.date;
+                                const fromD = new Date(src.eventFromDate.getFullYear(), src.eventFromDate.getMonth(), src.eventFromDate.getDate());
+                                const toD = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+                                const dayShift = Math.round((toD.getTime() - fromD.getTime()) / 86400000);
+                                if (dayShift !== 0) {
+                                    AppController.moveOccurrence(src.eventOcc, dayShift * 24, "this");
+                                }
+                                drop.accept(Qt.MoveAction);
+                                return;
+                            }
+                            if (!src.taskId) return;
                             AppController.rescheduleTask(String(src.taskId), "scheduled", dayCell.cell.date, false);
                             drop.accept(Qt.MoveAction);
                         }
@@ -964,6 +981,13 @@ Item {
                                 id: eventChip
                                 readonly property string returnKey: "event:" + dayCell.cell.events[eventChip.index].id
                                 required property int index
+                                readonly property var eventOcc: dayCell.cell.events[eventChip.index]
+                                readonly property date eventFromDate: dayCell.cell.date
+                                Drag.active: evDragMA.drag.active
+                                Drag.source: eventChip
+                                Drag.dragType: Drag.Internal
+                                Drag.hotSpot.x: width / 2
+                                Drag.hotSpot.y: height / 2
                                 FocusRing {
                                     objectName: "month-cursor"
                                     visible: root.cursorVisible && dayCell._sel && root._cursorIdx === dayCell.cell.tasks.length + eventChip.index
@@ -1001,7 +1025,36 @@ Item {
                                     tip: dayCell.cell.events[eventChip.index].allDay ? ""
                                          : Theme.fmtHour(dayCell.cell.events[eventChip.index].start) + "–" + Theme.fmtHour(dayCell.cell.events[eventChip.index].end)
                                     showTip: tip.length > 0
+                                    acceptedButtons: Qt.NoButton
                                     onActivated: root.eventClicked(dayCell.cell.events[eventChip.index].id, dayCell.cell.events[eventChip.index])
+                                }
+                                MouseArea {
+                                    id: evDragMA
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    drag.target: eventChip
+                                    drag.threshold: 6
+                                    cursorShape: evDragMA.drag.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                    property bool didDrag: false
+                                    property real homeX: 0
+                                    property real homeY: 0
+                                    onPressed: {
+                                        homeX = eventChip.x;
+                                        homeY = eventChip.y;
+                                        didDrag = false;
+                                    }
+                                    onPositionChanged: if (evDragMA.drag.active) didDrag = true
+                                    onReleased: {
+                                        if (didDrag) {
+                                            eventChip.Drag.drop();
+                                        }
+                                        eventChip.x = homeX;
+                                        eventChip.y = homeY;
+                                        if (!didDrag) {
+                                            root.eventClicked(dayCell.cell.events[eventChip.index].id, dayCell.cell.events[eventChip.index]);
+                                        }
+                                        didDrag = false;
+                                    }
                                 }
                             }
                         }

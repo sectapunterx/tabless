@@ -156,7 +156,7 @@ FocusScope {
         root.taskId = src.taskId || "";
         root.profileId = src.profileId || "";
         root.context = src.context || "";
-        root.tz = src.tz || "";
+        root.tz = src.tz || (root._isDraft && !root.allDay ? AppController.localTimeZoneId() : "");
         root.reminderMinutes = src.reminderMinutes === undefined || src.reminderMinutes === null ? -1 : Number(src.reminderMinutes);
         root._error = "";
         root._customOpen = false;
@@ -430,7 +430,8 @@ FocusScope {
             url: callField.text.trim(),
             notes: agenda.text,
             reminderMinutes: root.reminderMinutes,
-            tz: root.allDay ? "" : root.tz
+            tz: root.allDay ? "" : root.tz,
+            floating: !root.allDay && root.tz.length === 0
         };
     }
     // `kind`: "text" (the words), "time" (when), "rule" (repeat).
@@ -883,7 +884,12 @@ FocusScope {
                 Text {
                     id: joinText
                     objectName: "event-join"
-                    visible: callField.text.trim().length > 0
+                    readonly property string resolvedJoin: {
+                        const manual = callField.text.trim();
+                        if (manual.length > 0) return /^[a-z]+:\/\//i.test(manual) ? manual : "https://" + manual;
+                        return root.eventId.length > 0 ? AppController.meetingJoinUrl(root.eventId) : String((root._stored && root._stored.joinUrl) || "");
+                    }
+                    visible: resolvedJoin.length > 0
                     textFormat: Text.PlainText
                     text: "· " + I18n.t("event.join").toLowerCase()
                     color: joinCA.hovered ? Theme.text : Theme.textMuted
@@ -894,9 +900,98 @@ FocusScope {
                     ClickArea {
                         id: joinCA
                         label: I18n.t("event.join")
-                        onActivated: {
-                            const u = callField.text.trim();
-                            AppController.openExternalLink(/^[a-z]+:\/\//i.test(u) ? u : "https://" + u);
+                        onActivated: AppController.openExternalLink(joinText.resolvedJoin)
+                    }
+                }
+            }
+            // Structured attendees & 1-click RSVP controls.
+            FieldRow {
+                visible: root._stored && ((root._stored.attendeeList || []).length > 0 || root.eventId.length > 0)
+                RowLabel { text: I18n.t("event.row.rsvp") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spXs
+                    PillButton {
+                        objectName: "event-rsvp-accept"
+                        small: true
+                        solid: (root._stored && root._stored.response === "accepted")
+                        text: I18n.t("event.rsvp.accept")
+                        onClicked: {
+                            if (AppController.rsvpEvent(root.eventId, "accepted")) {
+                                root._stored = Object.assign({}, root._stored, { response: "accepted" });
+                            }
+                        }
+                    }
+                    PillButton {
+                        objectName: "event-rsvp-tentative"
+                        small: true
+                        solid: (root._stored && root._stored.response === "tentative")
+                        text: I18n.t("event.rsvp.tentative")
+                        onClicked: {
+                            if (AppController.rsvpEvent(root.eventId, "tentative")) {
+                                root._stored = Object.assign({}, root._stored, { response: "tentative" });
+                            }
+                        }
+                    }
+                    PillButton {
+                        objectName: "event-rsvp-decline"
+                        small: true
+                        solid: (root._stored && root._stored.response === "declined")
+                        text: I18n.t("event.rsvp.decline")
+                        onClicked: {
+                            if (AppController.rsvpEvent(root.eventId, "declined")) {
+                                root._stored = Object.assign({}, root._stored, { response: "declined" });
+                            }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    PillButton {
+                        objectName: "event-tz-floating"
+                        visible: !root.allDay && !root.readOnly
+                        small: true
+                        solid: root.tz.length === 0
+                        text: root.tz.length === 0 ? I18n.t("event.tz.floating") : root.tz
+                        onClicked: {
+                            root.tz = root.tz.length === 0 ? AppController.localTimeZoneId() : "";
+                            root._save("time");
+                        }
+                    }
+                }
+            }
+            // Structured attendee chips showing role and PARTSTAT.
+            Flow {
+                visible: root._stored && (root._stored.attendeeList || []).length > 0
+                Layout.fillWidth: true
+                spacing: Theme.spXs
+                Repeater {
+                    model: root._stored ? (root._stored.attendeeList || []) : []
+                    delegate: Rectangle {
+                        required property var modelData
+                        implicitWidth: attRow.implicitWidth + 2 * Theme.spSm
+                        implicitHeight: Theme.px(22)
+                        radius: Theme.radiusPill
+                        color: Theme.panel2
+                        border.width: 1
+                        border.color: Theme.border
+                        Row {
+                            id: attRow
+                            anchors.centerIn: parent
+                            spacing: Theme.spXs
+                            Text {
+                                textFormat: Text.PlainText
+                                text: modelData.partstat === "accepted" ? "✓"
+                                      : modelData.partstat === "declined" ? "✕"
+                                      : modelData.partstat === "tentative" ? "?" : "·"
+                                color: modelData.partstat === "accepted" ? Theme.success
+                                       : modelData.partstat === "declined" ? Theme.signalUrgent : Theme.textDim
+                                font.pixelSize: Theme.fsXs
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: (modelData.name || modelData.email) + (modelData.organizer ? " ★" : "")
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fsXs
+                            }
                         }
                     }
                 }

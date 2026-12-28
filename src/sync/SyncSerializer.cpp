@@ -31,7 +31,7 @@ static_assert(heap::meta::fieldCount<ExternalMeta>() == 22,
               "ExternalMeta gained or lost a field. Update externalMetaToJson/FromJson here AND "
               "in src/StateSerializer.cpp, extend makeFullTask() in tests/test_roundtrip.cpp, "
               "then bump this count.");
-static_assert(heap::meta::fieldCount<CalEvent>() == 23,
+static_assert(heap::meta::fieldCount<CalEvent>() == 28,
               "CalEvent gained or lost a field. Update eventToJson/eventFromJson here AND in "
               "src/StateSerializer.cpp, extend makeFullEvent() in tests/test_roundtrip.cpp, "
               "then bump this count.");
@@ -395,6 +395,19 @@ QJsonObject SyncSerializer::eventToJson(const CalEvent& e) {
   o[QStringLiteral("url")] = e.url;
   o[QStringLiteral("reminderMinutes")] = e.reminderMinutes;
   o[QStringLiteral("response")] = e.response;
+  QJsonArray att;
+  for(const Attendee& at : e.attendeeList) {
+    att.append(QJsonObject{{QStringLiteral("email"), at.email},
+                           {QStringLiteral("name"), at.name},
+                           {QStringLiteral("partstat"), at.partstat},
+                           {QStringLiteral("role"), at.role},
+                           {QStringLiteral("organizer"), at.organizer}});
+  }
+  o[QStringLiteral("attendeeList")] = att;
+  o[QStringLiteral("calendarId")] = e.calendarId;
+  o[QStringLiteral("etag")] = e.etag;
+  o[QStringLiteral("remoteHref")] = e.remoteHref;
+  o[QStringLiteral("conferenceUrl")] = e.conferenceUrl;
   return o;
 }
 
@@ -427,6 +440,22 @@ CalEvent SyncSerializer::eventFromJson(const QJsonObject& o) {
   e.url = o.value(QStringLiteral("url")).toString();
   e.reminderMinutes = o.value(QStringLiteral("reminderMinutes")).toInt(CalEvent::kReminderDefault);
   e.response = o.value(QStringLiteral("response")).toString();
+  for(const QJsonValue& v : o.value(QStringLiteral("attendeeList")).toArray()) {
+    const QJsonObject ao = v.toObject();
+    Attendee at;
+    at.email = ao.value(QStringLiteral("email")).toString();
+    at.name = ao.value(QStringLiteral("name")).toString();
+    at.partstat = ao.value(QStringLiteral("partstat")).toString();
+    at.role = ao.value(QStringLiteral("role")).toString();
+    at.organizer = ao.value(QStringLiteral("organizer")).toBool();
+    if(!at.email.isEmpty() || !at.name.isEmpty()) {
+      e.attendeeList.append(at);
+    }
+  }
+  e.calendarId = o.value(QStringLiteral("calendarId")).toString();
+  e.etag = o.value(QStringLiteral("etag")).toString();
+  e.remoteHref = o.value(QStringLiteral("remoteHref")).toString();
+  e.conferenceUrl = o.value(QStringLiteral("conferenceUrl")).toString();
   static const QStringList kKnown = {QStringLiteral("id"),           QStringLiteral("title"),   QStringLiteral("type"),
                                      QStringLiteral("start"),        QStringLiteral("end"),     QStringLiteral("attendees"),
                                      QStringLiteral("date"),         QStringLiteral("taskId"),  QStringLiteral("profileId"),
@@ -434,7 +463,8 @@ CalEvent SyncSerializer::eventFromJson(const QJsonObject& o) {
                                      QStringLiteral("rrule"),        QStringLiteral("exdates"), QStringLiteral("masterId"),
                                      QStringLiteral("originalDate"), QStringLiteral("tz"),      QStringLiteral("location"),
                                      QStringLiteral("notes"),        QStringLiteral("url"),     QStringLiteral("reminderMinutes"),
-                                     QStringLiteral("response")};
+                                     QStringLiteral("response"),     QStringLiteral("attendeeList"), QStringLiteral("calendarId"),
+                                     QStringLiteral("etag"),         QStringLiteral("remoteHref"), QStringLiteral("conferenceUrl")};
   e.extra = unknownKeys(o, kKnown);
   return e;
 }

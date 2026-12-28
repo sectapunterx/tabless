@@ -554,13 +554,14 @@ TEST_F(TimeAudit, TheDateShortcutKeepsBothEdgesOfTheReminderWindow) {
 TEST_F(TimeAudit, TheInAppToastSaysWhy) {
   app_->setAppSettingsJson(settingsJson(meetings()));
   seed(QString(), 10.0, 10.5);
-  QSignalSpy spy(app_.get(), &AppController::toast);
+  QSignalSpy spy(app_.get(), &AppController::reminderToast);
 
   app_->runAutomationAt(QDateTime(kMon, QTime(9, 56)));
 
   ASSERT_GE(spy.count(), 1);
-  EXPECT_TRUE(spy.last().at(0).toString().contains(QStringLiteral("sync")));
-  EXPECT_TRUE(spy.last().at(0).toString().contains(QStringLiteral("4"))) << "In 4 min · sync";
+  EXPECT_TRUE(spy.last().at(1).toString().contains(QStringLiteral("sync")));
+  EXPECT_TRUE(spy.last().at(1).toString().contains(QStringLiteral("4"))) << "In 4 min · sync";
+  EXPECT_EQ(spy.last().at(2).toString(), QStringLiteral("meeting"));
 }
 
 // ── PLAT-18: no standup on a weekend ──

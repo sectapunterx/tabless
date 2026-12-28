@@ -256,6 +256,7 @@ Item {
             onTaskClicked: (id) => root.taskClicked(id)
             onEventClicked: (id, occurrence) => root.eventClicked(id, occurrence)
             onDayRequested: (day) => root.dayRequested(day)
+            onEventCreateRequested: (day) => root.createRequested(9, 10, day)
             onResetFilterRequested: root.resetFilterRequested()
         }
     }

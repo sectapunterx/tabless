@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EventClamp.h"
+#include "MeetingLink.h"
 #include "Models.h"
 
 #include <QDateTime>
@@ -89,7 +90,8 @@ inline QVector<DueReminder> dueMeetingReminders(const QVector<CalEvent>& occurre
     }
     const qint64 secs = now.secsTo(startsAt);
     const int minutes = secs <= 0 ? 0 : static_cast<int>((secs + 59) / 60);
-    out.append({key, e.id, e.title, minutes, e.start, e.end, e.location, e.url});
+    const QString joinUrl = extractMeetingLink(e);
+    out.append({key, e.id, e.title, minutes, e.start, e.end, e.location, joinUrl});
   }
   return out;
 }

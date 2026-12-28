@@ -131,6 +131,8 @@ set(HEAP_OAUTH_KEYS
         ASANA_CLIENT_ID ASANA_CLIENT_SECRET
         CLICKUP_CLIENT_ID CLICKUP_CLIENT_SECRET
         BITBUCKET_CLIENT_ID BITBUCKET_CLIENT_SECRET
+        GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET
+        MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET
 )
 # A maintainer can keep credentials in an untracked file instead of the
 # environment; see docs/INTEGRATIONS.md.
@@ -256,11 +258,16 @@ qt_add_library(heap_core STATIC
     src/net/Network.h
     src/net/QmlNetworkFactory.cpp
     src/net/QmlNetworkFactory.h
-    # CalDAV calendars, read-only.
+    # CalDAV, Google Calendar, Microsoft Graph calendars (read-only by default, opt-in 2-way).
     src/cal/CalDav.cpp
     src/cal/CalDav.h
     src/cal/CalDavClient.cpp
     src/cal/CalDavClient.h
+    src/cal/GoogleCalendarProvider.cpp
+    src/cal/GoogleCalendarProvider.h
+    src/cal/GraphCalendarProvider.cpp
+    src/cal/GraphCalendarProvider.h
+    src/cal/MeetingLink.h
     src/AppControllerPause.cpp
     src/AppControllerTrackerEdit.cpp
     src/git/GitRunner.cpp
@@ -679,7 +686,6 @@ qt_add_qml_module(heap_core
         qml/NotesListPane.qml
         qml/MdEditorPane.qml
         qml/PlusGlyph.qml
-        qml/UnscheduledRail.qml
         qml/ChangeTick.qml
         qml/Overlap.js
         qml/Reschedule.js

@@ -232,11 +232,121 @@ VARIANT boolVar(bool b) {
 }
 
 constexpr int kOlFolderCalendar = 9;
+constexpr int kOlAppointmentItem = 1;
 constexpr int kOlMeetingCanceled = 5;
 constexpr int kOlMeetingReceivedAndCanceled = 7;
 // A runaway range (a daily series with no end) stops here rather than
 // enumerating for minutes.
 constexpr int kMaxItems = 5000;
+constexpr int kMaxFolderDepth = 6;
+constexpr int kMaxFolders = 64;
+
+void collectCalendarFolders(IDispatch* folder,
+                            int depth,
+                            std::vector<std::pair<QString, Disp>>& out,
+                            QSet<QString>& seenIds) {
+  if(folder == nullptr || depth > kMaxFolderDepth || static_cast<int>(out.size()) >= kMaxFolders) {
+    return;
+  }
+  const int itemType = getInt(folder, L"DefaultItemType");
+  const QString entryId = getString(folder, L"EntryID");
+  if(itemType == kOlAppointmentItem && !entryId.isEmpty() && !seenIds.contains(entryId)) {
+    seenIds.insert(entryId);
+    folder->AddRef();
+    out.emplace_back(entryId, Disp(folder));
+  }
+  const Disp sub = getObject(folder, L"Folders");
+  if(!sub) {
+    return;
+  }
+  const int count = getInt(sub.get(), L"Count");
+  for(int i = 1; i <= count && static_cast<int>(out.size()) < kMaxFolders; ++i) {
+    const VARIANT idx = intVar(i);
+    const Disp child = getObject(sub.get(), L"Item", DISPATCH_METHOD, {&idx});
+    if(child) {
+      collectCalendarFolders(child.get(), depth + 1, out, seenIds);
+    }
+  }
+}
+
+void readFolderItems(IDispatch* folder,
+                     const QString& calId,
+                     const QDateTime& from,
+                     const QDateTime& to,
+                     QVector<OutlookItem>& out,
+                     QSet<QString>& seenKeys) {
+  const Disp items = getObject(folder, L"Items");
+  if(!items) {
+    return;
+  }
+  const QString calName = getString(folder, L"Name");
+  // Sort first, then expand series: the order Outlook documents, without
+  // which IncludeRecurrences returns the masters only.
+  const Bstr byStart(QStringLiteral("[Start]"));
+  invoke(items.get(), L"Sort", DISPATCH_METHOD, nullptr, {&byStart.v});
+  const VARIANT yes = boolVar(true);
+  invoke(items.get(), L"IncludeRecurrences", DISPATCH_PROPERTYPUT, nullptr, {&yes});
+
+  const Bstr filter(QStringLiteral("[Start] < '%1' AND [End] > '%2'").arg(restrictDate(to), restrictDate(from)));
+  const Disp found = getObject(items.get(), L"Restrict", DISPATCH_METHOD, {&filter.v});
+  if(!found) {
+    return;
+  }
+
+  Disp item = getObject(found.get(), L"GetFirst", DISPATCH_METHOD);
+  while(item && out.size() < kMaxItems) {
+    const int status = getInt(item.get(), L"MeetingStatus");
+    if(status != kOlMeetingCanceled && status != kOlMeetingReceivedAndCanceled) {
+      OutlookItem it;
+      it.subject = getString(item.get(), L"Subject");
+      it.start = getDate(item.get(), L"Start");
+      it.end = getDate(item.get(), L"End");
+      it.allDay = getBool(item.get(), L"AllDayEvent");
+      it.location = getString(item.get(), L"Location");
+      it.body = getString(item.get(), L"Body");
+      it.responseStatus = getInt(item.get(), L"ResponseStatus");
+      it.calendarId = calId;
+      it.calendarName = calName;
+      QString gid = getString(item.get(), L"GlobalAppointmentID");
+      if(gid.isEmpty()) {
+        gid = getString(item.get(), L"EntryID");
+      }
+      if(!gid.isEmpty() && it.start.isValid()) {
+        it.key = gid.right(40) + QLatin1Char('-') + it.start.toString(QStringLiteral("yyyyMMddHHmm"));
+        if(!seenKeys.contains(it.key)) {
+          seenKeys.insert(it.key);
+          const Disp recips = getObject(item.get(), L"Recipients");
+          if(recips) {
+            const int rCount = qMin(getInt(recips.get(), L"Count"), 50);
+            for(int i = 1; i <= rCount; ++i) {
+              const VARIANT ri = intVar(i);
+              const Disp r = getObject(recips.get(), L"Item", DISPATCH_METHOD, {&ri});
+              if(!r) {
+                continue;
+              }
+              Attendee a;
+              a.name = getString(r.get(), L"Name").trimmed();
+              a.email = getString(r.get(), L"Address").trimmed().toLower();
+              if(!a.email.contains(QLatin1Char('@'))) {
+                a.email.clear();
+              }
+              const int type = getInt(r.get(), L"Type");  // 0=originator, 1=req, 2=opt
+              a.organizer = (type == 0);
+              a.role = type == 0 ? QStringLiteral("CHAIR")
+                                 : (type == 2 ? QStringLiteral("OPT-PARTICIPANT") : QStringLiteral("REQ-PARTICIPANT"));
+              a.partstat = outlookResponse(getInt(r.get(), L"MeetingResponseStatus"));
+              if(!a.name.isEmpty() || !a.email.isEmpty()) {
+                it.attendeeList.append(a);
+              }
+            }
+          }
+          out.append(it);
+        }
+      }
+    }
+    item = getObject(found.get(), L"GetNext", DISPATCH_METHOD);
+  }
+}
 
 }  // namespace
 
@@ -270,49 +380,62 @@ OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to) {
 
   const Bstr mapi(QStringLiteral("MAPI"));
   const Disp ns = getObject(app.get(), L"GetNamespace", DISPATCH_METHOD, {&mapi.v});
-  const VARIANT calendarKind = intVar(kOlFolderCalendar);
-  const Disp folder = getObject(ns.get(), L"GetDefaultFolder", DISPATCH_METHOD, {&calendarKind});
-  const Disp items = getObject(folder.get(), L"Items");
-  if(!items) {
+  if(!ns) {
+    out.error = QStringLiteral("Outlook has no MAPI namespace");
+    return out;
+  }
+
+  std::vector<std::pair<QString, Disp>> calendars;
+  QSet<QString> seenFolders;
+
+  // Walk every Store's root folder to pick up secondary/shared/Exchange calendars.
+  const Disp stores = getObject(ns.get(), L"Stores");
+  if(stores) {
+    const int sc = getInt(stores.get(), L"Count");
+    for(int i = 1; i <= sc && static_cast<int>(calendars.size()) < kMaxFolders; ++i) {
+      const VARIANT si = intVar(i);
+      const Disp store = getObject(stores.get(), L"Item", DISPATCH_METHOD, {&si});
+      if(!store) {
+        continue;
+      }
+      const Disp root = getObject(store.get(), L"GetRootFolder", DISPATCH_METHOD);
+      if(root) {
+        collectCalendarFolders(root.get(), 0, calendars, seenFolders);
+      }
+    }
+  }
+  // Also walk Namespace.Folders (some older/corporate profiles expose calendars there).
+  const Disp topFolders = getObject(ns.get(), L"Folders");
+  if(topFolders) {
+    const int fc = getInt(topFolders.get(), L"Count");
+    for(int i = 1; i <= fc && static_cast<int>(calendars.size()) < kMaxFolders; ++i) {
+      const VARIANT fi = intVar(i);
+      const Disp root = getObject(topFolders.get(), L"Item", DISPATCH_METHOD, {&fi});
+      if(root) {
+        collectCalendarFolders(root.get(), 0, calendars, seenFolders);
+      }
+    }
+  }
+  // Fallback to default calendar if enumeration found nothing.
+  if(calendars.empty()) {
+    const VARIANT calendarKind = intVar(kOlFolderCalendar);
+    Disp defFolder = getObject(ns.get(), L"GetDefaultFolder", DISPATCH_METHOD, {&calendarKind});
+    if(defFolder) {
+      const QString id = getString(defFolder.get(), L"EntryID");
+      calendars.emplace_back(id, std::move(defFolder));
+    }
+  }
+  if(calendars.empty()) {
     out.error = QStringLiteral("Outlook has no calendar to read");
     return out;
   }
-  // Sort first, then expand series: the order Outlook documents, without
-  // which IncludeRecurrences returns the masters only.
-  const Bstr byStart(QStringLiteral("[Start]"));
-  invoke(items.get(), L"Sort", DISPATCH_METHOD, nullptr, {&byStart.v});
-  const VARIANT yes = boolVar(true);
-  invoke(items.get(), L"IncludeRecurrences", DISPATCH_PROPERTYPUT, nullptr, {&yes});
 
-  const Bstr filter(QStringLiteral("[Start] < '%1' AND [End] > '%2'").arg(restrictDate(to), restrictDate(from)));
-  const Disp found = getObject(items.get(), L"Restrict", DISPATCH_METHOD, {&filter.v});
-  if(!found) {
-    out.error = QStringLiteral("Outlook refused the date filter");
-    return out;
-  }
-
-  Disp item = getObject(found.get(), L"GetFirst", DISPATCH_METHOD);
-  while(item && out.items.size() < kMaxItems) {
-    const int status = getInt(item.get(), L"MeetingStatus");
-    if(status != kOlMeetingCanceled && status != kOlMeetingReceivedAndCanceled) {
-      OutlookItem it;
-      it.subject = getString(item.get(), L"Subject");
-      it.start = getDate(item.get(), L"Start");
-      it.end = getDate(item.get(), L"End");
-      it.allDay = getBool(item.get(), L"AllDayEvent");
-      it.location = getString(item.get(), L"Location");
-      it.body = getString(item.get(), L"Body");
-      it.responseStatus = getInt(item.get(), L"ResponseStatus");
-      QString gid = getString(item.get(), L"GlobalAppointmentID");
-      if(gid.isEmpty()) {
-        gid = getString(item.get(), L"EntryID");
-      }
-      if(!gid.isEmpty() && it.start.isValid()) {
-        it.key = gid.right(40) + QLatin1Char('-') + it.start.toString(QStringLiteral("yyyyMMddHHmm"));
-        out.items.append(it);
-      }
+  QSet<QString> seenKeys;
+  for(const auto& [calId, folder] : calendars) {
+    readFolderItems(folder.get(), calId, from, to, out.items, seenKeys);
+    if(out.items.size() >= kMaxItems) {
+      break;
     }
-    item = getObject(found.get(), L"GetNext", DISPATCH_METHOD);
   }
   out.ok = true;
   return out;

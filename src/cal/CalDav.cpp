@@ -9,6 +9,7 @@ namespace {
 
 constexpr QLatin1StringView kDav("DAV:");
 constexpr QLatin1StringView kCalDav("urn:ietf:params:xml:ns:caldav");
+constexpr QLatin1StringView kAppleIcal("http://apple.com/ns/ical/");
 
 int statusCode(const QString& line) {
   // "HTTP/1.1 200 OK"
@@ -32,6 +33,31 @@ QString hrefInside(QXmlStreamReader& xml) {
   return href;
 }
 
+QString xmlEscape(const QString& s) {
+  QString out;
+  out.reserve(s.size());
+  for(const QChar c : s) {
+    switch(c.unicode()) {
+      case '&':
+        out += QLatin1String("&amp;");
+        break;
+      case '<':
+        out += QLatin1String("&lt;");
+        break;
+      case '>':
+        out += QLatin1String("&gt;");
+        break;
+      case '"':
+        out += QLatin1String("&quot;");
+        break;
+      default:
+        out += c;
+        break;
+    }
+  }
+  return out;
+}
+
 struct PropStat {
   int status = 0;
   bool collection = false;
@@ -39,6 +65,9 @@ struct PropStat {
   bool componentSetSeen = false;
   bool hasEvents = false;
   QString displayName;
+  QString color;
+  QString etag;
+  QString syncToken;
   QString principal;
   QString home;
   QString calendarData;
@@ -60,6 +89,12 @@ PropStat readPropStat(QXmlStreamReader& xml) {
       ps.status = statusCode(xml.readElementText());
     } else if(ns == kDav && name == QLatin1String("displayname")) {
       ps.displayName = xml.readElementText().trimmed();
+    } else if(ns == kDav && name == QLatin1String("getetag")) {
+      ps.etag = xml.readElementText().trimmed();
+    } else if(ns == kDav && name == QLatin1String("sync-token")) {
+      ps.syncToken = xml.readElementText().trimmed();
+    } else if((ns == kAppleIcal || ns == kCalDav) && name == QLatin1String("calendar-color")) {
+      ps.color = xml.readElementText().trimmed();
     } else if(ns == kDav && name == QLatin1String("current-user-principal")) {
       ps.principal = hrefInside(xml);
     } else if(ns == kCalDav && name == QLatin1String("calendar-home-set")) {
@@ -112,6 +147,15 @@ Response readResponse(QXmlStreamReader& xml) {
         if(!ps.displayName.isEmpty()) {
           r.displayName = ps.displayName;
         }
+        if(!ps.color.isEmpty()) {
+          r.color = normalizeCalendarColor(ps.color);
+        }
+        if(!ps.etag.isEmpty()) {
+          r.etag = ps.etag;
+        }
+        if(!ps.syncToken.isEmpty()) {
+          r.syncToken = ps.syncToken;
+        }
         if(!ps.principal.isEmpty()) {
           r.principal = ps.principal;
         }
@@ -140,18 +184,60 @@ QString normalizedPath(const QUrl& u) {
   return p;
 }
 
+QString partstatToken(const QString& response) {
+  const QString r = response.trimmed().toLower();
+  if(r == QLatin1String("accepted")) {
+    return QStringLiteral("ACCEPTED");
+  }
+  if(r == QLatin1String("tentative")) {
+    return QStringLiteral("TENTATIVE");
+  }
+  if(r == QLatin1String("declined")) {
+    return QStringLiteral("DECLINED");
+  }
+  if(r == QLatin1String("needsaction") || r == QLatin1String("needs-action")) {
+    return QStringLiteral("NEEDS-ACTION");
+  }
+  return {};
+}
+
 }  // namespace
+
+QString normalizeCalendarColor(const QString& raw) {
+  QString c = raw.trimmed();
+  if(c.isEmpty()) {
+    return {};
+  }
+  if(!c.startsWith(QLatin1Char('#'))) {
+    c.prepend(QLatin1Char('#'));
+  }
+  if(c.size() == 9) {
+    // Strip alpha channel from Apple's #RRGGBBAA format.
+    c = c.left(7);
+  }
+  if(c.size() != 7) {
+    return {};
+  }
+  for(int i = 1; i < 7; ++i) {
+    if(!c.at(i).isDigit() && !(c.at(i).toLower() >= QLatin1Char('a') && c.at(i).toLower() <= QLatin1Char('f'))) {
+      return {};
+    }
+  }
+  return c.toLower();
+}
 
 QByteArray discoveryBody() {
   return QByteArrayLiteral(
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-      "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\n"
+      "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\">\n"
       "  <d:prop>\n"
       "    <d:resourcetype/>\n"
       "    <d:displayname/>\n"
       "    <d:current-user-principal/>\n"
+      "    <d:sync-token/>\n"
       "    <c:calendar-home-set/>\n"
       "    <c:supported-calendar-component-set/>\n"
+      "    <a:calendar-color/>\n"
       "  </d:prop>\n"
       "</d:propfind>\n");
 }
@@ -180,6 +266,38 @@ QByteArray calendarQueryBody(const QDateTime& from, const QDateTime& to) {
       .toUtf8();
 }
 
+QByteArray syncCollectionBody(const QString& syncToken) {
+  return QStringLiteral(
+             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+             "<d:sync-collection xmlns:d=\"DAV:\">\n"
+             "  <d:sync-token>%1</d:sync-token>\n"
+             "  <d:sync-level>1</d:sync-level>\n"
+             "  <d:prop>\n"
+             "    <d:getetag/>\n"
+             "  </d:prop>\n"
+             "</d:sync-collection>\n")
+      .arg(xmlEscape(syncToken))
+      .toUtf8();
+}
+
+QByteArray calendarMultigetBody(const QStringList& hrefs) {
+  QString items;
+  for(const QString& h : hrefs) {
+    items += QStringLiteral("  <d:href>%1</d:href>\n").arg(xmlEscape(h));
+  }
+  return QStringLiteral(
+             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+             "<c:calendar-multiget xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\n"
+             "  <d:prop>\n"
+             "    <d:getetag/>\n"
+             "    <c:calendar-data/>\n"
+             "  </d:prop>\n"
+             "%1"
+             "</c:calendar-multiget>\n")
+      .arg(items)
+      .toUtf8();
+}
+
 Multistatus parseMultistatus(const QByteArray& body) {
   Multistatus out;
   QXmlStreamReader xml(body);
@@ -189,6 +307,8 @@ Multistatus parseMultistatus(const QByteArray& body) {
   while(xml.readNextStartElement()) {
     if(xml.namespaceUri() == kDav && xml.name() == QLatin1String("response")) {
       out.responses.append(readResponse(xml));
+    } else if(xml.namespaceUri() == kDav && xml.name() == QLatin1String("sync-token")) {
+      out.syncToken = xml.readElementText().trimmed();
     } else {
       xml.skipCurrentElement();
     }
@@ -216,7 +336,6 @@ Step nextStep(const QUrl& asked, const Multistatus& answer) {
   if(!answer.ok) {
     return {};
   }
-  // The response about the address itself; a server may also list others.
   const Response* self = nullptr;
   for(const Response& r : answer.responses) {
     if(normalizedPath(resolve(asked, r.href)) == normalizedPath(asked)) {
@@ -238,7 +357,6 @@ Step nextStep(const QUrl& asked, const Multistatus& answer) {
   }
   if(!self->principal.isEmpty()) {
     const QUrl principal = resolve(asked, self->principal);
-    // A principal that names itself and has no home is not a way in.
     if(normalizedPath(principal) != normalizedPath(asked)) {
       return {.next = Next::Principal, .url = principal};
     }
@@ -251,22 +369,35 @@ Step nextStep(const QUrl& asked, const Multistatus& answer) {
 
 QList<QUrl> calendarsIn(const QUrl& home, const Multistatus& answer) {
   QList<QUrl> out;
+  for(const CalendarInfo& info : calendarInfosIn(home, answer)) {
+    out.append(info.url);
+  }
+  return out;
+}
+
+QVector<CalendarInfo> calendarInfosIn(const QUrl& home, const Multistatus& answer) {
+  QVector<CalendarInfo> out;
   if(!answer.ok) {
     return out;
   }
+  QSet<QUrl> seen;
   for(const Response& r : answer.responses) {
     if(!r.calendar || !r.holdsEvents || r.status < 200 || r.status >= 300) {
       continue;
     }
     const QUrl u = resolve(home, r.href);
-    if(!u.isEmpty() && !out.contains(u)) {
-      out.append(u);
+    if(!u.isEmpty() && !seen.contains(u)) {
+      seen.insert(u);
+      out.append(CalendarInfo{.url = u, .displayName = r.displayName, .color = r.color, .syncToken = r.syncToken});
     }
   }
   return out;
 }
 
-IcsImport importCalendarData(const QVector<Response>& responses, const QTimeZone& display, const QStringList& self) {
+IcsImport importCalendarData(const QVector<Response>& responses,
+                             const QTimeZone& display,
+                             const QStringList& self,
+                             const QString& calendarId) {
   IcsImport out;
   for(const Response& r : responses) {
     if(r.status < 200 || r.status >= 300 || r.calendarData.trimmed().isEmpty()) {
@@ -302,18 +433,132 @@ IcsImport importCalendarData(const QVector<Response>& responses, const QTimeZone
       return {};
     }
     const IcsImport one = parseIcs(r.calendarData, display, QString(), self);
-    if(!one.recognised || one.skipped > 0) {
+    // CRITICAL FIX: A standalone STATUS:CANCELLED VEVENT is valid iCalendar
+    // data (cancelledCount), not a corrupt event that should abort the sync.
+    if(!one.recognised || one.skipped > one.cancelledCount) {
       return {};
     }
     out.recognised = true;
-    out.events += one.events;
+    for(CalEvent e : one.events) {
+      e.etag = r.etag;
+      e.remoteHref = r.href;
+      if(!calendarId.isEmpty()) {
+        e.calendarId = calendarId;
+      }
+      out.events.append(e);
+    }
     out.cancelled += one.cancelled;
     out.warnings += one.warnings;
     out.skipped += one.skipped;
+    out.cancelledCount += one.cancelledCount;
   }
   // No event in the window is a calendar with nothing on it, not an error.
   out.recognised = true;
   return out;
+}
+
+QString updateAttendeePartstat(const QString& icsText, const QStringList& self, const QString& response) {
+  const QString token = partstatToken(response);
+  if(token.isEmpty() || icsText.trimmed().isEmpty() || self.isEmpty()) {
+    return {};
+  }
+  QStringList lowerSelf;
+  for(QString addr : self) {
+    addr = addr.trimmed().toLower();
+    if(addr.startsWith(QLatin1String("mailto:"))) {
+      addr = addr.mid(7);
+    }
+    if(!addr.isEmpty()) {
+      lowerSelf << addr;
+    }
+  }
+  if(lowerSelf.isEmpty()) {
+    return {};
+  }
+
+  const QStringList lines = detail::unfold(icsText);
+  QStringList out;
+  out.reserve(lines.size() + 1);
+  bool changed = false;
+  bool inEvent = false;
+  int nesting = 0;
+  qsizetype eventEndIdx = -1;
+
+  for(const QString& raw : lines) {
+    const QString trimmed = raw.trimmed();
+    if(trimmed.isEmpty()) {
+      continue;
+    }
+    const detail::ContentLine cl = detail::parseLine(trimmed);
+    if(cl.name == QLatin1String("BEGIN")) {
+      if(!inEvent && cl.value.trimmed().compare(QLatin1String("VEVENT"), Qt::CaseInsensitive) == 0) {
+        inEvent = true;
+        nesting = 0;
+      } else if(inEvent) {
+        nesting++;
+      }
+      out.append(trimmed);
+      continue;
+    }
+    if(cl.name == QLatin1String("END")) {
+      if(inEvent && nesting == 0 && cl.value.trimmed().compare(QLatin1String("VEVENT"), Qt::CaseInsensitive) == 0) {
+        eventEndIdx = out.size();
+        inEvent = false;
+      } else if(inEvent && nesting > 0) {
+        nesting--;
+      }
+      out.append(trimmed);
+      continue;
+    }
+    if(inEvent && nesting == 0 && cl.name == QLatin1String("ATTENDEE")) {
+      const QString addr = detail::calAddress(cl.value);
+      if(!addr.isEmpty() && lowerSelf.contains(addr)) {
+        const int colon = trimmed.indexOf(QLatin1Char(':'));
+        if(colon > 0) {
+          QString valuePart = trimmed.mid(colon);
+          // Rebuild parameter list with updated PARTSTAT.
+          QStringList params;
+          params << QStringLiteral("ATTENDEE");
+          bool replaced = false;
+          for(auto it = cl.params.constBegin(); it != cl.params.constEnd(); ++it) {
+            QString val = it.value();
+            if(it.key() == QLatin1String("PARTSTAT")) {
+              val = token;
+              replaced = true;
+            }
+            if(val.contains(QLatin1Char(':')) || val.contains(QLatin1Char(';')) || val.contains(QLatin1Char(',')) ||
+               val.contains(QLatin1Char(' '))) {
+              params << (it.key() + QStringLiteral("=\"") + val + QLatin1Char('"'));
+            } else {
+              params << (it.key() + QLatin1Char('=') + val);
+            }
+          }
+          if(!replaced) {
+            params << (QStringLiteral("PARTSTAT=") + token);
+          }
+          out.append(params.join(QLatin1Char(';')) + valuePart);
+          changed = true;
+          continue;
+        }
+      }
+    }
+    out.append(trimmed);
+  }
+
+  // If no matching ATTENDEE existed, add one before END:VEVENT for the first self email.
+  if(!changed && eventEndIdx >= 0) {
+    out.insert(eventEndIdx, QStringLiteral("ATTENDEE;PARTSTAT=%1:mailto:%2").arg(token, lowerSelf.first()));
+    changed = true;
+  }
+  if(!changed) {
+    return {};
+  }
+  QStringList folded;
+  folded.reserve(out.size());
+  for(const QString& l : out) {
+    folded.append(detail::foldLine(l));
+  }
+  return folded.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n");
 }
 
 bool mayAuthenticate(const QUrl& url) {

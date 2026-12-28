@@ -159,6 +159,20 @@ CalEvent makeFullEvent() {
   e.url = QStringLiteral("https://meet.example/abc");
   e.reminderMinutes = 15;
   e.response = QStringLiteral("tentative");
+  e.attendeeList = {Attendee{.email = QStringLiteral("ann@example.com"),
+                             .name = QStringLiteral("Ann"),
+                             .partstat = QStringLiteral("accepted"),
+                             .role = QStringLiteral("CHAIR"),
+                             .organizer = true},
+                    Attendee{.email = QStringLiteral("bob@example.com"),
+                             .name = QStringLiteral("Bob"),
+                             .partstat = QStringLiteral("tentative"),
+                             .role = QStringLiteral("REQ-PARTICIPANT"),
+                             .organizer = false}};
+  e.calendarId = QStringLiteral("cal-work");
+  e.etag = QStringLiteral("\"etag-42\"");
+  e.remoteHref = QStringLiteral("/dav/calendars/me/work/ev-1.ics");
+  e.conferenceUrl = QStringLiteral("https://meet.google.com/abc-defg-hij");
   e.extra = QJsonObject{{QStringLiteral("futureEventField"), QStringLiteral("keep")}};
   return e;
 }
@@ -359,7 +373,7 @@ TEST(FieldCountGuard, TaskAndEventArityIsPinned) {
   EXPECT_EQ(heap::meta::fieldCount<TaskLocal>(), 16u);
   EXPECT_EQ(heap::meta::fieldCount<TimerSession>(), 4u);
   EXPECT_EQ(heap::meta::fieldCount<Attachment>(), 4u);
-  EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 23u);
+  EXPECT_EQ(heap::meta::fieldCount<CalEvent>(), 28u);
 }
 
 // ExternalMeta is nested inside Task, so Task's own count stays 1 for the whole

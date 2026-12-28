@@ -4,6 +4,7 @@
 
 #include "cal/EventSpan.h"
 #include "cal/IcsSubscription.h"
+#include "cal/MeetingLink.h"
 #include "integrations/LiveSync.h"
 
 #include <QDateTime>
@@ -36,6 +37,10 @@ struct OutlookItem {
   // AppointmentItem.ResponseStatus (OlResponseStatus): 0 none, 1 organized,
   // 2 tentative, 3 accepted, 4 declined, 5 not responded.
   int responseStatus = 0;
+  // Calendar folder display name / EntryID (when enumerated across Stores).
+  QString calendarId;
+  QString calendarName;
+  QVector<Attendee> attendeeList;
 };
 
 // OlResponseStatus as CalEvent::response.
@@ -112,21 +117,9 @@ inline int desktopDebounceMs(const QDateTime& firstChange, const QDateTime& now)
   return static_cast<int>(heap::integrations::live::boundTo64(0, qMin<qint64>(kDesktopQuietMs, left), kDesktopQuietMs));
 }
 
-// The link to join a meeting: the first http(s) URL in its location, else in
-// its body. Talk, Zoom, Teams and Meet invitations all carry one.
+// The link to join a meeting: delegates to the canonical extractMeetingLink helper.
 inline QString firstMeetingUrl(const QString& location, const QString& body) {
-  static const QRegularExpression kUrl(QStringLiteral(R"(https?://[^\s<>"'\]\)]+)"), QRegularExpression::CaseInsensitiveOption);
-  for(const QString* text : {&location, &body}) {
-    const QRegularExpressionMatch m = kUrl.match(*text);
-    if(m.hasMatch()) {
-      QString url = m.captured(0);
-      while(url.endsWith(QLatin1Char('.')) || url.endsWith(QLatin1Char(',')) || url.endsWith(QLatin1Char(';'))) {
-        url.chop(1);
-      }
-      return url;
-    }
-  }
-  return {};
+  return extractMeetingLink(QString(), location, body);
 }
 
 inline double hourOf(const QDateTime& dt) {
@@ -151,8 +144,20 @@ inline QVector<CalEvent> outlookEvents(const QVector<OutlookItem>& items, const 
     e.type = QStringLiteral("sync");
     e.location = it.location.trimmed();
     e.notes = it.body.trimmed().left(4000);
-    e.url = firstMeetingUrl(it.location, it.body);
+    e.url = extractMeetingLink(QString(), it.location, it.body);
     e.response = outlookResponse(it.responseStatus);
+    e.calendarId = it.calendarId;
+    e.attendeeList = it.attendeeList;
+    if(!it.attendeeList.isEmpty()) {
+      QStringList names;
+      for(const Attendee& a : it.attendeeList) {
+        const QString label = !a.name.isEmpty() ? a.name : a.email;
+        if(!label.isEmpty() && !names.contains(label)) {
+          names << label;
+        }
+      }
+      e.attendees = names.join(QStringLiteral(", "));
+    }
     QDate endDate = it.end.date();
     double end = hourOf(it.end);
     if(it.allDay && endDate > it.start.date() && it.end.time() == QTime(0, 0)) {

@@ -2,6 +2,7 @@
 
 #include "EventSpan.h"
 #include "EventZone.h"
+#include "MeetingLink.h"
 #include "Models.h"
 #include "RRule.h"
 
@@ -49,6 +50,9 @@ struct IcsImport {
   QVector<CalEvent> events;
   // VEVENTs that could not be read at all: no start, or cancelled.
   int skipped = 0;
+  // Subset of `skipped` that were valid standalone STATUS:CANCELLED VEVENTs
+  // (not corrupt/unreadable data — CalDAV sync must not abort on them).
+  int cancelledCount = 0;
 
   // Occurrences a calendar cancelled (RECURRENCE-ID + STATUS:CANCELLED) of a
   // series this file does not carry: the importer deletes them from the
@@ -683,10 +687,12 @@ inline IcsImport parseIcs(const QString& text,
   QString location;
   QString description;
   QString url;
+  QString conferenceUrl;
   QString heapType;
   QString heapContext;
   QString rrule;
   QStringList attendees;
+  QVector<Attendee> attendeeList;
   QString myResponse;
   bool iOrganize = false;
   QVector<detail::Instant> exdates;
@@ -717,10 +723,12 @@ inline IcsImport parseIcs(const QString& text,
     location.clear();
     description.clear();
     url.clear();
+    conferenceUrl.clear();
     heapType.clear();
     heapContext.clear();
     rrule.clear();
     attendees.clear();
+    attendeeList.clear();
     myResponse.clear();
     iOrganize = false;
     exdates.clear();
@@ -792,6 +800,9 @@ inline IcsImport parseIcs(const QString& text,
       }
       if(cancelled || !dtStart.valid) {
         out.skipped++;
+        if(cancelled) {
+          out.cancelledCount++;
+        }
         continue;
       }
 
@@ -810,7 +821,9 @@ inline IcsImport parseIcs(const QString& text,
       e.location = location;
       e.notes = description;
       e.url = url;
+      e.conferenceUrl = conferenceUrl;
       e.attendees = attendees.join(QStringLiteral(", "));
+      e.attendeeList = attendeeList;
       e.reminderMinutes = reminder;
       e.response = myResponse;
       if(e.response.isEmpty() && iOrganize) {
@@ -964,16 +977,71 @@ inline IcsImport parseIcs(const QString& text,
       description = detail::unescapeText(cl.value);
     } else if(cl.name == QLatin1String("URL")) {
       url = cl.value.trimmed();
+    } else if(cl.name == QLatin1String("X-GOOGLE-CONFERENCE")) {
+      const QString val = cl.value.trimmed();
+      if(!val.isEmpty()) {
+        conferenceUrl = val;  // highest priority
+      }
+    } else if(cl.name == QLatin1String("CONFERENCE")) {
+      // RFC 7986 CONFERENCE;VALUE=URI:https://... (only fill if X-GOOGLE-CONFERENCE absent)
+      const QString val = cl.value.trimmed();
+      if(conferenceUrl.isEmpty() && !val.isEmpty() &&
+         (val.startsWith(QLatin1String("https://"), Qt::CaseInsensitive) || val.startsWith(QLatin1String("http://"), Qt::CaseInsensitive))) {
+        conferenceUrl = val;
+      }
     } else if(cl.name == QLatin1String("ATTENDEE")) {
       const QString name = detail::attendeeName(cl);
+      const QString email = detail::calAddress(cl.value);
+      const QString partstat = detail::responseOf(cl.params.value(QStringLiteral("PARTSTAT"), QStringLiteral("NEEDS-ACTION")));
+      const QString role = cl.params.value(QStringLiteral("ROLE")).trimmed().toUpper();
       if(!name.isEmpty() && !attendees.contains(name)) {
         attendees << name;
       }
-      if(!self.isEmpty() && self.contains(detail::calAddress(cl.value))) {
-        myResponse = detail::responseOf(cl.params.value(QStringLiteral("PARTSTAT"), QStringLiteral("NEEDS-ACTION")));
+      if(!email.isEmpty() || !name.isEmpty()) {
+        bool merged = false;
+        for(Attendee& existing : attendeeList) {
+          if((!email.isEmpty() && existing.email == email) || (email.isEmpty() && existing.name == name)) {
+            if(existing.name.isEmpty()) {
+              existing.name = name;
+            }
+            if(existing.partstat.isEmpty()) {
+              existing.partstat = partstat;
+            }
+            if(existing.role.isEmpty()) {
+              existing.role = role;
+            }
+            merged = true;
+            break;
+          }
+        }
+        if(!merged) {
+          attendeeList.append(Attendee{.email = email, .name = name, .partstat = partstat, .role = role, .organizer = false});
+        }
+      }
+      if(!self.isEmpty() && self.contains(email)) {
+        myResponse = partstat;
       }
     } else if(cl.name == QLatin1String("ORGANIZER")) {
-      iOrganize = !self.isEmpty() && self.contains(detail::calAddress(cl.value));
+      const QString email = detail::calAddress(cl.value);
+      const QString name = detail::attendeeName(cl);
+      iOrganize = !self.isEmpty() && self.contains(email);
+      if(!email.isEmpty() || !name.isEmpty()) {
+        bool found = false;
+        for(Attendee& existing : attendeeList) {
+          if((!email.isEmpty() && existing.email == email) || (email.isEmpty() && existing.name == name)) {
+            existing.organizer = true;
+            if(existing.name.isEmpty()) {
+              existing.name = name;
+            }
+            found = true;
+            break;
+          }
+        }
+        if(!found) {
+          attendeeList.append(
+              Attendee{.email = email, .name = name, .partstat = QStringLiteral("accepted"), .role = QStringLiteral("CHAIR"), .organizer = true});
+        }
+      }
     } else if(cl.name == QLatin1String("X-HEAP-TYPE")) {
       heapType = cl.value.trimmed();
     } else if(cl.name == QLatin1String("X-HEAP-CONTEXT")) {

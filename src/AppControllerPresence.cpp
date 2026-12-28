@@ -4,6 +4,7 @@
 
 #include "board/ColumnCategory.h"
 #include "cal/EventClamp.h"
+#include "cal/MeetingLink.h"
 #include "cal/Occurrences.h"
 #include "cal/Reminders.h"
 #include "local/Effective.h"
@@ -13,12 +14,14 @@
 #include "platform/Paths.h"
 #include "text/LocaleFormat.h"
 
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QUrl>
 
 QVariantMap AppController::autostartState() const {
   namespace as = heap::platform::autostart;
@@ -101,15 +104,21 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
     }
     timerText = title + QStringLiteral("  ") + timerText;
   }
-  // The next meeting today, as a line of facts.
+  // The next meeting today, as a line of facts — clickable to join or open.
   QString next;
+  m_nextMeetingEventId.clear();
+  m_nextMeetingDate = {};
+  m_nextMeetingUrl.clear();
   {
     const QDate today = now.date();
     const double h = now.time().hour() + (now.time().minute() / 60.0);
     double best = 25;
     for(const CalEvent& e : heap::cal::expandedEvents(m_events.items(), today, today)) {
-      if(!e.allDay && e.date == today && e.start > h && e.start < best) {
+      if(!e.allDay && e.date == today && e.response != QLatin1String("declined") && e.start > h && e.start < best) {
         best = e.start;
+        m_nextMeetingEventId = e.id;
+        m_nextMeetingDate = e.date;
+        m_nextMeetingUrl = heap::cal::extractMeetingLink(e);
         next = heap::text::formatTime(heap::cal::hourToTime(e.start), twelveHourClock()) + QLatin1Char(' ') +
                (e.title.isEmpty() ? tr_(QStringLiteral("event.newDefault")) : e.title);
       }
@@ -121,7 +130,7 @@ QVariantList AppController::trayItemsAt(const QDateTime& now, QString* tooltip) 
       items.append({QStringLiteral("stopTimer"), tr_(QStringLiteral("tray.stopTimer")), timerText, true});
     }
     if(!next.isEmpty()) {
-      items.append({QStringLiteral("next"), tr_(QStringLiteral("tray.next")).arg(next), {}, false});
+      items.append({QStringLiteral("next"), tr_(QStringLiteral("tray.next")).arg(next), {}, true});
     }
   }
   items.append(Item{});
@@ -171,6 +180,12 @@ void AppController::onTrayItem(const QString& id) {
     if(!taskId.isEmpty()) {
       stopTaskTimer(taskId);
     }
+  } else if(id == QLatin1String("next")) {
+    if(!m_nextMeetingUrl.isEmpty()) {
+      QDesktopServices::openUrl(QUrl::fromUserInput(m_nextMeetingUrl));
+    } else if(!m_nextMeetingEventId.isEmpty()) {
+      emit openEventRequested(m_nextMeetingEventId, m_nextMeetingDate.isValid() ? m_nextMeetingDate : today());
+    }
   } else if(id == QLatin1String("dnd")) {
     // The same "do not disturb for an hour" Settings and the app use; a
     // second pick lifts it.
@@ -184,7 +199,7 @@ void AppController::onTrayItem(const QString& id) {
 
 QString AppController::meetingJoinUrl(const QString& eventId) const {
   const int row = m_events.indexOfId(eventId);
-  return row >= 0 ? m_events.items().at(row).url.trimmed() : QString();
+  return row >= 0 ? heap::cal::extractMeetingLink(m_events.items().at(row)) : QString();
 }
 
 QVector<heap::notify::NotificationAction> AppController::reminderActions(const QString& kind, bool canJoin) const {
@@ -335,7 +350,14 @@ void AppController::fireDueSnoozes(const QDateTime& now) {
       }
       continue;
     }
-    if(isAppointment(kind) || kind == QStringLiteral("test")) {
+    if(kind == QStringLiteral("meeting")) {
+      // Re-verify the meeting still exists and was not declined/cancelled before re-firing.
+      const int row = m_events.indexOfId(ref);
+      if(row < 0 || m_events.items().at(row).response == QLatin1String("declined")) {
+        continue;
+      }
+      emit notification(s.title, s.body, s.kind, s.id);
+    } else if(isAppointment(kind) || kind == QStringLiteral("test")) {
       emit notification(s.title, s.body, s.kind, s.id);
     } else if(stillOpen(ref)) {
       notifyTaskAt(ref, s.title, s.body, kind, now);

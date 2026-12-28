@@ -186,7 +186,18 @@ TEST_F(RescheduleTest, ResizingABlockSetsTheStartAndTheEstimate) {
   Task t = task(QStringLiteral("A-1"));
   EXPECT_EQ(t.scheduledAt, QDateTime(kDay, QTime(9, 30)));
   EXPECT_TRUE(t.scheduledHasTime);
-  EXPECT_EQ(t.estimateMinutes, 90);
+  // Resizing a time-block must NEVER silently overwrite Task::estimateMinutes!
+  EXPECT_EQ(t.estimateMinutes, 60);
+  const QVariantList blocks = app_->timeBlocksForTask(QStringLiteral("A-1"));
+  ASSERT_EQ(blocks.size(), 1);
+  EXPECT_EQ(blocks.first().toMap().value(QStringLiteral("minutes")).toInt(), 90);
+  // Multiple TimeBlocks per task are supported.
+  const QString b2 = app_->addTimeBlock(QStringLiteral("A-1"), kDay.addDays(1), 14.0, 15.5);
+  EXPECT_FALSE(b2.isEmpty());
+  EXPECT_EQ(app_->timeBlocksForTask(QStringLiteral("A-1")).size(), 2);
+  EXPECT_TRUE(app_->updateTimeBlock(b2, kDay.addDays(1), 15.0, 17.0));
+  EXPECT_TRUE(app_->removeTimeBlock(b2));
+  EXPECT_EQ(app_->timeBlocksForTask(QStringLiteral("A-1")).size(), 1);
 
   app_->undo();
   t = task(QStringLiteral("A-1"));
