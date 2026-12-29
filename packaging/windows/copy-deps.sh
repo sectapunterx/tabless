@@ -16,7 +16,7 @@
 # dropped and the published v0.5.0/v0.5.1 zips shipped broken. objdump reads the
 # same bytes on every machine, so a bundle that verifies locally verifies on CI.
 #
-# Seed = every PE already in the bundle (heap.exe + windeployqt's Qt DLLs AND
+# Seed = every PE already in the bundle (tabless.exe + windeployqt's Qt DLLs AND
 # every plugin DLL in the subdirs, including the large qml/ tree). Any imported
 # DLL that exists in the ucrt64 bin dir is copied in and recursed into; anything
 # not there is a Windows system DLL and is left alone.

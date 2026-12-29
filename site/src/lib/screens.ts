@@ -1,6 +1,8 @@
 import type { Lang } from '../data/i18n';
 
 // The README and the site share real captures from one synthetic desktop profile.
+export const captureSize = { width: 2560, height: 1440, scale: 2 } as const;
+
 const images = import.meta.glob<string>(
   '../../../docs/assets/img/readme/**/{board*,calendar,capture,knowledge,task,today}.png',
   { query: '?url', import: 'default', eager: true },

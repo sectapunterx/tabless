@@ -1,6 +1,5 @@
-// Load-smoke, config-contract and function-contract tests for the Notes
-// quick-capture popup (qml/QuickCaptureNotesPopup.qml). The component exposes
-// no objectName on any child, so input-driven paths are intentionally omitted.
+// Quick note configuration and destination. The shared mention overlay
+// and draft restoration are covered by tst_MentionAutocomplete.qml.
 import QtQuick
 import QtQuick.Controls
 import QtTest

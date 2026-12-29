@@ -7,7 +7,7 @@ import { copy } from '../../src/data/i18n';
 const capture = (name: string) => new URL('../../../docs/assets/img/readme/' + name + '.png', import.meta.url);
 
 describe('captured desktop screens', () => {
-  it('ships every scene and palette in both languages and keeps the 16:10 framing', () => {
+  it('ships every scene and palette in both languages at native 2× density', () => {
     expect(palettes.map(([, title]) => title).sort()).toEqual([
       'Aurora', 'Deepwater', 'Ember', 'Linen', 'Orchid', 'Porcelain', 'Tabless Default',
     ]);
@@ -19,9 +19,19 @@ describe('captured desktop screens', () => {
       expect(en.equals(ru), name).toBe(false);
       for (const img of [en, ru]) {
         expect(img.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
-        expect([img.readUInt32BE(16), img.readUInt32BE(20)]).toEqual([1440, 900]);
+        expect([img.readUInt32BE(16), img.readUInt32BE(20)]).toEqual([2560, 1440]);
       }
     }
+  });
+
+  it('keeps the light and dark README boards and its extra images in sync', () => {
+    const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
+    for (const name of ['board', 'board-porcelain', 'quiet', 'command']) {
+      expect(readme).toContain(`docs/assets/img/readme/${name}.png`);
+      const img = readFileSync(capture(name));
+      expect([img.readUInt32BE(16), img.readUInt32BE(20)]).toEqual([2560, 1440]);
+    }
+    expect(readme).toContain(`docs/releases/v${TOUR_VERSION}.md`);
   });
 
   it('has a public release guide for the featured version and translated examples', () => {

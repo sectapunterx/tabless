@@ -1,22 +1,24 @@
 ---
 import type { Lang } from '../data/i18n';
-import { screenshot, type ScreenName } from '../lib/screens';
+import { captureSize, screenshot, type ScreenName } from '../lib/screens';
 
 interface Props {
   name: ScreenName;
   lang: Lang;
   label: string;
   class?: string;
-  // x, y and width of a 16:10 area in the 1440 × 900 capture
+  // x, y and width in logical pixels of the desktop window.
   crop?: [number, number, number];
   priority?: boolean;
 }
 const { name, lang, label, class: cls, crop, priority } = Astro.props;
-const [x, y, w] = crop ?? [0, 0, 1440];
-const frame = `width:${144000 / w}%;left:${-100 * x / w}%;top:${-160 * y / w}%`;
+const { width, height, scale } = captureSize;
+const [x, y, w] = crop ?? [0, 0, width / scale];
+const h = w * height / width;
+const frame = `width:${100 * width / (scale * w)}%;left:${-100 * x / w}%;top:${-100 * y / h}%`;
 ---
 
 <div class:list={['screen', cls]}>
-  <img src={screenshot(lang, name)} alt={label} width="1440" height="900" style={frame}
+  <img src={screenshot(lang, name)} alt={label} width={width} height={height} style={frame}
     loading={priority ? 'eager' : 'lazy'} fetchpriority={priority ? 'high' : 'auto'} draggable="false" />
 </div>

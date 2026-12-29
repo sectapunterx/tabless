@@ -6,7 +6,7 @@ import { copy, dataPaths, trackers, type Lang } from '../data/i18n';
 import stateExample from '../data/state-example.json';
 import { url, GITHUB_URL, TOUR_VERSION } from '../lib/site';
 import { getLatestRelease } from '../lib/github';
-import { palettes, screenshot, type ScreenName } from '../lib/screens';
+import { captureSize, palettes, screenshot, type ScreenName } from '../lib/screens';
 
 interface Props {
   lang: Lang;
@@ -20,11 +20,11 @@ const notesUrl = latest?.tag === 'v' + TOUR_VERSION
   ? latest.url : `${GITHUB_URL}/blob/master/docs/releases/v${TOUR_VERSION}.md`;
 
 const shots: { img: ScreenName; crop: [number, number, number] }[] = [
-  { img: 'today', crop: [229, 0, 1211] },
-  { img: 'calendar', crop: [229, 0, 1211] },
-  { img: 'capture', crop: [328, 210, 784] },
-  { img: 'task', crop: [218, 0, 1222] },
-  { img: 'knowledge', crop: [209, 0, 1231] },
+  { img: 'today', crop: [208, 0, 1072] },
+  { img: 'calendar', crop: [208, 0, 1072] },
+  { img: 'capture', crop: [260, 146, 760] },
+  { img: 'task', crop: [170, 0, 1110] },
+  { img: 'knowledge', crop: [198, 0, 1082] },
 ];
 const day = t.day.moments.map((m, i) => ({ ...m, ...shots[i] }));
 
@@ -244,9 +244,9 @@ const name = (i: number) => t.sections[i];
       ))}
     </div>
     <div class="compare reveal" style="--pos:50%">
-      <img class="compare-right" width="1440" height="900" loading="lazy" draggable="false"
+      <img class="compare-right" width={captureSize.width} height={captureSize.height} loading="lazy" draggable="false"
         src={screenshot(lang, palettes[1][0])} alt={t.styles.board + palettes[1][1]} />
-      <img class="compare-top" width="1440" height="900" loading="lazy" draggable="false"
+      <img class="compare-top" width={captureSize.width} height={captureSize.height} loading="lazy" draggable="false"
         src={screenshot(lang, palettes[0][0])} alt={t.styles.board + palettes[0][1]} />
       <div class="handle" role="slider" tabindex="0" aria-label={t.styles.handle} aria-valuemin="0" aria-valuemax="100"
         aria-valuenow="50" data-alt={t.styles.board}><i></i></div>

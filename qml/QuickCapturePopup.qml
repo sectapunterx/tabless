@@ -653,6 +653,7 @@ Popup {
         root.switchToFullRequested(options.text, options.status, options.picked, options);
     }
     onAboutToHide: {
+        at.dismiss();
         root._persist();
         root.widgetRequest = null;
     }

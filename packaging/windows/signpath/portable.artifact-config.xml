@@ -4,7 +4,7 @@
   Signs the Windows portable bundle produced by the CMake `portable` target.
 
   The CI step  actions/upload-artifact(path: build/heap-portable)  produces a ZIP
-  whose ROOT holds heap.exe + the Qt runtime DLLs (some nested under plugins/,
+  whose ROOT holds tabless.exe, tabless-cli.exe and the Qt runtime DLLs (some nested under plugins/,
   qml/, etc.). `**` matches zero-or-more path segments, so `**/*.exe` and
   `**/*.dll` cover both the root binary and every nested DLL.
 

@@ -265,45 +265,45 @@ ColumnLayout {
                                            url: root.report.prUrl, handle: reviewer.currentText, gitlab: root.gitlab };
                 confirmReview.open();
             }
-            QQC.Dialog {
-                id: confirmReview
-                property var snapshot: ({})
-                parent: QQC.Overlay.overlay
-                anchors.centerIn: parent
-                width: Theme.popupWidth(530, parent)
-                padding: Theme.inset
-                focus: true
-                modal: true
-                QQC.Overlay.modal: ModalScrim {}
-                PopupArrival { popup: confirmReview }
-                background: ModalSurface {}
-                header: DialogHeader { text: I18n.t("owners.request") }
-                contentItem: Text {
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: Theme.text
-                    font.family: Theme.fontUi
-                    font.pixelSize: Theme.fsMd
-                    text: I18n.t("owners.confirm").arg(confirmReview.snapshot.handle || "") + "\n"
-                        + (confirmReview.snapshot.url || "") + "\n" + (confirmReview.snapshot.head || "")
-                        + (confirmReview.snapshot.gitlab ? "\n\n" + I18n.t("owners.keep") : "")
-                }
-                footer: DialogFooter {
-                    PillButton { text: I18n.t("common.cancel"); onClicked: confirmReview.close() }
-                    PillButton {
-                        primary: true
-                        text: I18n.t("owners.request")
-                        enabled: !root.reviewAddress.busy && root.taskId === confirmReview.snapshot.task
-                            && root.reviewAddress.key === confirmReview.snapshot.key && root.report.headSha === confirmReview.snapshot.head
-                            && root.toPing.includes(confirmReview.snapshot.handle)
-                        onClicked: {
-                            const item = confirmReview.snapshot;
-                            confirmReview.close();
-                            AppController.requestOwnerReview(item.task, item.key, item.url, item.head, item.handle);
-                        }
-                    }
+        }
+    }
+
+    // A long project URL or translated title may wrap on a narrow screen.
+    // Keep both actions in view and let the existing dialog scroll the facts.
+    SmallDialog {
+        id: confirmReview
+        objectName: "owner-review-confirm"
+        parent: QQC.Overlay.overlay
+        property var snapshot: ({})
+        readonly property bool current: !!snapshot.key && root.taskId === snapshot.task
+            && root.reviewAddress.key === snapshot.key && root.report.headSha === snapshot.head
+            && root.report.prUrl === snapshot.url && root.toPing.includes(snapshot.handle)
+        title: I18n.t("owners.request")
+        factColor: Theme.text
+        fact: I18n.t("owners.confirm").arg(snapshot.handle || "") + "\n"
+            + (snapshot.url || "") + "\n" + (snapshot.head || "")
+            + (snapshot.gitlab ? "\n\n" + I18n.t("owners.keep") : "")
+        onOpened: reviewCancel.forceActiveFocus(Qt.TabFocusReason)
+        onClosed: snapshot = ({})
+        buttons: [
+            PillButton {
+                id: reviewCancel
+                objectName: "owner-review-cancel"
+                text: I18n.t("common.cancel")
+                onClicked: confirmReview.close()
+            },
+            PillButton {
+                objectName: "owner-review-send"
+                primary: true
+                text: I18n.t("owners.request")
+                enabled: confirmReview.opened && confirmReview.current && !root.reviewAddress.busy
+                onClicked: {
+                    if (!enabled) return;
+                    const item = confirmReview.snapshot;
+                    confirmReview.close();
+                    AppController.requestOwnerReview(item.task, item.key, item.url, item.head, item.handle);
                 }
             }
-        }
+        ]
     }
 }

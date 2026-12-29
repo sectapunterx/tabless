@@ -16,6 +16,7 @@ on:
     branches: [master]
     paths:
       - 'site/**'
+      - 'README.md'
       - 'docs/assets/img/readme/**'
       - 'docs/releases/**'
       - 'tests/fixtures/state/**'
@@ -25,6 +26,7 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      - 'README.md'
       - 'docs/assets/img/readme/**'
       - 'docs/releases/**'
       - 'tests/fixtures/state/**'

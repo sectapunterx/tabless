@@ -2,8 +2,7 @@
 //
 // Drives the trigger-range parser, the people/ticket suggestion filters and
 // the in-place accept() against a live AppController (people + tasks). The
-// component has no objectNames and its delegate declares `required property`,
-// so there are no click-driven tests — API level only.
+// capture cases also check the overlay lifetime and persisted draft.
 import QtQuick
 import QtQuick.Controls
 import QtTest
@@ -234,8 +233,63 @@ TestCase {
 
     // ── open-state behaviours (moveSelection / accept require isOpen) ──
 
-    // moveSelection clamps _selectedIdx to [0, len-1] while the dropdown is
-    // open. Two matching people guarantee at least two rows to move between.
+    function test_overlay_follows_field_visibility_and_enablement() {
+        const f = makeField();
+        const ac = makeAc();
+        f.text = "@samprobe";
+        f.cursorPosition = f.length;
+        ac.target = f;
+        ac.refresh();
+        tryVerify(() => ac.isOpen);
+        ac.moveSelection(1);
+        f.visible = false;
+        tryCompare(ac, "visible", false);
+        compare(ac.navigated, false);
+        ac.refresh();
+        compare(ac._suggestions.length, 0);
+        f.visible = true;
+        verify(!ac.isOpen);
+        ac.refresh();
+        tryVerify(() => ac.isOpen);
+        f.enabled = false;
+        tryCompare(ac, "visible", false);
+        compare(f.text, "@samprobe");
+    }
+
+    function test_capture_close_clears_the_overlay_but_keeps_the_draft_data() {
+        return [
+            {tag: "task", notes: false, input: "qc-input"},
+            {tag: "note", notes: true, input: "quicknote-editor"}
+        ];
+    }
+
+    function test_capture_close_clears_the_overlay_but_keeps_the_draft(data) {
+        const dialog = make(data.notes ? 'import TodoCpp; QuickCaptureNotesPopup { }'
+                                       : 'import TodoCpp; QuickCapturePopup { }');
+        const owner = AppController.activeProfileId;
+        const text = "Review @samprobe";
+        dialog.open();
+        tryCompare(dialog, "opened", true);
+        const field = findChild(dialog, data.input);
+        const ac = findChild(dialog, "mention-autocomplete");
+        verify(!!field && !!ac);
+        field.text = text;
+        field.cursorPosition = text.length;
+        tryVerify(() => ac.isOpen);
+        dialog.close();
+        tryCompare(dialog, "visible", false);
+        tryCompare(ac, "visible", false);
+        compare(ac._suggestions.length, 0);
+        if (data.notes) {
+            compare(AppController.quickNoteDraft().text, text);
+            AppController.setQuickNoteDraft("", "", "", owner);
+        } else {
+            compare(AppController.captureDraftFor(owner).text, text);
+            AppController.saveCaptureDraft(owner, {});
+        }
+    }
+
+    // Move within the bounds of a dropdown containing at least two matches.
     function test_move_selection_clamps_when_open() {
         const a = "cmovep.aaa", b = "cmovep.bbb";
         AppController.deletePerson(a);

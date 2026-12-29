@@ -49,12 +49,14 @@ Set `ASTRO_TELEMETRY_DISABLED=1` to stop Astro's anonymous CLI telemetry (CI doe
 
 ## Screens
 
-Capture the running desktop app at 1440 × 900 in an isolated example profile.
+Capture the running desktop app in an isolated example profile. Use a 1280 × 720
+window at 200% display scale. Save the full 2560 × 1440 pixel frame directly
+from Qt so that text and symbols stay sharp on high-density displays.
 Keep real names, company servers, paths and credentials out of the images.
 Use the same tasks and size for each palette so the comparison lines up.
 
 - The English images live in [docs/assets/img/readme](../docs/assets/img/readme/).
-  Russian images have the same names under [ru](../docs/assets/img/readme/ru/).
+  Russian versions of the site images have the same names under [ru](../docs/assets/img/readme/ru/).
 - The five scenes are `today`, `calendar`, `capture`, `task` and `knowledge`.
   The Orchid board is `board.png`. See [screens.ts](src/lib/screens.ts) for the other six.
 - Check both languages before changing the version in the tour. Before a stable tag is
@@ -74,6 +76,5 @@ when the schema moves, port the new rung into `tools/state-example.mjs` and reru
 ## Deploy
 
 `.github/workflows/pages.yml` builds, type-checks and tests the site on every pull request that touches
-`site/`, the screenshots and release guides, the state fixtures, `src/StateSerializer.h` or `bucket/`,
-and deploys to GitHub Pages on pushes to
-`master`. It also rebuilds after the Release workflow, so the download sizes follow each release.
+`site/`, the root README, the screenshots and release guides, the state fixtures,
+`src/StateSerializer.h` or `bucket/`. It deploys to GitHub Pages on pushes to `master`. It also rebuilds after the Release workflow, so the download sizes follow each release.

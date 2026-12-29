@@ -173,7 +173,7 @@ section { position: relative; }
 .moments p { margin: 6px 0 0; color: var(--muted); font-size: 15px; overflow: hidden; max-height: 0; transition: max-height 0.6s var(--ease); }
 .moments li.on p { max-height: 120px; }
 .m-img { display: none; }
-.day-right { position: relative; aspect-ratio: 16 / 10; }
+.day-right { position: relative; aspect-ratio: 16 / 9; }
 .day-right .screen { position: absolute; inset: 0; border-radius: 12px; border: 1px solid var(--line); box-shadow: 0 40px 100px -30px rgba(0, 0, 0, 0.9); opacity: 0; transform: translateY(24px) scale(0.98); transition: opacity 0.8s var(--ease), transform 0.9s var(--ease); }
 .day-right .screen.on { opacity: 1; transform: none; }
 
@@ -189,7 +189,7 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 
 /* compare */
 .styles { padding: 24vh 0 0; }
-.compare { position: relative; max-width: var(--max); margin: 0 auto; aspect-ratio: 1440 / 680; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); touch-action: pan-y; cursor: ew-resize; user-select: none; width: calc(100% - 2 * var(--gutter)); }
+.compare { position: relative; max-width: var(--max); margin: 0 auto; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); touch-action: pan-y; cursor: ew-resize; user-select: none; width: calc(100% - 2 * var(--gutter)); }
 .compare img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 35% top; pointer-events: none; }
 .compare-top { clip-path: inset(0 calc(100% - var(--pos)) 0 0); }
 .theme-picks:not([hidden]) { display: flex; justify-content: center; gap: clamp(12px, 4vw, 48px); width: calc(100% - 2 * var(--gutter)); margin: -20px auto 24px; }
@@ -255,10 +255,12 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 @media (max-width: 900px) {
   .keygrid { grid-template-columns: minmax(0, 1fr); }
   .trust-grid { grid-template-columns: 1fr 1fr; }
-  .compare { aspect-ratio: 4 / 5; }
+  .compare { aspect-ratio: 7 / 5; }
 }
 @media (max-width: 560px) {
-  .compare img { height: 133%; object-position: 25% top; }
+  /* At half width the divider falls into the gutter between the first two columns. */
+  .compare { aspect-ratio: 17 / 20; }
+  .compare img { object-position: 32.6% top; }
   .nav .gh-link { display: none; }
   .nav { gap: 9px; }
   .nav .btn.sm { padding: 0 9px; }
@@ -273,7 +275,7 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 .marquee:hover .mq-track { animation-play-state: paused; }
 
 /* Local captures, shared with the README. Crop in CSS so the page works without JS. */
-.screen { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: #0c0e11; isolation: isolate; }
+.screen { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #0c0e11; isolation: isolate; }
 .screen > img { position: absolute; max-width: none; height: auto; }
 .hero-shot .screen { transform-origin: 50% 0; }
 

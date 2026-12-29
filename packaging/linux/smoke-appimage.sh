@@ -2,7 +2,7 @@
 # Starts a heap AppImage in the clean Ubuntu this runs in (release.yml starts it
 # in ubuntu:24.04) and checks it with heap --smoke.
 #
-#   smoke-appimage.sh <heap.AppImage>
+#   smoke-appimage.sh <tabless-…-linux-x86_64.AppImage>
 #
 # The AppImage carries Qt and everything linuxdeploy bundles; what it expects
 # from the system is what every desktop has — GL, fontconfig, the X client

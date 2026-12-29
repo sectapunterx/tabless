@@ -88,6 +88,41 @@ TestCase {
         compare(panel.toPing[0], "@second");
     }
 
+    function test_long_review_target_keeps_cancel_and_blocks_a_stale_request() {
+        const previous = AppController.language;
+        try {
+            AppController.language = "ru";
+            const panel = createTemporaryQmlObject('import TodoCpp; TaskOwnersPanel { width: 380 }', host);
+            panel.taskId = tc.taskId;
+            const dialog = findChild(panel, "owner-review-confirm");
+            verify(!!dialog);
+            dialog.snapshot = {task: tc.taskId, key: "old", handle: "@sam", gitlab: true,
+                               url: "https://git.example.invalid/" + "a-long-project/".repeat(180) + "-/merge_requests/41",
+                               head: "a".repeat(40)};
+            dialog.open();
+            tryCompare(dialog, "opened", true);
+            const cancel = findChild(dialog, "owner-review-cancel");
+            const send = findChild(dialog, "owner-review-send");
+            const scroll = findChild(dialog, "small-dialog-scroll");
+            verify(cancel.visible && send.visible && !send.enabled);
+            const fact = findChild(dialog, "small-dialog-fact");
+            verify(fact.readOnly && fact.selectByMouse && fact.text.includes(dialog.snapshot.url));
+            tryVerify(() => scroll.height > 0 && scroll.contentHeight > scroll.height);
+            verify(dialog.height <= tc.height);
+            const bottom = cancel.mapToItem(host, 0, cancel.height).y;
+            verify(bottom <= tc.height && bottom >= cancel.height);
+            const y = cancel.mapToItem(dialog.contentItem, 0, cancel.height).y;
+            keyClick(Qt.Key_PageDown);
+            tryVerify(() => scroll.contentY > 0);
+            compare(cancel.mapToItem(dialog.contentItem, 0, cancel.height).y, y);
+            keyClick(Qt.Key_Escape);
+            tryCompare(dialog, "visible", false);
+            tryVerify(() => !dialog.snapshot.key);
+        } finally {
+            AppController.language = previous;
+        }
+    }
+
     function test_no_codeowners_file_says_so() {
         const p = createTemporaryQmlObject('import TodoCpp; TaskOwnersPanel { width: 380 }', host);
         p.taskId = tc.taskId;

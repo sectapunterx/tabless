@@ -126,7 +126,10 @@ Popup {
         interval: 600
         onTriggered: root._keepDraft()
     }
-    onAboutToHide: root._keepDraft()
+    onAboutToHide: {
+        at.dismiss();
+        root._keepDraft();
+    }
     onAttachIdChanged: if (root.opened && root.hasText) draftTimer.restart()
 
     property string _target: ""

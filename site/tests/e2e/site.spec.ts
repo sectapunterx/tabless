@@ -352,7 +352,7 @@ test('the release tour and theme comparison use the desktop screenshots in both 
       await frame.scrollIntoViewIfNeeded();
       selected.add(await frame.evaluate(async (el: HTMLImageElement) => {
         await el.decode();
-        if (el.naturalWidth !== 1440) throw new Error('Bad desktop capture');
+        if (el.naturalWidth !== 2560 || el.naturalHeight !== 1440) throw new Error('Bad desktop capture');
         return el.currentSrc;
       }));
       await expect(slider).toHaveAttribute('aria-valuenow', '50');
