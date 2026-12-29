@@ -1,0 +1,101 @@
+---
+import type { Lang } from '../data/i18n';
+interface Props { lang: Lang; teach?: boolean }
+const { lang, teach = false } = Astro.props;
+const t = lang === 'ru' ? {
+  title: teach ? 'Попробуйте канбан на трёх задачах' : 'Попробуйте доску в браузере',
+  note: 'Учебный пример. Карточки сбросятся при перезагрузке страницы. Для сохранения задач скачайте приложение.',
+  stage: ['Очередь', 'В работе', 'Готово'],
+  actions: ['Начать', 'Завершить', 'Вернуть в работу'],
+  work: teach ? ['Написать тест на возврат', 'Исправить повторное списание', 'Воспроизвести ошибку'] :
+    ['Проверить сборку без сети', 'Разобрать лог платежа', 'Обновить документацию'],
+  initial: 'Сейчас в работе одна задача. Завершите её, прежде чем брать следующую.',
+  over: 'Лимит превышен. Закончите одну задачу или верните её в очередь.',
+  ready: 'Место освободилось. Можно взять следующую задачу.',
+  done: 'Все задачи завершены. Можно начать заново.',
+  limit: 'Лимит в работе', undo: 'Отменить', reset: 'Заново', back: 'В очередь',
+  help: 'Перетащите карточку или нажмите кнопку на ней. Стрелки ← и → меняют колонку.',
+} : {
+  title: teach ? 'Try Kanban with three tasks' : 'Try the board in your browser',
+  note: 'Practice board. Reloading the page resets the cards. Download the app to save your work.',
+  stage: ['Ready', 'In progress', 'Done'],
+  actions: ['Start', 'Finish', 'Reopen'],
+  work: teach ? ['Write a refund test', 'Fix the duplicate charge', 'Reproduce the bug'] :
+    ['Test the offline build', 'Check the payment log', 'Update the docs'],
+  initial: 'One task is in progress. Try finishing it before you start another.',
+  over: 'Over the limit. Finish a task or move it back to Ready.',
+  ready: 'There’s room for the next task. Pull one from Ready.',
+  done: 'All tasks finished. Reset the board to try again.',
+  limit: 'Work in progress limit', undo: 'Undo', reset: 'Reset', back: 'Back to Ready',
+  help: 'Drag a card or use its button. The ← and → keys move a card between columns.',
+};
+---
+<div class="lab" id="example" data-lab data-state={JSON.stringify({
+  initial: t.initial, over: t.over, ready: t.ready, done: t.done, actions: t.actions, stages: t.stage, back: t.back,
+})}>
+  <h2 class="topic-h">{t.title}</h2>
+  <div class="lab-bar">
+    <p>{t.note}</p>
+    <div hidden data-actions>
+      <button type="button" disabled data-undo>{t.undo}</button>
+      <button type="button" disabled data-reset>{t.reset}</button>
+    </div>
+  </div>
+  <div class="lanes">
+    {t.stage.map((stage, i) => (
+      <div class="lane" data-lane={i}>
+        <h3><span>{stage}</span><span class="counter"><span data-count>1</span>{i === 1 && <span> / <span class="sr">{t.limit} </span>1</span>}</span></h3>
+        <div class="example-card" data-card-id={i}>
+          <div class="card-id">PAY-{211 - i}</div>
+          <strong>{t.work[i]}</strong>
+          <div hidden data-actions>
+            <button type="button" data-advance></button>
+            <button type="button" data-back>{t.back}</button>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+  <p class="lab-feedback" role="status" aria-atomic="true">{t.initial}</p>
+  <p class="lab-help" hidden data-actions>{t.help}</p>
+</div>
+
+<script>
+  import '../scripts/kanban';
+</script>
+
+<style>
+  .lab { scroll-margin-top: 88px; }
+  .lab .topic-h { margin: 52px 0 8px; }
+  .lab [hidden] { display: none; }
+  .lab-bar, .lane h3, [data-actions]:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .lab-bar, .lane h3 { justify-content: space-between; }
+  .lab-bar { margin-bottom: 14px; }
+  .lab p { margin: 0; color: var(--muted); font-size: 15px; }
+  .lab button { min-height: 44px; font-size: 14px; font-weight: 500; color: var(--accent); }
+  .lab button:hover:enabled { color: var(--ink); }
+  .lab button:disabled { color: var(--dim); cursor: default; }
+  .lanes { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; }
+  .lane { background: var(--surface); padding: 14px; border-radius: 14px; border: 1px solid var(--line); }
+  .lane h3 { font-size: 16px; }
+  .counter, .card-id { font: 500 13px/1.5 var(--mono); color: var(--muted); }
+  .lane[data-lane="1"] .counter { color: var(--accent); }
+  .lane.target { border-color: var(--accent); }
+  .lab.over .lane[data-lane="1"] .counter, .lab.over .lab-feedback { color: #ecaaa3; }
+  .example-card { padding: 14px; background: var(--surface2); border: 1px solid var(--line2); border-radius: 10px; margin-top: 14px; }
+  .example-card[draggable="true"] { cursor: grab; }
+  .example-card[draggable="true"]:active { cursor: grabbing; }
+  .example-card:focus-within { border-color: var(--accent); }
+  .example-card strong { display: block; font-size: 16px; font-weight: 500; color: var(--ink); margin-top: 6px; overflow-wrap: anywhere; }
+  .example-card [data-actions] { margin: 4px 0 -7px; }
+  .example-card [data-back] { color: var(--muted); }
+  .lane[data-lane="2"] strong { color: var(--muted); text-decoration: line-through; }
+  .lab .lab-feedback { margin: 18px 0 4px; color: var(--text); }
+  .lab .lab-help { font-size: 14px; }
+  @media (max-width: 760px) {
+    .lanes { grid-template-columns: minmax(0,1fr); gap: 8px; }
+    .lane { padding: 12px; }
+    .example-card { padding: 10px 12px; margin-top: 10px; }
+    .example-card strong { margin-top: 2px; }
+  }
+</style>

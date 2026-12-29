@@ -1,0 +1,20 @@
+---
+import { topics, type Topic as Guide } from '../data/topics';
+import { languages } from '../lib/seo';
+import type { Lang } from '../data/i18n';
+import Topic from '../components/Topic.astro';
+
+export function getStaticPaths() {
+  return languages.flatMap((lang) => topics[lang].map((guide) => ({
+    params: { guide: (lang === 'ru' ? 'ru/' : '') + guide.slug },
+    props: { lang, guide },
+  })));
+}
+interface Props {
+  lang: Lang;
+  guide: Guide;
+}
+const { lang, guide } = Astro.props;
+---
+
+<Topic lang={lang} guide={guide} />

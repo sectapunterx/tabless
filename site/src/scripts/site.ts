@@ -1,5 +1,5 @@
 // Runs on every page: smooth scroll, the nav, the download buttons, copy buttons and the site
-// search. Ctrl+K and / open search on the current page.
+// search. Ctrl+K and / search this page and the guides.
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
@@ -62,7 +62,8 @@ if (desktop) {
 if (detected === 'mobile') $$('[data-mobile-note]').forEach((n) => (n.hidden = false));
 
 /* ---------- copy buttons ---------- */
-$$<HTMLButtonElement>('[data-copy]').forEach((b) =>
+$$<HTMLButtonElement>('[data-copy]').forEach((b) => {
+  b.hidden = false;
   b.addEventListener('click', async () => {
     if (b.disabled) return;
     b.disabled = true;
@@ -71,7 +72,7 @@ $$<HTMLButtonElement>('[data-copy]').forEach((b) =>
       await navigator.clipboard.writeText(b.dataset.copy!);
       b.textContent = b.dataset.done!;
     } catch {
-      const pre = b.closest('.scoop')?.querySelector('pre');
+      const pre = b.closest('.scoop, figure')?.querySelector('pre');
       if (pre) {
         const range = document.createRange();
         range.selectNodeContents(pre);
@@ -82,14 +83,14 @@ $$<HTMLButtonElement>('[data-copy]').forEach((b) =>
       b.textContent = EN ? 'Copy manually' : 'Скопируйте вручную';
     }
     setTimeout(() => { b.textContent = label; b.disabled = false; }, 1800);
-  }),
-);
+  });
+});
 
 /* ---------- site search: headings, cards, questions ---------- */
 const pal = $<HTMLDialogElement>('.palette');
 const palIn = $<HTMLInputElement>('.pal-in', pal);
 const palList = $('.pal-list', pal);
-const norm = (v: string) => v.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+const norm = (v: string) => v.toLowerCase().replace(/ё/g, 'е').replace(/оффлайн/g, 'офлайн').replace(/[-‑–]/g, ' ').replace(/\s+/g, ' ').trim();
 type Hit = { text: string; detail: string; where: string; el: HTMLElement };
 let index: Hit[] = [];
 const buildIndex = () => {
@@ -101,6 +102,9 @@ const buildIndex = () => {
       return { detail, text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(), where: sec?.dataset.name ?? '', el };
     })
     .filter((h) => h.text && h.el.getClientRects().length > 0);
+  for (const el of $$<HTMLAnchorElement>('a[data-guide]:not([aria-current])')) {
+    index.push({ text: el.dataset.guide!, detail: el.textContent ?? '', where: EN ? 'Guide' : 'Руководство', el });
+  }
 };
 let hits: Hit[] = [];
 let sel = 0;
@@ -125,6 +129,10 @@ const renderPal = () => {
 const go = (h?: Hit) => {
   if (!h) return;
   pal.close();
+  if (h.el instanceof HTMLAnchorElement) {
+    h.el.click();
+    return;
+  }
   const d = h.el.closest('details');
   if (d) d.open = true;
   lenis?.start();

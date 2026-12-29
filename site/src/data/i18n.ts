@@ -17,8 +17,9 @@ export const dataPaths = [
 export const trackers = ['GitHub', 'GitLab', 'Jira', 'Gitea', 'Forgejo', 'Sentry', 'Mattermost', 'CalDAV'];
 
 const ru = {
-  htmlTitle: 'Tabless — рабочий день разработчика в одном окне',
-  description: 'Планируйте задачи, встречи и заметки на компьютере без регистрации. Подключайте GitHub, GitLab, Jira или календарь по мере необходимости.',
+  htmlTitle: 'Планировщик задач для разработчиков с канбан-доской · Tabless',
+  guides: 'Руководства и примеры',
+  description: 'Ведите личную канбан-доску офлайн, планируйте задачи из Jira, GitLab и GitHub между встречами. Бесплатное приложение для Windows, macOS и Linux.',
   ogTitle: 'Tabless · Just makes your day easier.',
   ogDescription: 'Задачи, встречи и заметки в одном окне, которым управляешь с клавиатуры.',
   selfName: 'Русский',
@@ -26,13 +27,15 @@ const ru = {
   brandLabel: 'Tabless, наверх',
   navLabel: 'Разделы',
   nav: { try: 'Попробовать', day: 'Как это выглядит', trust: 'Данные', faq: 'Вопросы' },
-  search: { button: 'Поиск', label: 'Поиск по сайту', placeholder: 'Найти на странице…', empty: 'Ничего не нашлось', hint: '↑↓ выбрать · Enter перейти · Esc закрыть' },
+  search: { button: 'Поиск', label: 'Поиск по сайту', placeholder: 'Найти на сайте…', empty: 'Ничего не нашлось', hint: '↑↓ выбрать · Enter перейти · Esc закрыть' },
   download: 'Скачать',
   downloadApp: 'Скачать Tabless',
   releases: 'Релизы',
   otherLang: { label: 'EN', lang: 'en', title: 'English' },
   hero: {
-    sub: 'Запланируйте время на задачу из Jira, GitLab или GitHub. Оставьте в ней заметку, чтобы после встречи вспомнить, на чём остановились.',
+    before: 'Планировщик для разработчиков. Ведите задачи из Jira, GitLab и GitHub на одной ',
+    board: 'канбан-доске',
+    after: ' даже без сети.',
     try: 'Попробовать на примере',
     facts: ['Бесплатно', 'Открытый код', 'Работает офлайн'],
     preview: 'Экран «Сегодня» в теме Tabless Default. Все данные в примерах вымышлены.',
@@ -232,12 +235,13 @@ const ru = {
   },
   notFound: { title: 'Страница не найдена', h: 'Такой страницы нет.', p: 'Возможно, она переехала, когда сайт пересобирали.', home: 'На главную' },
   dock: { label: 'Где вы на странице', next: 'Перейти к следующему разделу' },
-  sections: ['Начало', 'Одно окно', 'Попробуйте', 'Один день', 'Git', 'Клавиатура', 'Темы', 'Как сделано', 'Ваши данные', 'Вопросы', 'Скачать'],
+  sections: ['Начало', 'Одно окно', 'Попробуйте', 'Один день', 'Git', 'Клавиатура', 'Темы', 'Как сделано', 'Ваши данные', 'Вопросы', 'Примеры', 'Скачать'],
 };
 
 const en: typeof ru = {
-  htmlTitle: 'Tabless — a developer’s workday in one window',
-  description: 'Plan tasks and meetings and keep notes on your desktop without signing up. Connect GitHub, GitLab, Jira or your calendar when you need them.',
+  htmlTitle: 'Daily planner for developers with a Kanban board · Tabless',
+  guides: 'Guides and examples',
+  description: 'Plan Jira, GitLab and GitHub issues around meetings. Keep a personal Kanban board, Markdown notes and logs offline. Free on Windows, macOS and Linux.',
   ogTitle: 'Tabless · Just makes your day easier.',
   ogDescription: 'Your tasks, meetings and notes in one window you drive from the keyboard.',
   selfName: 'English',
@@ -245,13 +249,15 @@ const en: typeof ru = {
   brandLabel: 'Tabless, back to top',
   navLabel: 'Sections',
   nav: { try: 'Try it', day: 'How it looks', trust: 'Your data', faq: 'FAQ' },
-  search: { button: 'Search', label: 'Search this site', placeholder: 'Find on this page…', empty: 'Nothing found', hint: '↑↓ choose · Enter go · Esc close' },
+  search: { button: 'Search', label: 'Search this site', placeholder: 'Search this site…', empty: 'Nothing found', hint: '↑↓ choose · Enter go · Esc close' },
   download: 'Download',
   downloadApp: 'Download Tabless',
   releases: 'Releases',
   otherLang: { label: 'RU', lang: 'ru', title: 'Русский' },
   hero: {
-    sub: 'Plan time for a Jira, GitLab or GitHub issue. Leave a note on the task so you can pick up where you left off after a meeting.',
+    before: 'A daily planner for developers. Keep Jira, GitLab and GitHub issues on one ',
+    board: 'offline Kanban board',
+    after: ' and plan around meetings.',
     try: 'Try a sample task',
     facts: ['Free', 'Open source', 'Works offline'],
     preview: 'Today in Tabless Default. All examples use fictional data.',
@@ -451,7 +457,7 @@ const en: typeof ru = {
   },
   notFound: { title: 'Page not found', h: 'This page is not here.', p: 'It may have moved when the site was rebuilt.', home: 'Home' },
   dock: { label: 'Where you are on the page', next: 'Go to the next section' },
-  sections: ['Start', 'One window', 'Try it', 'A day', 'Git', 'Keyboard', 'Themes', 'How it’s built', 'Your data', 'FAQ', 'Download'],
+  sections: ['Start', 'One window', 'Try it', 'A day', 'Git', 'Keyboard', 'Themes', 'How it’s built', 'Your data', 'FAQ', 'Guides', 'Download'],
 };
 
 export const copy = { ru, en };

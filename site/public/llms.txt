@@ -10,6 +10,15 @@
 - [First day](https://github.com/sectapunterx/tabless/blob/master/docs/TUTORIAL.md) starts with one local task. Scheduling a task and setting its deadline are separate.
 - [Compare the seven themes](https://tabless.dev/#styles) on a sample personal board. The browser demo resets on reload.
 
+## Try a workflow
+
+- [Offline Kanban board](https://tabless.dev/offline-kanban-board/) and [личная доска без интернета](https://tabless.dev/ru/offline-kanban-board/) cover local tasks, the portable Windows build and tracker permissions.
+- [How Kanban works](https://tabless.dev/kanban/) and [что такое канбан](https://tabless.dev/ru/kanban/) use a three-card exercise. Moves stay in this page until reload.
+- [Offline task manager](https://tabless.dev/offline-task-manager/) explains how to check persistence, plan a day and move work to another computer.
+- [Jira, GitLab and GitHub](https://tabless.dev/jira-gitlab-github/) covers personal planning across trackers.
+- [Save terminal output](https://tabless.dev/terminal-logs/) includes runnable Bash and PowerShell commands and attachment limits.
+- [Tabless and Super Productivity](https://tabless.dev/super-productivity-alternative/) compares personal workflows and platforms.
+
 ## Working in the desktop app
 
 - [Keyboard reference](https://github.com/sectapunterx/tabless/blob/master/docs/HOTKEYS.md). Classic is the default for new installs. Settings → Keys shows current shortcuts including custom bindings. Global shortcuts need the app running and permission from the operating system.

@@ -1488,12 +1488,14 @@ Item {
                                 }
                                 Item {
                                     id: nameBox
-                                    // As wide as the name, shrinking only when
-                                    // the column has no room for it (then the
-                                    // count still follows it).
-                                    Layout.preferredWidth: Math.max(0, Math.min(nameMetrics.advanceWidth + 1,
-                                        headRow.width - colorSwatch.width - cntPill.implicitWidth - 3 * headRow.spacing))
-                                    Layout.preferredHeight: 22
+                                    // The local move hint shares the name's line. Reserve its
+                                    // measured width before eliding a long column name.
+                                    readonly property real hintWidth: Math.ceil(localOnlyFm.advanceWidth) + 1
+                                    readonly property real extra: localOnlyText.visible ? hintWidth + headRow.spacing : 0
+                                    readonly property real reserved: localOnlyText.visible ? 0 : cntPill.implicitWidth + headRow.spacing
+                                    Layout.preferredWidth: Math.max(0, Math.min(nameMetrics.advanceWidth + 1 + extra,
+                                        headRow.width - colorSwatch.width - reserved - 2 * headRow.spacing))
+                                    Layout.preferredHeight: Math.max(Theme.px(22), colName.implicitHeight)
                                     TextMetrics {
                                         id: nameMetrics
                                         font: colName.font
@@ -1514,7 +1516,23 @@ Item {
                                         font.pixelSize: Theme.fsMd
                                         font.weight: Style.fills ? Theme.fwHeading : Theme.fwBody
                                         elide: Text.ElideRight
-                                        width: parent.width
+                                        width: Math.max(0, nameBox.width - nameBox.extra)
+                                    }
+                                    TextMetrics { id: localOnlyFm; font: localOnlyText.font; text: localOnlyText.text }
+                                    Text {
+                                        id: localOnlyText
+                                        objectName: "column-drop-local-only"
+                                        visible: col.dragOver && col.dropLocalOnly && !col.folded
+                                        anchors.left: colName.right
+                                        anchors.leftMargin: headRow.spacing
+                                        anchors.verticalCenter: colName.verticalCenter
+                                        width: Math.max(0, Math.min(nameBox.hintWidth, nameBox.width - headRow.spacing))
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        text: I18n.t("kanban.drop.localOnly")
+                                        color: Theme.textDim
+                                        font.family: Theme.fontUi
+                                        font.pixelSize: Theme.fsXs
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -1655,29 +1673,6 @@ Item {
                                         + (col.estimate.without > 0 ? " · " + I18n.count(col.estimate.without, "estimate.without") : "")
                                     HoverHandler { id: estHover }
                                 }
-                                // A tracker card with writes off over the
-                                // column: the move stays here, said in the
-                                // header beside the name, over no card (a-30,
-                                // X-Oth-Select-Drag). It takes the count's and
-                                // the estimate's place for the drag: a 163 px
-                                // column at 100 % has no room for all three.
-                                TextMetrics { id: localOnlyFm; font: localOnlyText.font; text: I18n.t("kanban.drop.localOnly") }
-                                Text {
-                                    id: localOnlyText
-                                    objectName: "column-drop-local-only"
-                                    visible: col.dragOver && col.dropLocalOnly && !col.folded
-                                    readonly property real room: headRow.width - colorSwatch.width - nameBox.width
-                                        - 2 * headRow.spacing
-                                    Layout.preferredWidth: Math.max(0, Math.min(Math.ceil(localOnlyFm.advanceWidth), room))
-                                    elide: Text.ElideRight
-                                    textFormat: Text.PlainText
-                                    text: I18n.t("kanban.drop.localOnly")
-                                    color: Theme.textDim
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                }
-                                // Off during the caption: its spacing is the
-                                // caption's last few pixels.
                                 Item { Layout.fillWidth: true; visible: !localOnlyText.visible }
                             }
                             // "+" at the header's end, laid over it like the

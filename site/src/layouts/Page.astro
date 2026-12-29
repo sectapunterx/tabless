@@ -12,7 +12,8 @@ import wordmark from '../assets/tabless-wordmark.svg?raw';
 import { copy, type Lang } from '../data/i18n';
 import { GITHUB_URL, LICENSE_URL, RELEASES_URL, url } from '../lib/site';
 import { topics } from '../data/topics';
-import { ld, softwareApplication } from '../lib/seo';
+import { breadcrumbList, ld, localizedUrls, softwareApplication, webSite } from '../lib/seo';
+import { screenshot } from '../lib/screens';
 
 interface Props {
   lang: Lang;
@@ -24,22 +25,29 @@ interface Props {
   ogDescription?: string;
   /** Section links in the nav; on the home page they scroll, elsewhere they lead home. */
   home?: boolean;
-  /** Extra schema.org blocks for this page (the app itself is on every page). */
+  breadcrumb?: string;
+  noindex?: boolean;
   jsonLd?: unknown[];
 }
-const { lang, path, title, description, ogTitle = title, ogDescription = description, home = false, jsonLd = [] } = Astro.props;
+const { lang, path, title, description, ogTitle = title, ogDescription = description, home = false, breadcrumb, noindex = false, jsonLd = [] } = Astro.props;
 const t = copy[lang];
 const other = copy[t.otherLang.lang as Lang];
 const prefix = (l: Lang) => (l === 'ru' ? 'ru/' : '');
-const here = url(prefix(lang) + path);
+const links = localizedUrls(path, Astro.site!);
 const there = url(prefix(t.otherLang.lang as Lang) + path);
 const homeHref = url(prefix(lang));
 const sec = (id: string) => (home ? `#${id}` : `${homeHref}#${id}`);
-const canonical = new URL(here, Astro.site).href;
+const canonical = links[lang];
+const homeUrls = localizedUrls('', Astro.site!);
 // The social card: the same 1280×640 picture as the repository's social preview.
 const ogImage = new URL(url('og.png'), Astro.site).href;
-const structured = [softwareApplication(lang, description, canonical, ogImage), ...jsonLd];
-const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + '/'), text: x.link }));
+const structured = [...jsonLd];
+if (home) {
+  if (lang === 'en') structured.push(webSite(homeUrls.en));
+  structured.push(softwareApplication(lang, description, canonical, ogImage, new URL(screenshot(lang, 'today'), Astro.site).href));
+}
+if (breadcrumb) structured.push(breadcrumbList(homeUrls[lang], canonical, breadcrumb));
+const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + '/'), text: x.link, label: x.h }));
 ---
 
 <!doctype html>
@@ -49,14 +57,17 @@ const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + 
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <link rel="canonical" href={canonical} />
+    {noindex ? <meta name="robots" content="noindex" /> : (
+      <>
+        <link rel="canonical" href={canonical} />
+        {Object.entries(links).map(([code, href]) => <link rel="alternate" hreflang={code} href={href} />)}
+      </>
+    )}
     <link rel="icon" type="image/svg+xml" href={url('favicon.svg')} />
-    <link rel="alternate" hreflang={lang} href={here} />
-    <link rel="alternate" hreflang={t.otherLang.lang} href={there} />
     <meta property="og:site_name" content="Tabless" />
     <meta property="og:title" content={ogTitle} />
     <meta property="og:description" content={ogDescription} />
-    <meta property="og:url" content={canonical} />
+    {!noindex && <meta property="og:url" content={canonical} />}
     <meta property="og:type" content="website" />
     <meta property="og:locale" content={lang === 'ru' ? 'ru_RU' : 'en_US'} />
     <meta property="og:image" content={ogImage} />
@@ -85,21 +96,28 @@ const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + 
     </header>
 
     <main id="main" tabindex="-1">
+      {breadcrumb && (
+        <nav class="crumbs" aria-label={lang === 'ru' ? 'Путь к странице' : 'Breadcrumb'}>
+          <a href={homeHref}>Tabless</a><span aria-hidden="true">/</span><span aria-current="page">{breadcrumb}</span>
+        </nav>
+      )}
       <slot />
 
       <footer class="foot">
         <span class="foot-brand">
           <span class="brand-sm" set:html={wordmark} />
-          <span lang="en">— just makes your day easier.</span>
+          <span lang="en">Just makes your day easier.</span>
         </span>
         <span class="foot-links">
           <a href={url(prefix(lang) + 'download/')}>{t.download}</a>
-          {topicLinks.map((l) => <a href={l.href}>{l.text}</a>)}
           <a href={there} hreflang={t.otherLang.lang} lang={t.otherLang.lang}>{other.selfName}</a>
           <a href={LICENSE_URL}>MIT</a>
           <a href={GITHUB_URL}>GitHub</a>
           <a href={RELEASES_URL}>{t.releases}</a>
         </span>
+        <nav class="foot-guides" aria-label={t.guides}>
+          {topicLinks.map((l) => <a href={l.href} data-guide={l.label} aria-current={canonical === new URL(l.href, Astro.site).href ? 'page' : undefined}>{l.text}</a>)}
+        </nav>
       </footer>
     </main>
 

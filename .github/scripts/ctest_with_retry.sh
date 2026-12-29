@@ -47,6 +47,11 @@ for arg in "$@"; do
     *) retry_args+=("$arg") ;;
   esac
 done
+# Keep a separate diagnostic report on macOS. A normal assertion failure
+# already tells us the exact file and line and should never launch a debugger.
+if [[ "$(uname -s)" == Darwin ]]; then
+  retry_args+=(--output-junit retry.xml)
+fi
 ctest --test-dir "$dir" --rerun-failed --output-on-failure "${retry_args[@]}"
 status=$?
 echo "::endgroup::"
@@ -60,16 +65,9 @@ if [[ $status == 0 ]]; then
   exit 0
 fi
 
-# A suite that crashed twice on macOS: run it once more under lldb so the log
-# carries a backtrace instead of a bare "SegFault".
+# Diagnostics are optional. The job still fails with the original CTest status.
 if [[ "$(uname -s)" == Darwin ]] && command -v lldb >/dev/null; then
-  for name in $failed; do
-    exe=$(ctest --test-dir "$dir" -N -V -R "^${name}\$" 2>/dev/null | sed -n 's/^.*Test command: //p' | head -1 | awk '{print $1}')
-    [[ -n $exe && -x $exe ]] || continue
-    echo "::group::lldb backtrace: $name"
-    (cd "$dir" && lldb --batch -o run -k "thread backtrace all" -k quit -- "$exe") 2>&1 | tail -n 200
-    echo "::endgroup::"
-  done
+  python3 "$(dirname "$0")/ctest_crash.py" "$dir/retry.xml"
 fi
 
 # heap_qml_tests also writes its results to a file (see tests/CMakeLists.txt),

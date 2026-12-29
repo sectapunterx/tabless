@@ -144,30 +144,31 @@ TestCase {
         wait(50);
         const captions = all(board, "column-drop-local-only", []);
         verify(captions.length > 0);
-        // The caption sits in the column's header row, after the count.
+        // The caption shares the header with the name, replacing the count.
         const colOf = (it) => { let c = it; while (c && c.dropLocalOnly === undefined) c = c.parent; return c; };
         const at = captions.findIndex(c => colOf(c) && !colOf(c).folded);
         verify(at >= 0, "no open column");
         const caption = captions[at];
         const col = colOf(caption);
-        captions[0] = caption;
+        const head = findChild(col, "column-name");
+        const count = findChild(col, "column-count");
+        verify(head && count);
         verify(!caption.visible);
         col.dropLocalOnly = true;
         col.dragOver = true;
-        wait(50);
-        {
-            verify(captions[0].visible, "no caption while the card is over the column");
-            compare(captions[0].text, I18n.t("kanban.drop.localOnly"));
-            verify(!captions[0].truncated, "the caption is cut");
-            verify(!all(col, "column-count", [])[0].visible, "the count keeps the caption's room");
-            const head = all(col, "column-name", [])[0];
-            verify(head !== undefined);
-            const yc = captions[0].mapToItem(col, 0, captions[0].height / 2).y;
-            const yh = head.mapToItem(col, 0, head.height / 2).y;
-            verify(Math.abs(yc - yh) <= 2, "not on the header line");
-        }
+        tryCompare(caption, "visible", true);
+        compare(caption.text, I18n.t("kanban.drop.localOnly"));
+        tryVerify(() => caption.width > 0 && !caption.truncated, 2000, "the caption is cut");
+        verify(!count.visible, "the count keeps the caption's room");
+        // Even before the next layout pass the two labels need a common center.
+        const center = item => item.mapToItem(col, 0, item.height / 2).y;
+        verify(Math.abs(center(caption) - center(head)) <= 2, "not on the header line");
+        tryVerify(() => {
+            const start = caption.mapToItem(col, 0, 0).x;
+            return start >= head.mapToItem(col, head.width, 0).x && start + caption.width <= col.width + 1;
+        }, 2000, "the local-only hint overlaps the title or crosses the column edge");
         col.dragOver = false;
-        verify(all(col, "column-count", [])[0].visible, "the count did not come back");
+        verify(count.visible, "the count did not come back");
         compare(I18n.dict.ru["kanban.drop.localOnly"], "только здесь");
     }
 

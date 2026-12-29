@@ -1,10 +1,12 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { BASE, REPO } from '../../repo.mjs';
+import { BASE, REPO, SITE_ORIGIN } from '../../repo.mjs';
+import { topics } from '../../src/data/topics';
 import { TOUR_VERSION } from '../../src/lib/site';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
-const PAGES = ['', 'ru/', 'download/', 'ru/download/', 'offline-kanban-board/', 'ru/offline-kanban-board/', 'offline-task-manager/', 'ru/offline-task-manager/'];
+const PAGES = ['', 'ru/'].flatMap(prefix =>
+  ['', 'download/', ...topics.en.map(t => t.slug + '/')].map(path => prefix + path));
 
 function collectErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -24,7 +26,10 @@ for (const path of PAGES) {
     const res = await page.goto(path);
     expect(res?.status()).toBe(200);
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('h1').first()).toBeVisible();
+    await expect(page.locator('h1')).toBeVisible();
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', SITE_ORIGIN + '/' + path);
+    await expect(page.locator('head link[hreflang]')).toHaveCount(3);
+    await expect(page.locator('meta[name=robots][content*=noindex]')).toHaveCount(0);
     expect(errors).toEqual([]);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow, 'no horizontal page scroll').toBeLessThanOrEqual(0);

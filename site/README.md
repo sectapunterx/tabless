@@ -1,7 +1,7 @@
 # Tabless website
 
 The [Tabless website](https://tabless.dev/) has English and Russian home pages,
-downloads, offline kanban and task manager guides, plus a shared 404 page.
+downloads, six practical guides in each language and a shared 404 page.
 [Redirects](astro.config.mjs) keep earlier links to features and individual manuals useful.
 
 Check changes to public claims against the [verification guide](PROMISES.md).
@@ -20,7 +20,7 @@ Keep both languages, [llms.txt](public/llms.txt) and the [main README](../README
 
 | What | Where |
 |---|---|
-| All copy, ru + en | `src/data/i18n.ts` (runtime strings of the capture demo: `src/scripts/landing.ts`) |
+| Home and download copy, ru + en | `src/data/i18n.ts` (runtime strings of the capture demo: `src/scripts/landing.ts`) |
 | The repository name (download links, releases API, source links) | `REPO` in `src/lib/site.ts`; the Pages path is `base` in `astro.config.mjs` |
 | Download files and sizes | GitHub’s latest stable release at build time (`src/lib/github.ts`), falling back to the official release page if its file list is incomplete or unavailable |
 | Scoop on the download page | shown only while `../bucket/tabless.json` installs the latest release (`src/lib/scoop.ts`) |
@@ -29,7 +29,9 @@ Keep both languages, [llms.txt](public/llms.txt) and the [main README](../README
 | Version tour | `TOUR_VERSION` in `src/lib/site.ts`, [release guides](../docs/releases/), and translated copy in `src/data/i18n.ts` |
 | Page frame, search, nav | `src/layouts/Page.astro`, `src/scripts/site.ts` |
 | Home page | `src/components/Landing.astro`, `src/scripts/landing.ts` |
-| Offline guides | `src/components/Topic.astro`, `src/data/topics.ts` |
+| Guides, links and FAQ | `src/data/topics.ts`, `src/pages/[...guide].astro`, `src/components/Topic.astro` |
+| Kanban exercise | `src/components/KanbanExample.astro`, `src/scripts/kanban.ts` |
+| Canonical URLs, language pairs and structured data | `src/layouts/Page.astro`, `src/pages/sitemap.xml.ts`, `src/lib/seo.ts` |
 | Download page | `src/components/Download.astro` |
 
 ## Develop

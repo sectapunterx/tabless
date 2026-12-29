@@ -34,3 +34,9 @@ Run the [site checks](README.md#develop) for both languages. Test the download p
 with and without build-time metadata. Check all internal destinations, keyboard navigation,
 mobile search, reduced motion and third-party requests. The browser does not need a GitHub
 token to view the generated site. Never put a personal token into public assets.
+
+The [guide checks](tests/e2e/guides.spec.ts) compare the sitemap with the English
+and Russian pages, verify canonical links, breadcrumbs and FAQ answers, and exercise
+the example board with touch, drag and keyboard input. Read the guide with scripts
+off as well. The example uses its own in-memory cards and cannot save desktop tasks.
+Check terminal examples with an isolated data folder before publishing.

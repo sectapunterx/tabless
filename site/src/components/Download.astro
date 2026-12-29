@@ -23,7 +23,7 @@ const checks = {
 const setup = latest && canUseScoop(latest) ? `scoop bucket add tabless ${GITHUB_URL}\nscoop install tabless` : null;
 ---
 
-<Page lang={lang} path="download/" title={d.title} description={d.description}>
+<Page lang={lang} path="download/" breadcrumb={t.download} title={d.title} description={d.description}>
   <section class="dlp" data-name={t.download} data-release-status={latest ? 'complete' : 'unavailable'}>
     <p class="kicker">{latest ? d.kicker.replace('{v}', versionOf(latest.tag)).replace('{date}', formatDate(latest.date, lang)) : d.stable}</p>
     <h1 class="h2">{d.h}</h1>

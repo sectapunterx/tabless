@@ -3,6 +3,7 @@
 import Page from '../layouts/Page.astro';
 import Screen from './Screen.astro';
 import { copy, dataPaths, trackers, type Lang } from '../data/i18n';
+import { topics } from '../data/topics';
 import stateExample from '../data/state-example.json';
 import { url, GITHUB_URL, TOUR_VERSION } from '../lib/site';
 import { getLatestRelease } from '../lib/github';
@@ -66,11 +67,11 @@ const name = (i: number) => t.sections[i];
   <!-- 1. hero -->
   <section class="hero" id="top" data-name={name(0)}>
     <div class="hero-copy">
-      <h1 class="display lines" lang="en">
-        <span><span>Just makes</span></span>
+      <p class="display lines" lang="en">
+        <span><span>Just makes{' '}</span></span>
         <span><span>your day easier<span class="dot">.</span></span></span>
-      </h1>
-      <p class="sub fade">{t.hero.sub}</p>
+      </p>
+      <h1 class="sub">{t.hero.before}<a href={url((lang === 'ru' ? 'ru/' : '') + 'offline-kanban-board/')}>{t.hero.board}</a>{t.hero.after}</h1>
       <div class="cta fade">
         <a class="btn solid dl" href={downloadPage} data-os-cta><span class="dl-label" data-app>{t.downloadApp}</span></a>
         <a class="btn ghost" href="#try" data-scroll="#try">{t.hero.try}</a>
@@ -304,8 +305,16 @@ const name = (i: number) => t.sections[i];
     </div>
   </section>
 
-  <!-- 11. download -->
-  <section class="get" id="get" data-name={name(10)}>
+  <!-- 11. guides -->
+  <section class="guide-index" id="guides" data-name={name(10)}>
+    <h2 class="topic-h">{t.guides}</h2>
+    <div class="guide-grid">
+      {topics[lang].map((p) => <a href={url((lang === 'ru' ? 'ru/' : '') + p.slug + '/')}>{p.h}<span aria-hidden="true">→</span></a>)}
+    </div>
+  </section>
+
+  <!-- 12. download -->
+  <section class="get" id="get" data-name={name(11)}>
     <h2 class="display reveal">{t.get.h}</h2>
     <p class="lede reveal">{t.get.p}</p>
     <div class="cta reveal">

@@ -9,7 +9,7 @@
 
 <p align="center">
   <b>A personal desktop planner for developers.</b><br>
-  Bring your Jira, GitLab and GitHub issues onto one board.<br>
+  Bring your Jira, GitLab and GitHub issues onto one <a href="https://tabless.dev/offline-kanban-board/">offline Kanban board</a>.<br>
   Plan work around meetings and keep your next step on the card.
 </p>
 

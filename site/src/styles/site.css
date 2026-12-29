@@ -457,9 +457,73 @@ kbd { min-width: 44px; height: 44px; padding: 0 12px; display: grid; place-items
 .topic-h { font-size: clamp(24px, 2.6vw, 34px); letter-spacing: -0.02em; margin: 80px 0 20px; }
 .topic-list { max-width: 760px; margin: 0; padding-left: 20px; color: var(--muted); font-size: 17px; }
 .topic-list li { margin: 10px 0; }
-.topic-list code { font-family: var(--mono); color: var(--ink); }
+.topic-list code, .topic-faq code { font-family: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .topic-faq { padding: 0; margin: 0; }
 .topic-faq details { border-top: 1px solid var(--line); }
 .topic-faq details:last-child { border-bottom: 1px solid var(--line); }
 .topic-faq summary { list-style: none; cursor: pointer; padding: 20px 0; color: var(--ink); font-size: 18px; font-weight: 500; }
 .topic-faq p { margin: 0 0 20px; color: var(--muted); }
+
+/* Readable before any animation runs, with the original two-line wordmark. */
+.hero .display { margin: 0; color: var(--ink); }
+.hero .sub a, .source a, .crumbs a { color: var(--text); text-decoration: underline; text-underline-offset: .21em; text-decoration-color: var(--line2); }
+.hero .sub a:hover, .source a:hover, .crumbs a:hover { color: var(--accent); text-decoration-color: currentColor; }
+.foot { flex-wrap: wrap; align-items: center; gap: 20px; }
+.foot-guides { display: flex; flex: 0 0 100%; gap: 4px 26px; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 12px; }
+.foot-guides a { padding-block: 7px; color: var(--muted); }
+.crumbs { display: flex; align-items: center; gap: 12px; max-width: var(--max); margin: 0 auto; padding: 104px var(--gutter) 0; font-size: 14px; color: var(--muted); }
+.crumbs + .dlp { padding-top: 28px; }
+.topic .cta { justify-content: flex-start; }
+.topic .h2 { max-width: 900px; }
+.topic .topic-h { max-width: 830px; line-height: 1.24; text-wrap: balance; }
+.topic .topic-h + .trio { margin-top: 20px; }
+.topic .tcard { min-width: 0; overflow-wrap: anywhere; }
+.topic .topic-shot figcaption { padding: 12px 16px; font-size: 14px; }
+.topic .source { color: var(--muted); font-size: 15px; margin: 24px 0; }
+.topic .topic-faq summary { display: flex; gap: 18px; justify-content: space-between; }
+.topic .topic-faq summary::-webkit-details-marker { display: none; }
+.topic .topic-faq summary::after { content: "+"; color: var(--muted); }
+.topic .topic-faq details[open] summary::after { content: "−"; }
+.topic .comparison { overflow-x: auto; margin: 44px auto 0; }
+.topic table { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 16px; }
+.topic th, .topic td { vertical-align: top; border-block-end: 1px solid var(--line); text-align: left; padding: 18px 22px 18px 0; }
+.topic th { font-weight: 500; color: var(--ink); }
+.topic th:first-child { width: 24%; }
+.topic caption, .commands figcaption { font-size: 14px; text-align: left; color: var(--muted); }
+.commands { display: grid; gap: 20px; max-width: 890px; margin-top: 40px; }
+.commands figure { margin: 0; min-width: 0; }
+.commands pre { user-select: all; padding: 16px; background: var(--surface); border-radius: 12px; border: 1px solid var(--line); margin: 8px 0 0; }
+.commands code { font: 15px/1.6 var(--mono); color: var(--ink); }
+.guide-index { max-width: var(--max); margin: 0 auto; padding: 0 var(--gutter); scroll-margin-top: 84px; }
+.guide-index h2 { text-align: center; margin-bottom: 32px; }
+.guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 40px; }
+.guide-grid.related { margin-top: 72px; }
+.guide-grid a { display: flex; align-items: center; gap: 16px; justify-content: space-between; min-height: 76px; padding: 16px 0; border-top: 1px solid var(--line); font-weight: 500; }
+.guide-grid a:hover, .guide-grid a:focus-visible { color: var(--accent); }
+.guide-grid a span { color: var(--accent); }
+@media (max-width: 760px) {
+  .guide-grid { grid-template-columns: minmax(0,1fr); }
+  .guide-grid a { min-height: 64px; }
+  .crumbs { padding-top: 92px; }
+  .topic .h2 { overflow-wrap: anywhere; }
+  .topic .trio { margin-top: 32px; }
+  .topic table { font-size: 14px; line-height: 1.5; }
+  .topic th, .topic td { padding: 12px 8px 12px 0; overflow-wrap: anywhere; }
+  .topic th:first-child { width: 28%; }
+  .topic .btn { max-width: 100%; white-space: normal; text-align: center; line-height: 1.2; }
+  .foot a { display: inline-flex; min-height: 44px; align-items: center; }
+}
+
+.commands figcaption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; }
+.commands .copy { min-height: 44px; color: var(--accent); }
+.commands .copy:disabled { cursor: default; }
+.commands .copy:hover:enabled { color: var(--ink); }
+@media (max-width: 560px) {
+  .topic .comparison table, .topic .comparison caption, .topic .comparison thead, .topic .comparison tbody { display: block; }
+  .topic .comparison tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; border-bottom: 1px solid var(--line); }
+  .topic .comparison th, .topic .comparison td { width: auto; padding: 8px 0; border: 0; }
+  .topic .comparison thead th:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .topic .comparison tbody th { grid-column: 1 / -1; color: var(--accent); padding-top: 16px; }
+  .topic .comparison td { padding-top: 0; padding-bottom: 16px; }
+  .hero .facts { gap: clamp(4px, 1.8vw, 10px); font-size: clamp(11px, 3.2vw, 14px); }
+}
