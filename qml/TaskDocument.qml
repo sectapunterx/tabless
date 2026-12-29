@@ -542,7 +542,7 @@ FocusScope {
         // was scrolled to, 0.9.4), the narrow line's rest folded.
         root.descExpanded = false;
         root.metaOpen = false;
-        docScroll.contentY = 0;
+        root._scrollTo(0);
         // My notes wait with the caret at their end (dogfood 2026-10-16).
         body.caretToEnd();
         if (intoTitle === true) root.focusTitle();
@@ -639,7 +639,7 @@ FocusScope {
         if (entry.roles && AppController.reviewTarget(root.taskId).url !== entry.url) return;
         if ((entry.kind === "thread" || entry.kind === "review" || entry.kind === "ci" && taskCi.target.canReadCi === true) && threadsPanel.canInspect)
             threadsPanel.inspect(String(entry.thread || ""), entry.kind === "ci");
-        else if (entry.kind === "comments") root._scrollTo(commentsSection.y);
+        else if (entry.kind === "comments") root.jumpTo("comments");
         else if (entry.kind === "ci") {
             root.openBlock("code");
             if (!root._sideShown) root.metaOpen = true;
@@ -1355,6 +1355,7 @@ FocusScope {
 
     // The one scroll of the text column.
     function _scrollTo(y) {
+        root._jumpTarget = null;
         const max = Math.max(0, docScroll.contentHeight - docScroll.height);
         docScroll.contentY = Math.max(0, Math.min(y, max));
     }
@@ -1420,11 +1421,28 @@ FocusScope {
         }
         return { kind: "", push: 0 };
     }
-    // A section's digit (1 2 3): there.
+    // Markdown may still be measuring images or folding the description
+    // after a jump. Follow the heading until the reader scrolls away.
+    property Item _jumpTarget: null
+    property real _jumpY: 0
+    on_SectionsChanged: if (root._jumpTarget) Qt.callLater(root._alignJump)
+    function _alignJump() {
+        const it = root._jumpTarget;
+        if (!it || !it.visible || !root.opened || docScroll.moving) {
+            root._jumpTarget = null;
+            return;
+        }
+        root._scrollTo(it.y);
+        root._jumpY = docScroll.contentY;
+        root._jumpTarget = it;
+    }
     function jumpTo(kind) {
         const it = kind === "desc" ? descSection : kind === "check" ? checkSection : commentsSection;
         if (!it.visible) return;
-        Qt.callLater(() => root._scrollTo(it.y));
+        docScroll.cancelFlick();
+        root._jumpTarget = it;
+        root._jumpY = docScroll.contentY;
+        Qt.callLater(root._alignJump);
     }
     function _sectionLabel(kind) {
         if (kind === "desc") return I18n.t("taskdoc.block.desc");
@@ -1732,7 +1750,18 @@ FocusScope {
                     contentHeight: docContent.y + docContent.implicitHeight + root._tailRoom
                     onContentHeightChanged: if (root._caretPending) Qt.callLater(root._placeCaret)
                     onHeightChanged: if (root._caretPending) Qt.callLater(root._placeCaret)
-                    onMovementStarted: root._caretPending = false
+                    onMovementStarted: {
+                        root._caretPending = false;
+                        root._jumpTarget = null;
+                    }
+                    onContentYChanged: {
+                        if (!root._jumpTarget) return;
+                        // A shorter document can clamp contentY before the
+                        // new section positions arrive. Keep that jump.
+                        const limit = Math.max(0, contentHeight - height);
+                        if (Math.abs(contentY - Math.min(root._jumpY, limit)) > 1)
+                            root._jumpTarget = null;
+                    }
                     boundsBehavior: Flickable.StopAtBounds
                     // Whole pixels: a wheel step left the column between two, and
                     // its text drawn there read stepped (owner review 2026-10-23).

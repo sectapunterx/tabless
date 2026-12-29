@@ -74,13 +74,21 @@ TestCase {
         d.close();
     }
 
-    function test_preview_lists_what_was_deleted() {
-        const d = make();
+    // The test owns the preview. Cancel the debounced read of the synthetic
+    // filename so it cannot overwrite our data between painting and clicking.
+    function openSnapshot(d, snapshot) {
         d.open();
         tryCompare(d, "opened", true);
-        d.snapshots = [{ name: "state-20261005-1400.json.z", day: "2026-10-05", time: "14:00", tag: "",
-                         tasks: 3, notes: 1, docs: 0, profiles: 1, sizeKb: 4 }];
-        wait(300);  // the debounced preview of the fake name has come and gone
+        d.snapshots = [snapshot];
+        tryVerify(() => d.current && d.current.name === snapshot.name);
+        d.releasePreview();
+        verify(!d.updating);
+    }
+
+    function test_preview_lists_what_was_deleted() {
+        const d = make();
+        openSnapshot(d, { name: "state-20261005-1400.json.z", day: "2026-10-05", time: "14:00", tag: "",
+                          tasks: 3, notes: 1, docs: 0, profiles: 1, sizeKb: 4 });
         d.preview = { ok: true, totals: { tasksAdded: 0, tasksRemoved: 1, tasksChanged: 0 },
                       profiles: [{ id: "work", name: "Work", color: "", tasks: 3, notes: 1, docs: 0, existsNow: true }],
                       missing: [{ kind: "task", id: "APP-9", title: "Gone", profileId: "work", profileName: "Work",
@@ -96,17 +104,16 @@ TestCase {
 
     function test_people_and_event_preview_and_search_are_reachable() {
         const d = make();
-        d.open();
-        d.snapshots = [{ name: "test", day: "2026-11-05", time: "15:00", profiles: 1, tasks: 0, notes: 0 }];
-        wait(240);
+        openSnapshot(d, { name: "test", day: "2026-11-05", time: "15:00", profiles: 1, tasks: 0, notes: 0 });
         d.preview = { ok: true, totals: { peopleChanged: 1, eventsRemoved: 2 }, matches: 1,
                       changed: [{ kind: "person", id: "p", title: "Ada", profileId: "work", profileName: "Work", profileExists: true }] };
         tryVerify(() => d.countText("people").indexOf("1") >= 0);
         verify(d.countText("events").indexOf("2") >= 0);
         const show = findChild(d.contentItem, "time-machine-individual");
-        tryVerify(() => show && show.visible);
-        // The layout moves the control below the timestamp on the next frame.
-        waitForRendering(show);
+        // The layout places this control under the timestamp.
+        tryVerify(() => show && show.visible && show.y > 0 && show.width > 0 && show.height > 0);
+        tryCompare(d, "opacity", 1);
+        waitForPolish(show.parent);
         mouseClick(show);
         tryVerify(() => d.detailsOpen);
         const search = findChild(d.contentItem, "time-machine-item-search");

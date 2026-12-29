@@ -243,6 +243,33 @@ TestCase {
 
     // ── one scroll ──
 
+    // The full Markdown is measured before the preview folds. A quick 2
+    // must keep the checklist in view when the text above it gets shorter.
+    function test_jump_survives_description_reflow_until_manual_scroll() {
+        const id = ticket("early-jump", 30, 20);
+        host.width = 1100;
+        host.height = 700;
+        const d = mkDoc(1920);
+        d.open(id);
+        d.descExpanded = true;
+        const scroll = byName("task-doc-scroll", d);
+        const check = byName("task-doc-check", d);
+        tryVerify(() => d._descLong && check.y > scroll.height * 2);
+        d.focusDocument();
+        keyClick(Qt.Key_2);
+        tryVerify(() => Math.abs(scroll.contentY - check.y) < 2);
+        const longTop = check.y;
+        d.descExpanded = false;
+        tryVerify(() => check.y < longTop - scroll.height);
+        tryVerify(() => Math.abs(scroll.contentY - check.y) < 2 && d.activeSection === "check");
+        scroll.contentY = 0;
+        d.descExpanded = true;
+        tryVerify(() => check.y > scroll.height * 2);
+        waitForRendering(check);
+        compare(scroll.contentY, 0, "a later reflow must respect a manual scroll");
+        d.close();
+    }
+
     function test_the_text_column_is_one_scroll() {
         const id = ticket("scroll", 30, 20);
         host.width = 1100;
