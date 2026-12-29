@@ -233,9 +233,19 @@ int freezeTimers(Profile& profile, const QDateTime& captured) {
   return stopped;
 }
 
-void freezeStateTimers(QJsonObject& root, const QDateTime& at) {
-  // Leave the archive and unrelated records byte-for-byte equivalent as
-  // JSON values. Only a historical running timer needs a new session.
+QString restoredVaultHash(const QString& source, const QString& path, const Note* live) {
+  // The last file we actually acknowledged is the comparison base. If the
+  // note was deleted or the link changed, require a review on divergence.
+  return live && !path.isEmpty() && source == live->vaultSource && path == live->vaultPath ? live->vaultHash : QString();
+}
+
+void prepareRestoredState(QJsonObject& root, const QDateTime& at, const QVector<Profile>& live) {
+  // Leave the archive and unrelated JSON values intact. Running timers
+  // need a closed session and linked notes need today's file baseline.
+  QHash<QString, const Profile*> byProfile;
+  for(const Profile& p : live) {
+    byProfile.insert(p.id, &p);
+  }
   auto profiles = root.value("profiles").toArray();
   bool changed = false;
   for(auto&& profileRow : profiles) {
@@ -262,6 +272,41 @@ void freezeStateTimers(QJsonObject& root, const QDateTime& at) {
     }
     if(profileChanged) {
       profile["tasks"] = tasks;
+    }
+    auto notes = profile.value("notes").toArray();
+    if(!notes.isEmpty()) {
+      QHash<QString, const Note*> byId;
+      if(const auto* current = byProfile.value(profile.value("id").toString())) {
+        for(const Note& n : current->notes) {
+          if(!n.vaultPath.isEmpty()) {
+            byId.insert(n.id, &n);
+          }
+        }
+      }
+      bool notesChanged = false;
+      for(auto&& noteRow : notes) {
+        auto note = noteRow.toObject();
+        if(!note.contains("vaultPath")) {
+          continue;
+        }
+        const QString base = restoredVaultHash(
+            note.value("vaultSource").toString(), note.value("vaultPath").toString(), byId.value(note.value("id").toString()));
+        if(note.value("vaultHash").toString() != base) {
+          if(base.isEmpty()) {
+            note.remove("vaultHash");
+          } else {
+            note["vaultHash"] = base;
+          }
+          noteRow = note;
+          notesChanged = true;
+        }
+      }
+      if(notesChanged) {
+        profile["notes"] = notes;
+        profileChanged = true;
+      }
+    }
+    if(profileChanged) {
       profileRow = profile;
       changed = true;
     }

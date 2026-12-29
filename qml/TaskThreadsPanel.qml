@@ -84,17 +84,27 @@ ColumnLayout {
         root._focusAfter = -1;
         if (at >= 0) root.focusItemRequested(at);
     }
+    // A context menu can outlive its delegate after a pull or an account switch.
+    function current(t) {
+        return !!t && root.all.some(row => row.profileId === t.profileId && row.scope === t.scope
+                         && row.mrUrl === t.mrUrl && row.id === t.id && row.last === t.last);
+    }
+    function openThread(t) {
+        if (!root.current(t)) return;
+        if (root.canInspect) root.inspect(String(t.id));
+        else AppController.openMrThread(String(t.url || ""));
+    }
     function toggleIgnore(t, index, keepFocus) {
         if (!t) return;
         const mr = String(t.mrUrl || "");
         const id = String(t.id || "");
         if (keepFocus) root._focusAfter = index;
-        if (t.ignored) AppController.unignoreMrThread(mr, id);
-        else AppController.ignoreMrThread(mr, id);
+        if (t.ignored) AppController.unignoreMrThread(mr, id, t);
+        else AppController.ignoreMrThread(mr, id, t);
         if (keepFocus) Qt.callLater(root._settleFocus);
     }
     function copyLink(t) {
-        if (t) AppController.copyMrThreadLink(String(t.url || ""));
+        if (root.current(t)) AppController.copyMrThreadLink(String(t.url || ""));
     }
     // "y" in Classic, "y y" (yank) in Vim, where y starts a sequence.
     readonly property string copyKey: AppController.keymapScheme === "vim" ? "y y" : "y"
@@ -108,9 +118,9 @@ ColumnLayout {
         property bool fromKeyboard: false
         AppMenuItem {
             objectName: "task-thread-menu-open"
-            text: I18n.t("threads.menu.open").arg(root.forge)
+            text: I18n.t("threads.menu.open").arg(root.canInspect ? Brand.name : root.forge)
             keyText: "Enter"
-            onTriggered: if (threadMenu.target) AppController.openMrThread(String(threadMenu.target.url || ""))
+            onTriggered: root.openThread(threadMenu.target)
         }
         AppMenuItem {
             objectName: "task-thread-menu-copy"
@@ -326,12 +336,9 @@ ColumnLayout {
                 objectName: "task-thread-open"
                 label: item.place + " — " + (item.ignored ? I18n.t("threads.ignoredTag")
                                              : item.onMe ? I18n.t("threads.onMe") : I18n.t("threads.onThem"))
-                tip: I18n.t("threads.keys").arg(root.forge)
+                tip: I18n.t("threads.keys").arg(root.canInspect ? Brand.name : root.forge)
                 acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                onActivated: {
-                    if (root.canInspect) root.inspect(String(item.modelData.id));
-                    else AppController.openMrThread(String(item.modelData.url || ""));
-                }
+                onActivated: root.openThread(item.modelData)
                 onMiddleRequested: root.toggleIgnore(item.modelData, item.gi, false)
                 onContextRequested: (x, y) => root.openMenu(item.modelData, item.gi, itemCA, x, y, false)
                 // The keymap's keys that mean the thread here (Main asks

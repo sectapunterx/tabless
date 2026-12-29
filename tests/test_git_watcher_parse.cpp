@@ -148,6 +148,18 @@ TEST(Commits, MultipleReposKeepFullObjectIdentityAndWorktreesDoNotDoubleCount) {
   EXPECT_EQ(mine, 3);
 }
 
+TEST(Commits, PersonalAndRecentHistoryShareOneRowForTheSameObject) {
+  const BranchTaskMatcher matcher({"OPS"});
+  const QByteArray first =
+      QByteArray("aaaaaaaa1") + "\x1f" + "OPS-2: fix" + "\x1f" + "2026-10-05T07:30:00+00:00" + "\x1f" + "me+dev@example.invalid\n";
+  auto second = first;
+  second.replace("aaaaaaaa1", "aaaaaaaa2");
+  const auto rows = matcher.groupCommitsByTask(first + first + second, "me+dev@example.invalid", "repo").value("OPS-2").toList();
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_TRUE(rows.first().toMap().value("mine").toBool());
+  EXPECT_NE(rows.first().toMap().value("fullSha"), rows.last().toMap().value("fullSha"));
+}
+
 TEST(Commits, EmptyLogYieldsEmptyMap) {
   BranchTaskMatcher m({"HEAP"});
   EXPECT_TRUE(m.groupCommitsByTask(QByteArray()).isEmpty());

@@ -44,6 +44,33 @@ void changeSyncSetting(AppController& app, const QString& key, const QJsonValue&
 }  // namespace
 
 struct AppController::PersonalSyncJob {
+  static bool defaultUnbound(const AppController& app) {
+    if(app.m_profiles.size() != 1 || app.m_activeProfileId != "default" || !app.m_events.items().isEmpty() ||
+       !app.m_settingsExtra.value("quickNotes").toObject().isEmpty() || !app.m_inboxItems.isEmpty() || !app.m_history.isEmpty() ||
+       !app.m_threadIgnores.isEmpty() || !app.m_calendarReads.isEmpty() || !app.m_waitSnoozes.isEmpty() || !app.m_pingsRead.isEmpty() ||
+       app.m_undo.canUndo() || app.m_undo.canRedo()) {
+      return false;
+    }
+    // Saving an unrelated preference also writes placeholder provider
+    // defaults. An offline account or a saved connection is not a placeholder.
+    const auto sources = app.settingsMap().value("integrations").toMap();
+    for(const auto& item : sources) {
+      const auto cfg = item.toMap();
+      for(auto it = cfg.constBegin(); it != cfg.constEnd(); ++it) {
+        if(it.key() == "branchTemplate" && it.value().toString() == "{type}/{id}-{slug}") {
+          continue;
+        }
+        if((it.value().typeId() == QMetaType::Bool && !it.value().toBool()) || it.value().isNull()) {
+          continue;
+        }
+        if(!it.value().toString().isEmpty() || !it.value().toMap().isEmpty() || !it.value().toList().isEmpty()) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   heap::sync::GitSyncOptions options;
   heap::sync::SyncStateBundle local;
   heap::sync::GitSyncResult result;
@@ -364,6 +391,7 @@ QVariantMap AppController::startPersonalGitSync(bool interactive, bool explicitA
   m_gitFilesSkipped = 0;
   job->local.profiles = m_profiles;
   job->local.events = m_events.items();
+  job->local.defaultUnbound = PersonalSyncJob::defaultUnbound(*this);
   m_gitSyncConflicts.clear();
   m_personalSync = job;
   emit gitSyncChanged();
@@ -439,7 +467,8 @@ void AppController::finishPersonalSync(const std::shared_ptr<PersonalSyncJob>& j
       // never replace edits made in the meantime, even in a different profile.
       emit flushEditorsRequested();
       snapshotActiveProfile();
-      if(m_profiles != job->local.profiles || m_events.items() != job->local.events || r.merged.profiles.isEmpty()) {
+      if(m_profiles != job->local.profiles || m_events.items() != job->local.events || r.merged.profiles.isEmpty() ||
+         (job->local.defaultUnbound && !PersonalSyncJob::defaultUnbound(*this))) {
         r.ok = false;
         r.error = tr_("settings.sync.changed");
       } else {
@@ -503,6 +532,28 @@ void AppController::finishPersonalSync(const std::shared_ptr<PersonalSyncJob>& j
     for(const auto& c : std::as_const(r.conflicts)) {
       QVariantMap row;
       row["path"] = c.path;
+      if(c.path.startsWith(QLatin1String("/profileIdentity/"))) {
+        const auto local = c.localValue.toObject();
+        const bool blank = local.value("empty").toBool();
+        const auto describe = [this](const QJsonObject& p, const QString& side) {
+          const auto at = QDateTime::fromString(p.value("createdAt").toString(), Qt::ISODate);
+          return tr_("settings.sync.profileVersion")
+              .arg(side,
+                   p.value("name").toString(),
+                   dateTimeLabel(at.toLocalTime(), QStringLiteral("dayMonthYear")),
+                   QString::number(p.value("tasks").toInt()),
+                   QString::number(p.value("notes").toInt()),
+                   QString::number(p.value("events").toInt()));
+        };
+        row["path"] = tr_("settings.sync.profileSeparate").arg(local.value("separateName").toString(), c.baseValue.toString());
+        row["caption"] = tr_(blank ? "settings.sync.blankProfile" : "settings.sync.profileIdentity").arg(local.value("id").toString());
+        row["local"] = describe(local, tr_("settings.sync.local"));
+        row["remote"] = describe(c.remoteValue.toObject(), tr_("settings.sync.remoteVersion"));
+        row["localLabel"] = tr_("settings.sync.separate");
+        row["remoteLabel"] = tr_(blank ? "settings.sync.takeProfile" : "settings.sync.combine");
+        m_gitSyncConflicts.append(row);
+        continue;
+      }
       const auto parts = c.path.split(QLatin1Char('/'));
       if(parts.size() >= 7 && parts.at(1) == QLatin1String("profiles") && parts.at(3) == QLatin1String("tasks") &&
          parts.at(5) == QLatin1String("local")) {
@@ -512,8 +563,10 @@ void AppController::finishPersonalSync(const std::shared_ptr<PersonalSyncJob>& j
         const auto& field = parts.at(6);
         const bool worklog = field == QLatin1String("worklogs");
         const bool link = field == QLatin1String("reviewLinks");
-        if(worklog || link || field == QLatin1String("commentDraft") || field == QLatin1String("issueDrafts") ||
-           field == QLatin1String("reviewDrafts") || field == QLatin1String("trackerDrafts")) {
+        if(field == QLatin1String("sessions")) {
+          row["caption"] = tr_("settings.sync.sessionConflict").arg(trackerProfileName(unescape(parts.at(2))), unescape(parts.at(4)));
+        } else if(worklog || link || field == QLatin1String("commentDraft") || field == QLatin1String("issueDrafts") ||
+                  field == QLatin1String("reviewDrafts") || field == QLatin1String("trackerDrafts")) {
           const auto* other = link ? "settings.sync.reviewConflict" : "settings.sync.draftConflict";
           const auto* key = worklog ? "settings.sync.worklogConflict" : other;
           row["caption"] = tr_(key).arg(trackerProfileName(unescape(parts.at(2))), unescape(parts.at(4)));

@@ -164,6 +164,12 @@ FocusScope {
     Connections {
         target: AppController
         function onTodayChanged() { root.requestRefresh(); }
+        function onProfilesChanged() { if (root.allProfiles) root.requestRefresh(); }
+        function onActiveProfileChanged() {
+            reminderPicker.close();
+            root.clearCursor();
+            root._bumpRev();
+        }
         function onFocusedGitChanged() { root.requestRefresh(); }
         function onTimerStateChanged() { root.requestRefresh(); }
         function onStatusesChanged() { root.requestRefresh(); }
@@ -304,7 +310,7 @@ FocusScope {
             if (meeting) { if (root._typeWord(b, false)) parts.push(root._typeWord(b, false)); }
             else {
                 parts.push(b.id);
-                const t = AppController.taskById(b.id);
+                const t = root._isOther(b) ? null : AppController.taskById(b.id);
                 if (t && t.id) {
                     const ck = AppController.taskChecklist(b.id);
                     if (ck && ck.length > 0) {
@@ -322,7 +328,7 @@ FocusScope {
         // A meeting going on says when it ends: "Синк · до 13:00".
         if (root._onUntil(b)) parts.push(I18n.t("today.untilNext").arg(root._hm(b.end)));
         // A repeating task is marked as one (A2-25).
-        if (kind === "task") {
+        if (kind === "task" && !root._isOther(b)) {
             const rec = String(AppController.taskById(b.id).recurrence || "");
             if (rec.length > 0) parts.push("↻ " + TaskDates.repeatText(rec));
         }
@@ -530,7 +536,7 @@ FocusScope {
         // One key per row (IDIOT-CAL-7): the two parts of a meeting across
         // midnight share an id, and j looped back to the first of them.
         const b = r.block;
-        return (r.kind === "task" ? "task:" : "event:") + (b.profileId ? b.profileId + ":" : "") + b.id + (b.fromPrevDay ? ":prev" : "") + (b.toNextDay ? ":next" : "");
+        return (b.reminder ? "reminder:" : r.kind === "task" ? "task:" : "event:") + (b.profileId ? b.profileId + ":" : "") + b.id + (b.fromPrevDay ? ":prev" : "") + (b.toNextDay ? ":next" : "");
     }
     function _items() {
         const out = [];
@@ -578,7 +584,7 @@ FocusScope {
         root.cursorKey = items[at].key;
         root._cursorIdx = at;
         if (items[at].row >= 0) dayList.positionViewAtIndex(items[at].row, ListView.Contain);
-        if (items[at].kind === "task") AppController.markTaskSeen(items[at].id);
+        if (items[at].kind === "task" && !root._isOther(items[at].block)) AppController.markTaskSeen(items[at].id);
     }
     function moveCursor(dx, dy) {
         if (dx !== 0) {
@@ -625,11 +631,55 @@ FocusScope {
         menuHost.releaseMenu();
         menuHost.popup();
     }
+    // A bell changes the alarm itself. A plan for the day would create a
+    // second row and leave the notification at the old hour.
+    function _moveReminder(block: var, at: date): void {
+        if (!block || !block.reminder || root._isOther(block)) return;
+        if (!Resched.valid(at) || at.getTime() <= Date.now()) {
+            AppController.showToast(I18n.t("editor.person.err.past"));
+            return;
+        }
+        if (!AppController.addCapturedReminder(Object.assign({}, block, {profileId: block.ownerId}), at)) {
+            AppController.showToast(I18n.t("today.reminderChanged"));
+            root._bumpRev();
+            return;
+        }
+        if (!root._sameDay(at, root.day)) AppController.selectedDate = at;
+        else root._bumpRev();
+    }
+    function _chooseReminderTime(block: var, day: date): void {
+        const now = new Date();
+        const first = new Date(day.getFullYear(), day.getMonth(), day.getDate(), AppController.workdayStart);
+        reminderPicker.block = block;
+        reminderPicker.openAt(first > now ? first : new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1), root, true);
+    }
+    DatePickerPopup {
+        id: reminderPicker
+        objectName: "today-reminder-picker"
+        property var block: null
+        withTimes: true
+        requireTime: true
+        minimumDate: AppController.today
+        x: Math.max(0, (root.width - width) / 2)
+        y: Math.max(0, (root.height - height) / 2)
+        onPickedAt: (value, timed) => { if (timed) root._moveReminder(reminderPicker.block, value); }
+        onClosed: {
+            const restore = reminderPicker.block && reminderPicker.block.ownerId === AppController.activeProfileId;
+            reminderPicker.block = null;
+            if (restore && root.activeView && root.visible) root.forceActiveFocus();
+        }
+    }
     // Shift H / L: the task a day earlier / later (the cursor follows);
     // Shift J / K: a grid step; Ctrl Shift J / K: its block longer / shorter.
     function moveSelectionOrCard(dx) {
         const it = root._cursorItem();
         if (!it || it.kind !== "task" || root._isOther(it.block)) return;
+        if (it.block.reminder) {
+            const day = Resched.addDays(root.day, dx);
+            if (Resched.valid(it.block.remindAt)) root._moveReminder(it.block, Resched.onDay(day, it.block.remindAt, true));
+            else root._chooseReminderTime(it.block, day);
+            return;
+        }
         const t = AppController.taskById(it.id);
         if (!t || !t.id) return;
         const r = Resched.shiftByDays(t.scheduledAt, t.scheduledHasTime, dx, root.day, AppController.today);
@@ -639,13 +689,19 @@ FocusScope {
     function moveCursorCard(dx, dy) {
         const it = root._cursorItem();
         if (!it || it.kind !== "task" || dy === 0 || root._isOther(it.block)) return;
+        if (it.block.reminder) {
+            const at = it.block.remindAt;
+            if (!Resched.valid(at) || it.block.someday) root._chooseReminderTime(it.block, root.day);
+            else root._moveReminder(it.block, new Date(at.getTime() + dy * Theme.snapMinutes * 60000));
+            return;
+        }
         const t = AppController.taskById(it.id);
         const r = t ? Resched.shiftByTime(t.scheduledAt, t.scheduledHasTime, dy, Theme.snapMinutes) : null;
         if (r) AppController.rescheduleTask(it.id, "scheduled", r.when, true);
     }
     function resizeCursor(steps) {
         const it = root._cursorItem();
-        if (!it || it.kind !== "task" || it.block.dayOnly || it.block.fromPrevDay || it.block.toNextDay || root._isOther(it.block)) return false;
+        if (!it || it.kind !== "task" || it.block.reminder || it.block.dayOnly || it.block.fromPrevDay || it.block.toNextDay || root._isOther(it.block)) return false;
         const step = Theme.snapMinutes / 60;
         const end = Math.min(24, it.block.end + steps * step);
         if (end - it.block.start < step - 1e-9) return false;
@@ -2388,7 +2444,7 @@ FocusScope {
         readonly property var b: dr.modelData.block || ({})
         readonly property bool item: dr.modelData.kind === "meeting" || dr.modelData.kind === "task" || dr.modelData.kind === "allday"
         readonly property bool meeting: dr.modelData.kind !== "task"
-        readonly property string returnKey: dr.item ? (dr.meeting ? "event:" : "task:") + dr.b.id : ""
+        readonly property string returnKey: dr.item ? root._rowKey(dr.modelData) : ""
         // A meeting going on (dogfood 2026-10-30): the same card, quietly
         // "now" — the bar in the now colour, the time column the time now
         // with "с 12:15" under it, "идёт · ещё 43 мин" and a thin bar of
@@ -2562,7 +2618,7 @@ FocusScope {
                         enabled: drHover.hovered
                         opacity: drHover.hovered ? 1 : 0
                         text: I18n.t("today.note")
-                        onClicked: AppController.openOrCreateMeetingNote(dr.b.id, root.day)
+                        onClicked: AppController.openOrCreateMeetingNote(dr.b.id, root.day, dr.b.occurrence || "")
                     }
                     PillButton {
                         objectName: "today-row-join"

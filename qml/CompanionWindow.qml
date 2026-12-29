@@ -27,7 +27,7 @@ Window {
     signal openMainRequested()
     signal openTaskRequested(string taskId)
     signal openCommandLineRequested()
-    signal openMeetingNoteRequested(string eventId, var date)
+    signal openMeetingNoteRequested(string eventId, var date, string sourceDay)
     signal openNotesRequested()
     signal captured(string title, string body, string taskId)
     signal quickCaptureRequested(string raw)
@@ -479,8 +479,9 @@ Window {
                                     if (!root.nextMeeting) return;
                                     const eid = String(root.nextMeeting.id || "");
                                     const dt = root.nextMeeting.date || AppController.today;
+                                    const sourceDay = String(root.nextMeeting.sourceDay || "");
                                     root.hide();
-                                    root.openMeetingNoteRequested(eid, dt);
+                                    root.openMeetingNoteRequested(eid, dt, sourceDay);
                                 }
                             }
                             PillButton {

@@ -93,7 +93,7 @@ QVariantList DocsCatalog::entries(const QString& state) {
     const int count = ++occurrences[key];
     row.insert(QStringLiteral("catalogKey"), count == 1 ? key : key + QLatin1Char('/') + QString::number(count));
     row.insert(QStringLiteral("itemId"), text(item, "id"));
-    rows.append(std::move(row));
+    rows.append(row);
   };
   const auto sections = catalog.value("sections").toArray();
   for(int s = 0; s < sections.size(); ++s) {

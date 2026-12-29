@@ -4,6 +4,7 @@
 // cleanup, paste, and the rules for opening a file.
 
 #include "AppController.h"
+#include "AttachmentCleanup.h"
 #include "Models.h"
 #include "StateSerializer.h"
 
@@ -12,6 +13,7 @@
 #include "profile/ProfileArchive.h"
 #include "storage/AttachmentPages.h"
 #include "storage/Attachments.h"
+#include "storage/Snapshots.h"
 #include "sync/SyncSerializer.h"
 
 #include <QApplication>
@@ -867,7 +869,7 @@ TEST_F(AttachmentAppTest, AMeetingIsEnoughToKeepAndTransferAFileWithItsExactLogL
   peer.notes.replace(id, foreign);
   app_->events()->reset({event, peer});
 
-  app_->cleanUpUnusedAttachments();
+  heap::test::confirmCleanup(*app_);
   ASSERT_TRUE(store().contains(id));
   ASSERT_TRUE(store().contains(foreign));
   auto incoming = heap::profiles::parse(app_->exportActiveProfileJson().toUtf8());
@@ -1102,20 +1104,96 @@ TEST_F(AttachmentAppTest, CleanupDeletesOnlyWhatNothingPointsAt) {
 
   app_->removeTaskAttachment(id, detachedId);
   // Undo can still bring the detached file back, so it is in use.
-  QVariantMap unused = app_->unusedAttachments();
+  QVariantMap unused = heap::test::inspectAttachments(*app_);
   EXPECT_EQ(unused.value("count").toInt(), 1);
   EXPECT_EQ(static_cast<qint64>(unused.value("bytes").toDouble()), store().sizeOf(orphanId));
 
   app_->clearPendingUndo();
-  unused = app_->unusedAttachments();
+  unused = heap::test::inspectAttachments(*app_);
   EXPECT_EQ(unused.value("count").toInt(), 2);
-  const QVariantMap done = app_->cleanUpUnusedAttachments();
+  const QVariantMap done = heap::test::confirmCleanup(*app_);
   EXPECT_EQ(done.value("count").toInt(), 2);
   EXPECT_FALSE(store().contains(orphanId));
   EXPECT_FALSE(store().contains(detachedId));
   EXPECT_TRUE(store().contains(task(id)->attachments.at(0).id));
   EXPECT_TRUE(store().contains(noteAtt.at(0).toMap().value("id").toString()));
-  EXPECT_EQ(app_->unusedAttachments().value("count").toInt(), 0);
+  EXPECT_EQ(heap::test::inspectAttachments(*app_).value("count").toInt(), 0);
+}
+
+TEST_F(AttachmentAppTest, AFileHeldOnlyByTimeMachineSurvivesCleanupAndAnItemRestore) {
+  const auto id = newTask(QStringLiteral("reproduce the outage"));
+  const auto file = write(QStringLiteral("trace.log"), uniqueBytes("incident"));
+  ASSERT_EQ(app_->attachFilesToTask(id, urls({file})), 1);
+  const auto attachment = task(id)->attachments.first().id;
+  const auto profile = app_->activeProfileId();
+  const auto name = app_->takeSnapshotNow(QStringLiteral("manual"));
+  ASSERT_FALSE(name.isEmpty());
+  app_->deleteTask(id);
+  app_->flushSave();
+  app_.reset();
+  const QDir backups(dir_.filePath(QStringLiteral("state/backups")));
+  for(const auto& copy : backups.entryList({QStringLiteral("state-*.json")}, QDir::Files)) {
+    ASSERT_TRUE(QFile::remove(backups.filePath(copy)));
+  }
+  const QDir history(dir_.filePath(QStringLiteral("state/history")));
+  for(const auto& copy : history.entryList({QStringLiteral("state-*.json.z")}, QDir::Files)) {
+    if(copy != name) {
+      ASSERT_TRUE(QFile::remove(history.filePath(copy)));
+    }
+  }
+  ASSERT_TRUE(heap::history::read(history.filePath(name)).contains(attachment.toUtf8()));
+  app_ = std::make_unique<AppController>();
+  ASSERT_EQ(task(id), nullptr);
+  app_->clearPendingUndo();
+  const auto orphan = app_->importAttachments(urls({write(QStringLiteral("unused.bin"), uniqueBytes())}));
+  const auto extra = orphan.first().toMap().value("id").toString();
+  ASSERT_TRUE(store().contains(extra));
+  EXPECT_EQ(heap::test::confirmCleanup(*app_).value("removed").toInt(), 1);
+  EXPECT_FALSE(store().contains(extra));
+  ASSERT_TRUE(store().contains(attachment));
+  ASSERT_TRUE(app_->restoreSnapshotItem(name, "task", profile, id));
+  ASSERT_NE(task(id), nullptr);
+  ASSERT_EQ(task(id)->attachments.size(), 1);
+  EXPECT_EQ(task(id)->attachments.first().id, attachment);
+  EXPECT_FALSE(app_->attachmentUrl(attachment).isEmpty());
+}
+
+TEST_F(AttachmentAppTest, AReviewCannotDeleteAnUnseenFileOrOutliveANewSnapshot) {
+  const auto initial = app_->importAttachments(urls({write("a.txt", uniqueBytes("first")), write("b.txt", uniqueBytes("second"))}));
+  ASSERT_EQ(initial.size(), 2);
+  const auto protectedId = initial.first().toMap().value("id").toString();
+  const auto removeId = initial.last().toMap().value("id").toString();
+  const auto old = heap::test::inspectAttachments(*app_).value("review").toString();
+  const auto approval = heap::test::inspectAttachments(*app_).value("review").toString();
+  EXPECT_FALSE(app_->cleanUpUnusedAttachments(old));
+  const auto late = app_->importAttachments(urls({write("c.txt", uniqueBytes("later"))})).first().toMap().value("id").toString();
+  const auto json = QJsonDocument(QJsonObject{{"body", "attachments/" + protectedId + "#L17"}}).toJson();
+  ASSERT_FALSE(heap::history::write(app_->historyDirPath(), json, {}, QDateTime::currentDateTime()).isEmpty());
+  ASSERT_TRUE(app_->cleanUpUnusedAttachments(approval));
+  EXPECT_FALSE(app_->scanUnusedAttachments());
+  EXPECT_FALSE(app_->cleanUpUnusedAttachments(approval));
+  EXPECT_EQ(heap::test::awaitCleanup(*app_).value("removed").toInt(), 1);
+  EXPECT_FALSE(app_->cleanUpUnusedAttachments(approval));
+  EXPECT_TRUE(store().contains(protectedId));
+  EXPECT_TRUE(store().contains(late));
+  EXPECT_FALSE(store().contains(removeId));
+}
+
+TEST_F(AttachmentAppTest, ACorruptSnapshotOrBackupBlocksDestructiveCleanupAndCanBeRetried) {
+  const auto initial = app_->importAttachments(urls({write("a.txt", uniqueBytes())}));
+  const auto id = initial.first().toMap().value("id").toString();
+  for(const auto* name : {"state/history/state-20261220-0715-manual.json.z", "state/backups/state-20261220-071500.json"}) {
+    const auto approval = heap::test::inspectAttachments(*app_).value("review").toString();
+    const auto path = write(QString::fromLatin1(name), QByteArray("truncated"));
+    ASSERT_TRUE(app_->cleanUpUnusedAttachments(approval));
+    const auto result = heap::test::awaitCleanup(*app_);
+    EXPECT_TRUE(result.value("error").toString().contains(QFileInfo(path).fileName()));
+    EXPECT_FALSE(result.contains("review"));
+    EXPECT_TRUE(store().contains(id));
+    ASSERT_TRUE(QFile::remove(path));
+  }
+  EXPECT_EQ(heap::test::confirmCleanup(*app_).value("removed").toInt(), 1);
+  EXPECT_FALSE(store().contains(id));
 }
 
 // 2026-09-30 audit, TASKS-16: a backup holds only state.json, so the cleanup
@@ -1133,8 +1211,8 @@ TEST_F(AttachmentAppTest, Audit0930Tasks16_CleanupKeepsAFileABackupNames) {
   app_->removeTaskAttachment(id, attId);
   app_->clearPendingUndo();
 
-  EXPECT_EQ(app_->unusedAttachments().value("count").toInt(), 0);
-  app_->cleanUpUnusedAttachments();
+  EXPECT_EQ(heap::test::inspectAttachments(*app_).value("count").toInt(), 0);
+  heap::test::confirmCleanup(*app_);
   EXPECT_TRUE(store().contains(attId));
   QFile::remove(backups + QStringLiteral("/state-20260101-000000.json"));
 }
@@ -1153,8 +1231,8 @@ TEST_F(AttachmentAppTest, Audit0930Know3_CleanupKeepsAFileUnlinkedFromTextThisSe
   app_->setNotesState(QStringLiteral("# Att\n\nIntro\n\n"));  // the chip's Remove, an editor edit
   app_->clearPendingUndo();
 
-  EXPECT_EQ(app_->unusedAttachments().value("count").toInt(), 0);
-  app_->cleanUpUnusedAttachments();
+  EXPECT_EQ(heap::test::inspectAttachments(*app_).value("count").toInt(), 0);
+  heap::test::confirmCleanup(*app_);
   EXPECT_TRUE(store().contains(attId));
   // What the editor's Ctrl+Z puts back still finds its file.
   app_->setNotesState(QStringLiteral("# Att\n\nIntro\n\n") + ref + QStringLiteral("\n"));
@@ -1170,7 +1248,7 @@ TEST_F(AttachmentAppTest, Audit0930Know3_AFileStoredForTextIsKeptEvenIfTheLinkNe
   const QVariantList added = app_->importAttachments(urls({write(QStringLiteral("quick.png"), uniqueBytes("quick"))}), true);
   ASSERT_EQ(added.size(), 1);
   const QString attId = added.at(0).toMap().value("id").toString();
-  app_->cleanUpUnusedAttachments();
+  heap::test::confirmCleanup(*app_);
   EXPECT_TRUE(store().contains(attId));
 }
 
@@ -1190,7 +1268,7 @@ TEST_F(AttachmentAppTest, Audit0930Know3_TheNextSessionCleansItUp) {
   app_ = std::make_unique<AppController>();
   app_->clearPendingUndo();
   ASSERT_TRUE(store().contains(attId));
-  const QVariantMap done = app_->cleanUpUnusedAttachments();
+  const QVariantMap done = heap::test::confirmCleanup(*app_);
   EXPECT_FALSE(store().contains(attId)) << "count " << done.value("count").toInt();
 }
 

@@ -22,6 +22,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTest>
 
 #include <gtest/gtest.h>
 
@@ -587,6 +588,116 @@ TEST_F(TimeMachine, ADeletedNoteComesBack) {
   ASSERT_TRUE(app.noteBody(QStringLiteral("n-1")).isEmpty());
   ASSERT_TRUE(app.restoreSnapshotItem(name, QStringLiteral("note"), QStringLiteral("work"), QStringLiteral("n-1")));
   EXPECT_EQ(app.noteBody(QStringLiteral("n-1")), QStringLiteral("# Plan\n\nkeep this"));
+}
+
+TEST_F(TimeMachine, RolledBackMarkdownSurvivesWatchResumeUndoReimportAndBackupRestore) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {}), profileJson("home", {})}, "work"));
+  const QTemporaryDir vault;
+  ASSERT_TRUE(vault.isValid());
+  const QUrl folder = QUrl::fromLocalFile(vault.path());
+  const QString path = vault.filePath("Incident.md");
+  writeRaw(path, "old notes");
+  AppController app;
+  app.importNotesFolder(folder);
+  const QString id = app.activeNoteId();
+  ASSERT_FALSE(id.isEmpty());
+  const QString snapshot = app.takeSnapshotNow("pre");
+  ASSERT_FALSE(snapshot.isEmpty());
+  const auto review = [&app, &id](const QString& action, const QString& token = {}) -> QString {
+    QSignalSpy ready(&app, &AppController::vaultFileReady);
+    auto request = app.requestVaultFile(id, action, token);
+    if(request.isEmpty() || (!ready.count() && !ready.wait(10000))) {
+      ADD_FAILURE() << "no response to " << action.toStdString();
+      return {};
+    }
+    return request;
+  };
+  review("watch", review("inspect"));
+  ASSERT_TRUE(app.vaultFileInfo(id).value("watching").toBool());
+  writeRaw(path, "on disk");
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app.noteBody(id) == "on disk";
+      },
+      10000));
+  const auto base = app.notes()->items().at(app.notes()->indexOfId(id)).vaultHash;
+  ASSERT_FALSE(base.isEmpty());
+  app.undo();
+  EXPECT_EQ(app.noteBody(id), "old notes");
+  EXPECT_EQ(app.previewNotesFolder(folder).value("kept").toInt(), 1);
+  app.redo();
+  EXPECT_EQ(app.noteBody(id), "on disk");
+  ASSERT_TRUE(app.restoreSnapshotItem(snapshot, "note", "work", id));
+  app.setActiveProfileId("home");
+  QCoreApplication::processEvents();
+  app.setActiveProfileId("work");
+  ASSERT_TRUE(QTest::qWaitFor(
+      [&] {
+        return app.vaultFileInfo(id).value("status").toString() == "local";
+      },
+      10000));
+  EXPECT_EQ(app.noteBody(id), "old notes");
+  app.stopVaultWatch(id);
+  const auto check = [&]() {
+    const int row = app.notes()->indexOfId(id);
+    ASSERT_GE(row, 0);
+    EXPECT_EQ(app.noteBody(id), "old notes");
+    EXPECT_EQ(app.notes()->items().at(row).vaultHash, base);
+    EXPECT_EQ(app.importNotesFolder(folder).value("kept").toInt(), 1);
+    EXPECT_EQ(app.noteBody(id), "old notes");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(file.readAll(), "on disk");
+  };
+  check();
+  app.previewSnapshot(snapshot);
+  ASSERT_TRUE(app.restoreSnapshot(snapshot));
+  check();
+  writeRaw(appDataDir() + "/backups/state-20260301-130000.json", hh::read(historyDir() + "/" + snapshot));
+  ASSERT_TRUE(app.restoreFromBackup("state-20260301-130000.json"));
+  check();
+}
+
+TEST_F(TimeMachine, ARecoveredNoteWithoutALiveFileBaselineRequiresReview) {
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {})}, "work"));
+  const QTemporaryDir vault;
+  ASSERT_TRUE(vault.isValid());
+  const QUrl folder = QUrl::fromLocalFile(vault.path());
+  writeRaw(vault.filePath("Incident.md"), "old notes");
+  AppController app;
+  app.importNotesFolder(folder);
+  const auto id = app.activeNoteId();
+  const auto snapshot = app.takeSnapshotNow("pre");
+  app.deleteNote(id);
+  writeRaw(vault.filePath("Incident.md"), "on disk");
+  ASSERT_TRUE(app.restoreSnapshotItem(snapshot, "note", "work", id));
+  EXPECT_EQ(app.previewNotesFolder(folder).value("conflicts").toInt(), 1);
+  EXPECT_EQ(app.noteBody(id), "old notes");
+}
+
+TEST_F(TimeMachine, RestoringOneRenamedNoteRepairsExistingLinksInTheSameUndoStep) {
+  const QJsonArray notes{QJsonObject{{"id", "n"}, {"title", "Spec"}, {"body", "# Spec\n[[Plan|old text]]"}},
+                         QJsonObject{{"id", "journal"}, {"title", "Journal"}, {"body", "[[Spec#API|read it]]"}}};
+  auto ticket = taskJson("WORK-1");
+  ticket["desc"] = "Read [[Spec]]";
+  writeRaw(appDataDir() + "/state.json", stateDoc({profileJson("work", {ticket}, notes)}, "work"));
+  AppController app;
+  app.setActiveNoteId("journal");
+  const auto page = app.newDocPage("Team");
+  app.setDocPageBody(page, "See [[Spec]]");
+  const auto snapshot = app.takeSnapshotNow("pre");
+  ASSERT_FALSE(snapshot.isEmpty());
+  ASSERT_TRUE(app.renameNote("n", "Plan"));
+  EXPECT_EQ(app.notesState(), "[[Plan#API|read it]]");
+  ASSERT_TRUE(app.restoreSnapshotItem(snapshot, "note", "work", "n"));
+  EXPECT_EQ(app.noteBody("n"), "# Spec\n[[Plan|old text]]");
+  EXPECT_EQ(app.notesState(), "[[Spec#API|read it]]");
+  EXPECT_EQ(app.taskById("WORK-1").value("desc").toString(), "Read [[Spec]]");
+  EXPECT_EQ(app.docPageBody(page), "See [[Spec]]");
+  app.undo();
+  EXPECT_EQ(app.notesState(), "[[Plan#API|read it]]");
+  EXPECT_EQ(app.taskById("WORK-1").value("desc").toString(), "Read [[Plan]]");
+  EXPECT_EQ(app.docPageBody(page), "See [[Plan]]");
 }
 
 TEST_F(TimeMachine, AProfileComesBackAsACopyBesideTheLiveOne) {

@@ -6398,8 +6398,8 @@ Item {
                                 name: conflictRow.objectName
                                 accessibleName: conflictRow.modelData.path
                                 options: [
-                                    ({ value: "local", label: I18n.t("settings.sync.local") }),
-                                    ({ value: "remote", label: I18n.t("settings.sync.remoteVersion") })
+                                    ({ value: "local", label: conflictRow.modelData.localLabel || I18n.t("settings.sync.local") }),
+                                    ({ value: "remote", label: conflictRow.modelData.remoteLabel || I18n.t("settings.sync.remoteVersion") })
                                 ]
                                 value: conflictRow.modelData.choice || ""
                                 onPicked: (value) => AppController.resolveGitSyncConflict(conflictRow.index, value === "remote")
@@ -6461,35 +6461,63 @@ Item {
                     id: attCleanup
                     objectName: "settings-attachments-cleanup"
                     label: I18n.t("att.cleanup.title")
-                    property var unused: ({ count: 0, bytes: 0, sizeText: "" })
+                    readonly property var unused: AppController.attachmentCleanup
+                    readonly property bool canClean: !!attCleanup.unused.review
+                    property bool ready: false
                     property bool armed: false
                     property real armedAt: 0
-                    function refresh() { attCleanup.unused = AppController.unusedAttachments(); attCleanup.armed = false; }
-                    Component.onCompleted: attCleanup.refresh()
+                    function disarm() {
+                        attCleanupDisarm.stop();
+                        attCleanup.armed = false;
+                    }
+                    function refresh() {
+                        attCleanup.disarm();
+                        if (attCleanup.ready && attCleanup.visible && !attCleanup.unused.busy)
+                            AppController.scanUnusedAttachments();
+                    }
+                    Component.onCompleted: {
+                        attCleanup.ready = true;
+                        attCleanup.refresh();
+                    }
+                    onVisibleChanged: if (attCleanup.ready) attCleanup.refresh()
+                    onUnusedChanged: if (attCleanup.armed) attCleanup.disarm()
                     Connections {
                         target: root
                         function onShownAgain() { attCleanup.refresh(); }
                     }
-                    status: attCleanup.unused.count > 0
-                          ? I18n.t("att.cleanup.hint").arg(attCleanup.unused.count).arg(attCleanup.unused.sizeText)
-                          : I18n.t("att.cleanup.none")
+                    status: {
+                        const info = attCleanup.unused;
+                        if (info.busy) return I18n.t(info.removing ? "att.cleanup.removing" : "att.cleanup.scanning");
+                        if (info.error) return String(info.error);
+                        if (info.removed !== undefined && info.removed > 0)
+                            return I18n.t("att.cleanup.result").arg(info.removed).arg(info.sizeText);
+                        if (attCleanup.canClean)
+                            return I18n.t("att.cleanup.hint").arg(info.count).arg(info.sizeText);
+                        return info.count === 0 ? I18n.t("att.cleanup.none") : "";
+                    }
                     ActionButton {
                         objectName: "att-cleanup-button"
-                        visible: attCleanup.unused.count > 0
+                        visible: !attCleanup.unused.busy && (attCleanup.canClean || !!attCleanup.unused.error
+                                 || attCleanup.unused.removed !== undefined)
                         kind: attCleanup.armed ? "danger" : "secondary"
-                        text: attCleanup.armed ? I18n.t("att.cleanup.confirm").arg(attCleanup.unused.sizeText)
-                                               : I18n.t("att.cleanup.button")
+                        text: !attCleanup.canClean ? I18n.t("att.cleanup.rescan")
+                              : attCleanup.armed ? I18n.t("att.cleanup.confirm").arg(attCleanup.unused.sizeText)
+                              : I18n.t("att.cleanup.button")
                         onActivated: {
+                            if (!attCleanup.canClean) {
+                                attCleanup.refresh();
+                                return;
+                            }
                             if (!attCleanup.armed) {
                                 attCleanup.armed = true;
                                 attCleanup.armedAt = Date.now();
                                 attCleanupDisarm.restart();
                                 return;
                             }
-                            if (ArmGuard.tooSoon(attCleanup.armedAt)) return;  // a double-click (IDIOT-SHELL-5)
-                            attCleanupDisarm.stop();
-                            AppController.cleanUpUnusedAttachments();
-                            attCleanup.refresh();
+                            if (ArmGuard.tooSoon(attCleanup.armedAt)) return;
+                            attCleanup.disarm();
+                            if (!AppController.cleanUpUnusedAttachments(String(attCleanup.unused.review)))
+                                attCleanup.refresh();
                         }
                         Timer { id: attCleanupDisarm; interval: 3500; onTriggered: attCleanup.armed = false }
                     }

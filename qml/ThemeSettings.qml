@@ -132,7 +132,7 @@ ColumnLayout {
     // copied from, followed back past other deleted copies, as long as that
     // one belongs in the slot; otherwise the slot's default. It used to be the
     // default every time, so deleting a copy of Crimson landed on heap. dark.
-    function fallbackFor(id, slotName, remaining) {
+    function fallbackFor(id: string, slotName: string, remaining: var): string {
         const seen = {};
         let cur = _custom(id);
         while (cur && cur.from && !seen[cur.from]) {
@@ -322,7 +322,7 @@ ColumnLayout {
                 }
                 ClickArea {
                     id: cardMA
-                    activeFocusOnTab: card.selected
+                    activeFocusOnTab: cardMA.activeFocus || card.selected
                     objectName: "theme-card-area-" + card.modelData.id
                     label: ts.nameOf(card.t) + " · " + I18n.t(card.t.base === "light" ? "settings.appearance.theme.light" : "settings.appearance.theme.dark")
                            + " · " + I18n.t("settings.theme.cat." + Presets.category(card.modelData, ts.customs))

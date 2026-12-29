@@ -5,7 +5,6 @@
 
 #include "AppController.h"
 
-#include "integrations/TrackerImages.h"
 #include "markdown/LogSyntax.h"
 #include "markdown/TableImport.h"
 #include "markdown/TablePaste.h"
@@ -1405,19 +1404,9 @@ QVariantList AppController::importClipboardAttachments() {
 
 // ── What still points at a file ──
 
-namespace {
-
-void collectText(const QString& text, QSet<QString>* ids) {
-  for(const QString& id : att::refsIn(text)) {
-    ids->insert(id);
-  }
-}
-
-}  // namespace
-
 void AppController::trackAttachmentRefsInText() {
   const auto note = [this](const QString& text) {
-    collectText(text, &m_attachmentsLinkedThisSession);
+    att::collectTextRefs(text, &m_attachmentsLinkedThisSession);
   };
   // Rows as they are inserted, changed or reset: that covers typing, undo,
   // imports and a profile switch alike.
@@ -1425,7 +1414,7 @@ void AppController::trackAttachmentRefsInText() {
     const auto scan = [model, textOf, this](int first, int last) {
       const auto& items = model->items();
       for(int row = qMax(0, first); row <= last && row < items.size(); ++row) {
-        collectText(textOf(items.at(row)), &m_attachmentsLinkedThisSession);
+        att::collectTextRefs(textOf(items.at(row)), &m_attachmentsLinkedThisSession);
       }
     };
     connect(model, &QAbstractItemModel::dataChanged, this, [scan](const QModelIndex& from, const QModelIndex& to) {
@@ -1456,178 +1445,4 @@ void AppController::trackAttachmentRefsInText() {
   connect(this, &AppController::docsStateChanged, this, [this, note]() {
     note(m_docsState);
   });
-}
-
-QSet<QString> AppController::referencedAttachmentIds() const {
-  QSet<QString> ids = m_attachmentsLinkedThisSession;
-  for(const Profile& p : m_profiles) {
-    if(p.id != m_activeProfileId) {
-      att::collectProfileRefs(p, &ids);
-    }
-  }
-  // The active profile lives in the models, which are ahead of its snapshot.
-  for(const ::Task& t : m_tasks.items()) {
-    att::collectTaskRefs(t, &ids);
-  }
-  // A ticket's pictures fetched from its tracker (dogfood 2026-10-20), while
-  // the ticket is here and still has the file.
-  loadTrackerImages();
-  const auto keepPictures = [this, &ids](const QString& profile, const QVector<::Task>& tasks) {
-    for(const ::Task& t : tasks) {
-      if(t.externalProvider.isEmpty()) {
-        continue;
-      }
-      for(const heap::integrations::TrackerAttachment& f : heap::integrations::trackerAttachments(t.externalMeta.details)) {
-        // Keep legacy files while referenced, but never display an
-        // unscoped image as belonging to a newly selected account.
-        for(const auto& key : {trackerAssetKey(profile, t, f.id), t.externalProvider + QChar('\n') + f.id}) {
-          const auto local = m_trackerImageIds.value(key);
-          if(!local.isEmpty()) {
-            ids.insert(local);
-          }
-        }
-      }
-    }
-  };
-  keepPictures(m_activeProfileId, m_tasks.items());
-  for(const auto& p : m_profiles) {
-    if(p.id != m_activeProfileId) {
-      keepPictures(p.id, p.tasks);
-    }
-  }
-  // Comment authors' pictures (dogfood 2026-10-23): a few kilobytes each,
-  // kept while they are known, so the cleanup does not make them fetched
-  // again.
-  const QString avatarMark = QStringLiteral("\navatar\n");
-  for(auto it = m_trackerImageIds.constBegin(); it != m_trackerImageIds.constEnd(); ++it) {
-    if(it.key().contains(avatarMark)) {
-      ids.insert(it.value());
-    }
-  }
-  for(const Note& n : m_notes.items()) {
-    collectText(n.body, &ids);
-  }
-  for(const DocPage& d : m_docPages.items()) {
-    collectText(d.body, &ids);
-  }
-  for(const CalEvent& event : m_events.items()) {
-    collectText(event.notes, &ids);
-  }
-  collectText(m_notesState, &ids);
-  collectText(m_docsState, &ids);
-  // Undo and redo can bring back anything they hold, the other profiles'
-  // parked stacks included (A3-14).
-  const auto collectEntry = [&](const heap::undo::Entry& e) {
-    for(const auto& x : e.tasks) {
-      att::collectTaskRefs(x.before, &ids);
-      att::collectTaskRefs(x.after, &ids);
-    }
-    for(const auto& x : e.events) {
-      collectText(x.before.notes, &ids);
-      collectText(x.after.notes, &ids);
-    }
-    for(const auto& event : e.capturedEvents) {
-      collectText(event.notes, &ids);
-    }
-    for(const auto& tasks : e.capturedTasks) {
-      for(const auto& task : tasks) {
-        att::collectTaskRefs(task, &ids);
-      }
-    }
-    for(const auto& x : e.notes) {
-      collectText(x.before.body, &ids);
-      collectText(x.after.body, &ids);
-    }
-    for(const auto& x : e.docPages) {
-      collectText(x.before.body, &ids);
-      collectText(x.after.body, &ids);
-    }
-    collectText(e.docsStateBefore, &ids);
-    collectText(e.docsStateAfter, &ids);
-    if(e.profileRemoved) {
-      att::collectProfileRefs(e.profile, &ids);
-    }
-  };
-  m_undo.forEachEntry(collectEntry);
-  for(const heap::undo::UndoStack& parked : std::as_const(m_parkedUndo)) {
-    parked.forEachEntry(collectEntry);
-  }
-  // A backup holds only state.json, so a file it names is gone for good once
-  // cleaned up, and restoring it brings back a broken attachment (TASKS-16,
-  // audit 2026-09-30). An id is a hash plus extension, which no other text in
-  // the file can spell, so finding it in the raw bytes is enough.
-  const QStringList stored = att::Store(attachmentsDir()).ids();
-  QStringList unseen;
-  for(const QString& id : stored) {
-    if(!ids.contains(id)) {
-      unseen.append(id);
-    }
-  }
-  if(!unseen.isEmpty()) {
-    const QDir backups(backupDirPath());
-    for(const QString& name : backups.entryList({QStringLiteral("state-*.json")}, QDir::Files | QDir::NoSymLinks)) {
-      QFile f(backups.filePath(name));
-      if(!f.open(QIODevice::ReadOnly)) {
-        continue;
-      }
-      const QByteArray bytes = f.readAll();
-      for(qsizetype i = unseen.size() - 1; i >= 0; --i) {
-        if(bytes.contains(unseen.at(i).toLatin1())) {
-          ids.insert(unseen.takeAt(i));
-        }
-      }
-      if(unseen.isEmpty()) {
-        break;
-      }
-    }
-  }
-  return ids;
-}
-
-QVariantMap AppController::unusedAttachments() const {
-  const att::Store store(attachmentsDir());
-  const QSet<QString> used = referencedAttachmentIds();
-  int count = 0;
-  qint64 bytes = 0;
-  for(const QString& id : store.ids()) {
-    if(!used.contains(id)) {
-      ++count;
-      bytes += qMax<qint64>(0, store.sizeOf(id));
-    }
-  }
-  QVariantMap out;
-  out["count"] = count;
-  out["bytes"] = static_cast<double>(bytes);
-  out["sizeText"] = att::formatSize(bytes, m_language == QStringLiteral("ru"));
-  return out;
-}
-
-QVariantMap AppController::cleanUpUnusedAttachments() {
-  if(m_attachmentImportBusy || m_terminalCaptureBusy) {
-    emit toast(attText("import.busy"), QStringLiteral("warning"));
-    return {};
-  }
-  // What an editor has typed but not yet handed over is a reference too.
-  emit flushEditorsRequested();
-  syncActiveNoteBody();
-  const att::Store store(attachmentsDir());
-  const QSet<QString> used = referencedAttachmentIds();
-  int count = 0;
-  qint64 bytes = 0;
-  for(const QString& id : store.ids()) {
-    if(used.contains(id)) {
-      continue;
-    }
-    const qint64 size = qMax<qint64>(0, store.sizeOf(id));
-    if(store.remove(id)) {
-      ++count;
-      bytes += size;
-    }
-  }
-  QVariantMap out;
-  out["count"] = count;
-  out["bytes"] = static_cast<double>(bytes);
-  out["sizeText"] = att::formatSize(bytes, m_language == QStringLiteral("ru"));
-  emit toast(count > 0 ? attText("cleanup.done").arg(count).arg(out["sizeText"].toString()) : attText("cleanup.none"));
-  return out;
 }

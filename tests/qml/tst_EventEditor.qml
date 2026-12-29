@@ -34,6 +34,39 @@ TestCase {
                 Qt.formatDate(AppController.selectedDate, "yyyy-MM-dd"));
     }
 
+    function test_meeting_note_button_uses_the_occurrence_not_the_first_matching_series_id() {
+        const ed = make('import TodoCpp; EventEditor { width: 480; height: 480 }');
+        const first = new Date(2032, 0, 5);
+        const day = new Date(2032, 0, 6);
+        const event = AppController.newEventDraft(23.5, first);
+        event.title = "Late check-in";
+        event.endDate = day;
+        event.end = 0.5;
+        event.rrule = "FREQ=DAILY;COUNT=3";
+        const view = AppController.currentView;
+        const previous = AppController.activeNoteId;
+        AppController.saveEvent(event);
+        let noteId = "";
+        try {
+            const matches = AppController.eventOccurrences(day, day).filter(o => o.id === event.id);
+            compare(matches.length, 2);
+            ed.showForOccurrence(matches.find(o => Qt.formatDate(o.date, "yyyy-MM-dd") === "2032-01-06"));
+            const note = findChild(ed, "event-meeting-note");
+            compare(note.sourceDay, "2032-01-06");
+            note.clicked();
+            noteId = AppController.activeNoteId;
+            verify(!!noteId);
+            compare(AppController.meetingNoteIdFor(event.id, event.title, day, "2032-01-06"), noteId);
+            compare(AppController.meetingNoteIdFor(event.id, event.title, day, "2032-01-05"), "");
+        } finally {
+            ed.close();
+            if (noteId && noteId !== previous) AppController.deleteNote(noteId);
+            if (previous) AppController.activeNoteId = previous;
+            AppController.currentView = view;
+            AppController.deleteEvent(event.id);
+        }
+    }
+
     function test_moving_a_meeting_never_retargets_its_task_by_an_unqualified_key() {
         const ed = make('import TodoCpp; EventEditor { width: 480; height: 480 }');
         const ev = AppController.newEventDraft(10, new Date());

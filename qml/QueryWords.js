@@ -138,6 +138,18 @@ function statusNames(catalog, field) {
     return local.concat((catalog.remote || []).map(s => ({name: s, field: "remote"})));
 }
 
+// At "status = In " the space is part of "In Review". A tracker accepts
+// arbitrary status names, so syntax validation alone cannot decide this.
+// Explicit quotes and accepting a suggestion still finish a shorter name.
+function awaitingStatusWord(text, catalog) {
+    if (!/\s$/.test(text)) return false;
+    const word = context(text, text.length, catalog).word;
+    const match = /^-?(status|remote|статус|трекер):\s*([^",]+?)\s+$/i.exec(word);
+    if (!match) return false;
+    const prefix = match[2].trim().toLowerCase() + " ";
+    return statusNames(catalog, fieldName(match[1])).some(s => s.name.toLowerCase().startsWith(prefix));
+}
+
 // Keep free text untouched unless the whole phrase is a known status.
 // Prefer a local column when a tracker uses exactly the same label.
 function completeStatuses(text, catalog) {

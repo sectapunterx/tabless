@@ -230,6 +230,83 @@ TestCase {
     }
 
     // Ctrl+Enter: everything found, as a list in Tasks.
+    function test_typing_and_pasting_an_alternative_target_the_same_two_cards() {
+        const query = "status:blocked checkout or cmdlprobe status:todo";
+        const cmd = openLine();
+        for (const ch of query) keyClick(ch);
+        for (let pass = 0; pass < 2; pass++) {
+            if (pass) cmd.openWith(query);
+            compare(cmd._parse.query, query);
+            compare(cmd._parse.total, 2);
+            compare(cmd.chips.length, 0);
+            const done = indexOfAction(cmd, "doneFound");
+            verify(done >= 0);
+            compare(cmd._matches[done].ids.slice().sort().join(","), "CMDL-1,CMDL-2");
+            verify(indexOfAction(cmd, "saveView") > 0);
+        }
+        // Local IDs in links are case-sensitive, even inside a group.
+        cmd.openWith("id:CMDL-1 or cmdlprobe status:todo");
+        compare(cmd._parse.total, 2);
+        cmd.openWith("id:cmdl-1 or cmdlprobe status:todo");
+        compare(cmd._parse.tasks.map(row => row.id).join(","), "CMDL-2");
+    }
+
+    function test_no_bulk_changes_from_a_half_typed_or_empty_quote() {
+        const cmd = openLine();
+        for (const query of ['"', '""', '"  "', '"cmdlprobe', 'cmdlprobe OR ""']) {
+            cmd.openWith(query);
+            compare(cmd._parse.total, 0, query);
+            compare(indexOfAction(cmd, "doneFound"), -1, query);
+            compare(indexOfAction(cmd, "unblock"), -1, query);
+        }
+    }
+
+    function test_found_action_rechecks_membership_after_a_background_change() {
+        const cmd = openLine();
+        cmd.openWith("cmdlprobe status:blocked");
+        const done = indexOfAction(cmd, "doneFound");
+        verify(done >= 0);
+        cmd._selectedIdx = done;
+        const updated = AppController.taskById("CMDL-3");
+        updated.status = "todo";
+        AppController.saveTask(updated);
+        cmd.activateSelected();
+        verify(cmd.opened);
+        compare(cmd._parse.total, 1);
+        compare(AppController.taskById("CMDL-1").status, "blocked");
+        compare(AppController.taskById("CMDL-3").status, "todo");
+    }
+
+    function test_opening_the_found_list_leaves_the_previous_priority_view_only_on_accept() {
+        const views = byName(tc.win.contentItem, "saved-views-host");
+        const id = AppController.saveView("Original P0", {query:"cmdlprobe", priorities:["P0"],
+            sort:"manual", archived:false, showDone:false, view:"board"});
+        const query = "id:CMDL-3 OR cmdlprobe priority:P3";
+        try {
+            verify(views.apply(id));
+            const cmd = openLine();
+            cmd.openWith(query);
+            compare(cmd._parse.tasks.map(row => row.id).join(","), "CMDL-3");
+            keyClick(Qt.Key_S, Qt.ControlModifier);
+            tryCompare(views.nameDialog, "opened", true);
+            compare(views.nameDialog.query, query);
+            views.nameDialog.close();
+            tryCompare(views.nameDialog, "visible", false);
+            compare(views.activeId, id);
+            verify(tc.win.prioritiesFilter.P0);
+            openLine().openWith(query);
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            tryCompare(AppController, "currentView", "list");
+            compare(tc.win.searchText, query);
+            compare(Object.keys(tc.win.prioritiesFilter).length, 0);
+            compare(views.activeId, "");
+        } finally {
+            views.clear();
+            AppController.deleteSavedView(id);
+            AppController.currentView = "board";
+        }
+    }
+
     function test_ctrl_enter_shows_all_as_a_list() {
         const cmd = openLine();
         type("block ");

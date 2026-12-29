@@ -142,6 +142,16 @@ The task search also accepts Jira-style equality, for example `status = "On Hold
 
 With automatic sync and live updates enabled, Tabless checks Jira, GitLab and GitHub for a recently updated issue every 15 seconds while active and every 30 seconds in the background or tray. These are polling intervals. A change triggers a pull. Coming back online or waking also triggers a catch-up. The regular full sync still catches removals and changes outside the quick probe. Battery saver, server backoff and requests already in progress can delay updates. No webhook receiver or admin privileges are required.
 
+On GitLab every fourth successful check with no issue changes also checks the
+most recently updated open MR for one selected role. Roles take turns. With
+two roles, each is normally checked every two minutes while active or four
+minutes in the tray. A change triggers a refresh. After a network failure,
+the first successful check after the retry delay also refreshes the list.
+
+Opening a CI notification takes you to the matching request and its CI in
+the original workspace. A summary opens the inbox so you can choose the
+request. If a newer run replaced the result, check the current inbox.
+
 ### Reviewing a change and investigating CI
 
 Choose the PR or MR roles in **Settings → Trackers → tracker**. Include

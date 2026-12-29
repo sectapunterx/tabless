@@ -122,7 +122,7 @@ FocusScope {
             spacing: Theme.spSm
             StatusRing {
                 category: root.task.category || "todo"
-                subject: root.hasTask ? root.task.id : ""
+                subject: root.taskId
             }
             Text {
                 textFormat: Text.PlainText
@@ -135,7 +135,7 @@ FocusScope {
         Text {
             objectName: "immersion-title"
             Layout.fillWidth: true
-            text: root.hasTask ? root.task.title : I18n.t("immersion.noTask")
+            text: root.hasTask ? (root.task.title || root.taskId) : I18n.t("immersion.noTask")
             textFormat: Text.PlainText
             color: root.hasTask ? Theme.text : Theme.textMuted
             font.family: Theme.fontUi

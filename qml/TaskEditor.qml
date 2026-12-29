@@ -122,7 +122,7 @@ Popup {
         }
         return root._insertPastedFiles(field, AppController.importClipboardAttachments());
     }
-    function _insertPastedFiles(field, added) {
+    function _insertPastedFiles(field: var, added: var): bool {
         if (added.length === 0) return true;
         const refs = added.map(a => a.ref).join("\n\n");
         field.remove(field.selectionStart, field.selectionEnd);
@@ -360,7 +360,7 @@ Popup {
         _profileId = AppController.activeProfileId;
         _pickedProfileId = initialProfileId || "";
         _titleProfileId = "";
-        // New tasks: leave idField empty with a TODO hint — real id is
+        // New tasks: leave idField empty. The final id is
         // assigned on save. Edit: pre-fill with existing id (editable).
         idField.text = isNew ? "" : (draft.id || "");
         titleField.text = draft.title || "";
@@ -912,7 +912,7 @@ Popup {
         return true;
     }
 
-    function _saveDraft(d, cleanedTitle, handleNames) {
+    function _saveDraft(d: var, cleanedTitle: string, handleNames: var): bool {
         let meeting = null;
         // The parsed clock time now lives on the task itself, so a
         // focus block is no longer needed to keep it. A "sync" still
@@ -2283,7 +2283,7 @@ Popup {
                         objectName: "te-id"
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        // New tasks: TODO placeholder — final id is generated on save.
+                        // Leave the field blank for automatic assignment.
                         // Edit: pre-filled with the current id (still editable).
                         placeholderText: root.isNew ? I18n.t("editor.ph.ticketId")
                                                     : I18n.t("editor.ph.ticketIdEdit")

@@ -30,7 +30,9 @@ struct Import {
 // but do not start a second running timer.
 void retarget(Profile& profile, const QString& id);
 int freezeTimers(Profile& profile, const QDateTime& captured);
-void freezeStateTimers(QJsonObject& root, const QDateTime& at);
+// Restoring a document does not restore the linked Markdown file on disk.
+QString restoredVaultHash(const QString& source, const QString& path, const Note* live);
+void prepareRestoredState(QJsonObject& root, const QDateTime& at, const QVector<Profile>& live);
 
 Export pack(const Profile& profile, const QVector<CalEvent>& events, const QString& directory, const QString& version);
 Import parse(const QByteArray& bytes);

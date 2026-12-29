@@ -303,6 +303,11 @@ Popup {
                     // The sheet is longer than a small window and the keyboard
                     // sits here: the keys scroll it, as the wheel does
                     // (F3-EYES-5).
+                    // Keep the active keymap's half-page chords in the sheet
+                    // even if the window or editor also registered the key.
+                    Keys.onShortcutOverride: (e) => {
+                        if (root.scrollStep(e.key, e.modifiers) !== 0) e.accepted = true;
+                    }
                     Keys.onPressed: (e) => {
                         const dy = root.scrollStep(e.key, e.modifiers);
                         if (dy === 0) return;

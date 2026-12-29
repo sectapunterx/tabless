@@ -2,6 +2,7 @@
 #include "integrations/ReplyError.h"
 #include "integrations/RestIssueProvider.h"
 #include "integrations/TicketForm.h"
+#include "net/Backoff.h"
 #include "net/FeatureGate.h"
 #include "net/Network.h"
 
@@ -24,6 +25,7 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <utility>
 
 namespace heap::integrations {
 
@@ -274,6 +276,11 @@ void RestIssueProvider::setConfig(const QVariantMap& cfg) {
   m_forgeRetryAt = {};
   m_reviewTurn = 0;
   m_liveReviews.clear();
+  m_openByRole.clear();
+  m_roleTurn = 0;
+  m_roleInFlight = false;
+  m_roleRetryAt = {};
+  m_roleFailures = 0;
   m_probeETag.clear();
   m_probeNewest = {};
   m_cfg.clear();
@@ -867,7 +874,8 @@ void RestIssueProvider::finishAll() {
 
 void RestIssueProvider::emitAll(const QVector<ExternalTask>& tasks) {
   ++m_reviewGeneration;
-  m_liveReviews.clear();
+  const bool complete = m_pull.issuesTruncated.isEmpty() && m_pull.reviewError.isEmpty();
+  const auto previous = std::exchange(m_liveReviews, {});
   QSet<QString> active;
   for(auto& poll : m_reviewPolls) {
     poll.queued = false;
@@ -882,27 +890,61 @@ void RestIssueProvider::emitAll(const QVector<ExternalTask>& tasks) {
       }
     }
   }
-  if(m_pull.issuesTruncated.isEmpty() && m_pull.reviewError.isEmpty()) {
+  if(complete) {
     m_reviewPolls.removeIf([&](const QHash<QString, ReviewPoll>::iterator& it) {
       return !active.contains(it.key());
     });
+    if(id() == QLatin1String("gitlab")) {
+      m_openByRole.clear();
+      for(const auto& role : reviewRoles()) {
+        m_openByRole.insert(role, QHash<QString, QDateTime>{});
+      }
+      for(const auto& task : std::as_const(m_pull.reviewTasks)) {
+        if(task.details.value("state") == QLatin1String("opened") && !task.url.isEmpty()) {
+          const auto role = task.details.value("roles").toArray().at(0).toString();
+          auto& known = m_openByRole[role];
+          if(!known.contains(task.url) || task.updatedAt > known.value(task.url)) {
+            known.insert(task.url, task.updatedAt);
+          }
+        }
+      }
+      m_roleFailures = 0;
+      m_roleRetryAt = {};
+    }
   }
   if(id() == QLatin1String("gitlab") && m_cfg.value(QStringLiteral("ciFacts")).toString() != QLatin1String("false")) {
+    QHash<QString, const ExternalTask*> eligible;
     for(const auto& task : tasks) {
       if(task.details.value(QStringLiteral("kind")) == QLatin1String("mr") &&
          task.details.value(QStringLiteral("state")) == QLatin1String("opened") &&
          (task.details.value(QStringLiteral("mine")).toBool(true) || watchingCi(task.url)) && !task.project.isEmpty() &&
          !task.url.isEmpty()) {
-        m_liveReviews.append(task);
-        m_reviewPolls[task.url].queued = true;
+        eligible.insert(task.url, &task);
       }
+    }
+    // Keep the rotation between full pulls. A failed page says nothing
+    // about the open requests it used to contain.
+    for(const auto& prior : previous) {
+      if(const auto* updated = eligible.take(prior.url)) {
+        m_liveReviews.append(*updated);
+      } else if(!complete && !active.contains(prior.url) && (prior.details.value("mine").toBool(true) || watchingCi(prior.url))) {
+        m_liveReviews.append(prior);
+      }
+    }
+    for(const auto& task : tasks) {
+      if(eligible.remove(task.url)) {
+        m_liveReviews.append(task);
+      }
+    }
+    for(const auto& task : std::as_const(m_liveReviews)) {
+      m_reviewPolls[task.url].queued = true;
     }
   }
   const QString truncated = m_pull.issuesTruncated;
   const QString reviewError = m_pull.reviewError;
   const int pages = m_pull.page;
   m_pull = Pull{};
-  setLastPullComplete(truncated.isEmpty() && reviewError.isEmpty());
+  setLastPullComplete(complete);
   emit tasksFetched(tasks);
   if(!m_desc.ciStyle.isEmpty()) {
     emit reviewPollingChanged();
@@ -1422,7 +1464,68 @@ void RestIssueProvider::refreshReviewCi(const ExternalTask& review, bool watch, 
   });
 }
 
+// GitLab's /issues doesn't change when someone requests my review. Use
+// one row of one enabled role every fourth successful, unchanged issue
+// probe, including while the window is hidden and before the first MR.
+void RestIssueProvider::probeReviewList() {
+  if(m_openByRole.isEmpty() || m_roleInFlight || m_roleRetryAt > QDateTime::currentDateTime() || ++m_roleTurn % 4 != 0) {
+    return;
+  }
+  const auto roles = reviewRoles();
+  if(roles.isEmpty()) {
+    return;
+  }
+  const auto& role = roles.at(static_cast<qsizetype>((m_roleTurn / 4 - 1) % static_cast<quint64>(roles.size())));
+  for(const auto& list : std::as_const(m_desc.reviewLists)) {
+    if(list.role != role || (list.needsLogin && m_selfLogin.isEmpty())) {
+      continue;
+    }
+    QUrl path(expand(inSelfScope() ? list.selfPath : list.path, {{"me", m_selfLogin}}));
+    QUrlQuery query(path);
+    if(query.queryItemValue("state") != "opened") {
+      continue;
+    }
+    query.removeAllQueryItems("per_page");
+    query.addQueryItem("per_page", "1");
+    query.addQueryItem("order_by", "updated_at");
+    query.addQueryItem("sort", "desc");
+    path.setQuery(query);
+    m_roleInFlight = true;
+    forgePage(path.toString(QUrl::FullyEncoded),
+              "GET",
+              {},
+              heap::net::features::live(id()),
+              [this, role, generation = m_reviewGeneration](const QJsonValue& value, const QString& error, const QNetworkReply* reply) {
+                m_roleInFlight = false;
+                if(retired() || generation != m_reviewGeneration || m_pull.active) {
+                  return;
+                }
+                const auto rows = value.toArray();
+                const auto row = rows.isEmpty() ? QJsonObject{} : rows.first().toObject();
+                const auto url = row.value("web_url").toString();
+                const auto updated = parseTrackerTimestamp(row.value("updated_at"));
+                if(!error.isEmpty() || !value.isArray() || (!rows.isEmpty() && url.isEmpty())) {
+                  m_roleRetryAt = QDateTime::currentDateTime().addSecs(heap::net::retryDelaySecs(++m_roleFailures));
+                  return;
+                }
+                m_roleFailures = 0;
+                m_roleRetryAt = {};
+                const auto known = m_openByRole.value(role);
+                bool hasCount = false;
+                const auto count = reply ? reply->rawHeader("X-Total").toLongLong(&hasCount) : 0;
+                if((hasCount && count >= 0 && count != known.size()) ||
+                   (rows.isEmpty() ? !known.isEmpty() : (!known.contains(url) || known.value(url) != updated))) {
+                  emit reviewListChanged();
+                }
+              });
+    break;
+  }
+}
+
 void RestIssueProvider::probeReview() {
+  if(!retired() && !m_pull.active && !throttledUntil().isValid()) {
+    probeReviewList();
+  }
   if(m_pull.active || m_reviewInFlight || m_explicitRead || m_liveReviews.isEmpty() || m_forgeRetryAt > QDateTime::currentDateTime() ||
      heap::net::FeatureGate::instance().peek(heap::net::features::ci(id())) == heap::net::Decision::Paused) {
     return;

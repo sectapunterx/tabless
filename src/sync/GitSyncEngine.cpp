@@ -1,5 +1,7 @@
 #include "StateSerializer.h"
 
+#include "local/Sessions.h"
+#include "notes/MeetingNotes.h"
 #include "storage/Attachments.h"
 #include "sync/GitSyncEngine.h"
 #include "sync/GitSyncPolicy.h"
@@ -20,6 +22,8 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
+#include <limits>
+#include <utility>
 
 namespace heap::sync {
 
@@ -216,6 +220,95 @@ std::optional<TaskIdCollision> newTaskCollision(const SyncStateBundle& base,
   return std::nullopt;
 }
 
+// A start time is a live clock on this machine, never a request to start a
+// second clock elsewhere. Leave the lossless state serializer alone.
+Profile withoutRunningTimers(Profile profile) {
+  // Keep the shared task list intact on the common path with no active clock.
+  if(std::ranges::any_of(std::as_const(profile.tasks), [](const auto& task) {
+       return task.timerStartedAt.isValid();
+     })) {
+    for(auto& task : profile.tasks) {
+      task.timerStartedAt = {};
+    }
+  }
+  return profile;
+}
+
+QByteArray portableProfile(const Profile& profile) {
+  return SyncSerializer::serializeProfile(withoutRunningTimers(profile));
+}
+
+int unrecordedSeconds(int tracked, const QVector<TimerSession>& sessions) {
+  const auto seconds = heap::local::sessions::total(sessions);
+  return std::max(tracked, seconds) - seconds;
+}
+
+QJsonObject profileForMerge(Profile profile) {
+  // Completed sessions merge by id. Compare only the part of a legacy
+  // counter which is not yet represented by a session. Otherwise equal
+  // offline increments can be lost, and unequal ones cause a false conflict.
+  if(std::ranges::any_of(std::as_const(profile.tasks), [](const auto& task) {
+       return !task.local.sessions.isEmpty();
+     })) {
+    for(auto& task : profile.tasks) {
+      if(!task.local.sessions.isEmpty()) {
+        task.trackedSeconds = unrecordedSeconds(task.trackedSeconds, task.local.sessions);
+      }
+    }
+  }
+  return toJsonObj(portableProfile(profile));
+}
+
+bool hasTask(const SyncStateBundle& bundle, const QString& profileId, const QString& taskId) {
+  for(const auto& profile : bundle.profiles) {
+    if(profile.id == profileId) {
+      return std::any_of(profile.tasks.cbegin(), profile.tasks.cend(), [&](const Task& t) {
+        return t.id == taskId;
+      });
+    }
+  }
+  return false;
+}
+
+bool restoreRunningTimers(const Profile& source,
+                          Profile* target,
+                          QString* error,
+                          const SyncStateBundle* base = nullptr,
+                          const SyncStateBundle* remote = nullptr) {
+  for(const auto& task : source.tasks) {
+    if(!task.timerStartedAt.isValid()) {
+      continue;
+    }
+    bool restored = false;
+    if(target) {
+      for(auto& saved : target->tasks) {
+        if(saved.id != task.id || saved.externalProvider != task.externalProvider || saved.externalId != task.externalId ||
+           saved.externalUrl != task.externalUrl) {
+          continue;
+        }
+        // A choice to replace a newly added card under the same local id
+        // cannot transfer the live clock to the other device's addition.
+        if(base && remote && !hasTask(*base, source.id, task.id) && hasTask(*remote, source.id, task.id)) {
+          Task stopped = task;
+          stopped.timerStartedAt = {};
+          if(stopped != saved) {
+            break;
+          }
+        }
+        saved.timerStartedAt = task.timerStartedAt;
+        restored = true;
+        break;
+      }
+    }
+    if(!restored) {
+      return fail(error,
+                  QStringLiteral("Git would remove or replace %1 in %2 (%3). Stop its timer here, then sync again.")
+                      .arg(task.id, source.name, source.id));
+    }
+  }
+  return true;
+}
+
 bool decodeProfile(const QJsonObject& json, SyncStateBundle& bundle, QString* error) {
   auto p = SyncSerializer::deserializeProfile(QJsonDocument(json).toJson(QJsonDocument::Compact));
   if(!p || p->id.isEmpty() || !json.value("tasks").isArray() || !json.value("statuses").isArray() || !json.value("people").isArray()) {
@@ -239,7 +332,8 @@ bool decodeProfile(const QJsonObject& json, SyncStateBundle& bundle, QString* er
       bundle.omittedLocalFields[p->id].insert(task.value("id").toString(), omitted);
     }
   }
-  bundle.profiles.append(std::move(*p));
+  // Older Git snapshots included a device's running clock.
+  bundle.profiles.append(withoutRunningTimers(std::move(*p)));
   return true;
 }
 
@@ -278,6 +372,12 @@ void preserveUnknownTaskFields(QJsonObject& incoming,
     for(const auto& key : missing) {
       fields.insert(key, original.value(key));
     }
+    if(missing.contains("sessions") && !original.value("sessions").toArray().isEmpty()) {
+      // Older peers sent the cumulative counter without its rows. Restoring
+      // the rows above must not turn their total into extra undated time.
+      const auto restored = heap::local::fromJson({{"sessions", original.value("sessions")}});
+      task.insert("trackedSeconds", unrecordedSeconds(task.value("trackedSeconds").toInt(), restored.sessions));
+    }
     task.insert("local", fields);
     rows.replace(i, task);
   }
@@ -301,6 +401,31 @@ bool decodeEvents(const QJsonObject& json, SyncStateBundle& bundle, QString* err
   return true;
 }
 
+QJsonObject encodeAliases(const QHash<QString, QString>& aliases) {
+  QJsonObject result;
+  for(auto it = aliases.constBegin(); it != aliases.constEnd(); ++it) {
+    result.insert(it.key(), it.value());
+  }
+  return result;
+}
+
+bool readAliases(const QJsonValue& value, SyncStateBundle& base, QString* error) {
+  if(!value.isUndefined() && !value.isObject()) {
+    return fail(error, QStringLiteral("Invalid profile addresses in the last sync snapshot"));
+  }
+  const auto aliases = value.toObject();
+  QSet<QString> mapped;
+  for(auto it = aliases.constBegin(); it != aliases.constEnd(); ++it) {
+    const auto id = it.value().toString();
+    if(it.key().isEmpty() || id.isEmpty() || !aliases.contains(id) || mapped.contains(id)) {
+      return fail(error, QStringLiteral("Ambiguous profile addresses in the last sync snapshot"));
+    }
+    mapped.insert(id);
+    base.profileAliases.insert(it.key(), id);
+  }
+  return true;
+}
+
 SyncStateBundle loadBase(const QString& dir, QString* error) {
   const QString path = QDir(dir).filePath("base.json");
   if(!QFileInfo::exists(path)) {
@@ -319,6 +444,9 @@ SyncStateBundle loadBase(const QString& dir, QString* error) {
     }
   }
   if(!validProfiles(base.profiles, error)) {
+    return {};
+  }
+  if(!readAliases(json.value("profileAliases"), base, error)) {
     return {};
   }
   return base;
@@ -348,6 +476,289 @@ void preserveLegacyNotes(QJsonObject& remote, const QJsonObject& current, const 
   note.body = old;
   notes.append(state::noteToJson(note));
   remote.insert("notes", notes);
+}
+
+// A repository can use different addresses for the same two profiles.
+// Translate all owners together, including cross-profile task links. The
+// alias table itself is local and is never trusted from a remote checkout.
+void translateProfiles(SyncStateBundle& bundle, const QHash<QString, QString>& names) {
+  if(names.isEmpty()) {
+    return;
+  }
+  const auto legacy = std::exchange(bundle.legacyProfiles, {});
+  const auto omitted = std::exchange(bundle.omittedLocalFields, {});
+  for(auto& profile : bundle.profiles) {
+    const auto old = profile.id;
+    profile.id = names.value(old, old);
+    if(legacy.contains(old)) {
+      bundle.legacyProfiles.insert(profile.id);
+    }
+    if(omitted.contains(old)) {
+      bundle.omittedLocalFields.insert(profile.id, omitted.value(old));
+    }
+    for(auto& task : profile.tasks) {
+      for(auto& link : task.local.related) {
+        link.profileId = names.value(link.profileId, link.profileId);
+      }
+    }
+  }
+  for(auto& event : bundle.events) {
+    event.profileId = names.value(event.profileId, event.profileId);
+  }
+}
+
+bool sameCreation(const QDateTime& a, const QDateTime& b) {
+  // An absent date in an older export cannot establish a replacement.
+  if(!a.isValid() || !b.isValid()) {
+    return true;
+  }
+  // Qt persisted old local dates without an offset. Compare those by
+  // their written clock, not the timezone of the machine doing the pull.
+  // Explicit offsets, on the other hand, describe absolute instants.
+  const bool floating = a.timeSpec() == Qt::LocalTime || b.timeSpec() == Qt::LocalTime;
+  const auto left = floating ? a : a.toUTC();
+  const auto right = floating ? b : b.toUTC();
+  const auto lt = left.time();
+  const auto rt = right.time();
+  return left.date() == right.date() && lt.hour() == rt.hour() && lt.minute() == rt.minute() && lt.second() == rt.second() &&
+         (lt.msec() == rt.msec() || !lt.msec() || !rt.msec());
+}
+
+QJsonObject profileVersion(const Profile& profile, const QVector<CalEvent>& calendar) {
+  QVector<CalEvent> owned;
+  for(const auto& event : calendar) {
+    if(event.profileId == profile.id) {
+      owned.append(event);
+    }
+  }
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  hash.addData(portableProfile(profile));
+  hash.addData(SyncSerializer::serializeEvents(owned));
+  return {{"id", profile.id},
+          {"name", profile.name},
+          {"createdAt", profile.createdAt.toString(Qt::ISODateWithMs)},
+          {"tasks", profile.tasks.size()},
+          {"notes", profile.notes.size() + profile.docPages.size()},
+          {"events", owned.size()},
+          {"version", QString::fromLatin1(hash.result().toHex())}};
+}
+
+bool emptyDefault(const Profile& p, const QJsonObject& version) {
+  if(p.id != "default" || !p.tasks.isEmpty() || !p.people.isEmpty() || !p.notes.isEmpty() || !p.notesState.isEmpty() ||
+     !p.docPages.isEmpty() || !p.savedViews.isEmpty() || !p.extra.isEmpty() || !p.waitingOn.isEmpty() || !p.statusLog.isEmpty() ||
+     version.value("events").toInt() != 0) {
+    return false;
+  }
+  const auto catalog = toJsonObj(p.docsState.toUtf8());
+  if(!p.docsState.isEmpty() && catalog.isEmpty()) {
+    return false;
+  }
+  return std::all_of(catalog.constBegin(), catalog.constEnd(), [](const QJsonValue& part) {
+    return part.isArray() && part.toArray().isEmpty();
+  });
+}
+
+// A copied calendar can still share event ids. Split whole series with
+// their exceptions and meeting notes before the ordinary by-id merge.
+void separateEvents(Profile& local, QVector<CalEvent>& calendar, const QVector<CalEvent>& remote, const QString& separateId) {
+  QSet<QString> incoming;
+  for(const auto& e : remote) {
+    incoming.insert(e.id);
+  }
+  QSet<QString> reserved = incoming;
+  for(const auto& e : std::as_const(calendar)) {
+    reserved.insert(e.id);
+  }
+  QHash<QString, QString> renamed;
+  for(const auto& event : std::as_const(calendar)) {
+    if(event.profileId != local.id || !incoming.contains(event.id)) {
+      continue;
+    }
+    const auto seed = QStringLiteral("ev-") + separateId + '-' + event.id;
+    auto next = seed;
+    int i = 2;
+    while(reserved.contains(next)) {
+      next = seed + '-' + QString::number(i++);
+    }
+    reserved.insert(next);
+    renamed.insert(event.id, next);
+  }
+  if(renamed.isEmpty()) {
+    return;
+  }
+  for(auto& event : calendar) {
+    if(event.profileId == local.id) {
+      event.id = renamed.value(event.id, event.id);
+      event.masterId = renamed.value(event.masterId, event.masterId);
+    }
+  }
+  const auto old = notes::meetingNotesMap(local);
+  QJsonObject moved;
+  for(auto it = old.constBegin(); it != old.constEnd(); ++it) {
+    const auto id = notes::eventIdFromMeetingNoteKey(it.key());
+    const auto key = renamed.contains(id) ? QStringLiteral("ev:") + renamed.value(id) + it.key().mid(3 + id.size()) : it.key();
+    moved.insert(key, it.value());
+  }
+  notes::writeMeetingNotesMap(local, moved);
+}
+
+void resolveProfileIdentities(
+    SyncStateBundle& base, SyncStateBundle& local, SyncStateBundle& remote, const QVector<MergeChoice>& choices, BundleMergeResult& out) {
+  QSet<QString> reserved;
+  QSet<QString> names;
+  for(const auto* bundle : {&local, &remote, &base}) {
+    for(const auto& p : std::as_const(bundle->profiles)) {
+      reserved.insert(sanitizeProfileFileName(p.id).toCaseFolded());
+      names.insert(p.name.toCaseFolded());
+    }
+  }
+  for(auto it = base.profileAliases.constBegin(); it != base.profileAliases.constEnd(); ++it) {
+    reserved.insert(sanitizeProfileFileName(it.key()).toCaseFolded());
+  }
+  QHash<QString, qsizetype> incoming;
+  for(qsizetype i = 0; i < remote.profiles.size(); ++i) {
+    incoming.insert(remote.profiles.at(i).id, i);
+  }
+  QHash<QString, QString> split;
+  QSet<QString> independent;
+  for(qsizetype i = 0; i < local.profiles.size(); ++i) {
+    const auto id = local.profiles.at(i).id;
+    if(!incoming.contains(id)) {
+      continue;
+    }
+    const auto index = incoming.value(id);
+    const auto& here = local.profiles.at(i);
+    const auto& there = remote.profiles.at(index);
+    const bool unknownFirstContact = (!here.createdAt.isValid() || !there.createdAt.isValid()) &&
+                                     std::none_of(base.profiles.cbegin(),
+                                                  base.profiles.cend(),
+                                                  [&](const Profile& prior) {
+                                                    return prior.id == id;
+                                                  }) &&
+                                     withoutRunningTimers(here) != withoutRunningTimers(there);
+    if(!unknownFirstContact && sameCreation(here.createdAt, there.createdAt)) {
+      if(here.createdAt.isValid() && !there.createdAt.isValid()) {
+        remote.profiles[index].createdAt = here.createdAt;
+      } else if(!here.createdAt.isValid() && there.createdAt.isValid()) {
+        local.profiles[i].createdAt = there.createdAt;
+      }
+      continue;
+    }
+    auto a = profileVersion(here, local.events);
+    const auto b = profileVersion(there, remote.events);
+    const bool empty = local.defaultUnbound && emptyDefault(here, a) && (here.statuses.isEmpty() || here.statuses == there.statuses);
+    a.insert("empty", empty);
+    QString nextName = here.name;
+    if(nextName.compare(there.name, Qt::CaseInsensitive) == 0) {
+      nextName = here.name + QStringLiteral(" (2)");
+      int n = 3;
+      while(names.contains(nextName.toCaseFolded())) {
+        nextName = here.name + QStringLiteral(" (%1)").arg(n++);
+      }
+      names.insert(nextName.toCaseFolded());
+    }
+    a.insert("separateName", nextName);
+    auto next = sanitizeProfileFileName(id) + QStringLiteral("-2");
+    int n = 3;
+    while(reserved.contains(next.toCaseFolded())) {
+      next = sanitizeProfileFileName(id) + '-' + QString::number(n++);
+    }
+    reserved.insert(next.toCaseFolded());
+    const MergeConflict conflict{QStringLiteral("/profileIdentity/") + id, next, a, b};
+    const auto choice = std::find_if(choices.cbegin(), choices.cend(), [&](const MergeChoice& answer) {
+      const auto& seen = answer.conflict;
+      return seen.path == conflict.path && seen.localValue == a && seen.remoteValue == b && seen.baseValue == next;
+    });
+    if(choice == choices.cend()) {
+      out.conflicts.append(conflict);
+      continue;
+    }
+    // Neither incarnation can confer permission to delete the other's
+    // records. Even "combine" starts from independent additions.
+    independent.insert(id);
+    if(choice->useRemote) {
+      if(empty) {
+        local.profiles[i] = there;
+      } else {
+        local.profiles[i].createdAt = there.createdAt;
+      }
+    } else {
+      local.profiles[i].name = nextName;
+      separateEvents(local.profiles[i], local.events, remote.events, next);
+      split.insert(id, next);
+      auto& aliases = out.merged.profileAliases;
+      const auto wire = aliases.key(id, id);
+      aliases.insert(wire, next);
+      aliases.insert(next, id);
+    }
+  }
+  if(!independent.isEmpty()) {
+    base.profiles.removeIf([&](const Profile& p) {
+      return independent.contains(p.id);
+    });
+    base.events.removeIf([&](const CalEvent& event) {
+      return independent.contains(event.profileId);
+    });
+    translateProfiles(remote, split);
+  }
+}
+
+// Keep only fingerprints in the local journal. A lost acknowledgement may
+// have left the device with the pre-split name and event ids. Replay that
+// step only if neither side's complete profile and calendar changed.
+QJsonObject pendingVersions(const SyncStateBundle& local, const SyncStateBundle& merged) {
+  QJsonObject versions;
+  for(const auto& here : local.profiles) {
+    if(!merged.profileAliases.contains(here.id)) {
+      continue;
+    }
+    for(const auto& after : merged.profiles) {
+      if(after.id == here.id) {
+        const auto beforeId = profileVersion(here, local.events).value("version");
+        const auto afterId = profileVersion(after, merged.events).value("version");
+        if(beforeId != afterId) {
+          versions.insert(here.id, QJsonObject{{"before", beforeId}, {"after", afterId}});
+        }
+        break;
+      }
+    }
+  }
+  return versions;
+}
+
+void recoverProfileSplit(SyncStateBundle& local,
+                         SyncStateBundle remote,
+                         const QHash<QString, QString>& aliases,
+                         const QJsonObject& versions) {
+  if(versions.isEmpty()) {
+    return;
+  }
+  translateProfiles(remote, aliases);
+  for(auto& profile : local.profiles) {
+    const auto recorded = versions.value(profile.id).toObject();
+    if(recorded.isEmpty() || profileVersion(profile, local.events).value("version") != recorded.value("before")) {
+      continue;
+    }
+    for(const auto& after : std::as_const(remote.profiles)) {
+      if(after.id != profile.id || profileVersion(after, remote.events).value("version") != recorded.value("after")) {
+        continue;
+      }
+      auto replayed = after;
+      if(!restoreRunningTimers(profile, &replayed, nullptr)) {
+        continue;
+      }
+      profile = std::move(replayed);
+      local.events.removeIf([&](const CalEvent& event) {
+        return event.profileId == profile.id;
+      });
+      for(const auto& event : std::as_const(remote.events)) {
+        if(event.profileId == profile.id) {
+          local.events.append(event);
+        }
+      }
+      break;
+    }
+  }
 }
 
 QSet<QString> attachmentIds(const SyncStateBundle& bundle) {
@@ -429,13 +840,30 @@ bool copyAttachments(const SyncStateBundle& local, const GitSyncOptions& options
 bool saveSyncBase(const QString& baseDir, const SyncStateBundle& bundle, QString* error) {
   QJsonArray profiles;
   for(const Profile& p : bundle.profiles) {
-    profiles.append(toJsonObj(SyncSerializer::serializeProfile(p)));
+    profiles.append(toJsonObj(portableProfile(p)));
   }
-  const QJsonObject base{{"profiles", profiles}, {"events", state::eventsToJson(bundle.events)}};
-  return writeFileAtomic(QDir(baseDir).filePath("base.json"), QJsonDocument(base).toJson(QJsonDocument::Compact), error);
+  QJsonObject base{{"profiles", profiles}, {"events", state::eventsToJson(bundle.events)}};
+  if(!bundle.profileAliases.isEmpty()) {
+    base.insert("profileAliases", encodeAliases(bundle.profileAliases));
+  }
+  if(!writeFileAtomic(QDir(baseDir).filePath("base.json"), QJsonDocument(base).toJson(QJsonDocument::Compact), error)) {
+    return false;
+  }
+  QFile::remove(QDir(baseDir).filePath("pending-profiles.json"));
+  return true;
 }
 
 bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString* error) {
+  if(!bundle.profileAliases.isEmpty()) {
+    QHash<QString, QString> toGit;
+    for(auto it = bundle.profileAliases.constBegin(); it != bundle.profileAliases.constEnd(); ++it) {
+      toGit.insert(it.value(), it.key());
+    }
+    auto wire = bundle;
+    wire.profileAliases.clear();
+    translateProfiles(wire, toGit);
+    return writeBundleToDir(dir, wire, error);
+  }
   QDir root(dir);
   const QString profilesDir = root.filePath(QStringLiteral("profiles"));
   if(!validProfiles(bundle.profiles, error)) {
@@ -452,7 +880,7 @@ bool writeBundleToDir(const QString& dir, const SyncStateBundle& bundle, QString
   for(const Profile& p : bundle.profiles) {
     const QString fname = sanitizeProfileFileName(p.id) + QStringLiteral(".json");
     expectedFiles.insert(fname);
-    const QByteArray bytes = SyncSerializer::serializeProfile(p);
+    const QByteArray bytes = portableProfile(p);
     if(!SyncSerializer::deserializeProfile(bytes) || linked(QDir(profilesDir).filePath(fname))) {
       return fail(error, QStringLiteral("Cannot write an incomplete or ambiguous profile"));
     }
@@ -511,16 +939,26 @@ SyncStateBundle readBundleFromDir(const QString& dir, QString* error) {
   return out;
 }
 
-BundleMergeResult mergeBundles(const SyncStateBundle& base,
-                               const SyncStateBundle& local,
-                               const SyncStateBundle& remote,
+BundleMergeResult mergeBundles(const SyncStateBundle& ancestor,
+                               const SyncStateBundle& device,
+                               const SyncStateBundle& server,
                                const QVector<MergeChoice>& choices) {
   BundleMergeResult out;
+  auto base = ancestor;
+  auto local = device;
+  auto remote = server;
+  translateProfiles(remote, base.profileAliases);
+  out.merged.profileAliases = base.profileAliases;
+  resolveProfileIdentities(base, local, remote, choices, out);
+  if(!out.conflicts.isEmpty()) {
+    out.merged = device;
+    return out;
+  }
   // Match by ID, never by vector position, human title or active selection.
   const auto index = [](const QVector<Profile>& profiles) {
     QMap<QString, QJsonObject> map;
     for(const auto& profile : profiles) {
-      map.insert(profile.id, toJsonObj(SyncSerializer::serializeProfile(profile)));
+      map.insert(profile.id, profileForMerge(profile));
     }
     return map;
   };
@@ -580,29 +1018,46 @@ BundleMergeResult mergeBundles(const SyncStateBundle& base,
   out.conflicts = merged.conflicts;
   out.collision = newTaskCollision(base, local, remote, out.conflicts);
   if(out.collision && out.conflicts.isEmpty()) {
-    const auto& c = *out.collision;
+    auto& c = *out.collision;
+    // A proposed name is not yet visible in the profile switcher.
+    for(const auto& current : device.profiles) {
+      if(current.id == c.profileId) {
+        c.profileName = current.name;
+        break;
+      }
+    }
     out.error = QStringLiteral("Task %1 in %2 (%3) collides with %4 in %5 (%6). Open Git sync in %2 and change %1 to %7 to keep both.")
                     .arg(c.local.id, c.profileName, c.profileId, c.remoteId, c.remoteProfileName, c.remoteProfileId, c.proposedId);
   }
   if(!out.conflicts.isEmpty() || !out.error.isEmpty()) {
     // The preview may still contain invalid field combinations. Do not expose
     // it to the live models or let the caller use it as an agreed base.
-    out.merged = local;
+    out.merged = device;
     return out;
   }
   QMap<QString, Profile> profiles;
   const auto items = merged.merged.value("profiles").toArray();
   for(const auto& item : items) {
-    const auto p = SyncSerializer::deserializeProfile(QJsonDocument(item.toObject()).toJson(QJsonDocument::Compact));
+    auto p = SyncSerializer::deserializeProfile(QJsonDocument(item.toObject()).toJson(QJsonDocument::Compact));
     if(!p || p->id.isEmpty() || profiles.contains(p->id)) {
       out.error = QStringLiteral("The merged profile is incomplete");
       return out;
     }
+    for(auto& task : p->tasks) {
+      const auto total = static_cast<qint64>(heap::local::sessions::total(task.local.sessions)) + task.trackedSeconds;
+      task.trackedSeconds = static_cast<int>(std::min<qint64>(total, std::numeric_limits<int>::max()));
+    }
     profiles.insert(p->id, *p);
   }
-  for(const auto& existing : local.profiles) {
-    if(profiles.contains(existing.id)) {
-      out.merged.profiles.append(profiles.take(existing.id));
+  for(const auto& existing : device.profiles) {
+    auto it = profiles.find(existing.id);
+    if(!restoreRunningTimers(existing, it == profiles.end() ? nullptr : &it.value(), &out.error, &base, &remote)) {
+      out.merged = device;
+      return out;
+    }
+    if(it != profiles.end()) {
+      out.merged.profiles.append(std::move(it.value()));
+      profiles.erase(it);
     }
   }
   for(const auto& extra : std::as_const(profiles)) {
@@ -724,7 +1179,8 @@ GitSyncResult runGitSync(const QString& gitExecutable,
     }
     branch = QStringLiteral("master");
   }
-  const SyncStateBundle base = loadBase(baseDir, &res.error);
+  const auto pendingPath = QDir(baseDir).filePath("pending-profiles.json");
+  auto base = loadBase(baseDir, &res.error);
   if(!res.error.isEmpty()) {
     return res;
   }
@@ -736,12 +1192,33 @@ GitSyncResult runGitSync(const QString& gitExecutable,
       }
       return res;
     }
+    // A VPN drop can hide the server's acknowledgement of a successful
+    // push. Reuse its reviewed addresses only when the fetched history
+    // actually contains that commit. Do not advance the data merge base.
+    QJsonObject versions;
+    if(QFileInfo::exists(pendingPath)) {
+      const auto pending = toJsonObj(readFileBytes(pendingPath));
+      const auto commit = pending.value("commit").toString();
+      static const QRegularExpression validCommit(QStringLiteral("^(?:[a-f0-9]{40}|[a-f0-9]{64})$"));
+      if(!validCommit.match(commit).hasMatch() || !pending.value("profileAliases").isObject()) {
+        res.error = QStringLiteral("Unreadable pending Git profile addresses");
+        return res;
+      }
+      if(head.out == commit || run({"--git-dir", cache, "merge-base", "--is-ancestor", commit, head.out}).ok) {
+        versions = pending.value("versions").toObject();
+        if(!readAliases(pending.value("profileAliases"), base, &res.error)) {
+          return res;
+        }
+      }
+    }
     const SyncStateBundle remote = readBundleFromDir(path, &res.error);
     if(!res.error.isEmpty()) {
       return res;
     }
     if(!remote.profiles.isEmpty() || !remote.events.isEmpty()) {
-      const BundleMergeResult bm = mergeBundles(base, local, remote, options.choices);
+      auto current = local;
+      recoverProfileSplit(current, remote, base.profileAliases, versions);
+      const BundleMergeResult bm = mergeBundles(base, current, remote, options.choices);
       if(!bm.error.isEmpty() || !bm.conflicts.isEmpty()) {
         res.error = bm.error;
         res.conflicts = bm.conflicts;
@@ -781,7 +1258,23 @@ GitSyncResult runGitSync(const QString& gitExecutable,
   }
   if(!status.out.isEmpty() || names.isEmpty()) {
     const QString msg = QStringLiteral("Tabless sync %1").arg(now.toUTC().toString(Qt::ISODate));
-    if(!checked({"commit", "-m", msg}) || !checked({"push", "origin", branch})) {
+    if(!checked({"commit", "-m", msg})) {
+      return res;
+    }
+    if(res.merged.profileAliases != base.profileAliases) {
+      const auto commit = run({"rev-parse", "--verify", "HEAD"});
+      if(!commit.ok || commit.out.isEmpty()) {
+        res.error = QStringLiteral("Cannot identify the profile separation commit");
+        return res;
+      }
+      const QJsonObject pending{{"commit", commit.out},
+                                {"profileAliases", encodeAliases(res.merged.profileAliases)},
+                                {"versions", pendingVersions(local, res.merged)}};
+      if(!writeFileAtomic(pendingPath, QJsonDocument(pending).toJson(QJsonDocument::Compact), &res.error)) {
+        return res;
+      }
+    }
+    if(!checked({"push", "origin", branch})) {
       return res;
     }
     res.pushed = true;

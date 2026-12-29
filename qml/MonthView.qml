@@ -60,7 +60,7 @@ Item {
     property int weeksCount: 2       // used in "weeks" mode (1..8)
 
     // ── Helpers ──────────────────────────────────────────────────────
-    function isSameDay(a, b) {
+    function isSameDay(a: var, b: var): bool {
         if (!a || !b || !a.getFullYear || !b.getFullYear) return false;
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }

@@ -83,7 +83,6 @@ QVariantMap AppController::companionData(bool includeWaits) const {
   QVariantMap out;
   const QDateTime now = QDateTime::currentDateTime();
   const QDate today = now.date();
-  const double nowHour = now.time().hour() + now.time().minute() / 60.0;
 
   // A paused immersion keeps its own task, even after a profile switch.
   QString activeId;
@@ -134,24 +133,27 @@ QVariantMap AppController::companionData(bool includeWaits) const {
   }
 
   // 2. Ongoing or next meeting today.
-  const QVector<CalEvent> todayEvents = heap::cal::expandedEvents(m_events.items(), today, today);
+  const auto todayEvents = heap::cal::expandEvents(m_events.items(), today, today);
+  const auto zone = QTimeZone::systemTimeZone();
   const CalEvent* bestEvent = nullptr;
   bool bestOngoing = false;
-  double bestStart = 25.0;
-  for(const CalEvent& e : todayEvents) {
-    if(!heap::cal::isMeeting(e) || e.date != today) {
+  QDateTime bestStart;
+  QDate sourceDay;
+  for(const auto& occurrence : todayEvents) {
+    const auto& e = occurrence.event;
+    if(!heap::cal::isMeeting(e)) {
       continue;
     }
-    const bool ongoing = (e.start <= nowHour && e.end > nowHour);
-    if(ongoing) {
-      if(!bestOngoing || e.start < bestStart) {
-        bestEvent = &e;
-        bestOngoing = true;
-        bestStart = e.start;
-      }
-    } else if(!bestOngoing && e.start > nowHour && e.start < bestStart) {
+    const auto start = heap::cal::wallInstant(e.date, e.start, zone);
+    const auto end = heap::cal::wallInstant(e.endDate.isValid() ? e.endDate : e.date, e.end, zone);
+    if(!start.isValid() || !end.isValid() || end <= now) {
+      continue;
+    }
+    if(!bestEvent || start < bestStart) {
       bestEvent = &e;
-      bestStart = e.start;
+      bestOngoing = start <= now;
+      bestStart = start;
+      sourceDay = occurrence.occurrenceDate;
     }
   }
   if(bestEvent != nullptr) {
@@ -159,11 +161,13 @@ QVariantMap AppController::companionData(bool includeWaits) const {
     nm[QStringLiteral("id")] = bestEvent->id;
     nm[QStringLiteral("title")] = bestEvent->title.isEmpty() ? tr_(QStringLiteral("event.newDefault")) : bestEvent->title;
     nm[QStringLiteral("date")] = bestEvent->date;
+    nm[QStringLiteral("sourceDay")] = sourceDay.toString(Qt::ISODate);
     nm[QStringLiteral("start")] = bestEvent->start;
     nm[QStringLiteral("end")] = bestEvent->end;
     nm[QStringLiteral("time")] = heap::text::formatTime(heap::cal::hourToTime(bestEvent->start), twelveHourClock());
     nm[QStringLiteral("ongoing")] = bestOngoing;
-    nm[QStringLiteral("inMinutes")] = bestOngoing ? 0 : qMax(1, static_cast<int>(std::lround((bestEvent->start - nowHour) * 60.0)));
+    nm[QStringLiteral("inMinutes")] =
+        bestOngoing ? 0 : qMax(1, static_cast<int>(std::lround(static_cast<double>(now.secsTo(bestStart)) / 60.0)));
     nm[QStringLiteral("url")] = heap::cal::meetingLink(*bestEvent);
     nm[QStringLiteral("location")] = bestEvent->location;
     out[QStringLiteral("nextMeeting")] = nm;

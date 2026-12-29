@@ -801,12 +801,16 @@ class AppController : public QObject {
   Q_INVOKABLE QStringList skippedTableLines(const QVariant& snapshot, int page) const;
   // The clipboard's plain text, for "paste as plain text".
   Q_INVOKABLE QString clipboardPlainText() const;
-  // Settings → Data: files no task, note, page or undo step refers to, and
-  // that no text has linked since the app started (m_attachmentsLinkedThisSession).
-  // { count, bytes, sizeText }.
-  Q_INVOKABLE QVariantMap unusedAttachments() const;
-  // Deletes them. Returns what unusedAttachments() said, as it was removed.
-  Q_INVOKABLE QVariantMap cleanUpUnusedAttachments();
+  // Settings → Data. A review names a fixed set of files. A second scan
+  // can protect more of them, but can never expand the approved set.
+  Q_PROPERTY(QVariantMap attachmentCleanup READ attachmentCleanup NOTIFY attachmentCleanupChanged)
+
+  QVariantMap attachmentCleanup() const {
+    return m_attachmentCleanup;
+  }
+
+  Q_INVOKABLE bool scanUnusedAttachments();
+  Q_INVOKABLE bool cleanUpUnusedAttachments(const QString& review);
   Q_INVOKABLE QString formatBytes(double bytes) const;
 
   QString appSettingsJson() const {
@@ -1918,13 +1922,18 @@ class AppController : public QObject {
   Q_INVOKABLE QString taskDeepLink(const QString& taskId) const;
   Q_INVOKABLE QString noteDeepLink(const QString& noteId, int line = -1) const;
   Q_INVOKABLE bool handleDeepLink(const QString& rawUri);
-  Q_INVOKABLE QString meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const;
+  // A local day can contain two parts of an overnight series. sourceDay
+  // is the ISO recurrence date in the calendar's own zone.
+  Q_INVOKABLE QString meetingNoteIdFor(const QString& eventId,
+                                       const QString& title,
+                                       const QDate& date,
+                                       const QString& sourceDay = {}) const;
   Q_INVOKABLE QString meetingJoinUrl(const QString& eventId) const;
   // Personal alert for a subscribed event, separate from the feed and
   // never published in an ICS, CalDAV or Outlook write.
   Q_INVOKABLE int localCalendarAlarm(const QString& eventId, const QDate& sourceDate) const;
   Q_INVOKABLE bool setLocalCalendarAlarm(const QString& eventId, const QDate& sourceDate, int minutes);
-  Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate());
+  Q_INVOKABLE QString openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate = QDate(), const QString& sourceDay = {});
   Q_INVOKABLE int extractNoteActionItems(const QString& noteId);
 
   // A single app undo entry owns both the inserted links and the task rows.
@@ -2088,7 +2097,9 @@ class AppController : public QObject {
   // — when today has no room, the next working day's first window and what
   // is left of this evening (-1 when nothing fits before midnight).
   Q_INVOKABLE QVariantMap freeWindow(const QString& taskId, const QDate& date) const;
-  QVariantMap freeWindowAt(const QString& taskId, const QDate& date, const QDateTime& now) const;
+  QVariantMap freeWindowAt(
+      const QString& taskId, const QDate& date, const QDateTime& now, const QString& owner = {}, int minutes = 0) const;
+  Q_INVOKABLE bool acceptFreeWindow(const QVariantMap& offer, bool late);
   // Plans the task at `start` on `date` (the answer to "no room today").
   // Only "when" changes; one undo step with its toast.
   Q_INVOKABLE bool placeTaskAt(const QString& taskId, const QDate& date, double start);
@@ -2901,8 +2912,8 @@ class AppController : public QObject {
   // counts nowhere until a new word arrives in it, then it is back by
   // itself. Kept with the state, never sent to the forge; one undo step and
   // an Undo toast each. `mrUrl` is the request's URL (a row's "mrUrl").
-  Q_INVOKABLE bool ignoreMrThread(const QString& mrUrl, const QString& threadId);
-  Q_INVOKABLE bool unignoreMrThread(const QString& mrUrl, const QString& threadId);
+  Q_INVOKABLE bool ignoreMrThread(const QString& mrUrl, const QString& threadId, const QVariantMap& origin = {});
+  Q_INVOKABLE bool unignoreMrThread(const QString& mrUrl, const QString& threadId, const QVariantMap& origin = {});
   // The reviewers of my own open requests (dogfood 2026-10-22), from the
   // forge's facts: asked and silent since -> "pinged" (жду ответа), a review
   // or a word after the ask -> "replied". [{key, handle, name, state, at,
@@ -2928,7 +2939,7 @@ class AppController : public QObject {
   Q_INVOKABLE bool returnMrWait(const QString& url);
   // "Отложить до завтра": hidden until tomorrow's workday start; local,
   // saved, one undo step with an Undo toast.
-  Q_INVOKABLE bool snoozeMrWait(const QString& url);
+  Q_INVOKABLE bool snoozeMrWait(const QString& url, const QVariantMap& origin = {});
   Q_INVOKABLE bool mrWaitSnoozed(const QString& url) const;
   // "Кому написать": the answer on row `key` (its time `at`) was read
   // (opened from the row): the row goes.
@@ -3001,6 +3012,7 @@ class AppController : public QObject {
   void attachmentPageReady(const QString& token, const QVariantMap& page);
   void attachmentImportReady(const QString& request, const QVariantList& files);
   void tableImportReady(const QString& request, const QVariantMap& result);
+  void attachmentCleanupChanged();
   void vaultRequestReady(const QString& request, const QVariantMap& summary);
   void notesExportReady(const QVariantMap& result);
   void vaultFileReady(const QString& request, const QString& noteId, const QVariantMap& result);
@@ -3129,8 +3141,13 @@ class AppController : public QObject {
   // "Next free window" found no room on `date` (APP-253): the toast says so
   // and offers the next working day's window and, when one is left, a time
   // this evening. Nothing is planned until the person picks.
-  void freeWindowMissing(
-      const QString& taskId, const QString& title, const QDate& date, const QDate& nextDate, double nextStart, double lateStart);
+  void freeWindowMissing(const QString& taskId,
+                         const QString& title,
+                         const QDate& date,
+                         const QDate& nextDate,
+                         double nextStart,
+                         double lateStart,
+                         const QVariantMap& offer);
   // A status change did not reach the tracker. The UI offers a retry.
   void trackerPushFailed(const QString& taskId, const QString& message);
   // An edit of a ticket's content ended (owner item 16). `field` as asked:
@@ -3187,13 +3204,14 @@ class AppController : public QObject {
   // `profileId` is the profile the task lives in; the window switches there
   // only once the editor's unsaved edits are settled (PRES-1).
   void openTaskRequested(const QString& id, const QString& profileId);
+  void ciInboxRequested(const QString& profileId, const QString& id, const QString& revision);
   // A card's menu asked for "Move to profile…" (A5-14): the window opens
   // its picker for these tasks.
   void moveToProfileRequested(const QStringList& ids);
   // "Open" on a meeting / standup reminder: the calendar at `date`, and the
   // event's editor when `eventId` names a stored event (APP-155).
   void openEventRequested(const QString& eventId, const QDate& date, const QDate& sourceDay = QDate());
-  void meetingNoteProfileRequested(const QString& eventId, const QDate& date, const QString& profileId);
+  void meetingNoteProfileRequested(const QString& eventId, const QDate& date, const QString& profileId, const QString& sourceDay);
   void selectedTaskIdsChanged();
   // Raised by the OS-level global hotkeys (Quick-capture from anywhere). QML
   // brings the window forward and opens the matching capture popup.
@@ -3388,7 +3406,10 @@ class AppController : public QObject {
   // Keeps `notesState` and the active note's body the same thing. Called on
   // every edit and every switch; silent when there is no active note.
   void syncActiveNoteBody();
-  void refreshNoteLinks(const QVector<Note>& before, const QString& mergeSource = {}, const QString& mergeTarget = {});
+  void refreshNoteLinks(const QVector<Note>& before,
+                        const QString& mergeSource = {},
+                        const QString& mergeTarget = {},
+                        const QSet<QString>& replacedBodies = {});
   // After undo/redo touched the notes: the open note may be gone, or be back
   // with a different body. Keeps `notesState` pointing at a note that exists.
   void reconcileActiveNote();
@@ -3529,11 +3550,12 @@ class AppController : public QObject {
   // callers write the body next and that is the one change the editor sees.
   QString createActiveNote(const QString& title);
   // ---- Attachments (AppControllerAttachments.cpp) ----
-  // Every attachment id something still points at: any profile's tasks,
-  // descriptions, notes and doc pages, the open editor text, and the undo
-  // history — so a file detached a minute ago survives a cleanup and Ctrl+Z
-  // still finds it.
-  QSet<QString> referencedAttachmentIds() const;
+  struct AttachmentReview;
+  struct AttachmentScan;
+  std::shared_ptr<const AttachmentReview> m_attachmentReview;
+  QVariantMap m_attachmentCleanup;
+  void startAttachmentScan(const std::shared_ptr<const AttachmentReview>& approved, int attempt);
+  void finishAttachmentScan(const std::shared_ptr<AttachmentScan>& scan);
   // Every attachment a note, doc page, description or the Docs catalogue has
   // linked to since the app started. A text editor's own undo history is out
   // of reach from here, and Ctrl+Z in it can bring back a link the text no
@@ -3676,6 +3698,8 @@ class AppController : public QObject {
   };
 
   ReminderTask reminderTask(const QString& route) const;
+  bool planNextWindow(
+      const ReminderTask& target, const QDate& date, const QString& reminderRef, const QVariantMap& offer = {}, bool late = false);
   bool currentTaskSignal(const QString& kind, const QString& ref) const;
   std::pair<QString, Person> reminderPerson(const QString& ref) const;
   void markReminderWritten(const QString& ref);
@@ -3776,7 +3800,10 @@ class AppController : public QObject {
   // active profile, each as hours on the day; `exceptTaskId`'s own block and
   // its focus blocks left out, so moving a task does not collide with itself.
   bool commitTaskBlock(int row, const QDateTime& at, int minutes);
-  QVector<QPair<double, double>> busySpans(const QDate& date, const QString& exceptTaskId, const QDateTime& now) const;
+  QVector<QPair<double, double>> busySpans(const QDate& date,
+                                           const QString& exceptTaskId,
+                                           const QDateTime& now,
+                                           const QString& owner = {}) const;
   // The lunch break in hours (APP-319), {-1, -1} while it is off.
   std::pair<double, double> lunchSpan() const;
   void scheduleFocusBlockFor(const QString& taskId);
@@ -3798,9 +3825,10 @@ class AppController : public QObject {
   // Keeps a task's scheduledAt on the focus block it came from: moved with
   // it, cleared when it is deleted (after == nullptr).
   void followFocusBlock(const CalEvent& before, const CalEvent* after);
+  void updateOtherProfileTask(int profile, int index, Task task);
   // The reverse of followFocusBlock: a schedule moved from a view takes the
   // focus block it came from along (APP-249).
-  void moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now, int minutes = 0);
+  void moveLinkedFocusBlocks(const QString& taskId, const QDateTime& was, const QDateTime& now, int minutes = 0, const QString& owner = {});
 
   // Persistence
   QTimer* m_saveTimer = nullptr;
@@ -4398,7 +4426,7 @@ class AppController : public QObject {
   void scheduleInboxSave();
   void saveInbox();
   void updateInbox();
-  void inboxCi(const heap::ci::Observation& observation, const heap::ci::Seen& latest, const QDateTime& now);
+  QString inboxCi(const heap::ci::Observation& observation, const heap::ci::Seen& latest, const QDateTime& now);
   void inboxTicket(const Task& task, const QString& kind, const QString& revision);
   void inboxWrite(const Task& task, bool failed);
   // Set while a toast that was already logged with more to it (the tasks or
@@ -4625,6 +4653,7 @@ class AppController : public QObject {
     bool open = false;
     bool requestedFromMe = false;  // GitHub search omitted the list of reviewers
     QString me;  // tests only: my login, when no forge is connected
+    QString owner;  // stable across role filters, local to this connection
   };
 
   QHash<QString, ThreadMr> m_threadMrs;
@@ -4636,7 +4665,10 @@ class AppController : public QObject {
   int m_mrThreadsRev = 0;
   QString m_lastOpenedThreadUrl;
   QString m_lastOpenedExternalLink;
-  // Threads set aside: threadIgnoreKey(mrUrl, id) -> {note, at}. A root key
+  QString threadPreferenceKey(const QString& url) const;
+  bool ownsLegacyThreadMark(const QString& url) const;
+  bool threadActionCurrent(const QString& url, const QVariantMap& origin) const;
+  // Threads set aside: threadIgnoreKey(preference key, id) -> {note, at}. A root key
   // of the state with no schema rung, as taskHistory: absent means none.
   QJsonObject m_threadIgnores;
   void setThreadIgnores(const QJsonObject& next);

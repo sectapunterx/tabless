@@ -269,11 +269,20 @@ TestCase {
         keyClick(Qt.Key_Down);
         tryVerify(function () { return flick.contentY > y || flick.contentY >= flick.contentHeight - flick.height - 1; }, 1000);
         keyClick(Qt.Key_End, Qt.NoModifier);   // the field's own key: no scroll
-        for (let i = 0; i < 60; i++) keyClick(Qt.Key_PageDown);
+        const page = Math.max(Theme.px(48), flick.height - Theme.px(48));
+        const pages = Math.ceil(flick.contentHeight / page);
+        for (let i = 0; i < pages; i++) keyClick(Qt.Key_PageDown);
         tryVerify(function () { return Math.abs(flick.contentY - (flick.contentHeight - flick.height)) < 2; }, 1000,
                   "the end of the sheet is out of reach");
+        tryCompare(tc.win.activeFocusItem, "objectName", "key-sheet-search");
+        compare(AppController.keymapScheme, "vim");
+        const end = flick.contentY;
         keyClick(Qt.Key_U, Qt.ControlModifier);
-        tryVerify(function () { return flick.contentY < flick.contentHeight - flick.height - 1; }, 1000, "Ctrl U");
+        tryVerify(function () { return Math.abs(flick.contentY - Math.max(0, end - page / 2)) < 2; }, 1000,
+                  "Ctrl U should scroll up by half a page");
+        keyClick(Qt.Key_D, Qt.ControlModifier);
+        tryVerify(function () { return Math.abs(flick.contentY - end) < 2; }, 1000, "Ctrl D should return to the bottom");
+        compare(tc.win.activeFocusItem.objectName, "key-sheet-search");
         keyClick(Qt.Key_Escape);
         tryCompare(sheet, "opened", false);
     }

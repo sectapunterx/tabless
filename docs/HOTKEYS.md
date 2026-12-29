@@ -16,21 +16,25 @@ The arrows, `Enter`, `Esc`, `Del` and `Space` work in both. A key you gave an
 action yourself stays when you switch; a default of the other keymap that it
 holds steps aside, and **Reset** gives back the key of the keymap that is on.
 
-`?` (or `Ctrl+/`) opens the cheat sheet:
-every key by area, in columns, with a search by action or by key. The cheat
-sheet is read-only; **Change shortcuts…** at its foot (or **Settings →
-Keys**) opens the panel that rebinds. There, `Enter` on a binding starts
-recording, the new key (or two keys in a row, like `g` then `b`) and `Enter`
-save it, `Esc` cancels, `Backspace` clears. A key another action has is
-handed over (a toast names what was freed); a key that is the start of
-another's sequence (`g` while `g b` exists) and keys the system keeps
-(`Alt+F4`, the Windows key, `Tab`) are refused with the reason. `↺` restores a
-single default, `↺ all` the whole catalog after a second press. The settings
-search finds a key both ways: by the action's name (in either language) and by
-the key itself (`ctrl+k`, `g b`, `F2`, `del`).
+Open the shortcut reference with `?` or `Ctrl+/`. Search by action or key.
+Use the arrow keys or `PgUp` and `PgDown` to scroll while the search field
+has focus. In Vim, `Ctrl+U` and `Ctrl+D` move half a page.
 
-The same catalog is in the command line, the menus and the hints: a rebinding
-changes the key everywhere at once.
+Open **Settings → Keys** from the foot of the reference. You can also find
+an action directly in Settings by its English or Russian name, a key such
+as `F2`, a shortcut such as `Ctrl+K` or a sequence such as `g b`.
+
+1. Choose the primary or alternate shortcut and press `Enter`.
+2. Press the new key or chord. To record a sequence, press both keys in
+   order. There is no time limit between them.
+3. Press `Enter` to apply the change. If another action owns this key,
+   review its name before confirming the reassignment. You can choose
+   another key or press `Esc` to leave the existing bindings intact.
+
+During recording, `Backspace` lets you start over and `Delete` removes the
+binding. Reserved keys and conflicting sequence prefixes show the reason
+they cannot be used. You can reset one action or confirm **Reset all**.
+Menus, shortcut hints and the command line use the same assignments.
 
 ## Classic keymap
 
@@ -123,8 +127,8 @@ Keys go to the innermost thing that holds the keyboard:
 | Mini-panel (from any app) | `Ctrl+Alt+Space` |
 | Dev utilities (from any app) | `Ctrl+Alt+U` |
 | Quit Tabless, including background capture | `Ctrl+Q` |
-| Switch profile (`profile.open`) | Assign a shortcut in Settings → Hotkeys |
-| Preview an issue report (`app.report`) | Assign a shortcut in Settings → Hotkeys |
+| Switch profile (`profile.open`) | Assign a shortcut in Settings → Keys |
+| Preview an issue report (`app.report`) | Assign a shortcut in Settings → Keys |
 | Undo | `U` or `Ctrl+Z` (not while a dialog is open; in a text field `Ctrl+Z` undoes the typing) |
 | Redo | `Ctrl+R` or `Ctrl+Shift+Z` |
 | Cheat sheet | `?` or `Ctrl+/` |
@@ -179,7 +183,19 @@ a due date, `#label`, a column by the start of a word (`block`, `заблок`),
 (`Backspace` on an empty line takes the last one back); `Tab` makes a chip of
 the word still being typed. The syntax card beside the results can be hidden.
 
-Results come in groups: the tasks found (fifty, then "more — show as a list";
+Use the same field names as in Tasks to combine filters. For example,
+`remote:"On Hold" OR (priority:P0 AND due:today)` finds tickets on hold
+plus urgent tasks due today. You can also type `status = "On Hold"` for
+a tracker status. The complete expression stays editable in one field.
+`Ctrl+Enter` shows that query in Tasks without also applying a previous
+view's priority filter. `Ctrl+S` lets you save the query without leaving
+the current view.
+
+Bulk actions are available only for a complete result set. If a sync
+changes the matching tasks, Tabless refreshes the list so you can check
+the new selection before acting.
+
+The results include the tasks found (fifty, then "more — show as a list";
 archived ones last), what to do with them (*Mark done*, *Unblock*), what to do
 with this filter (*Save as view*, *Open as board*, *Open as list*), the task the
 cursor was on, the commands, then notes, docs and people. Nothing found offers
@@ -414,7 +430,7 @@ A new task's editor opens with the cursor in the title.
 
 ## Notes view
 
-Rebindable in Settings → Hotkeys; live only while Notes is on screen.
+Rebindable in Settings → Keys; live only while Notes is on screen.
 
 | Action | Shortcut |
 |---|---|
@@ -510,7 +526,7 @@ in-cell line breaks converted to spaces. Keep the original file alongside the
 table to preserve line breaks and other sheets. For a large workbook you can
 also choose **Attach the original without converting**.
 
-In a table of the notes editor (rebindable in Settings → Hotkeys; also in the
+In a table of the notes editor (rebindable in Settings → Keys; also in the
 right-click menu, the command line, and the `/` menu in an empty cell or on
 the line under a table):
 

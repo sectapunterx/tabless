@@ -164,6 +164,22 @@ TestCase {
         compare(tc.bar.searchText.trim(), 'remote:"On Hold"');
     }
 
+    function test_a_space_inside_a_known_tracker_status_is_not_a_chip_boundary() {
+        tc.bar.focusEnd();
+        tc.bar.catalog = { remote: ["In", "In Review"] };
+        for (const prefix of ["status = ", "remote:", "-remote:"]) {
+            tc.bar.clearQuery();
+            tc.bar.focusEnd();
+            typeText(prefix + "in ");
+            compare(tc.bar.conditions.length, 0, prefix);
+            typeText("review due:today");
+            const neg = prefix.startsWith("-") ? "-" : "";
+            compare(tc.bar.searchText, neg + 'remote:"In Review" due:today', prefix);
+            compare(tc.bar.conditions.length, 1);
+            compare(tc.bar.conditions[0].value, "In Review");
+        }
+    }
+
     function test_typed_status_recognises_only_the_known_phrase() {
         tc.bar.focusEnd();
         tc.bar.catalog = { remote: ["On Hold"] };

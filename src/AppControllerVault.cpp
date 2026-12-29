@@ -458,6 +458,8 @@ QVariantMap AppController::applyVaultImport(const heap::notes::VaultWork& work, 
   if(out.contains("error")) {
     return out;
   }
+  emit flushEditorsRequested();
+  syncActiveNoteBody();
   if(work.profile != m_activeProfileId || work.notes != m_notes.items()) {
     out["error"] = tr_("notes.vault.changed");
     return out;
@@ -471,6 +473,8 @@ QVariantMap AppController::applyVaultImport(const heap::notes::VaultWork& work, 
     const UndoScope scope(this, tr_("notes.vault.undo"));
     // One catalogue update, even for thousands of new documents.
     QVector<Note> next = m_notes.items();
+    bool retarget = false;
+    QSet<QString> replacedBodies;
     QHash<QString, int> rows;
     for(int row = 0; row < next.size(); ++row) {
       rows.insert(next.at(row).id, row);
@@ -478,19 +482,31 @@ QVariantMap AppController::applyVaultImport(const heap::notes::VaultWork& work, 
     for(const auto& it : plan) {
       const int row = rows.value(it.note.id, -1);
       if(row < 0) {
+        retarget = true;
+        replacedBodies.insert(it.note.id);
         next.append(it.note);
         changed = true;
       } else if(!(next.at(row) == it.note)) {
+        const Note& old = next.at(row);
+        retarget = retarget || old.title != it.note.title || old.folder != it.note.folder || old.vaultSource != it.note.vaultSource;
+        if(old.body != it.note.body) {
+          replacedBodies.insert(it.note.id);
+        }
         next[row] = it.note;
         changed = true;
       }
       if(it.action == heap::notes::VaultAction::Conflict) {
+        retarget = true;
+        replacedBodies.insert(it.copy.id);
         next.append(it.copy);
         changed = true;
       }
     }
     if(changed) {
       m_notes.reset(std::move(next));
+      if(retarget) {
+        refreshNoteLinks(work.notes, {}, {}, replacedBodies);
+      }
     }
     // Asked for in the dialog: each open "- [ ]" of a new note becomes a
     // task in the first column, in the same undo step.

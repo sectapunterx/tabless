@@ -199,6 +199,10 @@ QJsonArray mergeArray(
         kept.append(r);  // only remote edited
       } else if(hb && r == b) {
         kept.append(l);  // only local edited
+      } else if(path.endsWith("/local/sessions")) {
+        // Taking a start from one correction and an end from the other
+        // could create an interval nobody recorded.
+        kept.append(conflicts.choose(elemPath, b, l, r, l));
       } else {
         kept.append(mergeElement(elemPath, b, l, r, conflicts));  // both edited / both added
       }

@@ -417,11 +417,17 @@ class VaultLinks final : public QObject {
       inspecting.clear();
     }
     const auto& id = job->local.id;
-    const bool active = app->m_activeProfileId == job->profile;
-    if(active && id == app->m_activeNoteId) {
+    const bool retarget =
+        job->state == QLatin1String("copied") ||
+        (job->state == QLatin1String("pulled") && (job->disk.title != job->local.title || job->disk.folder != job->local.folder));
+    if(retarget && app->m_activeProfileId == job->profile) {
+      emit app->flushEditorsRequested();
+    }
+    if(app->m_activeProfileId == job->profile && (retarget || id == app->m_activeNoteId)) {
       emit app->aboutToChangeActiveNote();
       app->syncActiveNoteBody();
     }
+    const bool active = app->m_activeProfileId == job->profile;
     const int row = app->m_notes.indexOfId(id);
     const bool current = active && row >= 0 && app->m_notes.items().at(row) == job->local && (!poll || watched.value(id) == job->path());
     if(!current || discarded) {
@@ -431,6 +437,15 @@ class VaultLinks final : public QObject {
       }
     } else {
       const QString previous = state.value(id);
+      if((poll || job->action == QLatin1String("watch")) && job->state == QLatin1String("same") &&
+         job->local.vaultHash != job->disk.vaultHash) {
+        // A recovered note may have no trusted base. An exact match under
+        // an active watch lets the next external edit be recognised again.
+        Note synced = job->local;
+        synced.vaultHash = job->disk.vaultHash;
+        app->m_notes.upsert(synced);
+        app->scheduleSave();
+      }
       if(job->action == QLatin1String("inspect")) {
         review = job;
       } else if(job->state == QLatin1String("saved") || job->state == QLatin1String("pulled") || job->state == QLatin1String("copied")) {
@@ -442,6 +457,8 @@ class VaultLinks final : public QObject {
           app->m_notes.upsert(synced);
         } else {
           const AppController::UndoScope scope(app, app->tr_("notes.vault.undo"));
+          const auto before = app->m_notes.items();
+          QSet<QString> replacedBodies{id};
           if(job->state == QLatin1String("copied")) {
             Note copy = job->local;
             copy.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -449,15 +466,18 @@ class VaultLinks final : public QObject {
             copy.vaultPath.clear();
             copy.vaultSource.clear();
             copy.vaultHash.clear();
+            replacedBodies.insert(copy.id);
             app->m_notes.upsert(copy);
           }
           if(job->disk.vaultPath != job->local.vaultPath) {
             stop(id);
           }
           app->m_notes.upsert(job->disk);
-          if(app->m_activeNoteId == id && app->m_notesState != job->disk.body) {
-            app->m_notesState = job->disk.body;
-            emit app->notesStateChanged();
+          if(retarget) {
+            app->refreshNoteLinks(before, {}, {}, replacedBodies);
+          }
+          if(retarget || app->m_activeNoteId == id) {
+            app->reconcileActiveNote();
           }
         }
         app->scheduleSave();

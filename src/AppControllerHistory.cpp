@@ -20,6 +20,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QThread>
 #include <QTimer>
@@ -46,6 +47,14 @@ struct Counts {
 // which is an edit anyone would want to roll back one card at a time.
 template<typename T>
 bool sameContent(const T& a, const T& b) {
+  if constexpr(std::is_same_v<T, Note>) {
+    // A file acknowledgement alone is not a version the user can restore.
+    if(a.vaultHash != b.vaultHash) {
+      T acknowledged = b;
+      acknowledged.vaultHash = a.vaultHash;
+      return a == acknowledged;
+    }
+  }
   if constexpr(requires { a.rank; }) {
     if(a.rank != b.rank) {
       T unranked = b;
@@ -113,11 +122,11 @@ QVariantMap itemRow(const QString& kind,
 // schema first, so the settings it is given are read at the version they were
 // written in. Only `demoActive` comes from the snapshot: it says whether the
 // restored profiles are the seeded demo.
-QByteArray withCurrentSettings(const QByteArray& snapshot, const QByteArray& current, const QDateTime& at) {
+QByteArray withCurrentSettings(const QByteArray& snapshot, const QByteArray& current, const QDateTime& at, const QVector<Profile>& live) {
   const QJsonObject now = QJsonDocument::fromJson(current).object();
   QJsonObject root = QJsonDocument::fromJson(snapshot).object();
   heap::state::migrateState(root, root.value(QStringLiteral("schemaVersion")).toInt(1));
-  heap::profiles::freezeStateTimers(root, at);
+  heap::profiles::prepareRestoredState(root, at, live);
   if(!now.value(QStringLiteral("settings")).isObject()) {
     heap::sync::resetRestoredScope(root);
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
@@ -621,7 +630,7 @@ bool AppController::restoreSnapshot(const QString& name) {
   // replaceStateFile keeps the task id counter from going back (TM-2).
   QDateTime at;
   heap::history::parseName(name, &at);
-  if(!replaceStateFile(withCurrentSettings(bytes, current, at))) {
+  if(!replaceStateFile(withCurrentSettings(bytes, current, at, m_profiles))) {
     return false;
   }
   emit toast(tr_("history.restored").arg(dateTimeLabel(at, QStringLiteral("dayMonth"))));
@@ -650,6 +659,9 @@ QString AppController::restoreSnapshotProfile(const QString& name, const QString
   QDateTime at;
   heap::history::parseName(name, &at);
   Profile copy = *it;
+  for(Note& note : copy.notes) {
+    note.vaultHash.clear();  // A separate profile has never acknowledged the file.
+  }
   copy.name = uniqueProfileName(tr_("history.restoredName").arg(copy.name).arg(heap::text::formatTime(at.time(), twelveHourClock())));
   heap::profiles::retarget(copy, makeProfileId(copy.name));
   copy.createdAt = QDateTime::currentDateTime();
@@ -813,11 +825,21 @@ bool AppController::restoreSnapshotItem(const QString& name, const QString& kind
       return false;
     }
     setActiveProfileId(profileId);
+    emit flushEditorsRequested();
     emit aboutToChangeActiveNote();
     syncActiveNoteBody();
+    const QScopedValueRollback<bool> appUndo(m_noteAppHistory, true);
     {
       const UndoScope scope(this, tr_("history.undo.item").arg(n->title));
-      m_notes.upsert(*n);
+      Note restored = *n;
+      const auto before = m_notes.items();
+      const auto row = m_notes.indexOfId(itemId);
+      const Note* old = row < 0 ? nullptr : &before.at(row);
+      restored.vaultHash = heap::profiles::restoredVaultHash(restored.vaultSource, restored.vaultPath, old);
+      m_notes.upsert(restored);
+      if(!old || old->title != restored.title || old->folder != restored.folder || old->vaultSource != restored.vaultSource) {
+        refreshNoteLinks(before, {}, {}, {itemId});
+      }
     }
     reconcileActiveNote();
     scheduleSave();

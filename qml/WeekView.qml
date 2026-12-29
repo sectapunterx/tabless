@@ -530,7 +530,7 @@ Item {
         const n = root.dowLabelsByJsDow[d.getDay()];
         return I18n.lang === "ru" ? n.toLowerCase() : n;
     }
-    function isSameDay(a, b) {
+    function isSameDay(a: var, b: var): bool {
         if (!a || !b || !a.getFullYear || !b.getFullYear) return false;
         return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }

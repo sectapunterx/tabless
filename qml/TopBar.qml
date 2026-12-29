@@ -148,7 +148,7 @@ Rectangle {
             before = root._committed + " " + before;
             root._committed = "";
         }
-        const inserted = before + item.insert;
+        const inserted = before + String(item.insert);
         root._sync = true;
         searchField.text = inserted + (after && !/\s$/.test(inserted) ? " " : "") + after;
         searchField.cursorPosition = inserted.length;
@@ -225,6 +225,7 @@ Rectangle {
         const clause = tokens.length ? root._canon(tokens[tokens.length - 1]) : "";
         if (/\s$/.test(searchField.text) && root._isClause(clause) && !QueryWords.hasLogic(searchField.text)
             && !QueryWords.hasLogic(root._committed)
+            && !QueryWords.awaitingStatusWord(searchField.text, root.catalog)
             && !AppController.searchProblems(clause).length) {
             root._sync = true;
             const have = root._tokens(root._committed).some(x => x.toLowerCase() === clause.toLowerCase());

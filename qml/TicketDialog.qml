@@ -290,7 +290,7 @@ QQC.Popup {
                 }
                 PillButton {
                     objectName: "ticket-form-check"
-                    visible: root.showDraft && !root.pending && (!root.form.stamp || (root.form.requiresParent && root.form.parent !== parentKey.text.trim().toUpperCase()))
+                    visible: root.showDraft && !root.pending && (!root.form.stamp || (!!root.form.requiresParent && root.form.parent !== parentKey.text.trim().toUpperCase()))
                     enabled: !!project.text.trim() && (!root.form.requiresParent || !!parentKey.text.trim())
                     text: I18n.t(root.form.requiresParent ? "ticketForm.checkParent" : "ticketForm.checkProject")
                     onClicked: root.request("form")

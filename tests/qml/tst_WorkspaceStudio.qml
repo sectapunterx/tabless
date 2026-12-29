@@ -530,6 +530,7 @@ TestCase {
         Workspace.clearSelection();
         tryVerify(() => !!byName("ws-card-select-clock"));
         const surface = byName("ws-card-select-clock");
+        verify(!find(byName("ws-widget-clock"), it => it.edge === "se"), "an idle card has no resize targets");
         waitForRendering(surface);
         mouseDrag(surface, 40, 40, 80, 90);
         tryVerify(() => Workspace.customPageById(pid).widgets[0].y > 40);

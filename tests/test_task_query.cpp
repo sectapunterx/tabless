@@ -44,6 +44,15 @@ TEST(TaskQuery, PlainTextIsNotAQueryAndIsAllFreeText) {
   EXPECT_TRUE(query.matches(mk(QStringLiteral("A"))));
 }
 
+TEST(TaskQuery, EmptyOrUnfinishedPhrasesNeverExposeTheWholeBoard) {
+  for(const auto* raw : {"\"", "\"\"", "\"  \"", "\"oops", "status:todo OR \"\"", "\"\" OR priority:p0"}) {
+    const auto parsed = q(QString::fromUtf8(raw));
+    EXPECT_TRUE(parsed.isQuery()) << raw;
+    EXPECT_FALSE(parsed.unknownClauses().isEmpty()) << raw;
+    EXPECT_FALSE(parsed.matches(Task{}, QStringLiteral("oops"))) << raw;
+  }
+}
+
 TEST(TaskQuery, AnUnknownFieldIsJustASearchWord) {
   // "http://x" and "note:foo" both contain a colon; only known fields count.
   const TaskQuery query = q(QStringLiteral("note:foo https://x/y"));

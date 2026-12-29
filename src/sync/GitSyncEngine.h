@@ -40,6 +40,12 @@ struct SyncStateBundle {
   // Read-time provenance only. Sync writers emit every TaskLocal key,
   // whereas older writers may never have known a particular field.
   QHash<QString, QHash<QString, QStringList>> omittedLocalFields;  // profile -> task -> absent keys
+  // Local to this repository's base. A profile that already owns a local
+  // integration must keep its address even if another device used that slug.
+  QHash<QString, QString> profileAliases;  // Git id -> on-device id
+  // Controller-only evidence. The portable profile cannot tell us whether
+  // this installation has private drafts or scoped tracker accounts.
+  bool defaultUnbound = false;
 };
 
 struct GitSyncOptions {
@@ -114,9 +120,9 @@ struct BundleMergeResult {
   std::optional<TaskIdCollision> collision;
 };
 
-BundleMergeResult mergeBundles(const SyncStateBundle& base,
-                               const SyncStateBundle& local,
-                               const SyncStateBundle& remote,
+BundleMergeResult mergeBundles(const SyncStateBundle& ancestor,
+                               const SyncStateBundle& device,
+                               const SyncStateBundle& server,
                                const QVector<MergeChoice>& choices = {});
 
 }  // namespace heap::sync

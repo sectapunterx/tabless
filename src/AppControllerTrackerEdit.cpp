@@ -26,6 +26,7 @@
 #include "integrations/SmartChecklistEdit.h"
 #include "integrations/TicketForm.h"
 #include "integrations/TrackerConnections.h"
+#include "integrations/TrackerMerge.h"
 #include "markdown/JiraWiki.h"
 #include "net/FeatureGate.h"
 
@@ -47,8 +48,7 @@ using heap::integrations::JiraDeployment;
 // text follows a ticket across a filter change, never permission to send.
 QString fieldDraftAddress(const QString& profile, const Task& task, const QVariantMap& cfg, const QString& field) {
   const auto owner = heap::integrations::connections::accountScope(task.externalProvider, cfg, task.externalMeta.scope);
-  const QJsonArray tuple{profile, owner, task.externalProvider, task.externalMeta.project, task.externalId, task.externalUrl};
-  return QString::fromUtf8(QJsonDocument(tuple).toJson(QJsonDocument::Compact)) + QChar('\n') + field;
+  return heap::integrations::ticketAddress(profile, task, owner) + QChar('\n') + field;
 }
 
 // An edit or search whose provider went away before it answered.

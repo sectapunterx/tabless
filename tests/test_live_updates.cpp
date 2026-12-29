@@ -409,6 +409,90 @@ TEST_F(LiveUpdates, NewJiraTicketAfterEmptyImportRoutesOneBackgroundNotification
   EXPECT_EQ(writes(server), 0);
 }
 
+TEST_F(LiveUpdates, TrayDiscoversAnAssignedGitlabReviewWithoutAnIssueOrWebhook) {
+  FakeHttpServer server;
+  const auto id = QStringLiteral("gitlab");
+  server.route("GET /api/v4/issues", {200, "[]", {}});
+  server.route("GET /api/v4/user", {200, R"({"username":"developer"})", {}});
+  server.route("GET /api/v4/merge_requests", {200, "[]", {}});
+  app_->setIntegrationSecret(id, "token", "tok");
+  app_->setAppSettingsJson(
+      QStringLiteral(R"({"integrations":{"gitlab":{"connected":true,"host":"%1","mrRoles":"reviewer","ciFacts":false}}})")
+          .arg(server.base()));
+  app_->setLivePresence(heap::integrations::live::Presence::Hidden);
+  const auto now = QDateTime::currentDateTime();
+  app_->liveTickAt(now);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return app_->liveProbeState(id).lastPull.isValid() && !app_->syncing();
+  }));
+  ASSERT_EQ(app_->tasks()->rowCount(), 0);
+  server.route("GET /api/v4/merge_requests",
+               {200,
+                R"([{"iid":7,"title":"Review","state":"opened","web_url":"https://git.example/team/repo/-/merge_requests/7",
+                     "updated_at":"2026-03-16T08:30:42Z","author":{"username":"team"},"reviewers":[{"username":"developer"}]}])",
+                {{"X-Total", "1"}}});
+  for(int i = 1; i <= 4; ++i) {
+    app_->liveTickAt(now.addSecs(i * 30LL));
+    ASSERT_TRUE(heap::testing::waitUntil([&] {
+      return !app_->liveProbeState(id).inFlight;
+    }));
+  }
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return app_->tasks()->rowCount() == 1 && !app_->syncing();
+  }));
+  const auto rows = app_->inboxReviews().value("rows").toList();
+  ASSERT_EQ(rows.size(), 1);
+  EXPECT_EQ(rows.first().toMap().value("url").toString(), "https://git.example/team/repo/-/merge_requests/7");
+  int discovery = 0;
+  int pulls = 0;
+  for(const auto& req : server.requests()) {
+    if(req.path == "/api/v4/merge_requests") {
+      EXPECT_TRUE(req.query.contains("reviewer_username=developer"));
+      EXPECT_FALSE(req.query.contains("assigned_to_me"));
+      EXPECT_FALSE(req.query.contains("created_by_me"));
+      if(req.query.contains("order_by=updated_at")) {
+        ++discovery;
+        EXPECT_TRUE(req.query.contains("state=opened"));
+        EXPECT_TRUE(req.query.contains("per_page=1&"));
+      }
+    } else if(req.path == "/api/v4/issues" && !req.query.contains("order_by=updated_at")) {
+      ++pulls;
+    }
+  }
+  EXPECT_EQ(discovery, 1);
+  EXPECT_EQ(pulls, 2);
+  EXPECT_EQ(writes(server), 0);
+}
+
+TEST_F(LiveUpdates, FirstHealthyProbeAfterVpnFailureCatchesUpEvenWithTheSameWatermark) {
+  FakeHttpServer server;
+  connectJira(server, true);
+  app_->setLivePresence(heap::integrations::live::Presence::Hidden);
+  const auto now = QDateTime::currentDateTime();
+  app_->liveTickAt(now);
+  ASSERT_TRUE(pulledOnce());
+  server.route("POST /rest/api/3/search/jql", {503, "{}", {}});
+  app_->liveTickAt(now.addSecs(30));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return app_->liveProbeState("jira").failures > 0;
+  }));
+  const auto retryAt = app_->liveProbeState("jira").retryAt;
+  ASSERT_TRUE(retryAt.isValid());
+  server.route("POST /rest/api/3/search/jql", {200, searchAnswer("2026-10-19T10:00:00.000+0000"), {}});
+  // Keep the laptop awake and online. Only the private VPN was down.
+  for(auto tick = now.addSecs(60); tick < retryAt; tick = tick.addSecs(30)) {
+    app_->liveTickAt(tick);
+  }
+  EXPECT_EQ(pulls(server), 1);
+  app_->liveTickAt(retryAt.addSecs(1));
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return pulls(server) == 2 && !app_->syncing();
+  }));
+  EXPECT_EQ(probes(server), 2);
+  EXPECT_EQ(app_->liveProbeState("jira").failures, 0);
+  EXPECT_EQ(writes(server), 0);
+}
+
 TEST_F(LiveUpdates, TraySeesGitlabPipelineFinishWithoutPullingAllIssues) {
   FakeHttpServer server;
   const auto id = QStringLiteral("gitlab");

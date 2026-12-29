@@ -11,6 +11,7 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "PaletteMatch.js" as Match
+import "QueryWords.js" as QueryWords
 import "SettingsIndex.js" as SettingsIdx
 
 Popup {
@@ -60,7 +61,7 @@ Popup {
     signal settingRequested(var entry)
     // This filter in Tasks: on the board, as a list, or saved as a view
     // (mode "board" | "list" | "save").
-    signal queryRequested(string query, string mode)
+    signal queryRequested(string query, string mode, bool includeArchived)
     // "Nothing found · create «…»": the task input with the words in it.
     signal createRequested(string text)
     // "Перенести в профиль…" for the task(s) the line opened on (A5-14).
@@ -396,7 +397,7 @@ Popup {
 
     // Build a StyledText snippet: ~30 chars of context on each side of the first
     // occurrence of `q` in `body`, with the match emphasised. "" if not present.
-    function _snippetFor(body, q) {
+    function _snippetFor(body: string, q: string): string {
         if (!body || q.length < 2) return "";
         const idx = Match.fold(body).indexOf(Match.fold(q));
         if (idx < 0) return "";
@@ -652,7 +653,7 @@ Popup {
     // Beside a query, a result is one whose name holds every word typed
     // (DG-081): the typo-tolerant match stays for "> commands" and for the
     // empty line, where it cannot bury the tasks found.
-    function _nameHit(words, e) {
+    function _nameHit(words: string, e: var): bool {
         const label = Match.fold(e.label || "");
         const ws = Match.fold(words).split(/\s+/).filter(w => w.length > 0);
         if (ws.length === 0) return false;
@@ -666,9 +667,17 @@ Popup {
     }
     property string _initial: ""
 
+    property var _statusCatalog: null
+    function _catalogFor(text) {
+        if (!/(?:^|[\s(])-?(?:status|remote|статус|трекер)(?::|=|\s)/i.test(text)) return {};
+        if (!root._statusCatalog) root._statusCatalog = AppController.taskFilterValues();
+        return root._statusCatalog;
+    }
     // The chips' clauses, then the field: what the task search runs.
     function _fullText() {
-        return root.chips.map(c => c.clause).concat([searchField.text]).join(" ").trim();
+        const raw = searchField.text;
+        const typed = QueryWords.completeStatuses(raw, root._catalogFor(raw));
+        return root.chips.map(c => c.clause).concat([typed]).join(" ").trim();
     }
     function _commandsOnly() {
         return root.chips.length === 0 && searchField.text.trim().indexOf(">") === 0;
@@ -680,8 +689,26 @@ Popup {
     function commitTokens(all) {
         if (root._commandsOnly() || root.memoryMode) return false;
         const raw = searchField.text;
+        if (QueryWords.hasLogic(raw)) {
+            // Once an operator appears, show the branches in one editable
+            // field. No clause may cross that operator on the next space.
+            if (root.chips.length) {
+                const prefix = root.chips.map(c => c.clause).join(" ") + " ";
+                const caret = searchField.cursorPosition;
+                root._sync = true;
+                root.chips = [];
+                searchField.text = prefix + raw;
+                searchField.cursorPosition = caret + prefix.length;
+                root._sync = false;
+                root._rebuild();
+                return true;
+            }
+            return false;
+        }
         if (!all && !/\s$/.test(raw)) return false;
-        const p = AppController.commandLine(raw, 0);
+        const catalog = root._catalogFor(raw);
+        if (!all && QueryWords.awaitingStatusWord(raw, catalog)) return false;
+        const p = AppController.commandLine(QueryWords.completeStatuses(raw, catalog), -1);
         if (!p.tokens || p.tokens.length === 0) return false;
         root._sync = true;
         root.chips = root.chips.concat(p.tokens);
@@ -784,7 +811,11 @@ Popup {
     }
     Connections {
         target: AppController
-        function onActiveProfileChanged() { root._cancelMemory(); }
+        function onActiveProfileChanged() {
+            root._cancelMemory();
+            root._statusCatalog = null;
+            if (root.visible) root.close();
+        }
         function onErrorMemoryReady(token: string, page: var) { root._receiveMemory(token, page); }
     }
     function _cancelMemory() {
@@ -916,7 +947,7 @@ Popup {
             }
             const p = AppController.commandLine(root._fullText(), 50);
             root._parse = p;
-            const words = p.text;
+            const words = p.expression ? "" : p.text;
             const fastOpts = { skipActiveTasks: true, bodyNotesOnly: true };
             const scored = words.length > 0 ? root._filterAndScore(words, fastOpts) : [];
             const isCmd = e => e.kind === "command" || e.kind === "setting";
@@ -970,7 +1001,7 @@ Popup {
                 if (open.length > 0)
                     acts.push(root._taskAction("doneFound", open, "cmd.doneFound", "task.done",
                                                { sub: root._quiet ? "" : I18n.count(open.length, "cmd.n.tasks") }));
-                const allBlocked = found.length > 0 && found.every(e => e.category === "blocked");
+                const allBlocked = found.length > 0 && found.every(e => e.category === "blocked" && !e.archived);
                 const prog = AppController.statuses.find(st => AppController.statusCategory(st.id) === "prog");
                 if (allBlocked && prog)
                     acts.push({ kind: "action", action: "unblock", ids: found.map(e => e.taskId), status: prog.id,
@@ -978,16 +1009,17 @@ Popup {
                 if (acts.length > 0) {
                     header(root._quiet ? I18n.t(found.length === 1 ? "cmd.group.withIt" : "cmd.group.withThem")
                                        : I18n.t("cmd.group.withFound"));
-                    for (const a of acts) rows.push(a);
+                    const review = { owner: AppController.activeProfileId, query: p.query, tasks: JSON.stringify(p.tasks) };
+                    for (const a of acts) rows.push(Object.assign(a, { review: review }));
                 }
             }
             // What to do with this filter.
             const q = p.query;
-            if (q.length > 0 && (root.chips.length > 0 || p.tokens.length > 0)) {
+            if (q.length > 0 && (root.chips.length > 0 || p.tokens.length > 0 || p.expression)) {
                 header(I18n.t("cmd.group.withFilter"));
                 // The parse already holds the chips' clauses: each once.
                 const seen = {};
-                const name = root.chips.concat(p.tokens).filter(c => !seen[c.clause] && (seen[c.clause] = true))
+                const name = p.expression ? q : root.chips.concat(p.tokens).filter(c => !seen[c.clause] && (seen[c.clause] = true))
                     .map(c => root.chipValue(c)).join(" · ");
                 rows.push({ kind: "action", action: "saveView", query: q,
                             label: root._quiet ? I18n.t("cmd.saveViewQuiet") : I18n.t("cmd.saveView").arg(name),
@@ -1002,7 +1034,7 @@ Popup {
                                 keys: AppController.shortcutText("view.board"), sub: "" });
             }
             // The task the line opened on, then the commands, then the rest.
-            const ctx = root._contextActions(words);
+            const ctx = p.expression ? [] : root._contextActions(words);
             if (ctx.length > 0) {
                 header(I18n.t("cmd.group.selected").arg(root._context.length === 1 ? root._context[0] : root._context.length));
                 for (const a of ctx) rows.push(a);
@@ -1121,9 +1153,9 @@ Popup {
                 AppController.setArchived(id, !(t && t.archived));
             }
             break;
-        case "saveView": root.queryRequested(e.query, "save"); break;
-        case "openBoard": root.queryRequested(e.query, "board"); break;
-        case "openList": root.queryRequested(e.query, "list"); break;
+        case "saveView": root.requestQuery("save"); break;
+        case "openBoard": root.requestQuery("board"); break;
+        case "openList": root.requestQuery("list"); break;
         case "searchNotes":
             AppController.currentView = "notes";
             root.searchNotes(e.text);
@@ -1140,13 +1172,26 @@ Popup {
         if (e.action === "pageMemory") { root._pageMemory(e.offset); return; }
         if (e.action === "allMemory") { root.openWith("seen " + root._memoryQuery); return; }
         if (e.kind === "action") {
+            if (e.review) {
+                const current = AppController.commandLine(root._fullText(), 50);
+                if (e.review.owner !== AppController.activeProfileId || e.review.query !== current.query
+                        || current.total !== current.tasks.length || e.review.tasks !== JSON.stringify(current.tasks)
+                        || AppController.searchProblems(current.query).length) {
+                    root._rebuild();
+                    AppController.showToast(I18n.t("cmd.resultsChanged"));
+                    return;
+                }
+            }
+            if (["saveView", "openBoard", "openList"].indexOf(e.action) >= 0) {
+                root._runAction(e);
+                return;
+            }
             root.close();
             root._runAction(e);
             return;
         }
         if (e.kind === "more") {
-            root.close();
-            root.queryRequested(root._parse.query, "list");
+            root.showAllAsList();
             return;
         }
         if (e.kind === "create") {
@@ -1158,14 +1203,19 @@ Popup {
     }
     // Ctrl+Enter: everything found, in Tasks as a list.
     function showAllAsList() {
+        root.requestQuery("list");
+    }
+    function requestQuery(mode) {
         const q = root._parse.query || "";
         if (q.length === 0) return;
+        const includeArchived = !!root._parse.hasArchived;
         root.close();
-        root.queryRequested(q, "list");
+        root.queryRequested(q, mode, includeArchived);
     }
 
     onAboutToShow: {
         root.textOffset = 0;
+        root._statusCatalog = null;
         root._context = root.contextProvider ? root.contextProvider() : [];
         root._entries = AppController.commandPaletteEntries().concat(root._commands());
         root._sync = true;
@@ -1329,11 +1379,7 @@ Popup {
                                     root._toggleSelectedTimer(root._selectedEntry.taskId);
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier)) {
-                                    const q = root._parse.query || "";
-                                    if (q.length > 0) {
-                                        root.close();
-                                        root.queryRequested(q, "save");
-                                    }
+                                    root.requestQuery("save");
                                     event.accepted = true;
                                 } else if (event.key === Qt.Key_Backspace && searchField.text.length === 0
                                            && root.chips.length > 0) {

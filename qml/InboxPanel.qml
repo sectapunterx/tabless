@@ -67,7 +67,10 @@ ColumnLayout {
         root.priorIndex = Math.max(0, list.currentIndex);
         if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain);
     }
-    onRowsChanged: Qt.callLater(root.restoreRow)
+    // The host can replace the panel in the same event that updates its
+    // rows. A timer owned by this panel cannot outlive the list it restores.
+    Timer { id: restoreSelection; interval: 0; onTriggered: root.restoreRow() }
+    onRowsChanged: restoreSelection.restart()
     function restoreRow() {
         const pos = root.chosen ? root.rows.findIndex(row => root.keyOf(row) === root.chosen) : -1;
         root.choose(pos >= 0 ? pos : root.priorIndex);

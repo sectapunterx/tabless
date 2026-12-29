@@ -234,6 +234,60 @@ TestCase {
         }
     }
 
+    function test_move_keys_change_the_alarm_and_never_schedule_or_resize_a_task() {
+        const day = tc.probeDay();
+        AppController.selectedDate = day;
+        const draft = AppController.reminderDraft("напомни проверить релиз", new Date(), "none");
+        const when = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 16, 20);
+        draft.remindAt = when;
+        verify(AppController.saveTask(draft));
+        tc.tasks.push(draft.id);
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const index = v._items().findIndex(it => it.id === draft.id && it.block.reminder);
+        verify(index >= 0);
+        v._placeIdx(index);
+        verify(!v.resizeCursor(1));
+        v.moveSelectionOrCard(1);
+        const next = new Date(when.getFullYear(), when.getMonth(), when.getDate() + 1, 16, 20);
+        compare(AppController.taskById(draft.id).remindAt.getTime(), next.getTime());
+        tryVerify(() => v._sameDay(v.day, next));
+        tryVerify(() => v._cursorItem() && v._cursorItem().block.reminder);
+        verify(!v.dayData.dayOnly.some(b => b.id === draft.id));
+        v.moveCursorCard(0, 1);
+        compare(AppController.taskById(draft.id).remindAt.getTime(), next.getTime() + Theme.snapMinutes * 60000);
+        AppController.undo();
+        compare(AppController.taskById(draft.id).remindAt.getTime(), next.getTime());
+        AppController.undo();
+        compare(AppController.taskById(draft.id).remindAt.getTime(), when.getTime());
+    }
+
+    function test_an_untimed_reminder_asks_for_an_hour_and_escape_does_not_change_it() {
+        AppController.selectedDate = AppController.today;
+        const draft = AppController.reminderDraft("напомни уточнить версию", new Date(), "none");
+        delete draft.remindAt;
+        verify(AppController.saveTask(draft));
+        tc.tasks.push(draft.id);
+        const v = createTemporaryQmlObject('import TodoCpp; TodayView { anchors.fill: parent }', host);
+        const index = v._items().findIndex(it => it.id === draft.id && it.block.reminder);
+        verify(index >= 0);
+        v._placeIdx(index);
+        v.moveSelectionOrCard(1);
+        const picker = findChild(v, "today-reminder-picker");
+        tryVerify(() => picker.opened);
+        verify(picker.requireTime);
+        keyClick(Qt.Key_Escape);
+        tryVerify(() => !picker.opened);
+        verify(v._cursorItem().block.someday);
+        v.moveSelectionOrCard(1);
+        tryVerify(() => picker.opened);
+        const chosen = picker.selected;
+        picker._pickHour(14);
+        const saved = AppController.taskById(draft.id);
+        verify(v._sameDay(saved.remindAt, chosen));
+        compare(saved.remindAt.getHours(), 14);
+        verify(!saved.scheduledHasTime);
+    }
+
     // "Кому написать" stays with nobody on it, and its "+" asks for a
     // new person: Today was a dead end for adding someone.
     function test_people_block_offers_add_even_when_empty() {

@@ -1561,12 +1561,13 @@ ApplicationWindow {
         // "Next free window" found no room (APP-253): said as a fact, with
         // the next working day's window and this evening as choices. Nothing
         // is planned until one is pressed.
-        function onFreeWindowMissing(taskId, title, date, nextDate, nextStart, lateStart) {
+        function onFreeWindowMissing(taskId, title, date, nextDate, nextStart, lateStart, offer) {
             const today = AppController.today;
             const isToday = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth()
                          && date.getDate() === today.getDate();
             const dayName = I18n.fmtDate(date, "weekdayDay");
-            const msg = isToday ? I18n.t("freewin.none").arg(taskId) : I18n.t("freewin.noneOn").arg(taskId).arg(dayName);
+            const labelId = offer.profile + " · " + taskId;
+            const msg = isToday ? I18n.t("freewin.none").arg(labelId) : I18n.t("freewin.noneOn").arg(labelId).arg(dayName);
             const acts = [];
             if (nextStart >= 0 && nextDate && nextDate.getFullYear) {
                 const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
@@ -1574,12 +1575,12 @@ ApplicationWindow {
                                 && nextDate.getDate() === tomorrow.getDate();
                 const label = isTomorrow ? I18n.t("freewin.tomorrowAt").arg(Theme.fmtHour(nextStart))
                                          : I18n.t("freewin.dayAt").arg(I18n.fmtDate(nextDate, "weekdayDay")).arg(Theme.fmtHour(nextStart));
-                acts.push({ label: label, fn: function () { AppController.placeTaskAt(taskId, nextDate, nextStart) } });
+                acts.push({ label: label, fn: function () { AppController.acceptFreeWindow(offer, false) } });
             }
             if (lateStart >= 0) {
                 const late = isToday ? I18n.t("freewin.lateToday").arg(Theme.fmtHour(lateStart))
                                      : I18n.t("freewin.lateOn").arg(dayName).arg(Theme.fmtHour(lateStart));
-                acts.push({ label: late, fn: function () { AppController.placeTaskAt(taskId, date, lateStart) } });
+                acts.push({ label: late, fn: function () { AppController.acceptFreeWindow(offer, true) } });
             }
             if (acts.length > 0) toast.showWithActions(msg, acts, 12);
             else toast.show(msg, "info");
@@ -2616,7 +2617,10 @@ ApplicationWindow {
         }
         function onOpenTaskRequested(taskId) { win._summon(); win.openTask(taskId); }
         function onOpenCommandLineRequested() { win._summon(); cmdPalette.open(); }
-        function onOpenMeetingNoteRequested(eventId, date) { win._summon(); AppController.openOrCreateMeetingNote(eventId, date); }
+        function onOpenMeetingNoteRequested(eventId, date, sourceDay) {
+            win._summon();
+            AppController.openOrCreateMeetingNote(eventId, date, sourceDay);
+        }
         function onOpenNotesRequested() { win._summon(); win.showOriginal("notes"); }
         function onCaptured(title, body, taskId) { AppController.notifyCapture(taskId, title, body); }
     }
@@ -2693,17 +2697,29 @@ ApplicationWindow {
             win._summon();
             win.openInProfile(taskId, profileId);
         }
+        function onCiInboxRequested(profileId: string, id: string, revision: string) {
+            win._summon();
+            win.routeProfile(profileId, () => {
+                if (!id) {
+                    win._ensureDialog(eventLogLoader).showInbox();
+                    return;
+                }
+                const entry = AppController.inboxAction(id, revision, "ciNotification");
+                if (entry.id) win.showInboxEntry(entry);
+                else win.notice(I18n.t("inbox.missing"), "warning");
+            });
+        }
         // A task menu's "Move to profile…" (A5-14).
         function onMoveToProfileRequested(ids) { win.moveToProfile(ids); }
         // "Open" on a meeting / standup reminder (APP-155): that day in the
         // week view, and the meeting itself when it is a stored event.
-        function onMeetingNoteProfileRequested(eventId: string, date: date, profileId: string) {
+        function onMeetingNoteProfileRequested(eventId: string, date: date, profileId: string, sourceDay: string) {
             win.routeProfile(profileId, () => {
                 if (AppController.eventById(eventId).profileId !== profileId) {
                     win.notice(I18n.t("calendar.resultChanged"), "warning");
                     return;
                 }
-                AppController.openOrCreateMeetingNote(eventId, date);
+                AppController.openOrCreateMeetingNote(eventId, date, sourceDay);
             });
         }
         function onOpenEventRequested(eventId: string, date: date, sourceDay: date) {
@@ -2843,7 +2859,13 @@ ApplicationWindow {
     }
 
     // A query in the Tasks search, on a lens (Today's "N without a date").
-    function showQuery(q, lens) {
+    function showQuery(q, lens, includeArchived) {
+        // A palette result or a Today shortcut describes its entire set.
+        // Carrying a previous view's priority chips here can hide every hit.
+        savedViewsHost.leave();
+        win.prioritiesFilter = ({});
+        win.showArchived = !!includeArchived;
+        win.showDoneTimeline = false;
         topBar.searchText = q;
         win.searchText = q;
         AppController.openSection("tasks");
@@ -2876,6 +2898,10 @@ ApplicationWindow {
     signal journalRequested(string taskId)
     function openTask(id) {
         win.showTask(AppController.taskById(id));
+    }
+    function showInboxEntry(entry) {
+        win.showTask(AppController.taskById(entry.taskId));
+        Qt.callLater(() => taskDoc.openInboxReason(entry));
     }
     // Another profile's task on Today (A1-17): opened in its own profile,
     // and the toast says the app went there.
@@ -3209,12 +3235,12 @@ ApplicationWindow {
         // The command line (APP-267): the task the cursor was on, the found
         // filter shown in Tasks or saved as a view, nothing found → a task.
         contextProvider: function () { return win._keyTaskIds(); }
-        onQueryRequested: (query, mode) => {
+        onQueryRequested: (query, mode, includeArchived) => {
             // Saving keeps the lens and the filter the user is on: Ctrl S on
             // the board threw them to the list and replaced their filter with
             // the palette's text, even when the dialog was cancelled (A3-15).
-            if (mode === "save") { Qt.callLater(savedViewsHost.openSaveQuery, query); return; }
-            win.showQuery(query, mode === "board" ? "board" : "list");
+            if (mode === "save") { Qt.callLater(savedViewsHost.openSaveQuery, query, includeArchived); return; }
+            win.showQuery(query, mode === "board" ? "board" : "list", includeArchived);
         }
         onCreateRequested: (text) => quickCapture.openWithText(text)
         onMoveToProfileRequested: (ids) => win.moveToProfile(ids)
@@ -3247,11 +3273,18 @@ ApplicationWindow {
     // Only a chord with Ctrl, Alt or Meta is a Qt Shortcut's (APP-272): a bare
     // letter or a two-key sequence ("g b") is KeyRouter's below, which holds
     // it back while the person types and reads it by the physical key.
-    function _kbd(id) {
-        const list = AppController.shortcuts;
-        for (let i = 0; i < list.length; i++)
-            if (list[i].id === id) return KeyRules.isRouterSequence(list[i].sequence) ? "" : list[i].sequence;
-        return "";
+    // Refresh window shortcuts from one catalog pass. Looking up
+    // each key separately used to cross the QVariant list thousands of times.
+    readonly property var _shortcutChords: {
+        const chords = Object.create(null);
+        for (const binding of AppController.shortcuts) {
+            const seq = binding.sequence;
+            if (seq && !KeyRules.isRouterSequence(seq)) chords[binding.id] = seq;
+        }
+        return chords;
+    }
+    function _kbd(id: string): string {
+        return win._shortcutChords[id] || "";
     }
 
     // ── The 0.8.0 keymap (keymap.md, APP-272) ─────────────────────────
@@ -3925,7 +3958,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: _kbd("palette.open")
+        sequence: win._kbd("palette.open")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: cmdPalette.open()
@@ -3940,13 +3973,13 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: _kbd("rail.toggle")
+        sequence: win._kbd("rail.toggle")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.toggleSideRail()
     }
     Shortcut {
-        sequence: _kbd("task.new")
+        sequence: win._kbd("task.new")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         // In Notes, Ctrl+N is a new note, as in every editor (dogfood
@@ -3957,13 +3990,13 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: _kbd("quick-capture")
+        sequence: win._kbd("quick-capture")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: quickCapture.open()
     }
     Shortcut {
-        sequence: _kbd("quick-capture-notes")
+        sequence: win._kbd("quick-capture-notes")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: quickCaptureNotes.open()
@@ -4012,67 +4045,67 @@ ApplicationWindow {
         onActivated: win.runCommand("section.calendar")
     }
     Shortcut {
-        sequence: _kbd("view.board")
+        sequence: win._kbd("view.board")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: { win.leaveSavedView(); AppController.currentView = "board"; }
     }
     Shortcut {
-        sequence: _kbd("view.timeline")
+        sequence: win._kbd("view.timeline")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "list"
     }
     Shortcut {
-        sequence: _kbd("view.week")
+        sequence: win._kbd("view.week")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "week"
     }
     Shortcut {
-        sequence: _kbd("view.month")
+        sequence: win._kbd("view.month")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "month"
     }
     Shortcut {
-        sequence: _kbd("view.docs")
+        sequence: win._kbd("view.docs")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("view.docs")
     }
     Shortcut {
-        sequence: _kbd("view.notes")
+        sequence: win._kbd("view.notes")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("view.notes")
     }
     Shortcut {
-        sequence: _kbd("view.settings")
+        sequence: win._kbd("view.settings")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.currentView = "settings"
     }
     Shortcut {
-        sequence: _kbd("view.archive")
+        sequence: win._kbd("view.archive")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.openArchive()
     }
     Shortcut {
-        sequence: _kbd("theme.toggle")
+        sequence: win._kbd("theme.toggle")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.theme = (Theme.slot === "dark" ? "light" : "dark")
     }
     Shortcut {
-        sequence: _kbd("person.new")
+        sequence: win._kbd("person.new")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: personPicker.open_()
     }
     Shortcut {
-        sequence: _kbd("profile.new")
+        sequence: win._kbd("profile.new")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: profileEditor.showCreate()
@@ -4081,13 +4114,13 @@ ApplicationWindow {
     // takes typed text it leaves the field, and neither profile key switches
     // the workspace under the caret (IDIOT-SHELL-7).
     Shortcut {
-        sequence: _kbd("profile.next")
+        sequence: win._kbd("profile.next")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && !win._typing
         onActivated: win._cycleProfile(1)
     }
     Shortcut {
-        sequence: _kbd("profile.prev")
+        sequence: win._kbd("profile.prev")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && !win._typing
         onActivated: win._cycleProfile(-1)
@@ -4100,7 +4133,7 @@ ApplicationWindow {
         onActivated: win.focusActiveView()
     }
     Shortcut {
-        sequence: _kbd("profile.exportMd")
+        sequence: win._kbd("profile.exportMd")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.copyActiveProfileMarkdownToClipboard()
@@ -4201,19 +4234,19 @@ ApplicationWindow {
         onActivatedAmbiguously: win.zoomInterface(0)
     }
     Shortcut {
-        sequence: _kbd("profile.weeklyReport")
+        sequence: win._kbd("profile.weeklyReport")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: weeklyRecap.showReport()
     }
     Shortcut {
-        sequence: _kbd("sync.all")
+        sequence: win._kbd("sync.all")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: AppController.syncNow()
     }
     Shortcut {
-        sequence: _kbd("tweaks.open")
+        sequence: win._kbd("tweaks.open")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.runCommand("settings:appearance")
@@ -4255,7 +4288,7 @@ ApplicationWindow {
         onActivated: win._ensureDialog(eventLogLoader).showNow()
     }
     Shortcut {
-        sequence: _kbd("hotkeys.open")
+        sequence: win._kbd("hotkeys.open")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn
         onActivated: win.openCheatSheet()
@@ -4263,7 +4296,7 @@ ApplicationWindow {
     // `?` opens the same cheat sheet (APP-166): hotkeys.open.alt, a key
     // KeyRouter runs, so it stands down while anything takes typed text.
     Shortcut {
-        sequence: _kbd("undo")
+        sequence: win._kbd("undo")
         context: Qt.ApplicationShortcut
         // Not behind an open editor or dialog: it would change what the dialog
         // is showing (and could delete the task being edited). Inside a text
@@ -4283,7 +4316,7 @@ ApplicationWindow {
         }
     }
     Shortcut {
-        sequence: _kbd("redo")
+        sequence: win._kbd("redo")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && win._globalKeysOn && !win._overlayOpen
             && (Workspace.editMode ? Workspace.canRedo && !win._typing && !win._focusInPopup : AppController.canRedo)
@@ -4291,7 +4324,7 @@ ApplicationWindow {
         onActivated: Workspace.editMode ? Workspace.redoLayout() : AppController.redo()
     }
     Shortcut {
-        sequence: _kbd("search.focus")
+        sequence: win._kbd("search.focus")
         context: Qt.ApplicationShortcut
         // Not behind a panel: the filter is under the scrim (IDIOT-DOC-4).
         enabled: sequence.length > 0 && win._globalKeysOn && !win._panelOpen
@@ -4299,7 +4332,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: _kbd("selection.selectAll")
+        sequence: win._kbd("selection.selectAll")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked
             && (AppController.currentView === "board"
@@ -4318,7 +4351,7 @@ ApplicationWindow {
     // field holds the keyboard) so the innermost thing closes first: one Esc
     // closes the editor or the menu, the next one lets go of the selection.
     Shortcut {
-        sequence: _kbd("selection.clearSel")
+        sequence: win._kbd("selection.clearSel")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked
             && (AppController.selectionCount > 0 || win._boardCursorShown())
@@ -4377,7 +4410,7 @@ ApplicationWindow {
         onActivated: win.focusActiveView()
     }
     Shortcut {
-        sequence: _kbd("selection.deleteSel")
+        sequence: win._kbd("selection.deleteSel")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked && !win._inKnowledge
             && (AppController.selectionCount > 0 || win._cursorTaskId().length > 0 || win._cursorEventId().length > 0)
@@ -4419,18 +4452,18 @@ ApplicationWindow {
     property bool _popupJustClosed: false
     Timer { id: popupClosedTimer; interval: 400; onTriggered: win._popupJustClosed = false }
     DayKey {
-        sequences: [_kbd("cal.today")]
+        sequences: [win._kbd("cal.today")]
         onActivated: AppController.selectedDate = AppController.today
     }
     DayKey {
-        sequences: [_kbd("cal.prevDay")]
+        sequences: [win._kbd("cal.prevDay")]
         onActivated: {
             const d = AppController.selectedDate;
             AppController.selectedDate = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
         }
     }
     DayKey {
-        sequences: [_kbd("cal.nextDay")]
+        sequences: [win._kbd("cal.nextDay")]
         onActivated: {
             const d = AppController.selectedDate;
             AppController.selectedDate = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
@@ -4439,7 +4472,7 @@ ApplicationWindow {
     // A new event from the keyboard: the editor opens on the next free slot
     // of the selected day, named before it exists.
     Shortcut {
-        sequences: [_kbd("cal.newEvent")]
+        sequences: [win._kbd("cal.newEvent")]
         context: Qt.ApplicationShortcut
         // Behind a modal, a menu or a view's own dialog it stands down like
         // every other global key; it used to open over a delete confirmation
@@ -4452,11 +4485,11 @@ ApplicationWindow {
         }
     }
     CalKey {
-        sequences: [_kbd("cal.prev")]
+        sequences: [win._kbd("cal.prev")]
         onActivated: { const v = win.activeViewItem(); if (v && v.step) v.step(-1); }
     }
     CalKey {
-        sequences: [_kbd("cal.next")]
+        sequences: [win._kbd("cal.next")]
         onActivated: { const v = win.activeViewItem(); if (v && v.step) v.step(1); }
     }
     // n / p, the next and the previous period, beside ] and [ (0.9.4).
@@ -4548,7 +4581,7 @@ ApplicationWindow {
         onActivated: meetingSearch.begin()
     }
     DayKey {
-        sequences: [_kbd("cal.goToDate")]
+        sequences: [win._kbd("cal.goToDate")]
         onActivated: goToDatePopup.openAt(AppController.selectedDate, win.contentItem)
     }
 
@@ -4578,10 +4611,7 @@ ApplicationWindow {
             if (entry.settingsItem) win.openSettingsItem(entry.settingsItem);
             else win.openLogEntry(entry);
         }
-        function onInboxActivated(entry) {
-            win.showTask(AppController.taskById(entry.taskId));
-            Qt.callLater(() => taskDoc.openInboxReason(entry));
-        }
+        function onInboxActivated(entry) { win.showInboxEntry(entry); }
     }
 
     WeeklyRecapDialog {
@@ -4915,27 +4945,27 @@ ApplicationWindow {
     }
 
     BoardKey {
-        sequences: [_kbd("board.cursorDown"), "Down"]
+        sequences: [win._kbd("board.cursorDown"), "Down"]
         onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(0, 1); }
     }
     BoardKey {
-        sequences: [_kbd("board.cursorUp"), "Up"]
+        sequences: [win._kbd("board.cursorUp"), "Up"]
         onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(0, -1); }
     }
     BoardKey {
-        sequences: [_kbd("board.cursorLeft"), "Left"]
+        sequences: [win._kbd("board.cursorLeft"), "Left"]
         onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(-1, 0); }
     }
     BoardKey {
-        sequences: [_kbd("board.cursorRight"), "Right"]
+        sequences: [win._kbd("board.cursorRight"), "Right"]
         onActivated: { const b = win.activeViewItem(); if (b && b.moveCursor) b.moveCursor(1, 0); }
     }
     BoardKey {
-        sequences: [_kbd("board.open"), "Enter"]
+        sequences: [win._kbd("board.open"), "Enter"]
         onActivated: { const b = win.activeViewItem(); if (b && b.openCursor) b.openCursor(); }
     }
     BoardKey {
-        sequences: [_kbd("board.toggleSelect")]
+        sequences: [win._kbd("board.toggleSelect")]
         onActivated: { const b = win.activeViewItem(); if (b && b.toggleCursorSelection) b.toggleCursorSelection(); }
     }
     BoardKey {
@@ -4974,15 +5004,15 @@ ApplicationWindow {
     // The card menu, archive and fold, for the card/column the keyboard is on
     // (TASKS-32 / UX-26).
     BoardKey {
-        sequences: [_kbd("board.cardMenu"), "Menu"]
+        sequences: [win._kbd("board.cardMenu"), "Menu"]
         onActivated: { const b = win.activeViewItem(); if (b && b.openCursorMenu) b.openCursorMenu(); }
     }
     BoardKey {
-        sequences: [_kbd("board.archive")]
+        sequences: [win._kbd("board.archive")]
         onActivated: { const b = win.activeViewItem(); if (b && b.archiveCursor) b.archiveCursor(); }
     }
     BoardKey {
-        sequences: [_kbd("board.collapseColumn")]
+        sequences: [win._kbd("board.collapseColumn")]
         onActivated: { const b = win.activeViewItem(); if (b && b.toggleCursorColumn) b.toggleCursorColumn(); }
     }
 
@@ -5022,7 +5052,7 @@ ApplicationWindow {
         onActivated: win.markDone()
     }
     Shortcut {
-        sequence: _kbd("task.openExternal")
+        sequence: win._kbd("task.openExternal")
         context: Qt.ApplicationShortcut
         enabled: sequence.length > 0 && !win._viewKeysBlocked
             && (AppController.currentView === "board"

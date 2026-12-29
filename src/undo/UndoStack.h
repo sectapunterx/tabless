@@ -279,7 +279,11 @@ inline ::Note mergeNoteEdit(const ::Note& current, const ::Note& from, const ::N
   field(&::Note::pinned);
   field(&::Note::created);
   field(&::Note::vaultPath);
-  field(&::Note::vaultHash);
+  // Undoing a pull restores the text, not the file on disk. Rolling back its
+  // last acknowledged version as well would let the next poll undo the undo.
+  if(from.vaultPath.isEmpty() || from.vaultPath != to.vaultPath || from.vaultSource != to.vaultSource) {
+    field(&::Note::vaultHash);
+  }
   field(&::Note::vaultSource);
   field(&::Note::frontmatter);
   bool bodyClean = true;
@@ -968,6 +972,10 @@ class UndoStack {
       out.append(&m_entries.at(i));
     }
     return out;
+  }
+
+  bool sharesEntries(const UndoStack& other) const {
+    return m_entries.isSharedWith(other.m_entries);
   }
 
   // Every entry, undoable and redoable alike. Read-only: for callers that

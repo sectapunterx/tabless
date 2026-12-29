@@ -599,7 +599,9 @@ FocusScope {
     // identical titles and start times; never bind the editor by title.
     function _refind(d, savedId) {
         const day = d.date;
-        const matches = AppController.eventOccurrences(day, day).filter(o => o.id === savedId);
+        // The previous night's segment has the same series id.
+        const matches = AppController.eventOccurrences(day, day).filter(o => o.id === savedId
+            && Qt.formatDate(o.date, "yyyy-MM-dd") === Qt.formatDate(day, "yyyy-MM-dd"));
         if (matches.length !== 1) {
             root.showForId(savedId);
             return;
@@ -1439,13 +1441,15 @@ FocusScope {
                 PillButton {
                     objectName: "event-meeting-note"
                     visible: String(root.eventId || "").length > 0
-                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate).length > 0
+                    readonly property string sourceDay: root.originalDate ? Qt.formatDate(root.originalDate, "yyyy-MM-dd") : ""
+                    readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate, sourceDay).length > 0
                     text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
                     onClicked: {
                         const eid = root.eventId;
                         const dt = root.pickedDate;
+                        const original = sourceDay;
                         root.close();
-                        AppController.openOrCreateMeetingNote(eid, dt);
+                        AppController.openOrCreateMeetingNote(eid, dt, original);
                     }
                 }
                 Text {

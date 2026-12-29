@@ -49,9 +49,10 @@ FocusScope {
         if (Workspace.editMode || !root.visible || !root.pageId || !gridScroll.viewport) return;
         Workspace.screenOffsets[root.scrollKey] = Math.max(0, gridScroll.viewport.contentY);
     }
-    onScrollKeyChanged: Qt.callLater(root.restoreScroll)
-    onVisibleChanged: if (visible) { root.refreshSoon(); Qt.callLater(root.restoreScroll); }
-    Component.onCompleted: Qt.callLater(root.restoreScroll)
+    Timer { id: scrollRestore; interval: 0; onTriggered: root.restoreScroll() }
+    onScrollKeyChanged: scrollRestore.restart()
+    onVisibleChanged: if (visible) { root.refreshSoon(); scrollRestore.restart(); }
+    Component.onCompleted: scrollRestore.restart()
     Connections {
         target: gridScroll.viewport
         function onMovementEnded() { root.rememberScroll(); }
@@ -126,7 +127,11 @@ FocusScope {
         return offsets;
     }
 
-    function revealWidget() : void { root.revealItem(root.selectedWidget); }
+    Timer {
+        id: revealSelection
+        interval: 0
+        onTriggered: if (root.visible) root.revealItem(root.selectedWidget)
+    }
     function revealItem(w) : void {
         if (!w || !Workspace.editMode || !gridScroll.viewport) return;
         const top = gridScroll.viewport.contentY;
@@ -136,7 +141,7 @@ FocusScope {
     Connections {
         target: Workspace
         function onSelectedWidgetIdChanged() {
-            if (Workspace.selectedWidgetId.length) Qt.callLater(root.revealWidget);
+            if (Workspace.selectedWidgetId.length && root.visible) revealSelection.restart();
         }
     }
     readonly property int pad: Theme.sp2xl
@@ -408,10 +413,8 @@ FocusScope {
         property string widgetId: ""
         property var widgetBox: ({ x: 0, y: 0, w: 200, h: 160 })
         property int minPxH: 88
-        property bool activeVisible: false
 
         readonly property bool isCorner: rhRoot.edge.length === 2
-        visible: rhRoot.activeVisible
         z: rhRoot.isCorner ? 38 : 35
         width: rhRoot.isCorner ? Theme.px(11) : ((rhRoot.edge === "e" || rhRoot.edge === "w") ? Theme.px(7) : Math.min(parent ? parent.width * 0.45 : Theme.px(32), Theme.px(32)))
         height: rhRoot.isCorner ? Theme.px(11) : ((rhRoot.edge === "n" || rhRoot.edge === "s") ? Theme.px(7) : Math.min(parent ? parent.height * 0.45 : Theme.px(32), Theme.px(32)))
@@ -420,8 +423,6 @@ FocusScope {
         Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
         border.width: rhRoot.isCorner ? 2 : 1
         border.color: Theme.accent
-        opacity: rhRoot.activeVisible ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
 
         x: {
             const pw = parent ? parent.width : 0;
@@ -1074,15 +1075,17 @@ FocusScope {
 
                         // 8-direction resize handles (N, S, E, W, NE, NW, SE, SW)
                         Repeater {
-                            model: ["n", "s", "e", "w", "ne", "nw", "se", "sw"]
+                            // Only the editable selection needs handles. A
+                            // dashboard at rest has no resize hit targets.
+                            model: card && card.isSelected && !root.singleCol && !card.wStyle.locked
+                                   ? ["n", "s", "e", "w", "ne", "nw", "se", "sw"] : []
                             delegate: ResizeHandle {
                                 id: rh
                                 required property string modelData
                                 edge: rh.modelData
-                                widgetId: card.wId
-                                minPxH: card.minH
-                                activeVisible: card.isSelected && !root.singleCol && !card.wStyle.locked
-                                widgetBox: ({ x: card.pxX, y: card.pxY, w: card.pxW, h: card.pxH })
+                                widgetId: card ? card.wId : ""
+                                minPxH: card ? card.minH : 0
+                                widgetBox: card ? ({ x: card.pxX, y: card.pxY, w: card.pxW, h: card.pxH }) : ({})
                             }
                         }
                     }

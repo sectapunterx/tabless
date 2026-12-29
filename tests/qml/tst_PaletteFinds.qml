@@ -112,6 +112,17 @@ TestCase {
         cmd.close();
     }
 
+    function test_parentheses_and_quoted_phrases_find_the_original_code_in_notes() {
+        const id = AppController.newNote("Socket failure");
+        tc.notes.push(id);
+        AppController.setNoteBody(id, "check zqvhandler()\nthen retry zqvcontroller now");
+        for (const text of ["zqvhandler()", '"retry zqvcontroller"']) {
+            const cmd = openWith(text);
+            tryVerify(() => cmd._matches.some(row => row.kind === "note" && row.noteId === id), 2000, text);
+            verify(!cmd._parse.expression, text);
+        }
+    }
+
     function test_search_hits_survive_a_matching_task_and_page_with_the_keyboard() {
         add("zqvscanissue");
         for (let i = 0; i < 12; ++i) {

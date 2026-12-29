@@ -6,6 +6,7 @@
 // the real state.json.
 
 #include "AppController.h"
+#include "AttachmentCleanup.h"
 #include "FakeHttpServer.h"
 #include "Models.h"
 
@@ -1173,6 +1174,34 @@ TEST_F(AppControllerTest, SystemKeysAreRefusedWithAReason) {
 
 // The command line (APP-267): "block p0 order" is the Blocked column, P0 and
 // a word; the clauses and the tasks they find.
+TEST_F(AppControllerTest, PaletteAndBoardUseTheSameBranchesForBulkResults) {
+  Task first = mkTask(QStringLiteral("APP-301"), QStringLiteral("Checkout"));
+  first.priority = QStringLiteral("P0");
+  Task second = mkTask(QStringLiteral("APP-302"), QStringLiteral("Login crash"));
+  second.priority = QStringLiteral("P2");
+  second.dueAt = QDateTime(app_->today(), QTime(13, 30));
+  Task later = mkTask(QStringLiteral("APP-303"), QStringLiteral("Checkout crash"));
+  later.priority = QStringLiteral("P2");
+  later.dueAt = second.dueAt.addDays(1);
+  app_->tasks()->reset({first, second, later});
+
+  const QString query = QStringLiteral("priority:p0 OR crash due:today");
+  const QVariantMap results = app_->commandLine(query);
+  EXPECT_TRUE(results.value(QStringLiteral("expression")).toBool());
+  EXPECT_EQ(results.value(QStringLiteral("query")).toString(), query);
+  EXPECT_FALSE(results.value(QStringLiteral("hasArchived")).toBool());
+  EXPECT_EQ(results.value(QStringLiteral("total")).toInt(), 2);
+  QSet<QString> ids;
+  const auto tasks = results.value(QStringLiteral("tasks")).toList();
+  for(const auto& task : tasks) {
+    ids.insert(task.toMap().value(QStringLiteral("id")).toString());
+  }
+  EXPECT_EQ(ids, (QSet<QString>{first.id, second.id}));
+  app_->setArchived(first.id, true);
+  EXPECT_TRUE(app_->commandLine(query, 1).value(QStringLiteral("hasArchived")).toBool());
+  EXPECT_EQ(app_->commandLine(query, -1).value(QStringLiteral("total")).toInt(), 0);
+}
+
 TEST_F(AppControllerTest, TheCommandLineReadsTheSharedLanguage) {
   Task a = mkTask(QStringLiteral("APP-105"), QStringLiteral("Order checkout times out"));
   a.status = QStringLiteral("blocked");
@@ -4257,7 +4286,7 @@ TEST_F(AppControllerTest, ATicketsScreenshotIsFetchedAndShown) {
     }
   }
   // Kept by the attachments cleanup while the ticket is here.
-  EXPECT_EQ(app_->unusedAttachments().value(QStringLiteral("count")).toInt(), 0);
+  EXPECT_EQ(heap::test::inspectAttachments(*app_).value(QStringLiteral("count")).toInt(), 0);
 
   writeIntegrationConfig(QStringLiteral("jira"), QJsonObject{});
   app_->setIntegrationSecret(QStringLiteral("jira"), QStringLiteral("token"), QString());
@@ -4412,7 +4441,7 @@ TEST_F(AppControllerTest, ACommentAuthorsAvatarIsFetchedOncePerAddress) {
   EXPECT_EQ(req.headers.value("authorization"), QByteArray("Bearer pat")) << "Server/DC keeps avatars behind the login";
 
   // Kept by the attachments cleanup, like a ticket's pictures.
-  app_->cleanUpUnusedAttachments();
+  heap::test::confirmCleanup(*app_);
   EXPECT_TRUE(QFileInfo::exists(app_->dataDir() + QChar('/') + stored)) << "the cleanup took the avatar";
   // The test profile outlives a run; stored read-only, so through the store.
   EXPECT_TRUE(heap::attachments::Store(app_->dataDir() + QStringLiteral("/attachments")).remove(stored.mid(12)));

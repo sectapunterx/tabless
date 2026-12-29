@@ -74,6 +74,7 @@ QStringList refsIn(const QString& markdown);
 
 // Used by cleanup, export and personal sync. Files referenced only by the
 // private notepad or a pending comment must be retained, too.
+void collectTextRefs(const QString& text, QSet<QString>* ids);
 void collectTaskRefs(const Task& task, QSet<QString>* ids);
 void collectProfileRefs(const Profile& profile, QSet<QString>* ids);
 

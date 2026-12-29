@@ -28,6 +28,8 @@ struct CommandToken {
 struct CommandQuery {
   // ">" first: commands only, `text` is what to look them up by.
   bool commandsOnly = false;
+  // An expression stays in the text field without extracting chips.
+  bool expression = false;
   QVector<CommandToken> tokens;
   // The words that are no clause, whitespace collapsed.
   QString text;

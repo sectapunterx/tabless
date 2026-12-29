@@ -2355,6 +2355,37 @@ TEST_F(PagingWalk, GitlabOpenMergeRequestsCarryTheirPipeline) {
   EXPECT_EQ(writes(srv), 0) << "CI is read only";
 }
 
+TEST_F(PagingWalk, PartialGitlabListsKeepTheCiQueueAndTheNextCompleteListCanCloseIt) {
+  heap::testing::FakeHttpServer server;
+  const auto url = QStringLiteral("https://g/acme/app/-/merge_requests/17");
+  server.route("GET /api/v4/issues", {200, "[]", {}});
+  server.route("GET /api/v4/merge_requests",
+               {200, R"([{"iid":17,"title":"test","state":"opened","web_url":"https://g/acme/app/-/merge_requests/17"}])", {}});
+  server.route("GET /api/v4/projects/acme%2Fapp/merge_requests/17",
+               {200, R"({"sha":"abc","state":"opened","head_pipeline":{"id":55,"status":"running"}})", {}});
+  RestIssueProvider provider(forgeAt("gitlab"));
+  provider.setConfig({{"host", server.base()}, {"token", "tok"}, {"mrRoles", "author"}});
+  PullWatcher answers(&provider);
+  provider.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answers.fetched == 1;
+  }));
+  ASSERT_TRUE(provider.reviewPolling(url, "abc").value("queued").toBool());
+  server.route("GET /api/v4/merge_requests", {503, "{}", {}});
+  provider.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answers.failed == 1;
+  }));
+  EXPECT_TRUE(provider.reviewPolling(url, "abc").value("queued").toBool());
+  server.route("GET /api/v4/merge_requests", {200, "[]", {}});
+  provider.pullTasks();
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return answers.fetched == 3;
+  }));
+  EXPECT_FALSE(provider.reviewPolling(url, "abc").value("queued").toBool());
+  EXPECT_EQ(writes(server), 0);
+}
+
 TEST(CiStatus, PriorityUsesExistingSlotsAndOtherProjectsStillProgress) {
   QStringList urls{QStringLiteral("working"), QStringLiteral("idle"), QStringLiteral("picked")};
   QList<bool> running{true, false, false};

@@ -8,6 +8,7 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "notify/NotificationCenter.h"
 #include "platform/Paths.h"
 
 #include <QApplication>
@@ -600,6 +601,145 @@ TEST_F(TimeAudit, MixedCaptureCommitsOnlyValidRowsAndUndoesBothProfilesTogether)
   app_->setActiveProfileId(other);
   EXPECT_EQ(app_->tasks()->items().size(), 2);
   app_->setActiveProfileId(original);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, MovingAReminderRejectsStaleRowsAndDoesNotMutateThePlan) {
+  const QDateTime when(QDate::currentDate().addDays(2), QTime(13, 30));
+  Task t;
+  t.id = "SAME-1";
+  t.status = "todo";
+  t.title = "Check release";
+  t.local.remindAt = when;
+  t.local.reminder = true;
+  app_->tasks()->reset({t});
+  const auto reminders = app_->todayData(when.date(), true).value("reminders").toList();
+  ASSERT_EQ(reminders.size(), 1);
+  auto row = reminders.first().toMap();
+  const auto owner = app_->activeProfileId();
+  ASSERT_EQ(row.value("ownerId").toString(), owner);
+  row["profileId"] = row.value("ownerId");
+  const auto other = app_->createProfile("Reminder keyboard", "");
+  ASSERT_FALSE(other.isEmpty());
+  app_->tasks()->reset({t});
+  EXPECT_FALSE(app_->addCapturedReminder(row, when.addDays(1)));
+  EXPECT_EQ(app_->tasks()->items().first(), t);
+  app_->tasks()->reset({});  // The other profile's original alarm would also ring.
+  app_->setActiveProfileId(owner);
+  EXPECT_FALSE(app_->addCapturedReminder(row, when.addDays(-3)));
+  ASSERT_TRUE(app_->addCapturedReminder(row, when.addDays(1)));
+  EXPECT_FALSE(app_->addCapturedReminder(row, when.addDays(2)));
+  EXPECT_FALSE(app_->tasks()->items().first().scheduledAt.isValid());
+  EXPECT_EQ(app_->tasks()->items().first().local.remindAt, when.addDays(1));
+  const QSignalSpy remindersShown(app_.get(), &AppController::reminderToast);
+  app_->runAutomationAt(when);
+  EXPECT_EQ(remindersShown.size(), 0);
+  app_->runAutomationAt(when.addDays(1));
+  EXPECT_EQ(remindersShown.size(), 1);
+  app_->undo();
+  EXPECT_EQ(app_->tasks()->items().first().local.remindAt, when);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, ABlockAlertMovesOnlyItsOwnersReservationAndKeepsTheVisibleFocusSession) {
+  auto notif = quietNotif();
+  notif["taskBlockReminders"] = true;
+  app_->setAppSettingsJson(settingsJson(notif, {{"todayScope", "all"}, {"workDays", QJsonArray{1, 2, 3, 4, 5, 6, 7}}}));
+  app_->setWorkdayStart(9);
+  app_->setWorkdayEnd(18);
+  const auto today = QDate::currentDate();
+  const auto owner = app_->activeProfileId();
+  Task t;
+  t.id = "SAME-1";
+  t.title = "Work review";
+  t.estimateMinutes = 30;
+  t.status = "todo";
+  app_->tasks()->reset({t});
+  app_->scheduleTask(t.id, 10, today);
+  ASSERT_EQ(app_->events()->items().size(), 1);
+  const auto reservation = app_->events()->items().first();
+  const auto initial = app_->tasks()->items().first().scheduledAt;
+  const auto route = heap::notify::routingId("taskBlock", heap::notify::occurrenceRef(owner, t.id, initial));
+  // No room today, even if the test runs before work starts.
+  CalEvent full;
+  full.id = "all-day";
+  full.date = today;
+  full.allDay = true;
+  full.transparency = "OPAQUE";
+  app_->events()->upsert(full);
+
+  const auto other = app_->createProfile("Visible during alert", "");
+  ASSERT_FALSE(other.isEmpty());
+  t.title = "Personal review";
+  t.scheduledAt = QDateTime(today.addDays(1), QTime(9, 0));
+  t.scheduledHasTime = true;
+  app_->tasks()->reset({t});
+  app_->startImmersion(t.id);
+  const auto visible = app_->tasks()->items().first();
+  const QSignalSpy switches(app_.get(), &AppController::activeProfileChanged);
+  const QSignalSpy opens(app_.get(), &AppController::openTaskRequested);
+  const QSignalSpy offered(app_.get(), &AppController::freeWindowMissing);
+  app_->reminderAction(route, "nextWindow");
+  ASSERT_EQ(offered.size(), 1);
+  const auto offer = offered.first().last().toMap();
+  EXPECT_EQ(offered.first().at(3).toDate(), today.addDays(1));
+  EXPECT_DOUBLE_EQ(offered.first().at(4).toDouble(), 9.5);
+  EXPECT_EQ(opens.size(), 0);
+  EXPECT_EQ(switches.size(), 0);
+  ASSERT_TRUE(app_->acceptFreeWindow(offer, false));
+  EXPECT_FALSE(app_->acceptFreeWindow(offer, false));  // already moved
+  EXPECT_EQ(app_->eventById(reservation.id).value("date").toDate(), today.addDays(1));
+  EXPECT_DOUBLE_EQ(app_->eventById(reservation.id).value("start").toDouble(), 9.5);
+  EXPECT_EQ(app_->tasks()->items().first(), visible);
+  EXPECT_TRUE(app_->immersion());
+  EXPECT_EQ(app_->activeProfileId(), other);
+  app_->undo();
+  EXPECT_EQ(app_->eventById(reservation.id).value("date").toDate(), today);
+  EXPECT_DOUBLE_EQ(app_->eventById(reservation.id).value("start").toDouble(), 10);
+  EXPECT_EQ(app_->tasks()->items().first(), visible);
+  EXPECT_EQ(switches.size(), 0);
+  app_->stopImmersion();
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->tasks()->items().first().scheduledAt, initial);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, AFreeWindowOfferCannotOverwriteANewMeetingOrANewerPlanAfterSwitchingProfiles) {
+  app_->setAppSettingsJson(settingsJson(quietNotif(), {{"workDays", QJsonArray{1, 2, 3, 4, 5, 6, 7}}}));
+  const auto owner = app_->activeProfileId();
+  const auto date = QDate::currentDate().addDays(3);
+  Task task;
+  task.id = "T-1";
+  task.title = "Verify ETA";
+  task.status = "todo";
+  app_->tasks()->reset({task});
+  CalEvent busy;
+  busy.id = "occupied";
+  busy.date = date;
+  busy.allDay = true;
+  busy.transparency = "OPAQUE";
+  app_->events()->upsert(busy);
+  const QSignalSpy offered(app_.get(), &AppController::freeWindowMissing);
+  app_->scheduleTaskAtNextFreeSlot(task.id, date);
+  ASSERT_EQ(offered.size(), 1);
+  const auto offer = offered.first().last().toMap();
+  const auto other = app_->createProfile("Offer has a different owner", "");
+  ASSERT_FALSE(other.isEmpty());
+  app_->tasks()->reset({task});
+  busy.id = "new-meeting";
+  busy.date = date.addDays(1);
+  app_->events()->upsert(busy);
+  EXPECT_FALSE(app_->acceptFreeWindow(offer, false));
+  EXPECT_FALSE(app_->tasks()->items().first().scheduledAt.isValid());
+  app_->events()->removeById(busy.id);
+  app_->setActiveProfileId(owner);
+  EXPECT_FALSE(app_->tasks()->items().first().scheduledAt.isValid());
+  const auto newer = QDateTime(date.addDays(3), QTime(10, 0));
+  ASSERT_TRUE(app_->rescheduleTask(task.id, "scheduled", newer, true));
+  app_->setActiveProfileId(other);
+  EXPECT_FALSE(app_->acceptFreeWindow(offer, false));
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->tasks()->items().first().scheduledAt, newer);
   app_->deleteProfile(other);
 }
 
@@ -1302,6 +1442,83 @@ TEST_F(TimeAudit, CalendarLinksAndMeetingNotesStayWithTheOriginalWorkspace) {
   EXPECT_EQ(app_->notes()->items().size(), count);
   app_->setActiveProfileId(owner);
   app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, TwoOvernightOccurrencesOnOneScreenHaveSeparateMinutesAcrossProfiles) {
+  const auto owner = app_->activeProfileId();
+  const auto day = kMon.addDays(1);
+  auto event = app_->newEventDraft(23.5, kMon);
+  event["title"] = "Night handover";
+  event["endDate"] = day;
+  event["end"] = 0.5;
+  event["rrule"] = "FREQ=DAILY;COUNT=4";
+  app_->saveEvent(event);
+  const auto id = event.value("id").toString();
+  const auto blocks = app_->todayData(day, false).value("blocks").toList();
+  ASSERT_EQ(blocks.size(), 2);
+  const auto prior = blocks.at(0).toMap().value("occurrence").toString();
+  const auto later = blocks.at(1).toMap().value("occurrence").toString();
+  EXPECT_EQ(prior, kMon.toString(Qt::ISODate));
+  EXPECT_EQ(later, day.toString(Qt::ISODate));
+  EXPECT_TRUE(app_->openOrCreateMeetingNote(id, day).isEmpty());
+  const auto evening = app_->openOrCreateMeetingNote(id, day, later);
+  const auto morning = app_->openOrCreateMeetingNote(id, day, prior);
+  ASSERT_FALSE(morning.isEmpty());
+  ASSERT_FALSE(evening.isEmpty());
+  ASSERT_NE(morning, evening);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon, prior), morning);
+  EXPECT_EQ(app_->meetingNoteIdFor(id, {}, day, later), evening);
+  EXPECT_TRUE(app_->openOrCreateMeetingNote(id, day, day.addDays(1).toString(Qt::ISODate)).isEmpty());
+  const auto other = app_->createProfile("Night handover personal", "");
+  ASSERT_FALSE(other.isEmpty());
+  const QSignalSpy request(app_.get(), &AppController::meetingNoteProfileRequested);
+  EXPECT_TRUE(app_->openOrCreateMeetingNote(id, day, later).isEmpty());
+  ASSERT_EQ(request.size(), 1);
+  const auto& args = request.first();
+  EXPECT_EQ(args.at(2).toString(), owner);
+  EXPECT_EQ(args.at(3).toString(), later);
+  app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->openOrCreateMeetingNote(args.at(0).toString(), args.at(1).toDate(), args.at(3).toString()), evening);
+  app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, AForeignDateMustNotBorrowTheAdjacentMeetingNote) {
+  CalEvent daily;
+  daily.id = "nightly";
+  daily.title = "Deployment handover";
+  daily.date = kMon;
+  daily.rrule = "FREQ=DAILY;COUNT=8";
+  const bool ahead = QDateTime(kMon, QTime(12, 0)).offsetFromUtc() >= 0;
+  daily.tz = ahead ? "UTC-08:00" : "UTC+08:00";
+  daily.start = ahead ? 23.0 : 1.0;
+  daily.end = daily.start + 0.5;
+  app_->events()->reset({daily});
+  const auto original = kMon.addDays(3);
+  const auto viewer = original.addDays(ahead ? 1 : -1);
+  const auto neighbor = viewer.addDays(ahead ? 1 : -1);
+  const auto existing = app_->openOrCreateMeetingNote(daily.id, neighbor, viewer.toString(Qt::ISODate));
+  ASSERT_FALSE(existing.isEmpty());
+  EXPECT_TRUE(app_->meetingNoteIdFor(daily.id, {}, viewer, original.toString(Qt::ISODate)).isEmpty());
+  const auto here = app_->openOrCreateMeetingNote(daily.id, viewer, original.toString(Qt::ISODate));
+  ASSERT_FALSE(here.isEmpty());
+  EXPECT_NE(existing, here);
+  EXPECT_EQ(app_->meetingNoteIdFor(daily.id, {}, neighbor), existing);
+  EXPECT_EQ(app_->meetingNoteIdFor(daily.id, {}, viewer), here);
+}
+
+TEST_F(TimeAudit, CompanionKeepsTheOriginalDayDuringAnOvernightMeeting) {
+  CalEvent handover;
+  handover.id = "night-shift";
+  handover.date = QDate::currentDate().addDays(-1);
+  handover.endDate = handover.date.addDays(2);
+  handover.start = 23.5;
+  handover.end = 0.5;
+  handover.rrule = "FREQ=WEEKLY";
+  app_->events()->reset({handover});
+  const auto meeting = app_->companionData().value("nextMeeting").toMap();
+  EXPECT_EQ(meeting.value("id").toString(), handover.id);
+  EXPECT_TRUE(meeting.value("ongoing").toBool());
+  EXPECT_EQ(meeting.value("sourceDay").toString(), handover.date.toString(Qt::ISODate));
 }
 
 TEST_F(TimeAudit, LinkingAMeetingNeitherHidesTheTaskNorMakesTheMeetingFree) {

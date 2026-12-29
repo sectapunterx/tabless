@@ -110,6 +110,7 @@ class RestIssueProvider : public IntegrationProvider {
 
  signals:
   void reviewPollingChanged();
+  void reviewListChanged();
 
  private:
   void lookUpRedmine(const QStringList& ids, int start, const QVector<ExternalTask>& found, const QStringList& missing);
@@ -164,6 +165,7 @@ class RestIssueProvider : public IntegrationProvider {
   // Emit issues and review items together.
   void finishAll();
   void emitAll(const QVector<ExternalTask>& tasks);
+  void probeReviewList();
   // The CI of the next queued open merge / pull request, then the rest.
   void nextCi();
   void readReviewCi(ExternalTask task, const CiResult& done);
@@ -205,6 +207,11 @@ class RestIssueProvider : public IntegrationProvider {
 
   QHash<QString, ReviewPoll> m_reviewPolls;
   QVector<ExternalTask> m_liveReviews;
+  QHash<QString, QHash<QString, QDateTime>> m_openByRole;
+  quint64 m_roleTurn = 0;
+  bool m_roleInFlight = false;
+  QDateTime m_roleRetryAt;
+  int m_roleFailures = 0;
   quint64 m_reviewGeneration = 0;
   quint64 m_reviewTurn = 0;
   bool m_reviewInFlight = false;

@@ -112,6 +112,26 @@ TEST_F(CommandLine, TwoColumnsAreOneClause) {
   EXPECT_EQ(q.query(), QStringLiteral("status:blocked,review"));
 }
 
+TEST_F(CommandLine, StructuredFiltersRemainOneExpressionInTheirOriginalOrder) {
+  for(const auto* raw : {"priority:p0 OR crash due:today",
+                         "priority:p0 AND priority:p1",
+                         "bug | status:blocked",
+                         "crash или (status:todo И -tag:ios)",
+                         R"(due:today -(remote:"In Review" OR "p1"))",
+                         "status = \"On Hold\"",
+                         "remote:\"In Rev",
+                         "\"OR priority:P0\""}) {
+    const auto text = QString::fromUtf8(raw);
+    const auto filter = p(text, true);
+    EXPECT_TRUE(filter.expression) << raw;
+    EXPECT_TRUE(filter.tokens.isEmpty()) << raw;
+    EXPECT_EQ(filter.query(), text);
+  }
+  EXPECT_EQ(p("#42").query(), "#42");
+  EXPECT_EQ(p("#backend").query(), "tag:backend");
+  EXPECT_TRUE(p("> search OR status").commandsOnly);
+}
+
 TEST_F(CommandLine, PlainWordsStayWords) {
   const CommandQuery q = p(QStringLiteral("логин падает"));
   EXPECT_TRUE(q.tokens.isEmpty());

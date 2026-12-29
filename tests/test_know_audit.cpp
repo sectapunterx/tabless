@@ -580,6 +580,31 @@ TEST_F(KnowAuditTest, App1_AnUntitledNoteIsNamedAfterItsFirstLine) {
   EXPECT_EQ(title(), QStringLiteral("Retro"));
 }
 
+TEST_F(KnowAuditTest, EditingAHeadingKeepsTaskAndDocsLinksUsableWithoutLockingIdOnlyReferences) {
+  const auto brief = app_->newNote("Spec", "API");
+  Task issue;
+  issue.id = "WORK-12";
+  issue.title = "Review";
+  issue.status = "todo";
+  issue.local.notes = "See [[API/Spec#FAQ|details]]";
+  app_->tasks()->reset({issue});
+  app_->setNotesState("# New heading");
+  EXPECT_EQ(app_->resolveNoteLink("API/Spec", false).value("noteId").toString(), brief);
+  EXPECT_EQ(app_->tasksLinkingToNote(brief).size(), 1);
+  const auto guide = app_->newNote("Guide");
+  const auto page = app_->newDocPage("Team");
+  app_->setDocPageBody(page, "See [[Guide]]");
+  app_->setNotesState("# Reference");
+  EXPECT_EQ(app_->resolveNoteLink("Guide", false).value("noteId").toString(), guide);
+  const auto stable = app_->newNote("Stable");
+  issue.local.notes = QStringLiteral("[[id:%1|Stable]]").arg(stable);
+  app_->tasks()->reset({issue});
+  app_->setDocPageBody(page, "`[[Stable]]`");
+  app_->setNotesState("# Free to rename");
+  EXPECT_EQ(app_->resolveNoteLink("Free to rename", false).value("noteId").toString(), stable);
+  EXPECT_EQ(app_->tasksLinkingToNote(stable).size(), 1);
+}
+
 // PERA-6: retyping a new note's heading from scratch left the title at the
 // last fragment saved before the heading was emptied ("Без н"), because the
 // empty "# " in between broke the follow.
@@ -1216,6 +1241,57 @@ TEST_F(KnowAuditTest, LiveMarkdownRejectsStaleConsentAndKeepsBothChangesAsOneUnd
   ASSERT_EQ(app_->notes()->rowCount(), 1);
   EXPECT_EQ(app_->noteBody(id), QStringLiteral("local"));
   EXPECT_EQ(readFile(path(md)), QStringLiteral("upstream"));
+}
+
+TEST_F(KnowAuditTest, AFileRenameUpdatesLocalLinksButKeepsBothVersionsOfAConflictIntact) {
+  const QString md = QStringLiteral("tree/guide.md");
+  writeFile(md, "---\ntitle: Spec\n---\nfirst");
+  app_->importNotesFolder(url(QStringLiteral("tree")));
+  const auto id = app_->activeNoteId();
+  app_->setNoteBody(id, "my edit [[Spec]]");
+  const auto diary = app_->newNote("Diary");
+  app_->setNotesState("See [[Spec|here]]");
+  const auto page = app_->newDocPage("Runbook");
+  app_->setDocPageBody(page, "See [[Spec]]");
+  writeFile(md, "---\ntitle: Plan\n---\nfile edit [[Spec]]");
+  const auto info = review(id);
+  ASSERT_EQ(info.value("state").toString(), "conflict");
+  const auto flush = QObject::connect(app_.get(), &AppController::flushEditorsRequested, app_.get(), [this] {
+    app_->setNotesState("See [[Spec|here]] + draft");
+  });
+  const auto result = review(id, "both", info.value("token").toString());
+  QObject::disconnect(flush);
+  ASSERT_EQ(result.value("state").toString(), "copied");
+  EXPECT_EQ(app_->noteBody(id), "file edit [[Spec]]");
+  EXPECT_EQ(app_->activeNoteId(), diary);
+  EXPECT_EQ(app_->notesState(), "See [[Plan|here]] + draft");
+  EXPECT_EQ(app_->docPageBody(page), "See [[Plan]]");
+  bool kept = false;
+  for(const Note& n : app_->notes()->items()) {
+    kept = kept || n.body == "my edit [[Spec]]";
+  }
+  EXPECT_TRUE(kept);
+  app_->undo();
+  EXPECT_EQ(app_->noteBody(id), "my edit [[Spec]]");
+  EXPECT_EQ(app_->notesState(), "See [[Spec|here]] + draft");
+  EXPECT_EQ(app_->docPageBody(page), "See [[Spec]]");
+}
+
+TEST_F(KnowAuditTest, FolderReimportRetargetsLocalLinksAndPreservesIncomingFileText) {
+  const auto folder = url(QStringLiteral("tree"));
+  const QString md = QStringLiteral("tree/guide.md");
+  writeFile(md, "---\ntitle: Spec\n---\nfirst");
+  app_->importNotesFolder(folder);
+  const auto id = app_->activeNoteId();
+  app_->newNote("Journal");
+  app_->setNotesState("See [[Spec#FAQ]]");
+  writeFile(md, "---\ntitle: Plan\n---\nnew file text [[Spec]]");
+  ASSERT_EQ(app_->importNotesFolder(folder).value("updated").toInt(), 1);
+  EXPECT_EQ(app_->noteBody(id), "new file text [[Spec]]");
+  EXPECT_EQ(app_->notesState(), "See [[Plan#FAQ]]");
+  app_->undo();
+  EXPECT_EQ(app_->noteBody(id), "first");
+  EXPECT_EQ(app_->notesState(), "See [[Spec#FAQ]]");
 }
 
 TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocation) {

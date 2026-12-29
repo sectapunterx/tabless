@@ -138,10 +138,13 @@ QVariantList AppController::reviewConversations(const QString& taskId) const {
   if(!m_threadWatch || !mrThreadsOn()) {
     return {};
   }
-  const auto src = reviewSourceOf(taskId);
-  const auto facts = m_threadWatch->factsFor(src.url);
+  const auto url = mrUrlForTask(taskId);
+  if(url.isEmpty()) {
+    return {};
+  }
+  const auto facts = m_threadWatch->factsFor(url);
   QVariantList result;
-  if(!src.found || !facts.ok || m_threadMrs.value(src.url).profileId != activeProfileId()) {
+  if(!facts.ok) {
     return result;
   }
   for(const auto& thread : facts.threads) {

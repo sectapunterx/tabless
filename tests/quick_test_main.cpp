@@ -1,6 +1,6 @@
 // Qt Quick Test entry point for the QML-side unit tests.
 //
-// QUICK_TEST_MAIN_WITH_SETUP loads every tst_*.qml under the directory passed
+// quick_test_main_with_setup loads every tst_*.qml under the directory passed
 // via the QUICK_TEST_SOURCE_DIR compile definition (see tests/CMakeLists.txt)
 // and runs each TestCase. Runs headless under the offscreen QPA platform.
 //
@@ -21,14 +21,16 @@
 #include <QObject>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QQmlError>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QtPlugin>
 #include <QtQuickTest/quicktest.h>
 
-#include <cstdio>
 #include <cstdlib>
+#include <iostream>
+#include <utility>
 
 // Explicitly instantiate the statically-linked TodoCpp module plugin so its
 // type registrations run. Auto-registration happens to work on Windows but is
@@ -49,10 +51,17 @@ QtMessageHandler g_previousHandler = nullptr;
 QMutex g_errorsMutex;
 QStringList g_scriptErrors;
 
-void collectScriptErrors(QtMsgType type, const QMessageLogContext& context, const QString& message) {
-  if(type == QtWarningMsg && (message.contains(QLatin1String("TypeError:")) || message.contains(QLatin1String("ReferenceError:")))) {
+void checkBinding(const QString& message) {
+  if(message.contains(QLatin1String("TypeError:")) || message.contains(QLatin1String("ReferenceError:")) ||
+     message.contains(QLatin1String("Binding loop detected")) || message.contains(QLatin1String("Unable to assign [undefined]"))) {
     const QMutexLocker lock(&g_errorsMutex);
     g_scriptErrors.append(message);
+  }
+}
+
+void collectScriptErrors(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+  if(type == QtWarningMsg) {
+    checkBinding(message);
   }
   if(g_previousHandler != nullptr) {
     g_previousHandler(type, context, message);
@@ -123,22 +132,30 @@ class Setup : public QObject {
 
   void qmlEngineAvailable(QQmlEngine* engine) {
     engine->rootContext()->setContextProperty(QStringLiteral("KeyTest"), new KeyTest(engine));
-  }
-
-  void cleanupTestCase() {
-    const QMutexLocker lock(&g_errorsMutex);
-    if(g_scriptErrors.isEmpty()) {
-      return;
-    }
-    std::fprintf(stderr, "\n%lld script error(s) were logged during the QML tests:\n", static_cast<long long>(g_scriptErrors.size()));
-    for(const QString& e : g_scriptErrors) {
-      std::fprintf(stderr, "  %s\n", qUtf8Printable(e));
-    }
-    std::fflush(stderr);
-    std::_Exit(1);
+    // While a case runs Qt Test installs its own message handler. A broken
+    // binding can otherwise appear only as a warning in the XML of a pass.
+    connect(engine, &QQmlEngine::warnings, engine, [](const QList<QQmlError>& warnings) {
+      for(const auto& warning : warnings) {
+        checkBinding(warning.toString());
+      }
+    });
   }
 };
 
-QUICK_TEST_MAIN_WITH_SETUP(heap_qml, Setup)
+int main(int argc, char** argv) {
+  QTEST_SET_MAIN_SOURCE_PATH
+  Setup setup;
+  const int result = quick_test_main_with_setup(argc, argv, "heap_qml", QUICK_TEST_SOURCE_DIR, &setup);
+  const QMutexLocker lock(&g_errorsMutex);
+  if(g_scriptErrors.isEmpty()) {
+    return result;
+  }
+  g_scriptErrors.removeDuplicates();
+  std::cerr << '\n' << g_scriptErrors.size() << " script error(s) were logged during the QML tests:\n";
+  for(const QString& error : std::as_const(g_scriptErrors)) {
+    std::cerr << "  " << qUtf8Printable(error) << '\n';
+  }
+  return EXIT_FAILURE;
+}
 
 #include "quick_test_main.moc"

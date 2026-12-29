@@ -242,9 +242,11 @@ TEST(CiNotify, TheStoreRoundTripsAndForgetsOldOnes) {
 TEST(CiNotify, ABatchIsAtMostOneFailedAndOnePassed) {
   Observation a = seen("failed");
   Observation b = seen("failed");
+  b.key = QStringLiteral("https://g/acme/app/-/merge_requests/18");
   b.title = QStringLiteral("!18 other");
   b.taskId = QStringLiteral("MR18");
   Observation c = seen("success");
+  c.key = QStringLiteral("https://g/acme/app/-/merge_requests/19");
   c.title = QStringLiteral("!19 green");
   c.taskId = QStringLiteral("MR19");
   const QVector<std::pair<Observation, News>> news{{c, News::Passed}, {a, News::Failed}, {b, News::Failed}};
@@ -252,14 +254,16 @@ TEST(CiNotify, ABatchIsAtMostOneFailedAndOnePassed) {
   ASSERT_EQ(out.size(), 2);
   EXPECT_TRUE(out.at(0).failed);
   EXPECT_EQ(out.at(0).failedCount, 2);
-  EXPECT_EQ(out.at(0).taskId, QStringLiteral("MR17")) << "a click opens the first failed";
+  EXPECT_TRUE(out.at(0).subject.isEmpty()) << "a batch must open the inbox";
   EXPECT_FALSE(out.at(1).failed);
   EXPECT_EQ(out.at(1).passedCount, 1);
+  EXPECT_EQ(out.at(1).subject, c.key);
   // The first batch after launch: one summary.
   const QVector<heap::ci::Message> summary = heap::ci::compose(news, /*summary=*/true);
   ASSERT_EQ(summary.size(), 1);
   EXPECT_EQ(summary.first().failedCount, 2);
   EXPECT_EQ(summary.first().passedCount, 1);
+  EXPECT_TRUE(summary.first().subject.isEmpty());
   EXPECT_EQ(summary.first().lines.size(), 3);
   EXPECT_TRUE(heap::ci::compose({}, true).isEmpty());
 }

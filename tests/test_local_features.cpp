@@ -879,6 +879,11 @@ TEST_F(LocalFeatures, TheFirstSyncAfterLaunchIsOneSummary) {
   ASSERT_EQ(said.size(), 1) << "no storm";
   EXPECT_EQ(said.first().title, QStringLiteral("CI while you were away: 2 failed, 1 passed"));
   EXPECT_EQ(said.first().kind, QStringLiteral("ci"));
+  QSignalSpy opened(app_.get(), &AppController::ciInboxRequested);
+  app_->reminderAction(said.first().route, QStringLiteral("open"));
+  ASSERT_EQ(opened.count(), 1);
+  EXPECT_EQ(opened.first().at(0).toString(), app_->activeProfileId());
+  EXPECT_TRUE(opened.first().at(1).toString().isEmpty()) << "open the inbox, not an arbitrary task";
 }
 
 TEST_F(LocalFeatures, CiOfAReviewFoldedIntoItsIssueIsNewsToo) {
@@ -901,7 +906,12 @@ TEST_F(LocalFeatures, CiOfAReviewFoldedIntoItsIssueIsNewsToo) {
   merge({mr});
   ASSERT_EQ(said.size(), 1);
   EXPECT_EQ(said.first().kind, QStringLiteral("ci"));
-  EXPECT_TRUE(said.first().route.endsWith(QStringLiteral("J-1"))) << "a click opens the issue: " << said.first().route.toStdString();
+  QSignalSpy opened(app_.get(), &AppController::ciInboxRequested);
+  app_->reminderAction(said.first().route, QStringLiteral("open"));
+  ASSERT_EQ(opened.count(), 1);
+  const auto entry = app_->inboxAction(opened.first().at(1).toString(), opened.first().at(2).toString(), QStringLiteral("ciNotification"));
+  EXPECT_EQ(entry.value("taskId").toString(), issue.id);
+  EXPECT_EQ(entry.value("url").toString(), mr.url);
 }
 
 TEST_F(LocalFeatures, CiOfAMergeRequestIOnlyReviewIsQuiet) {

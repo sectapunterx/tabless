@@ -51,6 +51,8 @@ Popup {
     property date maximumDate: new Date(NaN)
     // The hours column; the answer is pickedAt.
     property bool withTimes: false
+    // A standalone alarm must have a time, unlike a task's planned day.
+    property bool requireTime: false
     // The chosen hour, -1 = no time ("без времени").
     property int hour: -1
     signal pickedAt(date value, bool timed)
@@ -116,7 +118,7 @@ Popup {
         return Math.ceil((back + days) / 7);
     }
 
-    function _sameDay(a, b) {
+    function _sameDay(a: var, b: var): bool {
         return a && b && a.getFullYear() === b.getFullYear()
             && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
     }
@@ -148,7 +150,7 @@ Popup {
         // -1 ("без времени") sits after the last hour.
         let i = pop.hour < 0 ? hs.length : hs.findIndex(x => x.hour === pop.hour);
         if (i < 0) i = 0;
-        i = Math.max(0, Math.min(hs.length, i + n));
+        i = Math.max(0, Math.min(pop.requireTime ? hs.length - 1 : hs.length, i + n));
         pop.hour = i === hs.length ? -1 : hs[i].hour;
     }
 
@@ -158,7 +160,7 @@ Popup {
         selected = (d && !isNaN(d.getTime())) ? d : new Date();
         _month = selected.getMonth();
         _year = selected.getFullYear();
-        hour = timed === true ? selected.getHours() : -1;
+        hour = timed === true ? selected.getHours() : requireTime ? AppController.workdayStart : -1;
         _inTimes = false;
         dateEntry.clear();
         if (anchor !== undefined && anchor !== null)
@@ -509,6 +511,7 @@ Popup {
             Text {
                 id: noTime
                 objectName: "date-picker-no-time"
+                visible: !pop.requireTime
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.spSm
                 textFormat: Text.PlainText

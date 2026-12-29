@@ -343,6 +343,7 @@ qt_add_library(heap_core STATIC
     # ── audit-know: begin ──
     src/storage/Attachments.cpp
     src/AppControllerAttachments.cpp
+    src/AppControllerAttachmentCleanup.cpp
     src/AppControllerVault.cpp
     src/AppControllerVaultLive.cpp
     src/AppControllerPresence.cpp

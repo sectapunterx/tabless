@@ -11,6 +11,7 @@
 #include "git/RemoteRepo.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -572,6 +573,51 @@ TEST_F(FakeSshServer, NotARepoAndNoSuchDirectory) {
   }
 }
 
+TEST_F(FakeSshServer, ATeamBurstCannotPushMyPreviousWorkdayOutOfTheStandup) {
+  const EnvGuard mode("FAKE_SSH_MODE", "sh");
+  const EnvGuard home("FAKE_SSH_HOME", dir.path().toLocal8Bit());
+  ASSERT_EQ(runGit({"config", "user.email", "dev+work@example.com"}), 0);
+  const auto yesterday = QDateTime::currentSecsSinceEpoch() - 86400;
+  QByteArray input;
+  for(int i = 0; i < 205; ++i) {
+    const QByteArray subject = i == 0 ? "APP-42 shipped" : "APP-99 other work";
+    const QByteArray author = i == 0 ? "dev+work@example.com" : "peer@example.com";
+    input += "commit refs/heads/busy\ncommitter Test <" + author + "> " + QByteArray::number(yesterday + i) + " +0000\ndata " +
+             QByteArray::number(subject.size()) + '\n' + subject + "\n\n";
+  }
+  QProcess importer;
+  importer.setWorkingDirectory(repo);
+  importer.start(git, {"fast-import", "--quiet"});
+  ASSERT_TRUE(importer.waitForStarted());
+  ASSERT_EQ(importer.write(input), input.size());
+  importer.closeWriteChannel();
+  ASSERT_TRUE(importer.waitForFinished(30000));
+  ASSERT_EQ(importer.exitCode(), 0) << importer.readAllStandardError().constData();
+  for(const auto& entry : {repo, QStringLiteral("me@devbox:") + repo}) {
+    GitWatcher watcher;
+    watcher.setSshProgram(QStringLiteral(FAKE_SSH_PATH));
+    watcher.setPrFetchEnabled(false);
+    watcher.setPrefixes({QStringLiteral("APP")});
+    QVariantMap report;
+    QObject::connect(&watcher, &GitWatcher::commitsUpdated, [&](const QString&, const QVariantMap& byTask) {
+      report = byTask;
+    });
+    watcher.setWatchedRepos({entry});
+    ASSERT_TRUE(waitUntil(
+        [&] {
+          return !report.isEmpty();
+        },
+        60000));
+    const auto own = report.value("APP-42").toList();
+    ASSERT_EQ(own.size(), 1) << entry.toStdString();
+    EXPECT_TRUE(own.first().toMap().value("mine").toBool());
+    EXPECT_FALSE(own.first().toMap().contains("email"));
+    const auto peers = report.value("APP-99").toList();
+    ASSERT_FALSE(peers.isEmpty());
+    EXPECT_FALSE(peers.first().toMap().value("mine").toBool());
+  }
+}
+
 TEST_F(FakeSshServer, WatcherFollowsARemoteBranchLikeALocalOne) {
   EnvGuard e1("FAKE_SSH_MODE", "sh");
   EnvGuard e2("FAKE_SSH_HOME", dir.path().toLocal8Bit());
@@ -872,13 +918,16 @@ TEST_F(FakeForgeServer, NoOwnersBeforeTheLoginAndTheLoginIsAskedAgain) {
   ASSERT_TRUE(forge->setRules(online));
   ASSERT_EQ(runGit({"checkout", "-q", "-b", "feature/APP-9-next"}), 0);
   w->setRemotePollMs(1000);
+  // A branch change immediately clears the previous owners in the UI.
+  // Wait for the new list, not the empty invalidation sent before the fetch.
   ASSERT_TRUE(waitUntil(
       [&] {
-        return !reports.isEmpty();
+        return !reports.isEmpty() && reports.last().value(QStringLiteral("fileCount")).toInt() == 1;
       },
       60000))
       << forge->calls().join(QLatin1Char('\n')).toStdString();
   EXPECT_EQ(forge->count(QStringLiteral("api user")), 2);
+  EXPECT_EQ(forge->count(QStringLiteral("--json baseRefName")), 1);
 }
 
 TEST_F(FakeForgeServer, SelfHostedGitlabByAnyNameIsAskedOnceAndPaged) {

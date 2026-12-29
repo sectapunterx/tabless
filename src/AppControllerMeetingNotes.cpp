@@ -24,31 +24,50 @@ using heap::notes::writeMeetingNotesMap;
 struct NoteOccurrence {
   CalEvent event;
   QString key;
+  QDate sourceDay;
 };
 
-NoteOccurrence noteOccurrence(const QVector<CalEvent>& events, int row, QDate date) {
+NoteOccurrence noteOccurrence(const QVector<CalEvent>& events, int row, QDate date, const QString& sourceDay) {
   const auto& src = events.at(row);
   CalEvent event = heap::cal::localized(src, QTimeZone::systemTimeZone());
   const QString identity = src.masterId.isEmpty() ? src.id : src.masterId;
   QDate original = src.originalDate.isValid() ? src.originalDate : src.date;
-  if(!src.rrule.isEmpty() && date.isValid()) {
+  const QDate requested = QDate::fromString(sourceDay, Qt::ISODate);
+  if((!sourceDay.isEmpty() && !requested.isValid()) || src.invitation.value("cancelled").toBool()) {
+    return {};
+  }
+  if(!src.rrule.isEmpty()) {
+    if(!date.isValid()) {
+      return {};
+    }
     QVector<CalEvent> series{src};
     for(const auto& item : events) {
       if(item.masterId == src.id) {
         series.append(item);
       }
     }
+    bool found = false;
     for(const auto& occ : heap::cal::expandEvents(series, date, date)) {
-      if(occ.event.id == src.id) {
-        event = occ.event;
-        original = occ.occurrenceDate;
-        break;
+      if(occ.event.id != src.id || (requested.isValid() && occ.occurrenceDate != requested)) {
+        continue;
       }
+      if(found) {
+        return {};  // A date alone cannot select one of two overnight segments.
+      }
+      event = occ.event;
+      original = occ.occurrenceDate;
+      found = true;
     }
+    if(!found) {
+      return {};
+    }
+  } else if(!src.masterId.isEmpty() && requested.isValid() && original != requested) {
+    return {};
   }
   // A standalone meeting keeps its identity when moved. A recurring
   // occurrence needs the original date as well as the series id.
-  return {event, heap::notes::meetingNoteKey(identity, {}, src.masterId.isEmpty() && src.rrule.isEmpty() ? QDate() : original)};
+  const auto keyDate = src.masterId.isEmpty() && src.rrule.isEmpty() ? QDate() : original;
+  return {event, heap::notes::meetingNoteKey(identity, {}, keyDate), keyDate};
 }
 
 }  // namespace
@@ -109,7 +128,7 @@ void AppController::moveSeriesNotes(const CalEvent& master,
   }
 }
 
-QString AppController::meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date) const {
+QString AppController::meetingNoteIdFor(const QString& eventId, const QString& title, const QDate& date, const QString& sourceDay) const {
   const int row = m_events.indexOfId(eventId);
   if(row < 0) {
     return {};
@@ -120,16 +139,26 @@ QString AppController::meetingNoteIdFor(const QString& eventId, const QString& t
     return {};
   }
   const QJsonObject map = meetingNotesMap(m_profiles.at(pIdx));
-  QString noteId;
-  if(row >= 0) {
-    noteId = map.value(noteOccurrence(m_events.items(), row, date).key).toString();
+  const auto occurrence = noteOccurrence(m_events.items(), row, date, sourceDay);
+  if(occurrence.key.isEmpty()) {
+    return {};
+  }
+  QString noteId = map.value(occurrence.key).toString();
+  const auto& event = m_events.items().at(row);
+  // Older versions used the viewer's date. A weekly meeting may have
+  // shifted to the next day locally, but for a daily series that key
+  // already belongs to another occurrence. Include deleted days too.
+  const auto legacyDateIsSafe = [&]() {
+    return event.rrule.isEmpty() || date == occurrence.sourceDay ||
+           heap::cal::expand(heap::cal::parseRRule(event.rrule), event.date, date, date).isEmpty();
+  };
+  if(noteId.isEmpty()) {
     // Before resource-scoped CalDAV ids, links were sub:<source>:<uid>.
     // Use that exact mapping only when the UID belongs to one calendar.
-    const auto& event = m_events.items().at(row);
     const auto sub = heap::cal::subscriptionOfEventId(eventId);
     const auto uid = event.invitation.value("uid").toString();
     const auto prefix = heap::cal::subscriptionPrefix(sub);
-    if(noteId.isEmpty() && !sub.isEmpty() && eventId.startsWith(prefix + "dav-") && !uid.isEmpty()) {
+    if(!sub.isEmpty() && eventId.startsWith(prefix + "dav-") && !uid.isEmpty()) {
       int matches = 0;
       for(const auto& other : m_events.items()) {
         if(other.masterId.isEmpty() && other.id.startsWith(prefix) && other.invitation.value("uid").toString() == uid) {
@@ -137,16 +166,18 @@ QString AppController::meetingNoteIdFor(const QString& eventId, const QString& t
         }
       }
       if(matches == 1) {
-        noteId = map.value(heap::notes::meetingNoteKey(prefix + uid, title, date)).toString();
+        const auto day = occurrence.sourceDay.isValid() ? occurrence.sourceDay : date;
+        noteId = map.value(heap::notes::meetingNoteKey(prefix + uid, title, day)).toString();
+        if(noteId.isEmpty() && day != date && legacyDateIsSafe()) {
+          noteId = map.value(heap::notes::meetingNoteKey(prefix + uid, title, date)).toString();
+        }
       }
     }
   }
-  // Existing versions used the viewer's day. Migrate by exact id only,
-  // never by title: two Daily meetings are different conversations.
-  if(noteId.isEmpty()) {
-    noteId = map.value(heap::notes::meetingNoteKey(eventId, title, date)).toString();
+  const auto legacy = heap::notes::meetingNoteKey(eventId, title, date);
+  if(noteId.isEmpty() && map.contains(legacy) && legacyDateIsSafe()) {
+    noteId = map.value(legacy).toString();
   }
-  const auto& event = m_events.items().at(row);
   if(noteId.isEmpty() && event.masterId.isEmpty() && event.rrule.isEmpty()) {
     // Older versions used the previous day of a moved one-off. A single
     // exact id is recoverable, a former series with many notes is not.
@@ -169,23 +200,27 @@ QString AppController::meetingNoteIdFor(const QString& eventId, const QString& t
   return {};
 }
 
-QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate) {
+QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate, const QString& sourceDay) {
   const int eRow = m_events.indexOfId(eventId);
   if(eRow < 0) {
     return {};
   }
   const QDate viewerDay = occurrenceDate.isValid() ? occurrenceDate : m_selectedDate;
+  const auto occurrence = noteOccurrence(m_events.items(), eRow, viewerDay, sourceDay);
+  if(occurrence.key.isEmpty()) {
+    emit toast(tr_("event.noteOccurrence"), QStringLiteral("warning"));
+    return {};
+  }
   const auto owner = m_events.items().at(eRow).profileId;
   if(!owner.isEmpty() && owner != m_activeProfileId) {
     // Use the ordinary draft guards in Main before switching workspaces.
-    emit meetingNoteProfileRequested(eventId, viewerDay, owner);
+    emit meetingNoteProfileRequested(eventId, viewerDay, owner, occurrence.sourceDay.toString(Qt::ISODate));
     return {};
   }
-  const auto occurrence = noteOccurrence(m_events.items(), eRow, viewerDay);
   const CalEvent& ev = occurrence.event;
   const QString title = ev.title;
   const QDate day = ev.date;
-  QString noteId = meetingNoteIdFor(eventId, title, viewerDay);
+  QString noteId = meetingNoteIdFor(eventId, title, viewerDay, sourceDay);
   if(noteId.isEmpty()) {
     const QString folder = heap::notes::meetingNoteFolder(m_language);
     const QString cleanTitle = title.trimmed().isEmpty()

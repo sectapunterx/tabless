@@ -169,7 +169,7 @@ void FullTextIndex::syncCatalog(const Profile& p) const {
     doc.sections.append(
         Section{.label = doc.title, .body = body, .lowerHaystack = head + folded(body), .bodyStart = head.size(), .bodyLine = -1});
     cache.order.append(key);
-    cache.documents.insert(key, std::move(doc));
+    cache.documents.insert(key, doc);
   }
 }
 

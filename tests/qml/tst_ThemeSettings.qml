@@ -79,6 +79,7 @@ TestCase {
     }
 
     function test_keyboard_navigation_and_copy_category() {
+        failOnWarning(/Cannot set activeFocusOnTab/);
         const ts = make();
         const selected = findChild(ts, "theme-card-area-deepwater");
         verify(selected && selected.activeFocusOnTab);

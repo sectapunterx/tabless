@@ -122,7 +122,11 @@ ColumnLayout {
     }
     function openThread(r) {
         const t = root.firstThread(r);
-        const target = root.selectReview(r) ? AppController.reviewTarget(r.taskId) : {};
+        if (!root.rows.some(row => row.profileId === r.profileId && row.scope === r.scope
+                            && row.url === r.url && row.taskId === r.taskId)) return;
+        const selected = root.selectReview(r);
+        if (!selected && r.scope && root.hasCard(r)) return;
+        const target = selected ? AppController.reviewTarget(r.taskId) : {};
         if (target.connected && target.open && target.url === r.url) {
             if (!root.viewer) root.viewer = viewerComponent.createObject(root);
             root.viewer.start(r.taskId, t ? t.id : "");
@@ -142,16 +146,18 @@ ColumnLayout {
         const t = root.firstThread(r);
         if (!t) return false;
         if (keepFocus) root._focusAfter = index;
-        AppController.ignoreMrThread(String(r.url || ""), String(t.id || ""));
+        const ok = AppController.ignoreMrThread(String(r.url || ""), String(t.id || ""), {
+            url: r.url, profileId: r.profileId, provider: r.provider, scope: r.scope, id: t.id, last: t.last
+        });
         if (keepFocus) Qt.callLater(root._settleFocus);
-        return true;
+        return ok;
     }
     // "Отложить до завтра": off the list until tomorrow's workday; Undo
     // (the toast, Ctrl+Z) brings it back.
     function snoozeRow(r, index, keepFocus) {
         if (r.leaving) return false;
         if (keepFocus) root._focusAfter = index;
-        const ok = AppController.snoozeMrWait(String(r.url || ""));
+        const ok = AppController.snoozeMrWait(String(r.url || ""), r);
         if (keepFocus) Qt.callLater(root._settleFocus);
         return ok;
     }

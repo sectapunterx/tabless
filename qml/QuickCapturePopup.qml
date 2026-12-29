@@ -282,7 +282,7 @@ Popup {
     // gives the title in quotes and then only the things that were set.
     //   kind  "task" | "focus" | "meeting" | "untimedMeeting"
     //   ev    the booked event, for a meeting
-    function _summary(kind, draft, ev) {
+    function _summary(kind: string, draft: var, ev: var): var {
         const lines = [I18n.t("quick.quote").arg(draft.title)];
         const plan = Object.assign({}, draft);  // when: plan.scheduledAt
         let title;

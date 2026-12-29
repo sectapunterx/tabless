@@ -1653,6 +1653,58 @@ ExternalTask reviewFor(const QString& key, const QString& state) {
 
 }  // namespace
 
+TEST_F(TrackerWrites, APullBetweenTypingAndAutosaveKeepsLocalInputOnTheOriginalJiraCard) {
+  const auto provider = QStringLiteral("jira");
+  auto issue = jiraIssue("HT-7");
+  issue.project = QStringLiteral("HT");
+  const auto id = QStringLiteral("jira-HT-7");
+  QJsonObject cfg{{"baseUrl", "https://jira.example.com"}, {"jql", "project = HT"}, {"accountId", "a"}};
+  writeConfig(provider, cfg);
+  app_->mergeExternalTasks(provider, "jira-", {issue}, true);
+  const auto before = app_->trackerEditPreview(id, "description");
+  const auto plan = app_->taskInput(id, "plan");
+  const auto step = app_->taskInput(id, "step");
+  cfg.insert("jql", "project = HT and status != Done");
+  writeConfig(provider, cfg);
+  // The field can receive focus while the previous query is still on screen.
+  const auto comment = app_->taskInput(id, "comment");
+  ASSERT_FALSE(comment.value("owner").toString().isEmpty());
+  app_->mergeExternalTasks(provider, "jira-", {issue}, true);
+  EXPECT_NE(app_->trackerEditPreview(id, "description").value("key"), before.value("key"));
+  ASSERT_TRUE(app_->saveTaskInput(id, comment, "ready for review"));
+  EXPECT_EQ(app_->taskCommentDraft(id), "ready for review");
+  ASSERT_TRUE(app_->saveTaskInput(id, plan, "- [ ] verify"));
+  EXPECT_TRUE(app_->taskInput(id, "plan").value("value").toString().contains("verify"));
+  ASSERT_TRUE(app_->saveTaskInput(id, step, "verify rollback"));
+  EXPECT_EQ(app_->taskInput(id, "step").value("value").toString(), "verify rollback");
+
+  const auto competing = app_->taskInput(id, "comment");
+  cfg.insert("jql", "project = HT");
+  writeConfig(provider, cfg);
+  app_->setTaskCommentDraft(id, "from a second window");
+  app_->mergeExternalTasks(provider, "jira-", {issue}, true);
+  ASSERT_FALSE(app_->saveTaskInput(id, competing, "from the keyboard"));
+  const auto choice = app_->taskInput(id, "comment");
+  EXPECT_EQ(choice.value("other").toString(), "from the keyboard");
+  EXPECT_EQ(app_->taskCommentDraft(id), "from a second window");
+  ASSERT_TRUE(app_->resolveTaskInput(id, choice, true));
+
+  const auto pending = app_->taskInput(id, "comment");
+  cfg.insert("accountId", "b");
+  writeConfig(provider, cfg);
+  app_->mergeExternalTasks(provider, "jira-", {issue}, true);
+  EXPECT_FALSE(app_->saveTaskInput(id, pending, "private to a"));
+  EXPECT_EQ(app_->taskCommentDraft(id), "from the keyboard");
+  EXPECT_FALSE(app_->taskInput(id, "comment").contains("conflict"));
+  cfg.insert("accountId", "a");
+  writeConfig(provider, cfg);
+  app_->mergeExternalTasks(provider, "jira-", {issue}, true);
+  const auto recovered = app_->taskInput(id, "comment");
+  EXPECT_EQ(recovered.value("other").toString(), "private to a");
+  ASSERT_TRUE(app_->resolveTaskInput(id, recovered, true));
+  EXPECT_EQ(app_->taskCommentDraft(id), "private to a");
+}
+
 TEST_F(TrackerWrites, JiraFieldDraftSurvivesANarrowerQueryButNotAnAccountReplacement) {
   const auto provider = QStringLiteral("jira");
   const auto issue = jiraIssue("HT-7");
@@ -1710,6 +1762,72 @@ TEST_F(TrackerWrites, ReviewDraftFollowsTheSameUrlAndAccountAcrossRoleFilters) {
     EXPECT_TRUE(app_->reviewDraft(id, other, "thread").isEmpty());
     EXPECT_TRUE(app_->reviewDraftsForTarget(id, other).isEmpty());
   }
+}
+
+TEST_F(TrackerWrites, GitlabThreadsIgnoreAndSnoozeStayWithTheirOriginalConnection) {
+  const auto lab = QStringLiteral("gitlab");
+  const auto& server = FakeHttpServer{};
+  app_->setIntegrationSecret(lab, "token", "first-pat");
+  writeConfig(lab, {{"connected", true}, {"profileId", app_->activeProfileId()}, {"host", server.base()}});
+  const auto select = [&](const QString& target, const QString& name = QString()) {
+    const auto preview = app_->trackerConnectionChange(lab, target, name);
+    return app_->changeTrackerConnection(lab, target, name, preview.value("key").toString());
+  };
+  auto review = mergeRequest("MR opened", "opened");
+  const auto url = server.base() + "/acme/app/-/merge_requests/17";
+  review.url = url;
+  const auto read = [&](int last) {
+    const auto note = [](int id, const QString& who) {
+      return QJsonObject{{"id", id},
+                         {"type", "DiffNote"},
+                         {"body", "Please reply"},
+                         {"author", QJsonObject{{"username", who}}},
+                         {"created_at", QDateTime::currentDateTimeUtc().addSecs(id - 1000).toString(Qt::ISODate)},
+                         {"system", false},
+                         {"resolvable", true},
+                         {"resolved", false}};
+    };
+    const QJsonArray notes{note(101, "ira"), note(102, "fin"), note(last, "ira")};
+    const QJsonArray rows{QJsonObject{{"id", "d1"}, {"individual_note", false}, {"notes", notes}}};
+    const auto body = QString::fromUtf8(QJsonDocument(rows).toJson(QJsonDocument::Compact));
+    return app_->setMrThreadsForTest(lab, url, "Review", "fin", {}, "fin", body);
+  };
+  app_->mergeExternalTasks(lab, "gitlab-", {review}, true);
+  ASSERT_TRUE(read(103));
+  const auto first = QStringLiteral("gitlab-MR17");
+  const auto popup = app_->mrThreadsOf(first).value(0).toMap();
+  ASSERT_EQ(popup.value("id").toString(), "d1");
+  const auto wait = app_->mrWaitRows().value(0).toMap();
+  ASSERT_EQ(wait.value("url").toString(), url);
+  ASSERT_TRUE(app_->snoozeMrWait(url, wait));
+  ASSERT_TRUE(app_->ignoreMrThread(url, "d1", popup));
+  ASSERT_TRUE(select("add", "Consulting"));
+  auto cfg = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(lab).toObject();
+  cfg.insert("host", server.base());
+  writeConfig(lab, cfg);
+  app_->setIntegrationSecret(lab, "token", "second-pat");
+  app_->connectIntegrationManually(lab);
+  app_->mergeExternalTasks(lab, "gitlab-", {review}, true);
+  ASSERT_TRUE(read(103));
+  const auto second = QStringLiteral("gitlab-MR17-2");
+  EXPECT_TRUE(app_->mrThreadsOf(first).isEmpty());
+  EXPECT_TRUE(app_->mrThreadsBrief(first).isEmpty());
+  EXPECT_TRUE(app_->reviewConversations(first).isEmpty());
+  EXPECT_EQ(app_->reviewConversations(second).size(), 1);
+  EXPECT_EQ(app_->mrThreadsBrief(second).value("count").toInt(), 1);
+  EXPECT_FALSE(app_->mrWaitSnoozed(url));
+  EXPECT_FALSE(app_->snoozeMrWait(url, wait));
+  EXPECT_FALSE(app_->unignoreMrThread(url, "d1", popup));
+  EXPECT_FALSE(app_->ignoreMrThread(url, "d1", popup));
+  const auto now = app_->mrThreadsOf(second).value(0).toMap();
+  ASSERT_EQ(now.value("id").toString(), "d1");
+  ASSERT_TRUE(read(104));
+  EXPECT_FALSE(app_->ignoreMrThread(url, "d1", now)) << "the menu predates the new reply";
+  ASSERT_TRUE(select("primary"));
+  ASSERT_TRUE(read(103));
+  EXPECT_TRUE(app_->mrWaitSnoozed(url));
+  EXPECT_TRUE(app_->mrThreadsOf(first).value(0).toMap().value("ignored").toBool());
+  EXPECT_TRUE(app_->mrThreadsOf(second).isEmpty());
 }
 
 TEST_F(TrackerWrites, ASharedGitlabMergeRequestKeepsItsOwnHeadAndDraftInEachConnection) {
@@ -1942,6 +2060,46 @@ TEST_F(TrackerWrites, ASharedKeyNeedsTheRightJiraOriginAndContextEvenWhenTheBran
   EXPECT_EQ(app_->reviewTarget(jira + QStringLiteral("-2")).value(QStringLiteral("url")).toString(), review.url);
 }
 
+TEST_F(TrackerWrites, ASharedKeyInTwoJiraConnectionsStillNeedsTheOriginFromTheReview) {
+  const auto& server = FakeHttpServer{};
+  const auto jira = QStringLiteral("jira");
+  app_->setIntegrationSecret(jira, "token", "first-pat");
+  writeConfig(jira, {{"connected", true}, {"profileId", app_->activeProfileId()}, {"baseUrl", server.base() + "/corp"}});
+  auto ticket = jiraIssue("HT-77");
+  ticket.url = server.base() + "/corp/browse/HT-77";
+  app_->mergeExternalTasks(jira, "jira-", {ticket}, true);
+  const auto first = QStringLiteral("jira-HT-77");
+  auto review = reviewFor("HT-77", "opened");
+  review.details.insert("sourceBranch", "fix/ht-77-report");
+  const auto pull = [&] {
+    app_->mergeExternalTasks("gitlab", "gitlab-", {review}, true);
+  };
+  pull();
+  EXPECT_EQ(app_->reviewTarget(first).value("url").toString(), review.url);
+  const auto add = app_->trackerConnectionChange(jira, "add", "Consulting");
+  ASSERT_TRUE(app_->changeTrackerConnection(jira, "add", "Consulting", add.value("key").toString()));
+  auto cfg = QJsonDocument::fromJson(app_->appSettingsJson().toUtf8()).object().value("integrations").toObject().value(jira).toObject();
+  cfg.insert("baseUrl", server.base() + "/other");
+  writeConfig(jira, cfg);
+  ticket.url = server.base() + "/other/browse/HT-77";
+  app_->mergeExternalTasks(jira, "jira-", {ticket}, true);
+  const auto second = QStringLiteral("jira-HT-77-2");
+  ASSERT_NE(task(second), nullptr);
+  pull();
+  EXPECT_TRUE(app_->reviewTarget(first).isEmpty());
+  EXPECT_TRUE(app_->reviewTarget(second).isEmpty());
+  ASSERT_NE(task("gitlab-MR17"), nullptr);
+  EXPECT_FALSE(task("gitlab-MR17")->archived);
+  review.body = "Related: " + server.base() + "/corp/browse/HT-77";
+  pull();
+  EXPECT_TRUE(app_->reviewTarget(first).isEmpty());
+  EXPECT_TRUE(app_->reviewTarget(second).isEmpty());
+  review.body = "Related: " + ticket.url;
+  pull();
+  EXPECT_TRUE(app_->reviewTarget(first).isEmpty());
+  EXPECT_EQ(app_->reviewTarget(second).value("url").toString(), review.url);
+}
+
 TEST_F(TrackerWrites, SeveralReviewsOnOneJiraTicketSurviveProfileChangesAndNeverOverwriteLocalEdits) {
   const auto key = QStringLiteral("HT-78");
   const auto jira = QStringLiteral("jira-HT-78");
@@ -1968,6 +2126,81 @@ TEST_F(TrackerWrites, SeveralReviewsOnOneJiraTicketSurviveProfileChangesAndNever
   EXPECT_EQ(task(jira)->local.reviewLinks.size(), 1);
   EXPECT_EQ(app_->reviewTarget(jira).value(QStringLiteral("url")).toString(), second.url);
   EXPECT_EQ(task(jira)->local.notes, QStringLiteral("my note"));
+}
+
+TEST_F(TrackerWrites, DesktopCiClickOpensTheFailedFoldAcrossProfilesAndCannotFollowANewerAttempt) {
+  const auto profile = app_->activeProfileId();
+  const auto key = QStringLiteral("HT-78");
+  const auto jira = QStringLiteral("jira-HT-78");
+  app_->mergeExternalTasks("jira", "jira-", {jiraIssue(key)}, false);
+  auto first = reviewFor(key, "opened");
+  first.details.insert("headSha", "aaa");
+  first.details.insert("ciHead", "aaa");
+  first.details.insert("ciRef", "43");
+  first.details.insert("mine", true);
+  first.details.insert("roles", QJsonArray{"author"});
+  first.details.insert("pipeline", "success");
+  auto second = first;
+  second.project = "acme/jobs";
+  second.url = "https://gitlab.example.com/acme/jobs/-/merge_requests/17";
+  second.details.insert("headSha", "bbb");
+  second.details.insert("ciHead", "bbb");
+  second.details.insert("ciRef", "44");
+  second.details.insert("pipeline", "running");
+  const auto pull = [&] {
+    app_->mergeExternalTasks("gitlab", "gitlab-", {first, second}, true);
+  };
+  pull();
+  QString firstId;
+  const auto rows = app_->inboxReviews().value("rows").toList();
+  for(const auto& item : rows) {
+    if(item.toMap().value("url").toString() == first.url) {
+      firstId = item.toMap().value("id").toString();
+    }
+  }
+  ASSERT_FALSE(firstId.isEmpty());
+  ASSERT_FALSE(app_->openInboxReview(firstId, "ci").isEmpty());
+  const auto& messages = QSignalSpy(app_.get(), &AppController::notification);
+  QSignalSpy clicked(app_.get(), &AppController::ciInboxRequested);
+  const auto& wrong = QSignalSpy(app_.get(), &AppController::openTaskRequested);
+  second.details.insert("pipeline", "failed");
+  pull();
+  ASSERT_EQ(app_->reviewTarget(jira).value("url").toString(), first.url);
+  QString route;
+  for(const auto& message : messages) {
+    if(message.at(2).toString() == "ci") {
+      route = message.at(3).toString();
+    }
+  }
+  ASSERT_FALSE(route.isEmpty());
+  ASSERT_FALSE(app_->createProfile("away").isEmpty());
+  app_->reminderAction(route, "open");
+  ASSERT_EQ(clicked.count(), 1);
+  EXPECT_EQ(wrong.count(), 0);
+  const auto target = clicked.takeFirst();
+  EXPECT_EQ(target.at(0).toString(), profile);
+  const auto open = [&] {
+    return app_->inboxAction(target.at(1).toString(), target.at(2).toString(), "ciNotification");
+  };
+  EXPECT_TRUE(open().isEmpty());
+  app_->setActiveProfileId(profile);
+  const auto item = open();
+  EXPECT_EQ(item.value("taskId").toString(), jira);
+  EXPECT_EQ(item.value("url").toString(), second.url);
+  EXPECT_EQ(app_->reviewTarget(jira).value("url").toString(), second.url);
+  EXPECT_EQ(app_->ciOf(jira).value("pipeline").toString(), "44");
+  EXPECT_EQ(app_->ciOf(jira).value("state").toString(), "failed");
+  second.details.insert("ciRef", "45");
+  second.details.insert("pipeline", "running");
+  pull();
+  EXPECT_TRUE(open().isEmpty());
+  app_->reminderAction(route, "open");
+  EXPECT_EQ(clicked.count(), 0);
+  second.details.insert("pipeline", "failed");
+  pull();
+  EXPECT_TRUE(open().isEmpty());
+  app_->reminderAction(route, "open");
+  EXPECT_EQ(clicked.count(), 0);
 }
 
 TEST_F(TrackerWrites, InboxReviewOpensTheExactFoldedRequestAndRejectsAnOldRevisionOrWorkspace) {

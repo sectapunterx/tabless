@@ -408,6 +408,11 @@ profiles. To transfer a single work profile, use profile export instead.
    Keep the first device's local data until you verify the result there.
    **Auto-sync** runs every ten minutes while the app is open.
 
+Running timers stay on the device where you started them. Stop the timer there
+and sync to share the completed session. If the other computer removed or
+replaced the task, stop the timer before retrying sync. You can then review
+the deletion alongside your recorded time.
+
 As of 0.14.1 the complete notebook and Docs are included. Previous automatic
 permissions pause until you review this scope. Adding, removing or replacing a
 profile, restoring a backup or changing the attachment setting also requires
@@ -424,6 +429,13 @@ If you edit during a sync, keep
 your changes on this computer and sync again to reconcile them. Check for
 missing files on the source device if the result reports skipped attachments.
 For scripts see [Git sync from the command line](CLI.md#git-sync).
+
+Two devices can create independent profiles with the same ID. When their
+creation dates differ, Git sync asks whether to keep them separate or combine
+their records. **Keep separate** keeps local connections on their current
+profile. The two profiles can have different IDs on each device. On a new
+device, choose **Use Git profile** to replace the empty default with the
+existing profile. Review any remaining conflicts, then sync again.
 
 ## File format versions
 

@@ -502,6 +502,7 @@ TestCase {
     }
 
     function test_revoking_write_access_flushes_the_last_keystroke_and_preserves_line_endings() {
+        failOnWarning(/Binding loop detected/);
         const id = ticket("pause");
         api.can = true;
         api.writeOn = true;

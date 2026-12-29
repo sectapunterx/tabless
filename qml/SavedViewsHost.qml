@@ -168,12 +168,13 @@ Item {
     }
     // Ctrl S in the command line saves what it says, not the filter on
     // screen, and leaves that filter alone, saved or cancelled (A3-15).
-    function openSaveQuery(query) {
+    function openSaveQuery(query, includeArchived) {
         const s = root.currentState();
         s.query = String(query || "").trim();
         s.priorities = [];
         nameDialog.targetId = "";
         nameDialog.paletteQuery = true;
+        nameDialog.includeArchived = !!includeArchived;
         nameDialog.openFor("save", root.suggestName(s), s.query, AppController.savedViews.length + 1);
     }
     function openRename(id) {
@@ -212,6 +213,7 @@ Item {
         // Opened from the command line: the view is its query alone and the
         // filters on screen stay as they are.
         property bool paletteQuery: false
+        property bool includeArchived: false
         onNamed: (name) => {
             if (nameDialog.mode === "rename") {
                 AppController.renameSavedView(nameDialog.targetId, name);
@@ -230,7 +232,7 @@ Item {
             st.query = nameDialog.query.trim();
             if (nameDialog.paletteQuery) {
                 st.priorities = [];
-                st.archived = false;
+                st.archived = nameDialog.includeArchived;
                 st.showDone = false;
                 AppController.saveView(name, st);
                 return;

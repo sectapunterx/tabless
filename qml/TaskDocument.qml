@@ -40,9 +40,17 @@ FocusScope {
     // The task as the model has it now. Re-read on every change to the
     // tasks, so a pull or an undo shows here at once.
     property int _rev: 0
+    // Revoking permission flushes the last input synchronously. The local
+    // draft emits dataChanged inside that same permission binding, so read
+    // its updated model on the next frame, after the editor has closed.
+    property bool _revokingEdit: false
+    Timer { id: reloadAfterDraft; interval: 0; onTriggered: root._rev++ }
     Connections {
         target: AppController.tasks
-        function onDataChanged() { root._rev++; }
+        function onDataChanged() {
+            if (root._revokingEdit) reloadAfterDraft.restart();
+            else root._rev++;
+        }
         function onRowsRemoved() { root._rev++; }
         function onRowsInserted() { root._rev++; }
         function onLayoutChanged() { root._rev++; }
@@ -252,8 +260,13 @@ FocusScope {
         if (root._canEdit) {
             Qt.callLater(root._resumeTrackerDrafts);
         } else {
-            if (root.descEditing) descEditor.flush();
-            root._stashTrackerDrafts();
+            root._revokingEdit = true;
+            try {
+                if (root.descEditing) descEditor.flush();
+                root._stashTrackerDrafts();
+            } finally {
+                root._revokingEdit = false;
+            }
             if (root._titleEdited) {
                 root._loading = true;
                 titleField.text = root.task.title || "";

@@ -8,6 +8,8 @@
 
 #include "board/Rank.h"
 #include "integrations/SmartChecklist.h"
+#include "integrations/TrackerConnections.h"
+#include "integrations/TrackerMerge.h"
 #include "local/Checklist.h"
 #include "local/Effective.h"
 #include "local/IssueIndex.h"
@@ -1139,6 +1141,23 @@ QString recoveryPrefix(const QString& field) {
   return QStringLiteral("local/recovery/") + field + QChar('/');
 }
 
+// A card can still refer to the previous pull while a new query is in
+// flight. Resolve its own slot, including inactive connections. The
+// fingerprint uses only account fields, never a secret or the filter.
+QString inputOwner(const Task& task, const QVariantMap& settings) {
+  namespace conn = heap::integrations::connections;
+  const auto prefix = conn::scopePrefix(task.externalMeta.scope);
+  const auto slot = prefix.isEmpty() ? QStringLiteral("primary") : prefix.chopped(1);
+  auto cfg = settings.value(QStringLiteral("integrations")).toMap().value(task.externalProvider).toMap();
+  if(slot != cfg.value(QStringLiteral("connectionId"), QStringLiteral("primary")).toString()) {
+    cfg = cfg.value(QStringLiteral("savedConnections")).toMap().value(slot).toMap();
+  }
+  if(cfg.isEmpty() || !conn::valid(slot) || slot != cfg.value(QStringLiteral("connectionId"), QStringLiteral("primary")).toString()) {
+    return {};
+  }
+  return conn::accountScope(task.externalProvider, cfg, slot);
+}
+
 void applyInput(Task& task, const QString& field, const QString& text) {
   auto& local = task.local;
   if(field == QLatin1String("comment")) {
@@ -1161,9 +1180,15 @@ QVariantMap AppController::taskInput(const QString& id, const QString& field) co
   const auto& task = m_tasks.items().at(row);
   const auto& local = task.local;
   const auto& drafts = local.trackerDrafts;
+  namespace conn = heap::integrations::connections;
+  const auto owner = conn::supported(task.externalProvider) && !task.externalUrl.isEmpty() && !task.externalId.isEmpty()
+                         ? inputOwner(task, settingsMap())
+                         : QString();
+  const auto scope = owner.isEmpty() ? task.externalMeta.scope : conn::scopePrefix(task.externalMeta.scope);
   QVariantMap input{{QStringLiteral("field"), field},
                     {QStringLiteral("taskId"), id},
-                    {QStringLiteral("address"), commentCacheKey(task)},
+                    {QStringLiteral("address"), heap::integrations::ticketAddress(activeProfileId(), task, scope)},
+                    {QStringLiteral("owner"), owner},
                     {QStringLiteral("kind"), task.externalMeta.details.value(QStringLiteral("kind")).toString()}};
   if(field == QLatin1String("comment")) {
     input.insert(QStringLiteral("value"), local.commentDraft);
@@ -1183,8 +1208,12 @@ QVariantMap AppController::taskInput(const QString& id, const QString& field) co
   const auto prefix = recoveryPrefix(field);
   for(auto it = drafts.constBegin(); it != drafts.constEnd(); ++it) {
     if(it.key().startsWith(prefix)) {
+      const auto entry = it.value().toObject();
+      if(entry.contains(QStringLiteral("owner")) && entry.value(QStringLiteral("owner")).toString() != owner) {
+        continue;
+      }
       input.insert(QStringLiteral("conflict"), it.key());
-      input.insert(QStringLiteral("other"), it.value().toObject().value(QStringLiteral("value")).toString());
+      input.insert(QStringLiteral("other"), entry.value(QStringLiteral("value")).toString());
       break;
     }
   }
@@ -1200,19 +1229,33 @@ bool AppController::saveTaskInput(const QString& id, const QVariantMap& original
     return false;
   }
   Task task = m_tasks.items().at(m_tasks.indexOfId(id));
+  const auto owner = original.value("owner").toString();
+  const bool ownerChanged = current.value("owner").toString() != owner;
   const auto recover = [&](const QString& name, const QString& alternative) {
     const auto live = name == field ? current : taskInput(id, name);
-    if(alternative != live.value("other").toString() || !live.contains("conflict")) {
-      task.local.trackerDrafts.insert(recoveryPrefix(name) + QUuid::createUuid().toString(QUuid::WithoutBraces),
-                                      QJsonObject{{QStringLiteral("value"), alternative}});
+    if(ownerChanged || alternative != live.value("other").toString() || !live.contains("conflict")) {
+      QJsonObject entry{{QStringLiteral("value"), alternative}};
+      if(!owner.isEmpty()) {
+        entry.insert(QStringLiteral("owner"), owner);
+      }
+      task.local.trackerDrafts.insert(recoveryPrefix(name) + QUuid::createUuid().toString(QUuid::WithoutBraces), entry);
       m_tasks.upsert(task);
       scheduleSave();
     }
-    emit toast(tr_("local.input.both"), QStringLiteral("warning"));
+    emit toast(ownerChanged ? tr_("local.input.owner") : tr_("local.input.both"), QStringLiteral("warning"));
     return false;
   };
   const bool changed = current.value("value") != original.value("value") || current.value("rows") != original.value("rows");
   const auto itemId = original.value("itemId").toString();
+  if(ownerChanged) {
+    // Same physical card, different credentials. Only the original account
+    // may recover this keystroke. A line edit recovers as an unlinked step.
+    if(owner.isEmpty()) {
+      emit toast(tr_("local.input.changed"), QStringLiteral("warning"));
+      return false;
+    }
+    return recover(itemId.isEmpty() ? field : QStringLiteral("step"), text);
+  }
   if(field == QLatin1String("plan") && !itemId.isEmpty()) {
     const auto value = text.trimmed();
     const auto previous = original.value("itemText").toString();
@@ -1371,16 +1414,6 @@ heap::query::TaskQuery AppController::compileTaskQuery_(const QString& text) con
 
 namespace {
 
-// An older task may still have a total without any session. Give that
-// synthetic row a stable address so a subsequent edit finds the same row.
-void materializeSessions(QVector<TimerSession>& entries, int tracked) {
-  const auto originalSize = entries.size();
-  heap::local::sessions::adoptTotal(entries, tracked);
-  if(entries.size() > originalSize) {
-    entries.first().id = QStringLiteral("legacy-undated-%1").arg(entries.first().seconds);
-  }
-}
-
 bool pendingWorklog(const Task& task, const QString& sessionId) {
   const auto entries = task.local.worklogs.value(sessionId).toArray();
   return std::any_of(entries.cbegin(), entries.cend(), [](const QJsonValue& entry) {
@@ -1399,7 +1432,7 @@ QVariantList AppController::taskSessions(const QString& id, bool checkOverlaps) 
   const Task& t = m_tasks.items().at(row);
   QVector<TimerSession> xs = t.local.sessions;
   // What the task tracked before sessions shows as one undated line.
-  materializeSessions(xs, t.trackedSeconds);
+  heap::local::sessions::adoptTotal(xs, t.trackedSeconds);
   QSet<QString> overlaps;
   if(checkOverlaps && !xs.isEmpty()) {
     const auto journal = heap::local::sessions::journal(m_tasks.items(), QDateTime::currentDateTime());
@@ -1447,7 +1480,7 @@ bool AppController::addTaskSession(const QString& id, const QDateTime& start, co
   }
   const UndoScope scope(this, tr_("undo.timer").arg(id));
   Task t = m_tasks.items().at(row);
-  materializeSessions(t.local.sessions, t.trackedSeconds);
+  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
   heap::local::sessions::record(t.local.sessions, start, end);
   t.trackedSeconds = heap::local::sessions::total(t.local.sessions);
   m_tasks.upsert(t);
@@ -1465,7 +1498,7 @@ bool AppController::updateTaskSession(const QString& id, const QString& sessionI
     emit toast(tr_("worklog.pending"), QStringLiteral("warning"));
     return false;
   }
-  materializeSessions(t.local.sessions, t.trackedSeconds);
+  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
   if(sessionId.isEmpty() || std::count_if(t.local.sessions.cbegin(), t.local.sessions.cend(), [&](const TimerSession& s) {
                               return s.id == sessionId;
                             }) != 1) {
@@ -1496,7 +1529,7 @@ void AppController::removeTaskSession(const QString& id, const QString& sessionI
     emit toast(tr_("worklog.pending"), QStringLiteral("warning"));
     return;
   }
-  materializeSessions(t.local.sessions, t.trackedSeconds);
+  heap::local::sessions::adoptTotal(t.local.sessions, t.trackedSeconds);
   const auto before = t.local.sessions.size();
   t.local.sessions.removeIf([&](const TimerSession& s) {
     return s.id == sessionId;

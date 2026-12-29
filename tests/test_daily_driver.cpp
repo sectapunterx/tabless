@@ -12,6 +12,7 @@
 #include "cli/CliCore.h"
 #include "cli/CliExecutor.h"
 #include "git/RepoDiscovery.h"
+#include "local/Sessions.h"
 #include "markdown/MarkdownEditorController.h"
 #include "notes/MeetingNotes.h"
 #include "platform/DeepLink.h"
@@ -19,6 +20,7 @@
 #include "storage/Attachments.h"
 #include "sync/GitSyncEngine.h"
 #include "sync/GitSyncPolicy.h"
+#include "sync/SyncSerializer.h"
 
 #include <QApplication>
 #include <QDate>
@@ -359,6 +361,351 @@ TEST(GitSyncEngine, TwoDevicesKeepBothNotesDocsAndOnlyConsentedFiles) {
   EXPECT_FALSE(stopped.pushed);
 }
 
+TEST(GitSyncEngine, OnlyTheStartingDeviceKeepsItsRunningClock) {
+  using namespace heap::sync;
+  const auto start = QDateTime::fromString("2026-03-16T08:30:42.123Z", Qt::ISODate);
+  Profile profile;
+  profile.id = "work";
+  profile.createdAt = start.addDays(-1);
+  Task first;
+  first.id = "APP-1";
+  Task second;
+  second.id = "APP-2";
+  profile.tasks = {first, second};
+  SyncStateBundle base;
+  base.profiles = {profile};
+  auto laptop = base;
+  auto office = base;
+  laptop.profiles[0].tasks[0].timerStartedAt = start;
+  office.profiles[0].tasks[1].timerStartedAt = start.addSecs(120);
+  office.profiles[0].tasks[0].title = "Edit at work";
+  const auto here = mergeBundles(base, laptop, office);
+  ASSERT_TRUE(here.error.isEmpty()) << here.error.toStdString();
+  ASSERT_TRUE(here.conflicts.isEmpty());
+  ASSERT_EQ(here.merged.profiles.size(), 1);
+  const auto& tasks = here.merged.profiles.first().tasks;
+  ASSERT_EQ(tasks.size(), 2);
+  EXPECT_EQ(tasks.first().timerStartedAt, start);
+  EXPECT_EQ(tasks.first().title, "Edit at work");
+  EXPECT_FALSE(tasks.last().timerStartedAt.isValid());
+  EXPECT_EQ(tasks.first().trackedSeconds, 0);
+  EXPECT_TRUE(tasks.first().local.sessions.isEmpty());
+
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  QString error;
+  ASSERT_TRUE(writeBundleToDir(tmp.path(), here.merged, &error)) << error.toStdString();
+  ASSERT_TRUE(saveSyncBase(tmp.path(), here.merged, &error)) << error.toStdString();
+  for(const auto* name : {"profiles/work.json", "base.json"}) {
+    QFile file(tmp.filePath(name));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_FALSE(file.readAll().contains(start.toString(Qt::ISODateWithMs).toUtf8()));
+  }
+  // An old peer may still send an open start time. Never start, stop or
+  // estimate an interval on its behalf.
+  QFile old(tmp.filePath("profiles/work.json"));
+  ASSERT_TRUE(old.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  const auto bytes = SyncSerializer::serializeProfile(here.merged.profiles.first());
+  ASSERT_EQ(old.write(bytes), bytes.size());
+  old.close();
+  const auto wire = readBundleFromDir(tmp.path(), &error);
+  ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+  ASSERT_EQ(wire.profiles.size(), 1);
+  ASSERT_EQ(wire.profiles.first().tasks.size(), 2);
+  EXPECT_FALSE(wire.profiles.first().tasks.first().timerStartedAt.isValid());
+  const auto there = mergeBundles(base, office, wire);
+  ASSERT_TRUE(there.error.isEmpty()) << there.error.toStdString();
+  ASSERT_TRUE(there.conflicts.isEmpty());
+  ASSERT_EQ(there.merged.profiles.first().tasks.size(), 2);
+  EXPECT_FALSE(there.merged.profiles.first().tasks.first().timerStartedAt.isValid());
+  EXPECT_EQ(there.merged.profiles.first().tasks.last().timerStartedAt, start.addSecs(120));
+}
+
+TEST(GitSyncEngine, TwoOfflineIntervalsShareOneLegacyBalanceAndNoElapsedGuess) {
+  using namespace heap::sync;
+  namespace sessions = heap::local::sessions;
+  const auto start = QDateTime::fromString("2026-03-16T08:30:42Z", Qt::ISODate);
+  Task task;
+  task.id = "APP-1";
+  task.trackedSeconds = 120;
+  Profile profile;
+  profile.id = "work";
+  profile.createdAt = start.addDays(-1);
+  profile.tasks = {task};
+  SyncStateBundle base;
+  base.profiles = {profile};
+  const auto finished = [&](const QString& id, const QDateTime& from, int seconds) {
+    auto result = base;
+    auto& card = result.profiles[0].tasks[0];
+    sessions::adoptTotal(card.local.sessions, card.trackedSeconds);
+    card.local.sessions.append(TimerSession{id, from, from.addSecs(seconds), 0});
+    card.trackedSeconds = sessions::total(card.local.sessions);
+    return result;
+  };
+  auto laptop = finished("a", start, 60);
+  laptop.profiles[0].tasks[0].timerStartedAt = start.addSecs(7200);
+  for(const int seconds : {60, 75}) {
+    const auto office = finished("b", start.addSecs(3600), seconds);
+    const auto result = mergeBundles(base, laptop, office);
+    ASSERT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    ASSERT_TRUE(result.conflicts.isEmpty());
+    ASSERT_EQ(result.merged.profiles.size(), 1);
+    ASSERT_EQ(result.merged.profiles.first().tasks.size(), 1);
+    const auto& card = result.merged.profiles.first().tasks.first();
+    EXPECT_EQ(card.local.sessions.size(), 3);
+    EXPECT_EQ(card.trackedSeconds, 120 + 60 + seconds);
+    EXPECT_EQ(card.timerStartedAt, start.addSecs(7200));
+    const auto again = mergeBundles(office, office, result.merged);
+    ASSERT_TRUE(again.conflicts.isEmpty());
+    ASSERT_TRUE(again.error.isEmpty()) << again.error.toStdString();
+    const auto& peer = again.merged.profiles.first().tasks.first();
+    EXPECT_EQ(peer.trackedSeconds, card.trackedSeconds);
+    EXPECT_FALSE(peer.timerStartedAt.isValid());
+    EXPECT_EQ(peer.local.sessions, card.local.sessions);
+  }
+
+  // Two corrections to one interval cannot be combined into invented time.
+  const auto prior = finished("a", start, 60);
+  const auto left = finished("a", start.addSecs(15), 45);
+  const auto right = finished("a", start, 50);
+  const auto conflict = mergeBundles(prior, left, right);
+  ASSERT_EQ(conflict.conflicts.size(), 1);
+  EXPECT_TRUE(conflict.conflicts.first().path.endsWith("/local/sessions/a"));
+  const auto chosen = mergeBundles(prior, left, right, {{conflict.conflicts.first(), true}});
+  ASSERT_TRUE(chosen.conflicts.isEmpty());
+  ASSERT_TRUE(chosen.error.isEmpty());
+  EXPECT_EQ(chosen.merged.profiles.first().tasks.first().trackedSeconds, 170);
+
+  const auto zone = finished("z", start.toLocalTime(), 60);
+  const auto decoded = SyncSerializer::taskFromJson(SyncSerializer::taskToJson(zone.profiles.first().tasks.first()));
+  ASSERT_EQ(decoded.local.sessions.size(), 2);
+  EXPECT_NE(decoded.local.sessions.last().start.timeSpec(), Qt::LocalTime);
+  EXPECT_NE(decoded.local.sessions.last().end.timeSpec(), Qt::LocalTime);
+  EXPECT_EQ(decoded.local.sessions.last().start, start);
+  EXPECT_EQ(decoded.local.sessions.last().end, start.addSecs(60));
+}
+
+TEST(GitSyncEngine, ReplacingTheLocalClockOwnerRequiresStoppingItFirst) {
+  using namespace heap::sync;
+  const auto start = QDateTime::fromString("2026-03-16T08:30:42Z", Qt::ISODate);
+  Profile profile;
+  profile.id = "work";
+  profile.name = "Work";
+  profile.createdAt = start.addDays(-1);
+  Task task;
+  task.id = "APP-1";
+  task.title = "Local";
+  profile.tasks = {task};
+  SyncStateBundle base;
+  base.profiles = {profile};
+  auto local = base;
+  local.profiles[0].tasks[0].timerStartedAt = start;
+  auto removed = base;
+  removed.profiles[0].tasks.clear();
+  auto replaced = base;
+  replaced.profiles[0].tasks[0].externalUrl = "https://jira.invalid/browse/APP-1";
+  for(const auto& remote : {removed, replaced}) {
+    const auto result = mergeBundles(base, local, remote);
+    EXPECT_TRUE(result.error.contains("APP-1"));
+    EXPECT_TRUE(result.error.contains("work"));
+    EXPECT_EQ(result.merged.profiles, local.profiles);
+  }
+  auto server = base;
+  server.profiles[0].tasks[0].title = "Another new card";
+  const auto pending = mergeBundles(removed, local, server);
+  ASSERT_EQ(pending.conflicts.size(), 1);
+  const auto result = mergeBundles(removed, local, server, {{pending.conflicts.first(), true}});
+  EXPECT_TRUE(result.error.contains("APP-1"));
+  EXPECT_EQ(result.merged.profiles, local.profiles);
+}
+
+TEST(GitSyncEngine, RecreatedSlugNeedsAChoiceBeforeMergingTasksAndCalendarOwnership) {
+  using namespace heap::sync;
+  SyncStateBundle base;
+  Profile original;
+  original.id = "work";
+  original.name = "Work";
+  original.createdAt = QDateTime::fromString("2026-03-16T08:30:42.123Z", Qt::ISODate);
+  base.profiles = {original};
+  auto here = base;
+  auto there = base;
+  Task first;
+  first.id = "APP-10";
+  first.title = "Offline";
+  first.status = "todo";
+  Task second = first;
+  second.id = "APP-11";
+  second.title = "Second device";
+  second.local.related.append(LocalLink{"ref", "related", second.id, "work"});
+  here.profiles[0].tasks = {first};
+  there.profiles[0].createdAt = original.createdAt.addDays(7);
+  there.profiles[0].tasks = {second};
+  CalEvent event;
+  event.id = "meeting";
+  event.date = QDate(2026, 3, 28);
+  event.profileId = "work";
+  event.title = "Laptop";
+  event.rrule = "FREQ=WEEKLY";
+  CalEvent moved = event;
+  moved.id = "moved";
+  moved.masterId = event.id;
+  moved.rrule.clear();
+  moved.originalDate = event.date;
+  moved.date = moved.date.addDays(1);
+  here.events = {event, moved};
+  heap::notes::writeMeetingNotesMap(here.profiles[0], {{"ev:meeting@2026-03-28", "report"}});
+  event.title = "Office";
+  there.events = {event};
+
+  const auto pending = mergeBundles(base, here, there);
+  ASSERT_EQ(pending.conflicts.size(), 1);
+  EXPECT_EQ(pending.conflicts.first().path, "/profileIdentity/work");
+  EXPECT_EQ(pending.merged.profiles, here.profiles);
+  const QVector<MergeChoice> apart{{pending.conflicts.first(), false}};
+  auto changed = there;
+  changed.events[0].title = "Moved while comparing";
+  EXPECT_FALSE(mergeBundles(base, here, changed, apart).conflicts.isEmpty());
+  const auto kept = mergeBundles(base, here, there, apart);
+  ASSERT_TRUE(kept.error.isEmpty()) << kept.error.toStdString();
+  ASSERT_TRUE(kept.conflicts.isEmpty());
+  ASSERT_EQ(kept.merged.profiles.size(), 2);
+  EXPECT_EQ(kept.merged.profiles.first().id, "work");
+  EXPECT_EQ(kept.merged.profiles.first().tasks.first().id, "APP-10");
+  EXPECT_EQ(kept.merged.profiles.last().id, "work-2");
+  EXPECT_EQ(kept.merged.profiles.last().tasks.first().id, "APP-11");
+  EXPECT_EQ(kept.merged.profiles.last().tasks.first().local.related.first().profileId, "work-2");
+  EXPECT_NE(kept.merged.profiles.first().name, kept.merged.profiles.last().name);
+  ASSERT_EQ(kept.merged.events.size(), 3);
+  for(const auto& item : kept.merged.events) {
+    if(item.id == "meeting") {
+      EXPECT_EQ(item.title, "Office");
+      EXPECT_EQ(item.profileId, "work-2");
+    } else {
+      EXPECT_EQ(item.profileId, "work");
+      if(item.id == "moved") {
+        EXPECT_FALSE(item.masterId.isEmpty());
+        EXPECT_NE(item.masterId, "meeting");
+        const auto key = heap::notes::meetingNoteKey(item.masterId, {}, item.originalDate);
+        EXPECT_EQ(heap::notes::meetingNotesMap(kept.merged.profiles.first()).value(key).toString(), "report");
+      }
+    }
+  }
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  QString error;
+  ASSERT_TRUE(writeBundleToDir(tmp.path(), kept.merged, &error)) << error.toStdString();
+  const auto wire = readBundleFromDir(tmp.path(), &error);
+  ASSERT_TRUE(error.isEmpty()) << error.toStdString();
+  EXPECT_TRUE(wire.profileAliases.isEmpty());
+  for(const auto& item : wire.events) {
+    EXPECT_EQ(item.profileId, item.id == "meeting" ? "work" : "work-2");
+  }
+  const auto again = mergeBundles(kept.merged, kept.merged, wire);
+  EXPECT_TRUE(again.conflicts.isEmpty());
+  EXPECT_TRUE(again.error.isEmpty());
+  EXPECT_EQ(again.merged.profiles, kept.merged.profiles);
+  EXPECT_EQ(again.merged.events, kept.merged.events);
+  const auto secondDevice = mergeBundles(there, there, wire);
+  EXPECT_TRUE(secondDevice.conflicts.isEmpty());
+  EXPECT_TRUE(secondDevice.error.isEmpty());
+  EXPECT_EQ(secondDevice.merged.profiles.size(), 2);
+}
+
+TEST(GitSyncEngine, ProfileIdentityRecognizesInstantsLegacyDatesAndPrivateDefaults) {
+  using namespace heap::sync;
+  SyncStateBundle local;
+  Profile p;
+  p.id = "default";
+  p.name = "Personal";
+  p.createdAt = QDateTime::fromString("2026-03-16T08:30:42.125Z", Qt::ISODate);
+  local.profiles = {p};
+  auto remote = local;
+  remote.profiles[0].createdAt = QDateTime::fromString("2026-03-16T13:30:42.125+05:00", Qt::ISODate);
+  EXPECT_TRUE(mergeBundles({}, local, remote).conflicts.isEmpty());
+  remote.profiles[0].createdAt = QDateTime::fromString("2026-03-16T08:30:42", Qt::ISODate);
+  EXPECT_TRUE(mergeBundles({}, local, remote).conflicts.isEmpty());
+  remote.profiles[0].createdAt = {};
+  EXPECT_TRUE(mergeBundles(local, local, remote).conflicts.isEmpty());
+  Note note;
+  note.id = "portable";
+  note.title = "Team";
+  note.body = "Shared notes";
+  remote.profiles[0].notes = {note};
+  const auto privateDefault = mergeBundles({}, local, remote);
+  ASSERT_EQ(privateDefault.conflicts.size(), 1);
+  EXPECT_FALSE(privateDefault.conflicts.first().localValue.toObject().value("empty").toBool());
+  local.defaultUnbound = true;
+  const auto clean = mergeBundles({}, local, remote);
+  ASSERT_EQ(clean.conflicts.size(), 1);
+  EXPECT_TRUE(clean.conflicts.first().localValue.toObject().value("empty").toBool());
+  const auto adopted = mergeBundles({}, local, remote, {{clean.conflicts.first(), true}});
+  ASSERT_TRUE(adopted.conflicts.isEmpty());
+  ASSERT_EQ(adopted.merged.profiles.size(), 1);
+  ASSERT_EQ(adopted.merged.profiles.first().notes.size(), 1);
+  EXPECT_EQ(adopted.merged.profiles.first().notes.first().body, "Shared notes");
+  local.profiles[0].docsState = R"({"snippets":[{"id":"private"}]})";
+  const auto changed = mergeBundles({}, local, remote, {{clean.conflicts.first(), true}});
+  ASSERT_EQ(changed.conflicts.size(), 1);
+  EXPECT_FALSE(changed.conflicts.first().localValue.toObject().value("empty").toBool());
+}
+
+TEST(GitSyncEngine, ProfileSeparationSurvivesALostPushAcknowledgementAndTheNextPull) {
+  using namespace heap::sync;
+  const auto git = QStandardPaths::findExecutable("git");
+  if(git.isEmpty()) {
+    GTEST_SKIP() << "git not found on PATH";
+  }
+  const QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const auto remote = tmp.filePath("sync.git");
+  ASSERT_EQ(QProcess::execute(git, {"init", "--bare", remote}), 0);
+  const auto run = [&](const QString& name, const SyncStateBundle& data, const GitSyncOptions& options) {
+    return runGitSync(
+        git, remote, tmp.filePath(name + "/work"), tmp.filePath(name + "/base"), data, QDateTime::currentDateTimeUtc(), options);
+  };
+  Profile profile;
+  profile.id = "work";
+  profile.name = "Work";
+  profile.createdAt = QDateTime::fromString("2026-03-15T10:00:00Z", Qt::ISODate);
+  SyncStateBundle first;
+  first.profiles = {profile};
+  auto other = first;
+  other.profiles[0].createdAt = profile.createdAt.addDays(2);
+  Task running;
+  running.id = "T-1";
+  running.timerStartedAt = profile.createdAt.addDays(3);
+  other.profiles[0].tasks.append(running);
+  ASSERT_TRUE(run("office", first, {}).ok);
+  const auto pending = run("home", other, {});
+  ASSERT_FALSE(pending.ok);
+  EXPECT_FALSE(pending.pushed);
+  ASSERT_EQ(pending.conflicts.size(), 1);
+  const auto combined = mergeBundles({}, other, first, {{pending.conflicts.first(), true}});
+  EXPECT_TRUE(combined.conflicts.isEmpty());
+  EXPECT_EQ(combined.merged.profiles.size(), 1);
+  GitSyncOptions defer;
+  defer.deferBase = true;
+  defer.choices = {{pending.conflicts.first(), false}};
+  const auto uploaded = run("home", other, defer);
+  ASSERT_TRUE(uploaded.ok) << uploaded.error.toStdString();
+  ASSERT_TRUE(uploaded.pushed);
+  const auto retry = run("home", other, {});
+  ASSERT_TRUE(retry.ok) << retry.error.toStdString();
+  ASSERT_EQ(retry.merged.profiles.size(), 2);
+  EXPECT_EQ(retry.merged.profiles.first().createdAt, other.profiles.first().createdAt);
+  ASSERT_EQ(retry.merged.profiles.first().tasks.size(), 1);
+  EXPECT_EQ(retry.merged.profiles.first().tasks.first().timerStartedAt, running.timerStartedAt);
+  const auto again = run("home", retry.merged, {});
+  ASSERT_TRUE(again.ok) << again.error.toStdString();
+  EXPECT_FALSE(again.pushed);
+  const auto office = run("office", first, {});
+  ASSERT_TRUE(office.ok) << office.error.toStdString();
+  ASSERT_EQ(office.merged.profiles.size(), 2);
+  EXPECT_EQ(office.merged.profiles.first().createdAt, first.profiles.first().createdAt);
+  ASSERT_EQ(office.merged.profiles.last().tasks.size(), 1);
+  EXPECT_FALSE(office.merged.profiles.last().tasks.first().timerStartedAt.isValid());
+}
+
 TEST(GitSyncEngine, OnlyNewIndependentLocalNumbersRequireAProfileSpecificRename) {
   using namespace heap::sync;
   SyncStateBundle base;
@@ -475,6 +822,8 @@ TEST(GitSyncEngine, MissingDraftColumnsPreserveExistingDataAndAnExplicitClearNee
   t.local.trackerDrafts.insert("jira", QJsonObject{{"value", "keep"}, {"version", "v1"}});
   t.local.issueDrafts.insert("gh", QJsonObject{{"pending", true}, {"title", "check before retry"}});
   t.local.worklogs.insert("session", QJsonArray{QJsonObject{{"id", "123"}, {"seconds", 30}}});
+  t.local.sessions.append(TimerSession{"session", {}, {}, 30});
+  t.trackedSeconds = 30;
   t.local.commentDraft = "reply";
   p.tasks.append(t);
   SyncStateBundle base;
@@ -512,6 +861,8 @@ TEST(GitSyncEngine, MissingDraftColumnsPreserveExistingDataAndAnExplicitClearNee
   EXPECT_EQ(result.title, "Other machine");
   EXPECT_EQ(result.local.notes, "remote notes");
   EXPECT_EQ(result.local.worklogs, t.local.worklogs);
+  EXPECT_EQ(result.local.sessions, t.local.sessions);
+  EXPECT_EQ(result.trackedSeconds, 30);
   EXPECT_EQ(result.local.issueDrafts, t.local.issueDrafts);
   EXPECT_EQ(result.local.trackerDrafts, local.profiles.first().tasks.first().local.trackerDrafts);
   EXPECT_EQ(result.local.commentDraft, t.local.commentDraft);

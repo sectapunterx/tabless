@@ -1,6 +1,7 @@
 #include "capture/CaptureParse.h"
 #include "chrono/ChronoParser.h"
 #include "query/CommandQuery.h"
+#include "query/ExpressionSyntax.h"
 
 #include <QRegularExpression>
 #include <QVariantMap>
@@ -73,16 +74,21 @@ CommandQuery parseCommandLine(const QString& text,
                               const QDateTime& now,
                               bool scheduledField) {
   CommandQuery out;
-  QString input = text.trimmed();
+  const QString input = text.trimmed();
   if(input.startsWith(QLatin1Char('>'))) {
     out.commandsOnly = true;
     out.text = input.mid(1).simplified();
     return out;
   }
+  if(requiresExpressionOrder(input)) {
+    out.expression = true;
+    out.text = input;
+    return out;
+  }
 
   static const QRegularExpression clauseRx(QStringLiteral("^-?[A-Za-z]+:\\S+$"));
   static const QRegularExpression priorityRx(QStringLiteral("^[pP]([0-3])$"));
-  static const QRegularExpression tagRx(QStringLiteral("^#(\\S+)$"));
+  static const QRegularExpression tagRx(QStringLiteral("^#(?!\\d+$)(\\S+)$"));
   static const QRegularExpression ruKeyRx(QStringLiteral("^(статус|приоритет):(\\S+)$"),
                                           QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
   static const QRegularExpression ticketRx(QStringLiteral("^[A-Za-z][A-Za-z0-9]*-\\d+$"));

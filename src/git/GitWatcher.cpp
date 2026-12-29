@@ -588,44 +588,67 @@ void GitWatcher::fetchCommitsAsync(const QString& repoPath) {
     return;
   }
   m_workingTreeChecks.insert(key);
-  // Compare email locally and publish only a Boolean. Worktrees share a
-  // history, including on an SSH server.
-  QList<QStringList> commands{{"log", "--all", "--no-color", "--max-count=200", "--pretty=format:%H%x1f%s%x1f%cI%x1f%aE"},
-                              {"config", "--get", "user.email"}};
+  // Worktrees share a history even over SSH. Keep the team's recent window
+  // for the ticket view, but a busy repository cannot be allowed to evict a
+  // developer's own previous working day from the standup.
+  const QStringList log{"log", "--all", "--no-color", "--no-show-signature", "--use-mailmap", "--pretty=format:%H%x1f%s%x1f%cI%x1f%aE"};
+  constexpr int recentLimit = 200;
+  QList<QStringList> commands{log + QStringList{QStringLiteral("--max-count=%1").arg(recentLimit)}, {"config", "--get", "user.email"}};
   if(runner->isRemote()) {
     commands.append({"rev-parse", "--path-format=absolute", "--git-common-dir"});
   }
-  runner->runBatch(commands,
-                   runner->isRemote() ? kRemoteGitTimeoutMs : kLocalGitTimeoutMs,
-                   [this, repoPath, key](const QList<GitResult>& out, const GitResult& transport) {
-                     m_workingTreeChecks.remove(key);
-                     if(!m_state.contains(repoPath)) {
-                       return;
-                     }
-                     if(m_refreshAgain.remove(key)) {
-                       fetchCommitsAsync(repoPath);
-                       return;
-                     }
-                     if(transport.code != 0 || out.size() < 2 || out.at(0).code != 0) {
-                       return;
-                     }
-                     const auto email = out.at(1).code == 0 ? QString::fromUtf8(out.at(1).out).trimmed() : QString();
-                     QString identity;
-                     if(auto spec = parseRemoteSpec(repoPath)) {
-                       if(out.size() > 2 && out.at(2).code == 0 && out.at(2).out.startsWith('/')) {
-                         spec->path = QString::fromUtf8(out.at(2).out).trimmed();
-                       }
-                       identity = spec->canonical();
-                     } else {
-                       identity = QFileInfo(m_configs.value(repoPath).commonGitDir).canonicalFilePath();
-                     }
-                     if(identity.isEmpty()) {
-                       identity = repoPath;
-                     }
-                     const auto repository =
-                         QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
-                     emit commitsUpdated(repoPath, m_matcher.groupCommitsByTask(out.at(0).out, email, repository));
-                   });
+  const int timeout = runner->isRemote() ? kRemoteGitTimeoutMs : kLocalGitTimeoutMs;
+  const auto finish = [this, repoPath, key](const QByteArray& rows, const QString& email, const QString& repository) {
+    m_workingTreeChecks.remove(key);
+    if(!m_state.contains(repoPath)) {
+      return;
+    }
+    if(m_refreshAgain.remove(key)) {
+      fetchCommitsAsync(repoPath);
+      return;
+    }
+    if(!repository.isEmpty()) {
+      // Only a Boolean for authorship is published, never anyone's email.
+      emit commitsUpdated(repoPath, m_matcher.groupCommitsByTask(rows, email, repository));
+    }
+  };
+  runner->runBatch(
+      commands, timeout, [this, repoPath, key, runner, log, timeout, finish](const QList<GitResult>& out, const GitResult& transport) {
+        if(transport.code != 0 || out.size() < 2 || out.at(0).code != 0 || m_refreshAgain.contains(key) || !m_state.contains(repoPath)) {
+          finish({}, {}, {});
+          return;
+        }
+        const auto email = out.at(1).code == 0 ? QString::fromUtf8(out.at(1).out).trimmed() : QString();
+        QString identity;
+        if(auto spec = parseRemoteSpec(repoPath)) {
+          if(out.size() > 2 && out.at(2).code == 0 && out.at(2).out.startsWith('/')) {
+            spec->path = QString::fromUtf8(out.at(2).out).trimmed();
+          }
+          identity = spec->canonical();
+        } else {
+          identity = QFileInfo(m_configs.value(repoPath).commonGitDir).canonicalFilePath();
+        }
+        if(identity.isEmpty()) {
+          identity = repoPath;
+        }
+        const auto repository = QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto recent = out.at(0).out;
+        if(recent.count('\n') < recentLimit - 1 || email.isEmpty() || email.contains(QLatin1Char('\n')) ||
+           email.contains(QLatin1Char('\r')) || email.contains(QChar::Null)) {
+          finish(recent, email, repository);
+          return;
+        }
+        // A work week may contain just one enabled weekday. Filter by author
+        // inside git so a monorepo's entire history never reaches the UI thread.
+        const auto since = QDate::currentDate().addDays(-8).startOfDay().toSecsSinceEpoch();
+        const QStringList mine{"--fixed-strings",
+                               "--regexp-ignore-case",
+                               QStringLiteral("--author=<%1>").arg(email),
+                               QStringLiteral("--since=@%1").arg(since)};
+        runner->run(log + mine, timeout, [finish, recent, email, repository](const GitResult& own) {
+          finish(own.code == 0 && !own.out.isEmpty() ? recent + '\n' + own.out : recent, email, repository);
+        });
+      });
 }
 
 void GitWatcher::readBranchDiff(const QString& repo,

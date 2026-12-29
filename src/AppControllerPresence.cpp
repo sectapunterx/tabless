@@ -465,6 +465,34 @@ void AppController::fireDueSnoozes(const QDateTime& now) {
 
 void AppController::openReminder(const QString& notificationId) {
   const auto [kind, ref] = heap::notify::parseRoutingId(notificationId);
+  if(kind == "ci" || kind == "ciPassed") {
+    if(!ref.startsWith("v2.")) {
+      // Older notifications named a task, which may stand for several MRs.
+      const auto profile = heap::notify::parseTaskRef(ref).first;
+      if(!profile.isEmpty() && profileIndexOf(profile) >= 0) {
+        emit ciInboxRequested(profile, {}, {});
+      } else {
+        emit showWindowRequested();
+      }
+      return;
+    }
+    const auto route = QJsonDocument::fromJson(QByteArray::fromBase64(ref.mid(3).toLatin1(), QByteArray::Base64UrlEncoding)).array();
+    const auto profile = route.size() == 3 ? route.at(0).toString() : QString();
+    const auto id = route.size() == 3 ? route.at(1).toString() : QString();
+    const auto revision = route.size() == 3 ? route.at(2).toString() : QString();
+    const auto item = m_inbox.rows().value(id);
+    if(profile.isEmpty() || profileIndexOf(profile) < 0 || id.isEmpty() != revision.isEmpty() ||
+       (!id.isEmpty() && (item.value("kind") != QLatin1String("ci") || item.value("profile") != profile ||
+                          item.value("revision") != revision || item.value("settled").toBool()))) {
+      emit showWindowRequested();
+      emit toast(tr_("remind.stale"), QStringLiteral("warning"));
+      return;
+    }
+    // Main settles unsaved edits before switching profiles. Revalidate the
+    // same revision there once the requested profile is active.
+    emit ciInboxRequested(profile, id, revision);
+    return;
+  }
   if(kind == QLatin1String("quickNote")) {
     const auto [profileId, location] = heap::notify::parseTaskRef(ref);
     const qsizetype slash = location.lastIndexOf(QLatin1Char('/'));

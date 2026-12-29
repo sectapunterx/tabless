@@ -146,7 +146,7 @@ struct Message {
   int failedCount = 0;
   int passedCount = 0;
   QStringList lines;  // "!7 cache the build"
-  QString taskId;     // what a click opens: the first failed, else the first
+  QString subject;    // single request's address; a batch opens the inbox
 };
 
 // The notifications of one batch: failed ones together, passed ones
@@ -160,19 +160,16 @@ inline QVector<Message> compose(const QVector<std::pair<Observation, News>>& new
     if(n == News::Failed) {
       ++failed.failedCount;
       failed.lines.append(o.title);
-      if(failed.taskId.isEmpty()) {
-        failed.taskId = o.taskId;
-      }
+      failed.subject = failed.failedCount == 1 ? o.key : QString();
     } else if(n == News::Passed) {
       ++passed.passedCount;
       passed.lines.append(o.title);
-      if(passed.taskId.isEmpty()) {
-        passed.taskId = o.taskId;
-      }
+      passed.subject = passed.passedCount == 1 ? o.key : QString();
     }
   }
   QVector<Message> out;
   if(summary && failed.failedCount > 0 && passed.passedCount > 0) {
+    failed.subject.clear();
     failed.passedCount = passed.passedCount;
     failed.lines.append(passed.lines);
     out.append(failed);

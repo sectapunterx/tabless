@@ -21,13 +21,11 @@
 
 namespace heap::attachments {
 
-namespace {
 void collectTextRefs(const QString& text, QSet<QString>* ids) {
   for(const QString& id : refsIn(text)) {
     ids->insert(id);
   }
 }
-}  // namespace
 
 void collectTaskRefs(const Task& t, QSet<QString>* ids) {
   for(const Attachment& a : t.attachments) {

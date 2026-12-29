@@ -23,6 +23,8 @@
 #include "people/PingTime.h"
 
 #include <QDesktopServices>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
 #include <QStandardPaths>
@@ -33,6 +35,10 @@ namespace {
 
 bool isOpenState(const QString& state) {
   return state == QLatin1String("open") || state == QLatin1String("opened");
+}
+
+QString threadProviderFromUrl(const QString& url) {
+  return QUrl(url).path().contains(QStringLiteral("/-/merge_requests/")) ? QStringLiteral("gitlab") : QStringLiteral("github");
 }
 
 // "Вчера" is "1 дн"; under a minute is still a minute ("написал 1 мин назад").
@@ -81,6 +87,7 @@ void AppController::noteThreadMrs(const QString& providerId, const QVector<heap:
   }
   QSet<QString> seen;
   const auto scope = scopeFingerprintFor(providerId);
+  const auto owner = heap::integrations::connections::accountScope(providerId, integrationConfig(providerId), scope);
   const auto* forge = reviewProvider(providerId);
   for(const heap::integrations::ExternalTask& ext : issues) {
     const QString kind = ext.details.value(QStringLiteral("kind")).toString();
@@ -93,6 +100,7 @@ void AppController::noteThreadMrs(const QString& providerId, const QVector<heap:
     ThreadMr mr;
     mr.profileId = activeProfileId();
     mr.scope = scope;
+    mr.owner = owner;
     mr.provider = providerId;
     mr.url = ext.url;
     mr.project = ext.project;
@@ -232,12 +240,17 @@ QString AppController::taskIdForMrUrl(const QString& url) const {
       return it.key();
     }
   }
-  const auto provider = url.contains(QStringLiteral("/-/merge_requests/")) ? QStringLiteral("gitlab") : QStringLiteral("github");
+  const auto provider = threadProviderFromUrl(url);
   const auto key = heap::integrations::connections::reviewKey(url, scopeFingerprintFor(provider));
+  QHash<QString, QString> jira;
   for(const Task& issue : m_tasks.items()) {
     if(issue.local.reviewLinks.contains(key)) {
+      if(jira.isEmpty()) {
+        jira = jiraIssuesByKey();
+      }
       const auto review = linkedReview(issue, key);
-      if(!review.url.isEmpty() && reviewFoldOn(review.provider) && review.scope == scopeFingerprintFor(review.provider)) {
+      if(!review.url.isEmpty() && reviewFoldOn(review.provider) && review.scope == scopeFingerprintFor(review.provider) &&
+         jira.value(review.issueAddress) == issue.id) {
         return issue.id;
       }
     }
@@ -250,11 +263,21 @@ QString AppController::mrUrlForTask(const QString& taskId) const {
   if(row < 0) {
     return {};
   }
-  const Task& t = m_tasks.items().at(row);
-  if(isReviewItem(t)) {
-    return t.externalUrl;
+  const auto& t = m_tasks.items().at(row);
+  const bool card = isReviewItem(t);
+  const auto fold = m_foldedReviews.constFind(taskId);
+  if(!card && fold == m_foldedReviews.cend()) {
+    return {};
   }
-  return m_foldedReviews.value(taskId).url;
+  const auto& url = card ? t.externalUrl : fold->url;
+  const auto& provider = card ? t.externalProvider : fold->provider;
+  const auto& scope = card ? t.externalMeta.scope : fold->scope;
+  const auto mr = m_threadMrs.constFind(url);
+  if(mr == m_threadMrs.cend() || mr->profileId != activeProfileId() || mr->provider != provider ||
+     (scope != mr->scope && !(scope.isEmpty() && ownsLegacyThreadMark(url)))) {
+    return {};
+  }
+  return url;
 }
 
 namespace {
@@ -365,7 +388,7 @@ QVariantList AppController::mrWaitRows() const {
   for(const Judged& j : std::as_const(judged)) {
     listed.insert(j.url);
     // Put off until tomorrow: not on the list till then.
-    if(heap::waits::snoozed(m_waitSnoozes, j.url, now)) {
+    if(mrWaitSnoozed(j.url)) {
       continue;
     }
     const ThreadMr mr = m_threadMrs.value(j.url);
@@ -444,7 +467,7 @@ QVariantList AppController::mrWaitRows() const {
     const auto mr = m_threadMrs.constFind(it.key());
     heap::git::MrWaits w;
     if(listed.contains(it.key()) || mr == m_threadMrs.constEnd() || !mr->open || threadMeFor(*mr).isEmpty() || judgeWaitMr(*mr, &w) ||
-       heap::waits::snoozed(m_waitSnoozes, it.key(), now)) {
+       mrWaitSnoozed(it.key())) {
       continue;
     }
     QVariantMap row = snapshotRow(it.value(), now, ru);
@@ -459,7 +482,7 @@ QVariantList AppController::mrWaitRows() const {
         continue;
       }
       const bool back = m_waitsDay.back.contains(g.row.url);
-      if((!back && !heap::waits::leaving(g, now)) || (back && heap::waits::snoozed(m_waitSnoozes, g.row.url, now))) {
+      if((!back && !heap::waits::leaving(g, now)) || (back && mrWaitSnoozed(g.row.url))) {
         continue;
       }
       QVariantMap row = snapshotRow(g.row, now, ru);
@@ -598,7 +621,7 @@ bool AppController::returnMrWait(const QString& url) {
   const QDateTime now = waitsNow();
   heap::waits::rollDay(m_waitsDay, now.date());
   const bool known = std::any_of(m_waitsDay.gone.cbegin(), m_waitsDay.gone.cend(), [&](const heap::waits::Gone& g) {
-    return g.row.url == url;
+    return g.row.url == url && waitInScope(g.row);
   });
   if(!known || m_waitsDay.back.contains(url)) {
     return false;
@@ -608,6 +631,65 @@ bool AppController::returnMrWait(const QString& url) {
   emit mrThreadsChanged();
   scheduleSave();
   return true;
+}
+
+QString AppController::threadPreferenceKey(const QString& url) const {
+  if(url.isEmpty()) {
+    return {};
+  }
+  const auto it = m_threadMrs.constFind(url);
+  const auto provider = it != m_threadMrs.cend() ? it->provider : threadProviderFromUrl(url);
+  const auto owner =
+      it != m_threadMrs.cend() && it->profileId == activeProfileId() && !it->owner.isEmpty()
+          ? it->owner
+          : heap::integrations::connections::accountScope(provider, integrationConfig(provider), scopeFingerprintFor(provider));
+  const QJsonArray tuple{activeProfileId(), provider, owner};
+  return QString::fromUtf8(QJsonDocument(tuple).toJson(QJsonDocument::Compact)) + QChar('\n') + url;
+}
+
+// Pre-account marks knew only a URL. Never take one over on a named
+// connection or when a different local card also claims that address.
+bool AppController::ownsLegacyThreadMark(const QString& url) const {
+  const auto provider = threadProviderFromUrl(url);
+  const auto cfg = integrationConfig(provider);
+  const auto bound = cfg.value(QStringLiteral("profileId")).toString();
+  if(!cfg.value(QStringLiteral("connectionId")).toString().isEmpty() || (!bound.isEmpty() && bound != activeProfileId())) {
+    return false;
+  }
+  const auto otherOwner = [&](const auto& cards, bool otherProfile) {
+    for(const auto& task : cards) {
+      if(task.externalProvider == provider && task.externalUrl == url &&
+         (otherProfile || !heap::integrations::connections::scopePrefix(task.externalMeta.scope).isEmpty())) {
+        return true;
+      }
+      for(auto link = task.local.reviewLinks.constBegin(); link != task.local.reviewLinks.constEnd(); ++link) {
+        if(link.key().section(QChar('\n'), -1) == url && (otherProfile || link.key() != url)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if(otherOwner(m_tasks.items(), false)) {
+    return false;
+  }
+  for(const auto& profile : m_profiles) {
+    if(profile.id != activeProfileId() && otherOwner(profile.tasks, true)) {
+      return false;
+    }
+  }
+  return !url.isEmpty();
+}
+
+bool AppController::threadActionCurrent(const QString& url, const QVariantMap& origin) const {
+  const auto mr = m_threadMrs.constFind(url);
+  if(mr == m_threadMrs.cend() || mr->profileId != activeProfileId() || !trackerMatchesScope(mr->provider, mr->scope)) {
+    return false;
+  }
+  return origin.isEmpty() || (origin.value(QStringLiteral("profileId")).toString() == mr->profileId &&
+                              origin.value(QStringLiteral("scope")).toString() == mr->scope &&
+                              origin.value(QStringLiteral("provider")).toString() == mr->provider &&
+                              origin.value(QStringLiteral("mrUrl"), origin.value(QStringLiteral("url"))).toString() == url);
 }
 
 void AppController::setWaitSnoozes(const QJsonObject& next) {
@@ -620,14 +702,14 @@ void AppController::setWaitSnoozes(const QJsonObject& next) {
   scheduleSave();
 }
 
-bool AppController::snoozeMrWait(const QString& url) {
+bool AppController::snoozeMrWait(const QString& url, const QVariantMap& origin) {
   const QDateTime now = waitsNow();
-  if(url.isEmpty() || heap::waits::snoozed(m_waitSnoozes, url, now)) {
+  if(!threadActionCurrent(url, origin) || mrWaitSnoozed(url)) {
     return false;
   }
   const QDateTime wake = heap::waits::snoozeWake(now, m_workdayStart);
   QJsonObject next = heap::waits::pruneSnoozes(m_waitSnoozes, now);
-  next.insert(url, wake.toString(Qt::ISODate));
+  next.insert(threadPreferenceKey(url), wake.toString(Qt::ISODate));
   const UndoScope scope(this, tr_("waits.snoozeUndone"));
   setWaitSnoozes(next);
   emit undoableToast(tr_("waits.snoozed").arg(wake.time().toString(twelveHourClock() ? QStringLiteral("h:mm AP") : QStringLiteral("H:mm"))),
@@ -636,7 +718,12 @@ bool AppController::snoozeMrWait(const QString& url) {
 }
 
 bool AppController::mrWaitSnoozed(const QString& url) const {
-  return heap::waits::snoozed(m_waitSnoozes, url, waitsNow());
+  if(m_waitSnoozes.isEmpty()) {
+    return false;
+  }
+  const auto now = waitsNow();
+  return heap::waits::snoozed(m_waitSnoozes, threadPreferenceKey(url), now) ||
+         (heap::waits::snoozed(m_waitSnoozes, url, now) && ownsLegacyThreadMark(url));
 }
 
 void AppController::markPingRead(const QString& key, const QDateTime& at) {
@@ -881,6 +968,10 @@ QVariantList AppController::mrThreadsOf(const QString& taskId) const {
         {QStringLiteral("url"), item.verdict.url.isEmpty() ? last.url : item.verdict.url},
         {QStringLiteral("id"), t.id},
         {QStringLiteral("mrUrl"), url},
+        {QStringLiteral("profileId"), it->profileId},
+        {QStringLiteral("provider"), it->provider},
+        {QStringLiteral("scope"), it->scope},
+        {QStringLiteral("last"), last.id},
         {QStringLiteral("ignored"), ignored}});
   }
   return out;
@@ -900,7 +991,19 @@ bool AppController::openMrThread(const QString& url) {
 }
 
 QHash<QString, heap::git::ThreadIgnore> AppController::threadIgnoresOf(const QString& mrUrl) const {
-  return heap::git::ignoresOf(m_threadIgnores, mrUrl);
+  if(m_threadIgnores.isEmpty()) {
+    return {};
+  }
+  auto marks = heap::git::ignoresOf(m_threadIgnores, threadPreferenceKey(mrUrl));
+  const auto legacy = heap::git::ignoresOf(m_threadIgnores, mrUrl);
+  if(!legacy.isEmpty() && ownsLegacyThreadMark(mrUrl)) {
+    for(auto it = legacy.cbegin(); it != legacy.cend(); ++it) {
+      if(!marks.contains(it.key())) {
+        marks.insert(it.key(), it.value());
+      }
+    }
+  }
+  return marks;
 }
 
 void AppController::setThreadIgnores(const QJsonObject& next) {
@@ -930,13 +1033,15 @@ const heap::git::MrThread* findThread(const heap::git::MrThreadFacts& facts, con
 
 }  // namespace
 
-bool AppController::ignoreMrThread(const QString& mrUrl, const QString& threadId) {
-  if(mrUrl.isEmpty() || threadId.isEmpty() || m_threadWatch == nullptr) {
+bool AppController::ignoreMrThread(const QString& mrUrl, const QString& threadId, const QVariantMap& origin) {
+  if(mrUrl.isEmpty() || threadId.isEmpty() || m_threadWatch == nullptr || !threadActionCurrent(mrUrl, origin)) {
     return false;
   }
   const heap::git::MrThreadFacts facts = m_threadWatch->factsFor(mrUrl);
   const heap::git::MrThread* t = facts.ok ? findThread(facts, threadId) : nullptr;
-  if(t == nullptr) {
+  if(t == nullptr || t->notes.isEmpty() ||
+     (!origin.isEmpty() && (origin.value(QStringLiteral("id")).toString() != threadId ||
+                            origin.value(QStringLiteral("last")).toString() != t->notes.last().id))) {
     return false;
   }
   QJsonObject next = m_threadIgnores;
@@ -945,8 +1050,9 @@ bool AppController::ignoreMrThread(const QString& mrUrl, const QString& threadId
   const QStringList keys = next.keys();
   for(const QString& k : keys) {
     const qsizetype bar = k.lastIndexOf(QLatin1Char('|'));
-    const QString url = bar > 0 ? k.left(bar) : QString();
-    if(url.isEmpty() || !m_threadWatch->has(url)) {
+    const QString stored = bar > 0 ? k.left(bar) : QString();
+    const QString url = stored.section(QChar('\n'), -1);
+    if(url.isEmpty() || !m_threadWatch->has(url) || (stored != threadPreferenceKey(url) && !(stored == url && ownsLegacyThreadMark(url)))) {
       continue;
     }
     const heap::git::MrThreadFacts other = url == mrUrl ? facts : m_threadWatch->factsFor(url);
@@ -955,7 +1061,12 @@ bool AppController::ignoreMrThread(const QString& mrUrl, const QString& threadId
       next.remove(k);
     }
   }
-  next.insert(heap::git::threadIgnoreKey(mrUrl, threadId), heap::git::ignoreToJson(heap::git::ignoreMarkOf(*t)));
+  const auto mark = heap::git::ignoreToJson(heap::git::ignoreMarkOf(*t));
+  const auto legacy = heap::git::threadIgnoreKey(mrUrl, threadId);
+  if(next.value(legacy).toObject() == mark && ownsLegacyThreadMark(mrUrl)) {
+    return false;
+  }
+  next.insert(heap::git::threadIgnoreKey(threadPreferenceKey(mrUrl), threadId), mark);
   if(next == m_threadIgnores) {
     return false;
   }
@@ -969,13 +1080,27 @@ bool AppController::ignoreMrThread(const QString& mrUrl, const QString& threadId
   return true;
 }
 
-bool AppController::unignoreMrThread(const QString& mrUrl, const QString& threadId) {
-  const QString key = heap::git::threadIgnoreKey(mrUrl, threadId);
-  if(mrUrl.isEmpty() || threadId.isEmpty() || !m_threadIgnores.contains(key)) {
+bool AppController::unignoreMrThread(const QString& mrUrl, const QString& threadId, const QVariantMap& origin) {
+  if(threadId.isEmpty() || !threadActionCurrent(mrUrl, origin)) {
     return false;
   }
+  if(!origin.isEmpty()) {
+    const auto facts = m_threadWatch ? m_threadWatch->factsFor(mrUrl) : heap::git::MrThreadFacts{};
+    const auto* t = facts.ok ? findThread(facts, threadId) : nullptr;
+    if(!t || t->notes.isEmpty() || origin.value(QStringLiteral("id")).toString() != threadId ||
+       origin.value(QStringLiteral("last")).toString() != t->notes.last().id) {
+      return false;
+    }
+  }
   QJsonObject next = m_threadIgnores;
-  next.remove(key);
+  next.remove(heap::git::threadIgnoreKey(threadPreferenceKey(mrUrl), threadId));
+  const auto legacy = heap::git::threadIgnoreKey(mrUrl, threadId);
+  if(next.contains(legacy) && ownsLegacyThreadMark(mrUrl)) {
+    next.remove(legacy);
+  }
+  if(next == m_threadIgnores) {
+    return false;
+  }
   {
     const UndoScope scope(this, tr_("threads.unignoreUndone"));
     setThreadIgnores(next);
@@ -1013,6 +1138,12 @@ bool AppController::setMrThreadsForTest(const QString& provider,
   ThreadMr mr;
   mr.provider = provider;
   mr.profileId = activeProfileId();
+  const auto cfg = integrationConfig(provider);
+  const auto scope = scopeFingerprintFor(provider);
+  if(cfg.value(QStringLiteral("connected")).toBool()) {
+    mr.scope = scope;
+  }
+  mr.owner = heap::integrations::connections::accountScope(provider, cfg, scope);
   const auto path = QUrl(url).path().mid(1);
   mr.project = path.section(provider == QLatin1String("gitlab") ? QStringLiteral("/-/merge_requests/") : QStringLiteral("/pull/"), 0, 0);
   mr.url = url;

@@ -63,7 +63,18 @@ void adoptTotal(QVector<TimerSession>& xs, int trackedSeconds) {
   if(missing <= 0) {
     return;
   }
-  xs.prepend(TimerSession{heap::local::checklist::newId(), QDateTime(), QDateTime(), missing});
+  // Two offline devices can both start recording against the same legacy
+  // counter. It represents one undated entry, including in the editor and
+  // Git merge, regardless of which device materialized it first.
+  const auto stem = QStringLiteral("legacy-undated-%1").arg(missing);
+  QString id = stem;
+  int suffix = 2;
+  while(std::any_of(xs.cbegin(), xs.cend(), [&](const TimerSession& entry) {
+    return entry.id == id;
+  })) {
+    id = stem + '-' + QString::number(suffix++);
+  }
+  xs.prepend(TimerSession{id, QDateTime(), QDateTime(), missing});
 }
 
 }  // namespace heap::local::sessions

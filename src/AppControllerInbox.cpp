@@ -163,12 +163,23 @@ QVariantMap AppController::inboxAction(const QString& id, const QString& revisio
      get(item, "scope") != scopeFingerprintFor(provider)) {
     return {};
   }
-  const bool open = action == QLatin1String("open");
+  const bool notification = action == QLatin1String("ciNotification");
+  if(notification) {
+    const auto latest = m_ciSeen.constFind(ciSeenPrefix(provider) + get(item, "subject"));
+    if(get(item, "kind") != QLatin1String("ci") || item.value("settled").toBool() ||
+       (latest != m_ciSeen.cend() &&
+        (latest->state != get(item, "state") || latest->run != get(item, "head") || latest->attempt != get(item, "attempt")))) {
+      return {};
+    }
+  }
+  const bool open = action == QLatin1String("open") || notification;
   if(open || action == QLatin1String("validate")) {
     const auto taskId = get(item, "taskId");
     const auto row = m_tasks.indexOfId(taskId);
     if(row < 0) {
-      emit toast(tr_("inbox.missing"), QStringLiteral("warning"));
+      if(!notification) {
+        emit toast(tr_("inbox.missing"), QStringLiteral("warning"));
+      }
       return {};
     }
     const auto kind = get(item, "kind");
@@ -182,12 +193,19 @@ QVariantMap AppController::inboxAction(const QString& id, const QString& revisio
       if(!match) {
         match = selectReviewLink(taskId, provider, get(item, "scope"), subject, open);
       }
-      if(open && !match && kind == QLatin1String("ci")) {
+      if(open && !match && !src.found && kind == QLatin1String("ci")) {
         match = heap::ci::keyOf(m_tasks.gitFactsFor(taskId).value(QStringLiteral("prUrl")).toString()) == subject;
+      }
+      if(notification && match) {
+        const auto ci = ciOf(taskId);
+        match = heap::ci::keyOf(ci.value("requestUrl").toString()) == subject && !ci.value("stale").toBool() &&
+                ci.value("state").toString() == get(item, "state");
       }
     }
     if(!match) {
-      emit toast(tr_("inbox.missing"), QStringLiteral("warning"));
+      if(!notification) {
+        emit toast(tr_("inbox.missing"), QStringLiteral("warning"));
+      }
       return {};
     }
   }
@@ -316,9 +334,9 @@ void AppController::inboxWrite(const Task& task, bool failed) {
   }
 }
 
-void AppController::inboxCi(const heap::ci::Observation& observation, const heap::ci::Seen& latest, const QDateTime& now) {
+QString AppController::inboxCi(const heap::ci::Observation& observation, const heap::ci::Seen& latest, const QDateTime& now) {
   if(observation.taskId.isEmpty()) {
-    return;
+    return {};
   }
   const auto src = reviewSourceOf(observation.taskId);
   const bool tracked = src.found && heap::ci::keyOf(src.url) == observation.key;
@@ -331,7 +349,7 @@ void AppController::inboxCi(const heap::ci::Observation& observation, const heap
     if(m_inbox.settle(heap::notify::ActionInbox::keyFor(item))) {
       scheduleInboxSave();
     }
-    return;
+    return {};
   }
   auto url = tracked ? src.url : m_tasks.gitFactsFor(observation.taskId).value(QStringLiteral("prUrl")).toString();
   auto project = tracked ? src.project : QString();
@@ -361,6 +379,7 @@ void AppController::inboxCi(const heap::ci::Observation& observation, const heap
   if(m_inbox.observe(item, now)) {
     scheduleInboxSave();
   }
+  return heap::notify::ActionInbox::keyFor(item);
 }
 
 void AppController::settleInboxReview(const ThreadMr& mr) {

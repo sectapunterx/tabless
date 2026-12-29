@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QSet>
 #include <QTextStream>
 #include <QVariantList>
@@ -139,7 +140,8 @@ MatchResult BranchTaskMatcher::extract(const QString& branch) const {
 }
 
 QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput, const QString& email, const QString& repository) const {
-  QVariantMap out;
+  QHash<QString, QVariantList> grouped;
+  QSet<QString> seen;
   const QString text = QString::fromUtf8(gitLogOutput);
   const auto lines = text.split(QChar('\n'), Qt::SkipEmptyParts);
   for(const QString& line : lines) {
@@ -155,9 +157,11 @@ QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput
     const auto tail = timeSep < 0 ? QString() : line.mid(timeSep + 1);
     const auto at = QDateTime::fromString(tail.section(QChar(0x1f), 0, 0).trimmed(), Qt::ISODate);
     const auto author = tail.section(QChar(0x1f), 1, 1).trimmed();
-    if(sha.isEmpty()) {
+    if(sha.isEmpty() || seen.contains(sha)) {
       continue;
     }
+    // The recent repository window and personal history overlap.
+    seen.insert(sha);
     // Free-text match — the id can sit anywhere in the subject line.
     QString taskId;
     for(int i = 0; i < m_textRx.size(); ++i) {
@@ -170,7 +174,6 @@ QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput
     if(taskId.isEmpty()) {
       continue;
     }
-    QVariantList list = out.value(taskId).toList();
     QVariantMap commit;
     commit["fullSha"] = sha;
     commit["repository"] = repository;
@@ -180,8 +183,11 @@ QVariantMap BranchTaskMatcher::groupCommitsByTask(const QByteArray& gitLogOutput
     if(at.isValid()) {
       commit.insert(QStringLiteral("at"), at);
     }
-    list.append(commit);
-    out.insert(taskId, list);
+    grouped[taskId].append(commit);
+  }
+  QVariantMap out;
+  for(auto it = grouped.cbegin(); it != grouped.cend(); ++it) {
+    out.insert(it.key(), it.value());
   }
   return out;
 }

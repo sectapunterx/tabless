@@ -37,12 +37,17 @@ static_assert(heap::meta::fieldCount<TimerSession>() == 4,
               "and makeFullTask() in tests/test_roundtrip.cpp.");
 
 QJsonArray sessionsToJson(const QVector<TimerSession>& xs) {
+  // Keep the actual instants when Git or an archive crosses time zones.
+  // The two ends can have different offsets on a daylight-saving boundary.
+  const auto timestamp = [](const QDateTime& value) {
+    return dtToStr(value.isValid() && value.timeSpec() == Qt::LocalTime ? value.toOffsetFromUtc(value.offsetFromUtc()) : value);
+  };
   QJsonArray a;
   for(const TimerSession& s : xs) {
     QJsonObject o;
     o["id"] = s.id;
-    o["start"] = dtToStr(s.start);
-    o["end"] = dtToStr(s.end);
+    o["start"] = timestamp(s.start);
+    o["end"] = timestamp(s.end);
     o["seconds"] = s.seconds;
     a.append(o);
   }

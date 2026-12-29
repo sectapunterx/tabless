@@ -320,7 +320,15 @@ TestCase {
         compare(nv.removeAttachmentRefs(id), 1);
         AppController.clearPendingUndo();
 
-        AppController.cleanUpUnusedAttachments();
+        verify(AppController.scanUnusedAttachments());
+        tryVerify(() => !AppController.attachmentCleanup.busy);
+        verify(!AppController.attachmentCleanup.error);
+        const approval = AppController.attachmentCleanup.review;
+        if (approval) {
+            verify(AppController.cleanUpUnusedAttachments(approval));
+            tryVerify(() => !AppController.attachmentCleanup.busy);
+            verify(!AppController.attachmentCleanup.error);
+        }
         verify(String(AppController.attachmentUrl(id)).length > 0, "the file is still there");
         editor.forceActiveFocus();
         keyClick(Qt.Key_Z, Qt.ControlModifier);
@@ -381,7 +389,12 @@ TestCase {
         verify(AppController.attachmentUrl(stored[0].id).toString().length > 0, "a double-click deleted the files");
         wait(650);
         btn.activated();
+        tryVerify(() => !AppController.attachmentCleanup.busy, 5000);
+        verify(!AppController.attachmentCleanup.error);
         compare(String(AppController.attachmentUrl(stored[0].id)), "", "the second press deletes");
-        compare(AppController.unusedAttachments().count, 0);
+        verify(AppController.attachmentCleanup.removed > 0);
+        verify(AppController.scanUnusedAttachments());
+        tryVerify(() => !AppController.attachmentCleanup.busy, 5000);
+        compare(AppController.attachmentCleanup.count, 0);
     }
 }

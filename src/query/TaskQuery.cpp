@@ -1,6 +1,7 @@
 #include "board/ColumnCategory.h"
 #include "chrono/ChronoParser.h"
 #include "local/Effective.h"
+#include "query/ExpressionSyntax.h"
 #include "query/TaskQuery.h"
 
 #include <QDateTime>
@@ -401,8 +402,9 @@ TaskQuery TaskQuery::compile(
   };
   bool unclosedQuote = false;
   const auto tokens = tokenize(text, unclosedQuote);
-  if(unclosedQuote && text.contains(QLatin1Char(':'))) {
+  if(unclosedQuote) {
     malformed(QStringLiteral("\""));
+    return q;
   }
   for(QString token : tokens) {
     if(token == QLatin1String("(") || token == QLatin1String("-(")) {
@@ -431,9 +433,8 @@ TaskQuery TaskQuery::compile(
       lastOperator.clear();
       continue;
     }
-    const bool either = token.compare(QStringLiteral("OR"), Qt::CaseInsensitive) == 0 ||
-                        token.compare(QStringLiteral("ИЛИ"), Qt::CaseInsensitive) == 0 || token == QStringLiteral("|");
-    if(either || token == QStringLiteral("AND") || token == QStringLiteral("И")) {
+    const bool either = isDisjunction(token);
+    if(either || isConjunction(token)) {
       if(expectingTerm) {
         malformed(token);
         return q;
@@ -455,7 +456,12 @@ TaskQuery TaskQuery::compile(
     lastOperator.clear();
     expectingTerm = false;
     if(token.startsWith(QLatin1Char('"')) && token.endsWith(QLatin1Char('"'))) {
-      addWord(token.mid(1, token.size() - 2).toLower());
+      const auto phrase = token.mid(1, token.size() - 2);
+      if(phrase.trimmed().isEmpty()) {
+        malformed(token);
+        return q;
+      }
+      addWord(phrase.toLower());
       continue;
     }
     token.remove(QLatin1Char('"'));
