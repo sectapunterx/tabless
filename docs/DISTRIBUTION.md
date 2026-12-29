@@ -44,7 +44,7 @@ Windows setup or portable ZIP for 0.14.1.
 
 | Recipe in this repository | Checked-in version | Maintenance before distribution |
 | --- | --- | --- |
-| [Scoop](../bucket/tabless.json) | 0.10.0 | Update the ZIP URL and hash in all three manifests. Test both launchers and removal of the portable marker. |
+| [Scoop](../bucket/tabless.json) | 0.10.0 | Update the ZIP URL and hash in the Tabless manifest. Test the desktop app, the CLI and removal of the portable marker. |
 | [WinGet](../packaging/winget/) | 0.10.0 | Set `PackageVersion` in all three manifests. Update the setup URL and SHA-256 for both user and machine scope. |
 | [Homebrew cask](../packaging/homebrew/README.md) | 0.10.0 | Verify the DMG and update the cask in the separate tap. |
 | [Flatpak](../packaging/flatpak/) | Source tag `v0.14.1` | Update the metainfo and pin the release tag and commit in the downstream submission. Flathub publication is separate. |

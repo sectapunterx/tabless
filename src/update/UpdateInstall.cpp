@@ -9,6 +9,9 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
+#ifdef Q_OS_WIN
+#include <QThreadPool>
+#endif
 #ifdef Q_OS_MACOS
 #include "platform/Brand.h"
 #include "platform/Paths.h"
@@ -143,10 +146,10 @@ bool writeOutcome(const QByteArray& text) {
   return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(text) == text.size();
 }
 
-// Whether heap could write into `dir`: a real write, since on Windows the
+// Whether Tabless could write into `dir`. On Windows the
 // permission bits QFileInfo reads say little about the folder's ACL.
 bool canWriteInto(const QString& dir) {
-  QFile probe(QDir(dir).filePath(QStringLiteral(".heap-write-probe-%1").arg(QCoreApplication::applicationPid())));
+  QFile probe(QDir(dir).filePath(QStringLiteral(".tabless-write-probe-%1").arg(QCoreApplication::applicationPid())));
   if(!probe.open(QIODevice::WriteOnly)) {
     return false;
   }
@@ -184,7 +187,7 @@ bool runTool(const QString& program, const QStringList& args, QString& error) {
 }
 #endif
 
-// A shell that waits for heap to quit, then runs `then` with "$1"/"$2"
+// A shell that waits for Tabless to quit, then runs `then` with "$1"/"$2"
 // standing for `a`/`b` — arguments, so no path ever needs quoting.
 bool startAfterQuit(const QString& then, const QString& a, const QString& b) {
   const QString script =
@@ -569,7 +572,7 @@ PackageEnv currentPackageEnv() {
 #if defined(Q_OS_WIN)
   env.os = QStringLiteral("windows");
   env.hasUninstaller = QFileInfo::exists(QDir(env.appDir).filePath(QStringLiteral("unins000.exe")));
-  // heap-portable.txt is what a 0.7.x zip unpacked; an update keeps it.
+  // An older installation can still carry its original portable marker.
   env.hasPortableMarker = QFileInfo::exists(QDir(env.appDir).filePath(QStringLiteral("tabless-portable.txt"))) ||
                           QFileInfo::exists(QDir(env.appDir).filePath(QStringLiteral("lowkey-portable.txt"))) ||
                           QFileInfo::exists(QDir(env.appDir).filePath(QStringLiteral("heap-portable.txt")));
@@ -626,6 +629,21 @@ InstallOutcome parseInstallOutcome(const QByteArray& text) {
   return out;
 }
 
+#ifdef Q_OS_WIN
+bool retirePortableLauncher(const QString& appDir) {
+  // The previous updater only overwrites files present in the new archive.
+  // Never identify a file in a portable folder by its name alone.
+  constexpr auto publishedSha256 = "5a841d57d48c52b5a95b77f1bf400e0305a6f9b655cd4ba086287f6b4397cdc5";
+  const QDir app(appDir);
+  const QFileInfo old(app, QStringLiteral("lowkey.exe"));
+  if(!app.isAbsolute() || !old.isFile() || old.isSymLink() || old.size() != 679952 || !app.exists(QStringLiteral("tabless-portable.txt")) ||
+     app.exists(QStringLiteral("unins000.exe"))) {
+    return false;
+  }
+  return sha256OfFile(old.filePath()) == QLatin1String(publishedSha256) && QFile::remove(old.filePath());
+}
+#endif
+
 InstallOutcome takeInstallOutcome() {
   const auto work = updateWorkDir();
   if(work.isEmpty()) {
@@ -646,7 +664,7 @@ InstallOutcome takeInstallOutcome() {
   f.close();
   f.remove();
 #ifndef Q_OS_MACOS
-  // The package and the helper's copy are spent once heap has restarted.
+  // The package and the helper's copy are spent once Tabless has restarted.
   const QDir dir(updateWorkDir());
   for(const QFileInfo& fi : dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
     if(fi.isDir()) {
@@ -654,6 +672,13 @@ InstallOutcome takeInstallOutcome() {
     } else {
       QFile::remove(fi.absoluteFilePath());
     }
+  }
+#endif
+#ifdef Q_OS_WIN
+  if(out.ok) {
+    QThreadPool::globalInstance()->start([dir = QCoreApplication::applicationDirPath()]() {
+      retirePortableLauncher(dir);
+    });
   }
 #endif
   return out;

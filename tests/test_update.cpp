@@ -1,7 +1,7 @@
 // Unit tests for heap::update — the semver comparison behind the GitHub-Releases
 // update check (HEAP-63) and the in-app update (APP-125): which package this
 // copy is, SHA256SUMS, a download against a local fake GitHub, and
-// heap-updater's folder swap.
+// the portable updater's folder swap.
 
 #include "FakeHttpServer.h"
 
@@ -177,6 +177,24 @@ TEST(UpdatePackage, ReadsTheOutcomeAHelperLeft) {
   EXPECT_FALSE(bad.ok);
   EXPECT_EQ(bad.error, QStringLiteral("the administrator prompt was declined"));
 }
+
+#ifdef Q_OS_WIN
+TEST(UpdatePackage, KeepsUnrelatedExecutablesInThePortableFolder) {
+  const QTemporaryDir folder;
+  ASSERT_TRUE(folder.isValid());
+  QFile marker(folder.filePath(QStringLiteral("tabless-portable.txt")));
+  ASSERT_TRUE(marker.open(QIODevice::WriteOnly));
+  marker.close();
+  QFile other(folder.filePath(QStringLiteral("lowkey.exe")));
+  const QByteArray unrelated(679952, 'x');
+  ASSERT_TRUE(other.open(QIODevice::WriteOnly));
+  ASSERT_EQ(other.write(unrelated), unrelated.size());
+  other.close();
+  EXPECT_FALSE(heap::update::retirePortableLauncher(folder.path()));
+  ASSERT_TRUE(other.open(QIODevice::ReadOnly));
+  EXPECT_EQ(other.readAll(), unrelated);
+}
+#endif
 
 TEST(UpdatePackage, StagingAnAppImageIsReversibleBeforeTheWorkspaceSave) {
   const QTemporaryDir folder;

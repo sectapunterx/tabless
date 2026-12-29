@@ -145,7 +145,7 @@ profile, exits and keeps the log under `build/dev-data/logs/smoke.log`.
 For CLI commands on Windows use `./build/tabless-cli.exe` with the same
 `--data-dir`. To run outside MSYS2, build the complete portable folder with
 `cmake --build build --parallel 2 --target portable`. This recreates
-`build/heap-portable`, so keep local work outside that folder.
+`build/tabless-portable`, so keep local work outside that folder.
 
 ## Tests
 

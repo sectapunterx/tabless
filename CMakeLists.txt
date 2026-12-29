@@ -981,9 +981,8 @@ qt_add_executable(heap WIN32 MACOSX_BUNDLE
 # Main.qml) fail to load at runtime. Linking the plugin force-references them.
 target_link_libraries(heap PRIVATE heap_core heap_coreplugin heap_provider_registry)
 target_compile_options(heap PRIVATE "${HEAP_WARNING_OPTIONS}")
-# The product is Tabless (APP-283; lowkey 0.8, heap before); the CMake targets
-# keep their names, the files they make carry the new one: tabless(.exe), and
-# Tabless.app on macOS, where the bundle's name is what Finder and the Dock show.
+# The desktop executable is tabless(.exe) or Tabless.app on macOS, where the
+# bundle's name is what Finder and the Dock show.
 if(APPLE)
     set_target_properties(heap PROPERTIES OUTPUT_NAME Tabless)
 else()
@@ -1010,27 +1009,13 @@ if(WIN32)
     set_target_properties(heap-updater PROPERTIES OUTPUT_NAME tabless-updater)
     add_dependencies(heap heap-updater)
 
-    # ── lowkey.exe, kept as a launcher (APP-283) ──
-    # What lowkey 0.8 left pointing at lowkey.exe — its updater's restart,
-    # shortcuts, a login entry — starts tabless.exe through this. No Qt,
-    # static runtime.
-    add_executable(heap-legacy-launcher WIN32 src/updater/legacy_launcher_win.cpp)
-    set_target_properties(heap-legacy-launcher PROPERTIES OUTPUT_NAME lowkey)
-    target_compile_definitions(heap-legacy-launcher PRIVATE UNICODE _UNICODE)
-    target_link_libraries(heap-legacy-launcher PRIVATE user32)
-    target_compile_options(heap-legacy-launcher PRIVATE "${HEAP_WARNING_OPTIONS}")
-    if(MINGW)
-        target_link_options(heap-legacy-launcher PRIVATE -municode -static)
-    endif()
-    add_dependencies(heap heap-legacy-launcher)
-
-    # ── heap-cli (APP-173) — the console front door to heap.exe ──
-    # heap.exe is a GUI-subsystem binary, so cmd and PowerShell neither wait
+    # ── tabless-cli.exe (APP-173) ──
+    # tabless.exe is a GUI-subsystem binary, so cmd and PowerShell neither wait
     # for it nor see its exit code. This console binary runs it with the
     # shell waits for it. It answers the questions (now, list, today) itself
     # with only QtCore/Gui/Network loaded — `now` runs in a shell prompt, and
-    # heap.exe with all of Qt Quick takes ~200 ms just to start — and runs
-    # heap.exe with its own console handles for add/done/open, passing the exit
+    # tabless.exe with all of Qt Quick takes ~200 ms just to start — and runs
+    # tabless.exe with its own console handles for add/done/open, passing the exit
     # code through. Same sources as heap_core, compiled lean (no AppController).
     add_executable(heap-cli
         src/cli/heapcli_win.cpp
@@ -1237,7 +1222,7 @@ if(WIN32)
         set(MSYS_QT_LIBEXEC "${MSYS_ROOT}/ucrt64/share/qt6/libexec")
         set(MSYS_QT_SHARE_BIN "${MSYS_ROOT}/ucrt64/share/qt6/bin")
 
-        set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/heap-portable")
+        set(PORTABLE_DIR "${CMAKE_BINARY_DIR}/tabless-portable")
 
         # PATH override for the windeployqt invocation only: prepend the Qt
         # tool dirs so its `QProcess::start("qmlimportscanner.exe")` finds
@@ -1250,7 +1235,7 @@ if(WIN32)
             "${MSYS_BIN_DIR};${MSYS_QT_LIBEXEC};${MSYS_QT_SHARE_BIN}")
 
         # Bundle the Universal CRT so the portable zip launches on a clean or
-        # older Windows. heap.exe and the qwindows platform plugin statically
+        # older Windows. tabless.exe and the qwindows platform plugin statically
         # import api-ms-win-crt-*.dll; on a fully-updated Win10/11 those are an
         # OS component, but on a fresh/un-updated/LTSC/Win8.1 machine they are
         # absent and the loader aborts before main() with
@@ -1276,13 +1261,12 @@ if(WIN32)
         endif()
 
         add_custom_target(portable
-                DEPENDS heap heap-updater heap-cli heap-legacy-launcher
+                DEPENDS heap heap-updater heap-cli
                 COMMAND ${CMAKE_COMMAND} -E rm -rf          "${PORTABLE_DIR}"
                 COMMAND ${CMAKE_COMMAND} -E make_directory  "${PORTABLE_DIR}"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-updater>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-cli>" "${PORTABLE_DIR}/"
-                COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:heap-legacy-launcher>" "${PORTABLE_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E env "PATH=${_windeploy_path}"
                         ${WINDEPLOYQT_EXECUTABLE}
                         --no-translations
@@ -1296,7 +1280,7 @@ if(WIN32)
                 ${_copy_ucrt}
                 COMMAND ${CMAKE_COMMAND} -E copy_directory "${MSYS_QML_DIR}/QtQuick"  "${PORTABLE_DIR}/QtQuick"
                 # Drop the Controls styles other than Basic and the QML modules
-                # heap never imports (Particles, LocalStorage → Qt6Sql) before
+                # Tabless never imports (Particles, LocalStorage → Qt6Sql) before
                 # the closure walk below, which re-adds anything still needed.
                 COMMAND bash "${CMAKE_SOURCE_DIR}/packaging/windows/prune-bundle.sh" "${PORTABLE_DIR}"
                 # windeployqt bundles Qt's own DLLs + plugins but not qtkeychain
@@ -1310,7 +1294,7 @@ if(WIN32)
                         "${PORTABLE_DIR}" "${MSYS_BIN_DIR}"
                 # Tells an in-app update this folder is a release's portable
                 # bundle (APP-125). The installer packs it too, but there
-                # unins000.exe beside heap.exe decides first.
+                # unins000.exe beside tabless.exe decides first.
                 COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_SOURCE_DIR}/packaging/windows/tabless-portable.txt" "${PORTABLE_DIR}/"
                 COMMENT "Assembling portable bundle → ${PORTABLE_DIR}"
         )

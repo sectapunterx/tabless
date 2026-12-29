@@ -203,7 +203,7 @@ jobs:
           fetch-depth: 2
 
       # ccache hashes the compiler's command line, absolute paths included.
-      # Renaming the repository (lowkey -> tabless) moved the checkout and
+      # A repository rename moved the checkout and
       # the Qt install, and every object missed: 13-minute builds on all
       # three runners. With the runner's work directory as base_dir the
       # paths are hashed relative to the build directory instead. A -g build
@@ -554,7 +554,7 @@ jobs:
           # verdict goes to the redirected stderr, and the run's whole log is
           # kept as <data-dir>\logs\smoke.log (the run itself uses a temp dir).
           $err = Join-Path $env:RUNNER_TEMP 'smoke-stderr.txt'
-          $p = Start-Process -FilePath build\heap-portable\tabless.exe `
+          $p = Start-Process -FilePath build\tabless-portable\tabless.exe `
                  -ArgumentList '--smoke', '--data-dir', $dataDir `
                  -RedirectStandardError $err -Wait -PassThru
           Get-Content $err -ErrorAction SilentlyContinue
@@ -667,7 +667,7 @@ jobs:
           modules: qtnetworkauth
 
       # ccache hashes the compiler's command line, absolute paths included.
-      # Renaming the repository (lowkey -> tabless) moved the checkout and
+      # A repository rename moved the checkout and
       # the Qt install, and every object missed: 13-minute builds on all
       # three runners. With the runner's work directory as base_dir the
       # paths are hashed relative to the build directory instead. A -g build

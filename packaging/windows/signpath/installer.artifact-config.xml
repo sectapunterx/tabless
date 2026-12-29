@@ -3,7 +3,7 @@
   SignPath artifact configuration: "installer"
   Signs the finished Inno Setup installer.
 
-  The CI step  actions/upload-artifact(path: installer/Output/heap-<tag>-windows-setup.exe)
+  The CI step  actions/upload-artifact(path: installer/Output/tabless-<tag>-windows-setup.exe)
   produces a ZIP whose ROOT holds the single setup .exe (name carries the tag,
   hence the wildcard).
 -->

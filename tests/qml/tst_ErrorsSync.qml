@@ -214,18 +214,14 @@ TestCase {
 
     // ── R2-054: what's new, once ──
     function test_whats_new_is_shown_once_after_an_update() {
-        compare(WhatsNew.lineOf("0.8.1"), "0.8");
         compare(WhatsNew.lineOf("v1.2.3"), "");
-        verify(WhatsNew.forVersion("0.8.0") !== null);
-        verify(WhatsNew.forVersion("0.9.0") !== null);
-        compare(WhatsNew.lineOf("0.9.2"), "0.9");
-        compare(WhatsNew.lineOf("0.10.0"), "0.10");
-        verify(WhatsNew.forVersion("0.10.0") !== null);
-        compare(WhatsNew.lineOf("0.11.0"), "0.11");
-        verify(WhatsNew.forVersion("0.11.0") !== null);
-        compare(WhatsNew.lineOf("0.12.2"), "0.12");
-        verify(WhatsNew.forVersion("0.12.2") !== null);
-        const current = WhatsNew.forVersion("0.14.1");
+        compare(WhatsNew.lineOf("0.14.1"), "0.14");
+        for (const old of ["0.8.1", "0.9.2", "0.10.0", "0.11.0", "0.12.2", "0.13.10"]) {
+            compare(WhatsNew.lineOf(old), old.slice(0, old.lastIndexOf(".")));
+            compare(WhatsNew.forVersion(old), null);
+        }
+        const current = WhatsNew.forVersion(AppController.appVersion);
+        compare(current, WhatsNew.forVersion("0.14.1"));
         verify(current !== null && current.sections.length > 0);
         verify(current.sections.some(section => section.body.en.includes("Orchid") && section.body.ru.includes("Orchid")));
         const dlg = createTemporaryQmlObject('import TodoCpp; WhatsNewDialog { }', host);

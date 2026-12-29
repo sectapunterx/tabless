@@ -33,7 +33,9 @@ Each job starts the packaged UI with `--smoke` and a temporary data directory.
   [Dependency checks](../packaging/windows/copy-deps.sh) copy missing runtime
   DLLs and fail the build on unresolved imports. The smoke test removes
   MSYS2 from `PATH`. The ZIP and [Inno Setup installer](../installer/tabless.iss)
-  use the same `build/heap-portable` contents.
+  use the same `build/tabless-portable` contents. The only executables in
+  the root are `tabless.exe`, `tabless-cli.exe` and `tabless-updater.exe`.
+  The build checks that all three are present and rejects extra launchers.
 - **Linux x86_64.** The Ubuntu 24.04 job verifies the hashes of `linuxdeploy`
   and its Qt plugin before building the AppImage. A [clean container](../packaging/linux/smoke-appimage.sh)
   extracts it and runs `AppRun` under Xvfb with a D-Bus session.
@@ -149,7 +151,7 @@ notarization. The workflow always checks bundle integrity with `codesign`.
 
 For an approved Developer ID build, `MACOS_CERT_P12` enables signing with
 the certificate and `MACOS_CERT_PASSWORD`. The workflow signs nested code
-before the app, uses the [hardened runtime entitlements](../packaging/macos/heap.entitlements)
+before the app, uses the [hardened runtime entitlements](../packaging/macos/tabless.entitlements)
 and signs the DMG. Notarization uses `MACOS_NOTARY_APPLE_ID`,
 `MACOS_NOTARY_PASSWORD` and `MACOS_NOTARY_TEAM_ID`. The workflow then staples
 the ticket and checks the DMG with `spctl`.

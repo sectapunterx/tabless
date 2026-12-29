@@ -43,21 +43,22 @@ for (const path of PAGES) {
   });
 }
 
-test('published pages avoid obsolete product labels', () => {
+test('published pages, search data and the public guide use the current product name', () => {
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const f of readdirSync(dir)) {
       const p = join(dir, f);
       if (statSync(p).isDirectory()) walk(p);
-      else if (p.endsWith('.html')) files.push(p);
+      else if (/\.(html|js|json|txt|xml|css|webmanifest)$/i.test(p)) files.push(p);
     }
   };
   walk('dist');
-  expect(files.length).toBeGreaterThanOrEqual(5);
+  expect(files.filter(f => f.endsWith('.html')).length).toBeGreaterThanOrEqual(5);
+  expect(files).toContain(join('dist', 'llms.txt'));
   for (const f of files) {
-    const html = readFileSync(f, 'utf8');
-    expect(html, f).not.toMatch(/Quiet by default|Тихо по умолчанию/i);
-    expect(html, f).not.toMatch(/Lowkey|LOWKEY|MOVED-TO-LOWKEY/);
+    const content = readFileSync(f, 'utf8');
+    expect(content, f).not.toMatch(/Quiet by default|Тихо по умолчанию/i);
+    expect(content, f).not.toMatch(/lowkey|\bheap\b/i);
   }
 });
 
@@ -322,7 +323,8 @@ test('the release tour and theme comparison use the desktop screenshots in both 
   for (const [path, title] of [['', 'What’s new in'], ['ru/', 'Что нового в']]) {
     const errors = collectErrors(page);
     await page.goto(path);
-    await page.locator('#changes summary').click();
+    await expect(page.locator('.hero #changes')).toHaveCount(0);
+    await page.locator('#get #changes summary').click();
     await expect(page.locator('#changes summary')).toContainText(title);
     await expect(page.locator('#changes summary')).toContainText(TOUR_VERSION);
     await expect(page.locator('#changes code').first()).toHaveText('has:draft');

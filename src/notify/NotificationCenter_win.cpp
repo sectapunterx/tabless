@@ -31,9 +31,9 @@
 // either a Start-menu shortcut carries (the installer's) or that is registered
 // under HKCU\Software\Classes\AppUserModelId (what makes the portable zip and
 // a dev build work too). Clicks come back by protocol activation: each button
-// and the toast itself start a heap://notify URI, which the shell hands to
-// heap.exe, which forwards it to the running heap (SingleInstance). That works
-// from the Action Center and after heap was closed, which the in-process
+// and the toast itself start a tabless://notify URI, which the shell hands to
+// tabless.exe. SingleInstance forwards it to an open window. That works
+// from the Action Center and after Tabless was closed, which the in-process
 // Activated event does not.
 //
 // Anything failing on the way — no WinRT (Windows 7/8), a refused toast — and
@@ -81,17 +81,17 @@ class HString {
   HSTRING m_h = nullptr;
 };
 
-// The user's own heap owns the registrations; a throwaway run (--data-dir)
+// The user's own Tabless owns the registrations. A throwaway run (--data-dir)
 // or a channel build only fills in what is missing, so it never repoints the
 // real one at itself.
 bool mayOverwriteRegistration() {
   return !heap::paths::dataDirOverridden() && !heap::brand::isChannelBuild();
 }
 
-// tabless://… → `"tabless.exe" "%1"`, so toast clicks reach Tabless. Per
-// user, no admin. lowkey:// and heap:// are pointed here too: a toast of an
-// older install may still sit in the Action Center after the upgrade.
-void registerUriScheme(const QString& scheme) {
+// Register only the current protocol. The parser can still read older
+// notification links without claiming extra protocols on new computers.
+void registerUriScheme() {
+  const QString scheme = QLatin1String(kUriScheme);
   QSettings cls(QStringLiteral(R"(HKEY_CURRENT_USER\Software\Classes\)") + scheme, QSettings::NativeFormat);
   const QString command =
       QStringLiteral("\"%1\" \"%2\"").arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath()), QStringLiteral("%1"));
@@ -152,10 +152,7 @@ class WinToastBackend : public NotificationCenter {
     SetCurrentProcessExplicitAppUserModelID(kAppId);
     m_logo = ensureToastIcon();
     registerAppId(m_logo);
-    registerUriScheme(QLatin1String(kUriScheme));
-    for(const char* old : kLegacyUriSchemes) {
-      registerUriScheme(QLatin1String(old));
-    }
+    registerUriScheme();
 
     ComPtr<wun::IToastNotificationManagerStatics> manager;
     if(FAILED(

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Drop what windeployqt and the QtQuick copy ship but heap never loads, before
+# Drop what windeployqt and the QtQuick copy ship but Tabless never loads, before
 # copy-deps.sh walks the DLL closure (audit REL-3: ~21 MB of 185 MB unpacked).
 #
 #  - Every Qt Quick Controls style but Basic. main.cpp forces

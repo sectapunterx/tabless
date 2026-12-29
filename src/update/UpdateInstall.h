@@ -18,7 +18,7 @@
 // The caller quits right after InstallPlan::start returns true.
 namespace heap::update {
 
-// The running copy of heap, as detectPackageKind() needs it.
+// The running copy of Tabless, as detectPackageKind() needs it.
 PackageEnv currentPackageEnv();
 
 // Where downloads and the outcome file live: <cache>/update, this user's own
@@ -54,6 +54,11 @@ struct InstallOutcome {
 };
 
 InstallOutcome takeInstallOutcome();
+
+#ifdef Q_OS_WIN
+// Only the redirector from the official 0.13.10 portable ZIP is eligible.
+bool retirePortableLauncher(const QString& appDir);
+#endif
 
 // Parse an outcome file's text ("ok" / "error\n<why>"). Pure — unit-tested.
 InstallOutcome parseInstallOutcome(const QByteArray& text);

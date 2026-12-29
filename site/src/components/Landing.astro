@@ -76,15 +76,6 @@ const name = (i: number) => t.sections[i];
         <a class="btn ghost" href="#try" data-scroll="#try">{t.hero.try}</a>
       </div>
       <p class="facts fade">{t.hero.facts[0]} <i></i> {t.hero.facts[1]} <i></i> {t.hero.facts[2]}</p>
-      <details class="changes fade" id="changes">
-        <summary>{t.changes.heading} {TOUR_VERSION}</summary>
-        <div>
-          <p><code>has:draft</code> {t.changes.draft}</p>
-          <p>{t.changes.note} <code>tabless note --new "{t.changes.example}"</code>. {t.changes.windows} <code>tabless-cli.exe</code>.</p>
-          <p>{t.changes.theme} <a href="#styles" data-scroll="#styles">{t.changes.compare}</a></p>
-          <a class="notes-link" href={notesUrl}>{t.changes.notes} ↗</a>
-        </div>
-      </details>
     </div>
     <figure class="hero-shot">
       <Screen name="today" lang={lang} label={t.hero.shot} priority />
@@ -320,6 +311,15 @@ const name = (i: number) => t.sections[i];
     <div class="cta reveal">
       <a class="btn solid lg dl" href={downloadPage} data-os-cta><span class="dl-label" data-app>{t.downloadApp}</span></a>
     </div>
+    <details class="changes" id="changes">
+      <summary>{t.changes.heading} {TOUR_VERSION}</summary>
+      <div>
+        <p><code>has:draft</code> {t.changes.draft}</p>
+        <p>{t.changes.note} <code>tabless note --new "{t.changes.example}"</code>. {t.changes.windows} <code>tabless-cli.exe</code>.</p>
+        <p>{t.changes.theme} <a href="#styles" data-scroll="#styles">{t.changes.compare}</a></p>
+        <a class="notes-link" href={notesUrl}>{t.changes.notes} ↗</a>
+      </div>
+    </details>
   </section>
 
   <aside slot="after" class="dock" inert aria-label={t.dock.label}>

@@ -223,7 +223,7 @@ jobs:
           # GUI-subsystem binary with no console: the verdict goes to the
           # redirected stderr, the run's log is kept as logs\smoke.log.
           $err = Join-Path $env:RUNNER_TEMP 'smoke-stderr.txt'
-          $p = Start-Process -FilePath build\heap-portable\tabless.exe `
+          $p = Start-Process -FilePath build\tabless-portable\tabless.exe `
                  -ArgumentList '--smoke', '--data-dir', $dataDir `
                  -RedirectStandardError $err -Wait -PassThru
           Get-Content $err -ErrorAction SilentlyContinue
@@ -235,7 +235,7 @@ jobs:
       # binaries. Signing runs via SignPath Foundation (free OSS code signing):
       # the unsigned bundle is uploaded as a workflow artifact, SignPath pulls
       # it, signs the configured PE files, and the signed files are written back
-      # over build/heap-portable. Runs only when SIGNPATH_API_TOKEN is
+      # over build/tabless-portable. Runs only when SIGNPATH_API_TOKEN is
       # configured — unsigned builds still ship (default). See docs/PACKAGING.md.
       # Half a configuration is a mistake, not an opt-out: a token without the
       # three variables would fail deep inside the SignPath action with an
@@ -264,7 +264,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-portable
-          path: build/heap-portable
+          path: build/tabless-portable
 
       - name: Sign portable bundle (SignPath)
         if: ${{ env.SIGNPATH_API_TOKEN != '' }}
@@ -279,7 +279,7 @@ jobs:
           wait-for-completion: true
           # Overwrite the bundle in place so the zip + installer below wrap the
           # signed binaries.
-          output-artifact-directory: build/heap-portable
+          output-artifact-directory: build/tabless-portable
 
       # A signing request that "succeeded" but handed back unsigned files (a
       # wrong artifact configuration matches nothing) must not ship as signed.
@@ -287,14 +287,14 @@ jobs:
         if: ${{ env.SIGNPATH_API_TOKEN != '' }}
         shell: pwsh
         run: |
-          $bad = Get-ChildItem build\heap-portable -Recurse -Include *.exe,*.dll |
+          $bad = Get-ChildItem build\tabless-portable -Recurse -Include *.exe,*.dll |
                  Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid' }
           if ($bad) { $bad | ForEach-Object { Write-Host "unsigned: $($_.FullName)" }; Write-Error "$($bad.Count) PE file(s) not signed"; exit 1 }
           Write-Host "every PE file in the bundle carries a valid Authenticode signature"
 
       - name: Zip portable bundle
         shell: pwsh
-        run: Compress-Archive -Path "build\heap-portable\*" -DestinationPath "tabless-${{ needs.meta.outputs.tag }}-windows-portable.zip"
+        run: Compress-Archive -Path "build\tabless-portable\*" -DestinationPath "tabless-${{ needs.meta.outputs.tag }}-windows-portable.zip"
 
       # Inno Setup ships an installer that drops Start-menu shortcuts and an
       # uninstaller. It packages the exact same portable bundle directory.
@@ -311,7 +311,7 @@ jobs:
           $channel = @(if ($env:CHANNEL) { "/DChannel=$env:CHANNEL" })
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" @channel `
             /DAppVersion="${{ needs.meta.outputs.tag }}" `
-            /DBundleDir="$($PWD.Path)\build\heap-portable" `
+            /DBundleDir="$($PWD.Path)\build\tabless-portable" `
             "/Ftabless-${{ needs.meta.outputs.tag }}-windows-setup" `
             installer\tabless.iss
 
@@ -600,7 +600,7 @@ jobs:
             find "$APP/Contents/Frameworks" -type d -name '*.framework' -print0 \
               | xargs -0 -I{} codesign --force --options runtime --timestamp --sign "$IDENT" {}
             codesign --force --options runtime --timestamp \
-              --entitlements packaging/macos/heap.entitlements --sign "$IDENT" "$APP"
+              --entitlements packaging/macos/tabless.entitlements --sign "$IDENT" "$APP"
             rm -f "$RUNNER_TEMP/cert.p12"
           else
             codesign --force --deep --sign - "$APP"

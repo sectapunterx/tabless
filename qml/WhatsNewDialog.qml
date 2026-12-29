@@ -5,10 +5,8 @@ import QtQuick.Controls
 import TodoCpp
 import "WhatsNew.js" as WhatsNew
 
-// "What's new in 0.8.x" (X/N-Ntf-OS, R2-054): once after an update to a new
-// release line, then from Settings → About. The text is the line's own
-// notes (WhatsNew.js), facts only. The controller knows the line the data
-// last ran with (settings.lastRunVersion); a fresh install shows nothing.
+// Show the current tour after a major or minor upgrade, or from Settings.
+// A fresh profile starts directly with onboarding.
 Popup {
     PopupArrival { popup: root }
     id: root
@@ -19,9 +17,7 @@ Popup {
     anchors.centerIn: Overlay.overlay
     parent: Overlay.overlay
     width: Theme.popupWidth(Theme.px(510), Overlay.overlay)
-    // Never taller than the window: the sections scroll between the title and
-    // Got it, which stays on screen (0.9.4: eight sections ran it off a short
-    // window).
+    // Scroll the text between the title and the action, even in a short window.
     height: Theme.popupHeight(Math.min(implicitHeight, Theme.px(610)), Overlay.overlay)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: ModalScrim {}
@@ -53,8 +49,6 @@ Popup {
 
     contentItem: ColumnLayout {
         spacing: 0
-        // The version and when it came out, date and time (dogfood
-        // 2026-10-23 #13, WhatsNew.dc.html).
         RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: Theme.inset
@@ -146,31 +140,6 @@ Popup {
                         wrapMode: Text.Wrap
                     }
                 }
-            }
-            Text {
-                visible: !!(root.notes && root.notes.moved)
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.sp2xl
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: I18n.t("whatsnew.moved")
-                color: Theme.textDim
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsXs
-            }
-            Text {
-                objectName: "whats-new-moved"
-                visible: !!(root.notes && root.notes.moved)
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spSm
-                Layout.leftMargin: Theme.inset; Layout.rightMargin: Theme.inset
-                textFormat: Text.PlainText
-                text: root.notes && root.notes.moved ? root.notes.moved[root.lang] : ""
-                color: Theme.textMuted
-                font.family: Theme.fontUi
-                font.pixelSize: Theme.fsMd
-                lineHeight: 1.4
-                wrapMode: Text.Wrap
             }
             }
         }

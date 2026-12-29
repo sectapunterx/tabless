@@ -1,17 +1,14 @@
-// heap-updater (APP-125): puts a downloaded, already checksum-verified update
-// in place once heap has quit, then starts heap again. Windows only: a running
-// exe and its DLLs cannot be overwritten there, so the swap has to happen
-// after heap exits, from a process that does not live in the folder it
-// replaces (heap copies this exe to the temp folder before starting it).
+// Windows updater. Tabless launches a temporary copy so the application,
+// the bundled helper and their DLLs can be replaced after the app exits.
 //
-//   heap-updater --pid <heap's pid> --mode setup|portable --package <file>
-//                --target <install folder> --exe <heap.exe> --result <file>
-//                --sha256 <hex>
+//   tabless-updater --pid <pid> --mode setup|portable --package <file>
+//                   --target <install folder> --exe <tabless.exe> --result <file>
+//                   --sha256 <hex>
 //
 // The package is opened at once with no sharing for writing or deleting and
 // kept open until the install is over: nothing can change or replace it in
-// between. Its SHA-256 is read through that handle and must be the one heap
-// checked against SHA256SUMS — heap's check and this run are minutes apart,
+// between. Its SHA-256 is read through that handle and must be the one Tabless
+// checked against SHA256SUMS. The checks can be minutes apart,
 // and a per-machine setup runs elevated after the UAC prompt.
 //
 // DLLs come from System32 only: this exe runs from a folder of the user's,
@@ -23,9 +20,8 @@
 //           (same AppId) and asks for elevation itself when per-machine.
 // portable: unpack the zip with Windows' own tar.exe, then swapBundle().
 //
-// The outcome goes to --result ("ok" or "error\n<why>"); heap reads it on its
-// next start and tells the user. heap is started again either way, so a failed
-// update leaves the old version running rather than nothing.
+// Save the outcome to --result for the next launch. Always restart Tabless,
+// including when the update failed and the previous version is still in place.
 //
 // No Qt here: the exe has to run on its own from the temp folder.
 
@@ -252,7 +248,7 @@ int WINAPI wWinMain(HINSTANCE /*instance*/, HINSTANCE /*previous*/, PWSTR /*cmdL
   const std::wstring mode = args[L"--mode"];
   const std::wstring expected = lowered(args[L"--sha256"]);
   if(package.empty() || target.empty() || exe.empty() || expected.size() != 64 || (mode != L"setup" && mode != L"portable")) {
-    writeResult(result, "heap-updater was started without what it needs");
+    writeResult(result, "The Tabless updater is missing required arguments.");
     return 2;
   }
 

@@ -16,7 +16,6 @@
 <p align="center">
   <a href="https://tabless.dev/download/"><b>Download Tabless</b></a> ·
   <a href="https://tabless.dev/#try">Try Quick Capture in your browser</a> ·
-  <a href="#whats-new">What’s new in 0.14.1</a> ·
   <a href="https://tabless.dev/ru/">По-русски</a>
 </p>
 
@@ -41,8 +40,7 @@ It’s right there on the board when you get back.
 
 ## Try it with one task
 
-[Download a stable build](https://github.com/sectapunterx/tabless/releases/latest) and check the [installation notes](#install).
-You can leave your work accounts disconnected.
+[Install Tabless](#install) and start with a local task. You can leave your work accounts disconnected.
 
 1. Press **Ctrl+Shift+Space** with Tabless running. Type `Review the refund fix tomorrow 10:00 p1 #api` and check the preview.
 2. Press **Enter** to save. Open **Calendar** to see where the review fits.
@@ -70,7 +68,8 @@ Keep a failed run with your investigation. Pipe both output streams into a log n
 ```
 
 When the command finishes, Tabless saves the original stream as `terminal.log` and shows a highlighted preview.
-Search for the error to jump to the matching line. Use `tabless-cli.exe` on Windows.
+Search for the error to jump to the matching line. To start a separate note without a log,
+run `tabless note --new "Investigate the refund bug"`. On Windows, use `tabless-cli.exe`.
 
 [Terminal examples and limits](docs/CLI.md#capture-a-terminal-log) · [All CLI commands](docs/CLI.md)
 
@@ -141,21 +140,10 @@ Connected accounts, remote repositories and calendar subscriptions can refresh i
 - **Moving computers.** Export a profile from **Settings → Data** and check its attachments before switching machines.
 - **Optional Git Sync.** Review the private repository and file settings before sending [all profiles and calendar data](docs/DATA.md#sync-all-profiles-with-a-private-git-repository).
 
-## What's new
-
-Tabless 0.14.1 brings back unfinished replies with `has:draft`. Open a rescheduled meeting
-from its note, or paste a long log into Notes and jump to a matching line from search.
-From the terminal, `tabless note --new "Investigate build 42"` starts a separate note.
-
-[Read the release notes](docs/releases/v0.14.1.md) · [Что изменилось на русском](https://tabless.dev/ru/#changes)
-
 ## Install
 
-Choose a file from the [latest stable release](https://github.com/sectapunterx/tabless/releases/latest).
-This page describes **0.14.1**. If GitHub shows another version, check the notes for that tag.
-
-> **Updating from 0.13.10?** If Tabless reports a save error, keep it open. Retry saving
-> or export the changes to a writable folder and check the copy before restarting.
+Choose your platform on the [download page](https://tabless.dev/download/).
+The [latest stable release](https://github.com/sectapunterx/tabless/releases/latest) lists all files and their signing status.
 
 | System | Download | Before opening |
 | --- | --- | --- |

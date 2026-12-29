@@ -31,7 +31,9 @@ describe('captured desktop screens', () => {
       const img = readFileSync(capture(name));
       expect([img.readUInt32BE(16), img.readUInt32BE(20)]).toEqual([2560, 1440]);
     }
-    expect(readme).toContain(`docs/releases/v${TOUR_VERSION}.md`);
+    expect(readme).toContain('https://tabless.dev/download/');
+    expect(readme).toContain('/releases/latest');
+    expect(readme).not.toMatch(/#whats-new|docs\/releases\/v\d|\bv?\d+\.\d+\.\d+\b/i);
   });
 
   it('has a public release guide for the featured version and translated examples', () => {

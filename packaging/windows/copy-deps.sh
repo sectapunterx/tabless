@@ -36,6 +36,22 @@ set -euo pipefail
 
 bundle="$1"
 libdir="$2"
+
+# Both the installer and the ZIP ship this directory. Keep only the three
+# entry points that belong to Tabless, even in an incremental build.
+for program in tabless.exe tabless-cli.exe tabless-updater.exe; do
+  if [[ ! -s "$bundle/$program" ]]; then
+    echo "Missing Windows executable: $program" >&2
+    exit 1
+  fi
+done
+for file in "$bundle"/*.[Ee][Xx][Ee]; do
+  case "${file##*/}" in
+    tabless.exe|tabless-cli.exe|tabless-updater.exe) ;;
+    *) echo "Unexpected Windows executable: $file" >&2; exit 1 ;;
+  esac
+done
+
 objdump="${libdir}/objdump.exe"
 [ -x "$objdump" ] || objdump="objdump"   # fall back to PATH if not beside libs
 

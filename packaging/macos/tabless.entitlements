@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Entitlements for the hardened-runtime / notarized macOS build. Consumed only
+  Tabless entitlements for the hardened-runtime macOS build. Consumed only
   by the Developer-ID branch of release.yml's "Codesign the app" step; the
   ad-hoc default build ignores it.
 
