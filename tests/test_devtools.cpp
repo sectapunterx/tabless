@@ -104,6 +104,32 @@ TEST(DevUtilsTest, SizeAndTextModesPreserveIntentAndRejectBrokenInput) {
     EXPECT_TRUE(row.value.isEmpty());
   }
 }
+
+TEST(DevUtilsTest, KeepsTraceTimesAndLargeIntegerArithmeticExactForCopy) {
+  const auto check = [](const QString& input, const QString& expected) {
+    const auto row = heap::devtools::evaluate(input).value(0);
+    EXPECT_EQ(row.kind, "math") << input.toStdString();
+    EXPECT_EQ(row.value, expected) << input.toStdString();
+    EXPECT_TRUE(row.subtitle.isEmpty());
+  };
+  check("1700000000000000001 - 1700000000000000000", "1");
+  check("1700000000123 + 1", "1700000000124");
+  check("0xFFFFFFFFFFFFFFFF + 1", "18446744073709551616");
+  check("18446744073709551615 * 18446744073709551615", "340282366920938463426481119284349108225");
+  check("-(9223372036854775808 + 1)", "-9223372036854775809");
+  check("18446744073709551615 % 1000", "615");
+  check("18446744073709551615 / 2", "9223372036854775807.5");
+  check("0.3 - 0.2 - 0.1", "0");
+  check("1 / 3 * 3", "1");
+  check("-7,5 % 2", "-1.5");
+  const auto third = heap::devtools::evaluate("1 / 3").value(0);
+  EXPECT_EQ(third.value, "0.333333333333");
+  EXPECT_EQ(third.subtitle, QStringLiteral("≈"));
+  const auto overflow = heap::devtools::evaluate(QString(384, '9') + " + 1").value(0);
+  EXPECT_EQ(overflow.kind, "error");
+  EXPECT_TRUE(overflow.value.isEmpty());
+}
+
 TEST(DevUtilsTest, HandlesBase64RadixDiffBytesUrlUuidMath) {
   const auto b64e = heap::devtools::evaluate(QStringLiteral("b64 hello"));
   ASSERT_EQ(b64e.size(), 1);

@@ -211,6 +211,33 @@ Item {
         root._setSource(t);
         root.text = t;
     }
+    // The backing document can receive an edit (for example, a log from
+    // the terminal) while this field has focus. Preserve the selection in
+    // the unchanged parts. Typing at EOF stays before an appended block.
+    function loadAtCaret(t) {
+        const before = field.text;
+        const caret = field.cursorPosition;
+        const anchor = caret === field.selectionStart ? field.selectionEnd : field.selectionStart;
+        root.load(t);
+        const after = field.text;
+        let start = 0;
+        if (after.startsWith(before)) start = before.length;
+        else {
+            const limit = Math.min(before.length, after.length);
+            while (start < limit && before[start] === after[start]) ++start;
+        }
+        let end = before.length, next = after.length;
+        while (end > start && next > start && before[end - 1] === after[next - 1]) {
+            --end;
+            --next;
+        }
+        function shifted(pos) {
+            if (pos <= start) return pos;
+            if (pos >= end) return next + pos - end;
+            return Math.min(pos, next);
+        }
+        field.select(shifted(anchor), shifted(caret));
+    }
     // Take what is in the open block now (before a save, a switch).
     function flush() { root._commit(); }
 

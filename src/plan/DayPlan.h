@@ -38,6 +38,7 @@ struct EventIn {
 // A task with a time on the day.
 struct TaskIn {
   QString id;
+  QString ticketKey;  // A tracker label from this task's own profile, never an action target.
   QString title;
   QString status;
   QString category;  // the column's stage
@@ -50,6 +51,7 @@ struct TaskIn {
 struct Block {
   QString kind;  // "meeting" or "task"
   QString id;
+  QString ticketKey;
   QString title;
   QString eventType;
   QString response;  // CalEvent::response

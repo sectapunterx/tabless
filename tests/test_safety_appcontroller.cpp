@@ -216,6 +216,95 @@ class WaitingOnTest : public SafetyNetTest {
   }
 };
 
+TEST_F(WaitingOnTest, ReviewQuestionsKeepSameNumberInDifferentProjectsSeparateAndUndoOnlyTheNewOne) {
+  app_->tasks()->reset({task("T-1", "todo"), task("T-2", "todo"), task("T-3", "todo")});
+  app_->setWaitingOn("T-3", "oleg");
+  const auto waits = app_->waitingOnLinks();
+  const auto before = app_->people()->items();
+  const auto review = [this](const QString& id, const QString& project) {
+    app_->setGitInfoForTest(id,
+                            {{"prState", "open"},
+                             {"prNumber", 42},
+                             {"prUrl", "https://git.corp:8443/" + project + "/-/merge_requests/42?tab=diff#frag"},
+                             {"prReviewRequests", QStringList{"@oleg"}}});
+  };
+  review("T-1", "core/api");
+  review("T-2", "core/web");
+  const QSignalSpy changes(app_.get(), &AppController::undoableToast);
+  ASSERT_EQ(app_->pingMrReviewers("T-1"), 1);
+  const auto first = app_->people()->items();
+  ASSERT_EQ(first.size(), 2);
+  EXPECT_EQ(first.first(), before.first());
+  EXPECT_EQ(first.last().extra.value("captureHandle").toString(), "oleg");
+  EXPECT_TRUE(first.last().question.contains("core/api!42"));
+  EXPECT_TRUE(first.last().question.contains("git.corp:8443"));
+  EXPECT_FALSE(first.last().question.contains("tab=diff"));
+  ASSERT_EQ(app_->pingMrReviewers("T-2"), 1);
+  ASSERT_EQ(app_->openPings().size(), 2);
+  EXPECT_TRUE(app_->people()->items().last().question.contains("core/web!42"));
+  EXPECT_EQ(app_->personIdForHandle("oleg"), "oleg");
+  EXPECT_EQ(app_->waitingOnLinks(), waits);
+  EXPECT_EQ(app_->pingMrReviewers("T-2"), 0);
+  EXPECT_EQ(changes.size(), 2);
+  app_->undo();
+  EXPECT_EQ(app_->people()->items(), first);
+  EXPECT_EQ(app_->waitingOnLinks(), waits);
+  app_->undo();
+  EXPECT_EQ(app_->people()->items(), before);
+}
+
+TEST_F(WaitingOnTest, RepeatedReviewPingKeepsEditedTextAndDeferralAndReportsOnlyNewReviewers) {
+  app_->people()->reset({});
+  const auto request = [this](const QStringList& reviewers) {
+    app_->setGitInfoForTest("T-1", {{"prState", "open"}, {"prNumber", 7}, {"prReviewRequests", reviewers}});
+    return app_->pingMrReviewers("T-1");
+  };
+  ASSERT_EQ(request({"Ira"}), 1);
+  const auto id = app_->personIdForHandle("@ira");
+  ASSERT_FALSE(id.isEmpty());
+  auto draft = app_->personById(id);
+  draft["question"] = "Review #7 before the freeze";
+  ASSERT_TRUE(app_->savePerson(draft));
+  ASSERT_TRUE(app_->deferPing(id, app_->activeProfileId()));
+  const auto saved = heap::state::peopleToJson(app_->people()->items());
+  app_->people()->reset(heap::state::peopleFromJson(saved));
+  const auto deferred = app_->people()->items();
+  const QSignalSpy changes(app_.get(), &AppController::undoableToast);
+  EXPECT_EQ(request({"@IRA"}), 0);
+  EXPECT_TRUE(changes.isEmpty());
+  ASSERT_EQ(request({"@IRA", "Max"}), 1);
+  ASSERT_EQ(changes.size(), 1);
+  EXPECT_TRUE(changes.first().first().toString().contains("Max"));
+  EXPECT_TRUE(changes.first().first().toString().contains("Ira"));
+  EXPECT_EQ(app_->people()->items().first(), deferred.first());
+  app_->undo();
+  EXPECT_EQ(app_->people()->items(), deferred);
+}
+
+TEST_F(WaitingOnTest, SameReviewIsAnIndependentQuestionInEachProfile) {
+  const auto original = app_->activeProfileId();
+  const auto ask = [this](const QString& id) {
+    app_->setGitInfoForTest(
+        id,
+        {{"prState", "open"}, {"prNumber", 9}, {"prUrl", "https://git.corp/group/api/pull/9"}, {"prReviewRequests", QStringList{"Max"}}});
+    return app_->pingMrReviewers(id);
+  };
+  ASSERT_EQ(ask("T-1"), 1);
+  const auto initial = app_->people()->items();
+  const auto other = app_->createProfile("Review support");
+  ASSERT_FALSE(other.isEmpty());
+  app_->people()->reset({});
+  app_->tasks()->reset({task("Z-9", "todo")});
+  EXPECT_EQ(ask("Z-9"), 1);
+  EXPECT_EQ(ask("Z-9"), 0);
+  app_->undo();
+  EXPECT_TRUE(app_->openPings().isEmpty());
+  app_->setActiveProfileId(original);
+  EXPECT_EQ(ask("T-1"), 0);
+  EXPECT_EQ(app_->people()->items(), initial);
+  app_->deleteProfile(other);
+}
+
 TEST_F(WaitingOnTest, ALinkNeedsATaskAndAPerson) {
   app_->setWaitingOn(QStringLiteral("nope"), QStringLiteral("oleg"));
   app_->setWaitingOn(QStringLiteral("T-1"), QStringLiteral("nobody"));

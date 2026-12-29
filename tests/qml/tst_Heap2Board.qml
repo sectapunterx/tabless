@@ -60,6 +60,28 @@ TestCase {
         return b;
     }
 
+    function test_live_blocked_filter_follows_a_hidden_blocker_in_another_column() {
+        const a = add({ title: "review", status: "prog" });
+        const b = add({ title: "waiting for review", status: "todo" });
+        verify(AppController.addBlockLink(b, a, false));
+        const board = makeBoard();
+        board.searchText = "is:blocked";
+        tryVerify(() => board._flatVisibleIds().includes(b));
+        verify(!board._flatVisibleIds().includes(a));
+        AppController.toggleDone([a]);
+        compare(AppController.filteredCounts("is:blocked", [], false).total, 0);
+        tryVerify(() => !board._flatVisibleIds().includes(b));
+        AppController.toggleDone([a]);
+        tryVerify(() => board._flatVisibleIds().includes(b));
+        AppController.removeBlockLink(a, b);
+        tryVerify(() => !board._flatVisibleIds().includes(b));
+        verify(AppController.addBlockLink(b, a, false));
+        tryVerify(() => board._flatVisibleIds().includes(b));
+        AppController.deleteTask(a);
+        tc.made = tc.made.filter(id => id !== a);
+        tryVerify(() => !board._flatVisibleIds().includes(b));
+    }
+
     function test_six_columns_and_folded_done_fit_1440() {
         const board = makeBoard();
         // The stock board: six open stages and Done.

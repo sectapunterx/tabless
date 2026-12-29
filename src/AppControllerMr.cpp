@@ -18,12 +18,12 @@
 #include "people/PingTime.h"
 #include "platform/Accessibility.h"
 
-#include <QColor>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
-#include <QUuid>
+#include <QUrl>
 
 #include <algorithm>
 
@@ -322,49 +322,91 @@ int AppController::pingMrReviewers(const QString& taskId) {
     emit toast(tr_("mr.ping.nobody"));
     return 0;
   }
-  const QString ref = mr.value(QStringLiteral("ref")).toString();
-  const QString question = tr_("mr.ping.question").arg(ref.isEmpty() ? taskId : ref).trimmed();
+  // Use the same selected request as mrOf, including a review folded into
+  // Jira. Two projects routinely have the same !number and the same reviewer.
+  const auto source = reviewSourceOf(taskId);
+  const auto url = QUrl(source.found ? source.url : m_tasks.gitFactsFor(taskId).value("prUrl").toString())
+                       .adjusted(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment | QUrl::StripTrailingSlash);
+  auto ref = mr.value("ref").toString();
+  QJsonObject address;
+  QString subject;
+  if(url.isValid() && !url.host().isEmpty()) {
+    address.insert("url", url.toString(QUrl::FullyEncoded));
+    const auto path = url.path();
+    static const QRegularExpression tail(QStringLiteral(R"((?:/-)?/(merge_requests|pulls?)/(\d+)$)"));
+    const auto match = tail.match(path);
+    auto project = source.project;
+    if(match.hasMatch() && match.capturedStart() > 0) {
+      project = path.mid(1, match.capturedStart() - 1);
+      ref = (match.captured(1) == "merge_requests" ? "!" : "#") + match.captured(2);
+    }
+    subject = (project.isEmpty() ? taskId + " " : project) + ref + QStringLiteral(" · ") + url.authority();
+  } else {
+    // A watcher may have only a number and a local task. Never identify
+    // that request by the number alone. People belong to the active profile.
+    address = {{"task", taskId}, {"ref", ref}};
+    if(!source.project.isEmpty()) {
+      address.insert("project", source.project);
+    }
+    if(!source.scope.isEmpty()) {
+      address.insert("scope", source.scope);
+    }
+    subject = (taskId + " " + ref).trimmed();
+  }
+  const auto question = tr_("mr.ping.question").arg(subject);
   QStringList added;
+  QStringList existing;
+  QStringList failed;
   UndoScope scope(this, QString());
   for(const QString& handle : handles) {
-    const QString pid = personIdForHandle(handle);
-    const int at = pid.isEmpty() ? -1 : m_people.indexOfId(pid);
-    if(at >= 0) {
-      Person p = m_people.items().at(at);
-      const QString before = p.state;
-      if(p.state != QLatin1String("todo")) {
-        p.state = QStringLiteral("todo");
-        p.stateAt = QDateTime::currentDateTime();
-      }
-      if(p.question.isEmpty()) {
-        p.question = question;
-      }
-      if(!(p == m_people.items().at(at))) {
-        m_people.upsert(p);
-        personStateMoved(p.id, before);
-      }
-      added << p.name;
+    address.insert("reviewer", handleKey(handle));
+    const auto& people = m_people.items();
+    const auto previous = std::find_if(people.cbegin(), people.cend(), [&address](const Person& p) {
+      return p.extra.value("reviewQuestion").toObject() == address;
+    });
+    const bool known = previous != people.cend();
+    if(known && (previous->state == "todo" || previous->state == "pinged")) {
+      existing << previous->name;
       continue;
     }
-    // A handle nobody here has yet: a person of its own, so it can be
-    // written to and ticked off like anyone else.
-    Person p;
-    p.name = bareHandle(handle);
-    p.id = suggestPersonId(p.name);
-    if(p.id.isEmpty()) {
-      p.id = QStringLiteral("p-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    const auto contact = personById(known ? previous->id : personIdForHandle(handle));
+    const auto name = contact.isEmpty() ? bareHandle(handle) : contact.value("name").toString();
+    const auto previousQuestion = contact.value("question").toString();
+    const bool separate = !known && !contact.isEmpty() &&
+                          (contact.value("state").toString() == "pinged" || !previousQuestion.isEmpty() ||
+                           contact.value("replyOwed").toBool() || contact.value("remindAt").toDateTime().isValid());
+    auto draft = separate || contact.isEmpty() ? newPersonDraft() : contact;
+    if(separate) {
+      // Reuse Quick Capture's independent question and its verified chat
+      // destinations. The earlier reminder and answer state stay untouched.
+      draft["_captureHandle"] = bareHandle(handle);
+      draft["role"] = contact.value("role");
+      draft["color"] = contact.value("color");
     }
-    p.state = QStringLiteral("todo");
-    p.question = question;
-    p.color = QColor(QStringLiteral("#7da8d9"));
-    p.stateAt = QDateTime::currentDateTime();
-    m_people.upsert(p);
-    added << p.name;
+    draft["_reviewQuestion"] = address.toVariantMap();
+    draft["name"] = separate && handleKey(name) != handleKey(handle) ? name + QStringLiteral(" · @") + bareHandle(handle) : name;
+    draft["state"] = "todo";
+    draft["question"] = known && !previousQuestion.isEmpty() ? previousQuestion : question;
+    (savePerson(draft) ? added : failed).append(name);
   }
-  const QString list = added.join(QStringLiteral(", "));
-  scope.setLabel(tr_("mr.ping.undone").arg(list));
-  scheduleSave();
-  emit undoableToast(tr_("mr.ping.added").arg(list), 6);
+  QStringList summary;
+  if(!added.isEmpty()) {
+    const auto list = added.join(QStringLiteral(", "));
+    scope.setLabel(tr_("mr.ping.undone").arg(list));
+    summary << tr_("mr.ping.added").arg(list);
+  }
+  if(!existing.isEmpty()) {
+    summary << tr_("mr.ping.existing").arg(existing.join(QStringLiteral(", ")));
+  }
+  if(!failed.isEmpty()) {
+    summary << tr_("mr.ping.failed").arg(failed.join(QStringLiteral(", ")));
+  }
+  const auto message = summary.join(QStringLiteral(" · "));
+  if(added.isEmpty()) {
+    emit toast(message, failed.isEmpty() ? QStringLiteral("info") : QStringLiteral("warning"));
+  } else {
+    emit undoableToast(message, 6);
+  }
   return static_cast<int>(added.size());
 }
 
@@ -984,7 +1026,17 @@ QString AppController::ciRetryAddress(const ReviewSource& src) const {
 QVariantMap AppController::reviewTarget(const QString& taskId) const {
   const auto src = reviewSourceOf(taskId);
   if(!src.found || src.url.isEmpty() || (src.provider != QLatin1String("github") && src.provider != QLatin1String("gitlab"))) {
-    return {};
+    const int count = reviewDraftsAt(taskId, src);
+    if(count == 0) {
+      return {};
+    }
+    // No MR remains on this issue. The local browser has no forge address
+    // or write capabilities and expires when the profile or account changes.
+    const QJsonArray address{activeProfileId(), QString::number(m_ciEpoch), QStringLiteral("drafts"), taskId};
+    return {{QStringLiteral("key"), QString::fromUtf8(QJsonDocument(address).toJson(QJsonDocument::Compact))},
+            {QStringLiteral("profile"), activeProfileId()},
+            {QStringLiteral("profileName"), profileById(activeProfileId()).value(QStringLiteral("name"))},
+            {QStringLiteral("draftCount"), count}};
   }
   const auto cfg = integrationConfig(src.provider);
   const auto* forge = reviewProvider(src.provider);

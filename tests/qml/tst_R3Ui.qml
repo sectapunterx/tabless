@@ -258,7 +258,14 @@ TestCase {
         tryCompare(tc.win.activeFocusItem, "objectName", "key-sheet-search");
         const inSheet = function (name) { return find(sheet.contentItem, function (it) { return it.objectName === name; }); };
         const flick = inSheet("key-sheet-fade").parent;
-        verify(flick.contentHeight > flick.height, "nothing to scroll at 1280x720");
+        // Popup.opened and search focus can precede the grid's first
+        // layout. Measuring at height 0 expected a 26px half-page even
+        // though the keyboard handler then saw a 511px viewport.
+        waitForPolish(sheet.contentItem);
+        waitForRendering(flick, 250);
+        waitForPolish(sheet.contentItem);
+        tryVerify(() => flick.height > sheet.availableHeight / 2 && flick.contentHeight > flick.height, 2000,
+                  "the scrollable keyboard grid never filled its viewport");
         // a-33 (N/X-Keys): one dim footer line, no scroll hint of its own.
         verify(inSheet("key-sheet-scroll-hint") === null, "the footer has a scroll hint again");
         compare(inSheet("key-sheet-edit").color, Theme.textDim);
@@ -269,13 +276,15 @@ TestCase {
         keyClick(Qt.Key_Down);
         tryVerify(function () { return flick.contentY > y || flick.contentY >= flick.contentHeight - flick.height - 1; }, 1000);
         keyClick(Qt.Key_End, Qt.NoModifier);   // the field's own key: no scroll
-        const page = Math.max(Theme.px(48), flick.height - Theme.px(48));
-        const pages = Math.ceil(flick.contentHeight / page);
+        const pages = Math.ceil(flick.contentHeight / Math.max(Theme.px(48), flick.height - Theme.px(48)));
         for (let i = 0; i < pages; i++) keyClick(Qt.Key_PageDown);
         tryVerify(function () { return Math.abs(flick.contentY - (flick.contentHeight - flick.height)) < 2; }, 1000,
                   "the end of the sheet is out of reach");
         tryCompare(tc.win.activeFocusItem, "objectName", "key-sheet-search");
         compare(AppController.keymapScheme, "vim");
+        const page = Math.max(Theme.px(48), flick.height - Theme.px(48));
+        compare(sheet.scrollStep(Qt.Key_U, Qt.ControlModifier), -page / 2);
+        compare(sheet.scrollStep(Qt.Key_D, Qt.ControlModifier), page / 2);
         const end = flick.contentY;
         keyClick(Qt.Key_U, Qt.ControlModifier);
         tryVerify(function () { return Math.abs(flick.contentY - Math.max(0, end - page / 2)) < 2; }, 1000,

@@ -2821,6 +2821,125 @@ TEST_F(PagingWalk, GithubThreadHistoryAndRepliesAreBoundToTheSamePullAndLongComm
   }
 }
 
+TEST_F(PagingWalk, GithubChecksAnUncertainReplyWithoutWriteAccessAndOnlyOnTheOriginalPullRequest) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray path = "POST /graphql";
+  const QByteArray url = srv.base().toUtf8() + "/acme/app/pull/8";
+  const auto page = QByteArray(R"({"data":{"viewer":{"id":"U"},"node":{"id":"T","pullRequest":{"url":"URL","headRefOid":"abc"},
+    "last":{"nodes":[{"id":"4600000006","author":{"id":"B"},"body":"more"}]},
+    "comments":{"totalCount":3,"pageInfo":{"hasPreviousPage":false},"edges":[{"node":{"id":"4600000004"}},
+    {"node":{"id":"4600000005","author":{"id":"U"},"body":"answer"}},
+    {"node":{"id":"4600000006","author":{"id":"B"},"body":"more"}}]}}}})")
+                        .replace("URL", url);
+  srv.routeSequence(path, {{200, QByteArray(page).replace("/app/", "/other/"), {}}, {200, page, {}}});
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{"host", srv.base()}, {"token", "tok"}});
+  ExternalTask review;
+  review.url = QString::fromUtf8(url);
+  review.providerId = "github";
+  review.project = "acme/app";
+  review.externalId = "8";
+  review.details = QJsonObject{{"kind", "pr"}, {"headSha", "abc"}};
+  for(int step = 0; step < 2; ++step) {
+    bool answered = false;
+    provider.checkReviewReply(
+        review,
+        "T",
+        {{"last", "4600000004"}, {"body", "answer"}},
+        [] {
+          return true;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_EQ(error.isEmpty(), step == 1);
+          if(step == 1) {
+            EXPECT_TRUE(value.toObject().value("found").toBool());
+            EXPECT_EQ(value.toObject().value("last").toString(), "4600000006");
+          }
+          answered = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    EXPECT_TRUE(srv.lastBody(path).contains("query("));
+    EXPECT_FALSE(srv.lastBody(path).contains("answer"));
+    EXPECT_EQ(srv.seen().size(), step + 1);
+  }
+}
+
+TEST_F(PagingWalk, GithubReplyCheckPinsTheTailAcrossPagesAndNeverFollowsACursorAsAnAddress) {
+  heap::testing::FakeHttpServer srv;
+  const QByteArray path = "POST /graphql";
+  RestIssueProvider provider(forgeAt(QStringLiteral("github")));
+  provider.setConfig({{"host", srv.base()}, {"token", "tok"}});
+  ExternalTask review;
+  review.url = srv.base() + "/acme/app/pull/8";
+  review.providerId = "github";
+  review.project = "acme/app";
+  review.externalId = "8";
+  review.details = QJsonObject{{"kind", "pr"}, {"headSha", "abc"}};
+  const auto cursor = QStringLiteral("https://else.invalid/cursor");
+  const auto comment = [](int i) {
+    return QJsonObject{{"id", QString::number(4600000000LL + i)},
+                       {"author", QJsonObject{{"id", i == 2 ? "U" : "another"}}},
+                       {"body", i == 2 ? QStringLiteral("answer") : QStringLiteral("text%1").arg(i)}};
+  };
+  const auto page = [&](int total, int end) {
+    QJsonArray edges;
+    const int first = qMax(1, end - 99);
+    for(int i = first; i <= end; ++i) {
+      edges.append(QJsonObject{{"cursor", i == 4 ? cursor : QString::number(i)}, {"node", comment(i)}});
+    }
+    const QJsonObject comments{{"totalCount", total}, {"pageInfo", QJsonObject{{"hasPreviousPage", first > 1}}}, {"edges", edges}};
+    const QJsonObject node{{"id", "T"},
+                           {"pullRequest", QJsonObject{{"url", review.url}, {"headRefOid", "abc"}}},
+                           {"last", QJsonObject{{"nodes", QJsonArray{comment(total)}}}},
+                           {"comments", comments}};
+    const QJsonObject data{{"viewer", QJsonObject{{"id", "U"}}}, {"node", node}};
+    return QJsonDocument(QJsonObject{{"data", data}}).toJson(QJsonDocument::Compact);
+  };
+  const auto check = [&](const QList<heap::testing::FakeHttpServer::Response>& responses, const QString& expected) {
+    srv.routeSequence(path, responses);
+    const auto offset = srv.requests().size();
+    bool answered = false;
+    provider.checkReviewReply(
+        review,
+        "T",
+        {{"last", "4600000001"}, {"body", "answer"}},
+        [] {
+          return true;
+        },
+        [&](const QJsonValue& value, const QString& error) {
+          EXPECT_EQ(error, expected);
+          if(expected.isEmpty()) {
+            EXPECT_TRUE(value.toObject().value("found").toBool());
+            EXPECT_EQ(value.toObject().value("last").toString(), "4600000102");
+          } else {
+            EXPECT_TRUE(value.toObject().isEmpty());
+          }
+          answered = true;
+        });
+    ASSERT_TRUE(heap::testing::waitFor(answered));
+    ASSERT_EQ(srv.requests().size() - offset, responses.size());
+    for(auto at = offset; at < srv.requests().size(); ++at) {
+      EXPECT_EQ(srv.requests().at(at).key(), path);
+    }
+    if(responses.size() == 2) {
+      const auto request = QJsonDocument::fromJson(srv.lastBody(path)).object();
+      EXPECT_EQ(request.value("variables").toObject().value("before").toString(), cursor);
+    }
+  };
+  const auto recent = page(102, 102);
+  const auto older = page(102, 3);
+  check({{200, recent, {}}, {200, older, {}}}, {});
+  check({{200, recent, {}}, {200, QByteArray(older).replace("text102", "changed"), {}}}, "review.replyMoved");
+  check({{200, recent, {}}, {200, QByteArray(older).replace("text3", "changed"), {}}}, "review.replyMoved");
+  check({{200, recent, {}}, {200, R"({"errors":[{"message":"not available"}]})", {}}}, "review.replyPage");
+  QList<heap::testing::FakeHttpServer::Response> longThread;
+  for(int n = 0; n < 10; ++n) {
+    longThread.append(heap::testing::FakeHttpServer::Response{200, page(1000, 1000 - 99 * n), {}});
+  }
+  check(longThread, "review.replyLimit");
+  check({{200, recent, {}}, {404, "{}", {}}}, "review.replyPage");
+}
+
 TEST_F(PagingWalk, GithubInlineReviewNeedsAStableHeadAndServerAcknowledgement) {
   heap::testing::FakeHttpServer srv;
   const QByteArray pr = "GET /repos/acme/app/pulls/8";

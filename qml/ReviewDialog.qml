@@ -31,6 +31,10 @@ QQC.Popup {
     property var version: ({})
     property var selection: ({})
     property var pending: ({})
+    property var pendingReply: ({})
+    readonly property bool uncertain: root.inThread && !!root.pendingReply.id
+    readonly property bool needsCheck: root.uncertain && (!root.thread.last || root.pendingReply.checkedLast !== root.thread.last
+        || root.pendingReply.checkedHead !== root.head || root.pendingReply.checkedTarget !== root.targetKey)
     property string feedback: ""
     property bool failed: false
     property bool loading: false
@@ -64,7 +68,7 @@ QQC.Popup {
     readonly property bool inThread: root.section === "conversation"
     readonly property var ci: root.visible && root.taskId ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
     readonly property bool canSend: !root.ciOpen && !root.draftsOpen && !root.localOnly && !!root.head && !root.busy
-                                    && !root.moved && !root.oldDraft && root.target.key === root.targetKey
+                                    && !root.moved && !root.oldDraft && !root.needsCheck && root.target.key === root.targetKey
     readonly property string place: root.line ? root.selection.path + ":" + root.selection.line :
                                     root.inThread ? String(root.thread.place || I18n.t("threads.general")) : I18n.t("review.decision")
 
@@ -79,6 +83,7 @@ QQC.Popup {
         root.earlier = {};
         root.version = ({});
         root.threadId = "";
+        root.pendingReply = {};
         root.selection = ({});
         root.restoring = true;
         draft.clear();
@@ -119,6 +124,7 @@ QQC.Popup {
     function restore(id) {
         root.threadId = id;
         const saved = AppController.reviewDraft(root.taskId, root.targetKey, id);
+        root.pendingReply = saved.pendingReply || {};
         root.restoring = true;
         root.draftHead = String(saved.head || root.head);
         draft.text = String(saved.body || "");
@@ -129,6 +135,10 @@ QQC.Popup {
             AppController.saveReviewDraft(root.taskId, root.targetKey, root.threadId, root.draftHead, draft.text, root.version.page || 0);
     }
     function draftLabel(item) {
+        if (item.localKey) {
+            const location = item.path ? item.path + ":" + item.line : (item.thread || I18n.t("review.decision"));
+            return item.url + " · " + location;
+        }
         if (item.path) return item.path + ":" + item.line + (item.side === "LEFT" ? " −" : " +");
         if (!item.thread) return I18n.t("review.decision");
         const discussion = root.discussions.find(t => t.id === item.thread);
@@ -142,7 +152,7 @@ QQC.Popup {
             return;
         }
         root.draftsOpen = true;
-        draftBox.currentIndex = Math.max(0, root.draftRows.findIndex(row => row.thread === thread));
+        draftBox.currentIndex = Math.max(0, root.draftRows.findIndex(row => !row.localKey && row.thread === thread));
         draftBox.forceActiveFocus();
     }
     function leaveDrafts() {
@@ -154,24 +164,29 @@ QQC.Popup {
     }
     function unchanged(item) {
         if (!item.body || root.target.key !== root.targetKey) return false;
-        const stored = AppController.reviewDraft(root.taskId, root.targetKey, item.thread);
-        if (stored.body === item.body && stored.head === item.head) return true;
+        if (item.localKey) {
+            if (AppController.reviewDraftsForTarget(root.taskId, root.targetKey).some(row => row.localKey === item.localKey))
+                return true;
+        } else {
+            const stored = AppController.reviewDraft(root.taskId, root.targetKey, item.thread);
+            if (stored.body === item.body && stored.head === item.head) return true;
+        }
         root.showDrafts(item.thread);
         AppController.showToast(I18n.t("review.draftChanged"));
         return false;
     }
     function discardSaved(item) {
         if (!root.draftsOpen || root.busy || !root.unchanged(item)) return;
-        AppController.saveReviewDraft(root.taskId, root.targetKey, item.thread, "", "");
-        if (root.threadId === item.thread) root.restore(item.thread);
+        AppController.saveReviewDraft(root.taskId, item.localKey || root.targetKey, item.thread, "", "");
+        if (!item.localKey && root.threadId === item.thread) root.restore(item.thread);
         root.showDrafts(root.threadId);
     }
     // Load the original page only for the same revision. On a new revision
     // never infer that an old file offset refers to the same code.
     function destination(item) {
-        if (!item.body || root.localOnly || root.busy || !root.head || root.moved) return null;
+        if (!item.body || item.localKey || root.localOnly || root.busy || !root.head || root.moved) return null;
         if (!item.thread) return {kind:"decision"};
-        if (!item.path) return root.discussions.some(t => t.id === item.thread) ? {kind:"thread"} : null;
+        if (!item.path) return item.uncertain || root.discussions.some(t => t.id === item.thread) ? {kind:"thread"} : null;
         if (item.head !== root.head) return null;
         const index = root.files.findIndex(f => f.path === item.path);
         if (index < 0) return item.page > 0 && item.page !== root.version.page ? {kind:"page"} : null;
@@ -201,7 +216,7 @@ QQC.Popup {
         draft.forceActiveFocus();
     }
     readonly property bool canReuse: root.draftsOpen && !root.localOnly && !root.busy && !root.moved && !root.oldDraft
-        && !!root.head && !!root.saved.body && root.saved.thread !== root.threadId
+        && !!root.head && !!root.saved.body && !root.saved.localKey && !root.saved.uncertain && root.saved.thread !== root.threadId
         && (!root.inThread || root.thread.reply === true || root.general)
     function reuseSaved() {
         const item = root.saved;
@@ -240,6 +255,7 @@ QQC.Popup {
         if (!root.canSend || confirmation.visible) return;
         root.pending = {action:action, head:root.head, base:root.version.base || "", start:root.version.start || "", target:root.version.target || "",
                         thread:root.threadId, last:root.thread.last || "", body:action === "resolve" ? "" : draft.text,
+                        receipt:action === "reply" ? root.pendingReply.id || "" : "",
                         path:root.selection.path || "", oldPath:root.selection.oldPath || "",
                         line:root.selection.line || 0, side:root.selection.side || "", place:root.place};
         confirmation.open();
@@ -275,6 +291,7 @@ QQC.Popup {
         root.jumpToDraft = "";
         root.localOnly = false;
         root.pending = ({});
+        root.pendingReply = {};
         root.restoring = true;
         draft.clear();
         root.restoring = false;
@@ -331,6 +348,7 @@ QQC.Popup {
             root.failed = !ok;
             root.feedback = message;
             if (ok) root.restore(root.threadId);
+            else root.pendingReply = AppController.reviewDraft(root.taskId, root.targetKey, root.threadId).pendingReply || {};
         }
     }
 
@@ -342,7 +360,8 @@ QQC.Popup {
     SmallDialog {
         id: confirmation
         objectName: "review-confirm"
-        title: root.pending.action ? I18n.t("review." + root.pending.action) + "?" : ""
+        title: root.pending.receipt ? I18n.t("review.replyRetry") + "?"
+               : root.pending.action ? I18n.t("review." + root.pending.action) + "?" : ""
         eyebrow: [root.target.account, root.target.url].filter(Boolean).join(" · ")
         fact: String(root.pending.place || "") + " · " + String(root.pending.head || "").slice(0, 12)
               + (root.pending.target ? " → " + root.pending.target : "")
@@ -389,7 +408,9 @@ QQC.Popup {
             Caption {
                 color: Theme.text
                 font.weight: Theme.fwTitle
-                text: [root.target.profileName, root.target.account, root.target.url, root.target.branch].filter(Boolean).join(" · ")
+                text: root.draftsOpen && root.saved.localKey
+                      ? [root.target.profileName, root.saved.account, root.saved.url].filter(Boolean).join(" · ")
+                      : [root.target.profileName, root.target.account, root.target.url, root.target.branch].filter(Boolean).join(" · ")
                       + ((root.ciOpen ? root.target.head : root.head) ? " · " + (root.ciOpen ? root.target.head : root.head).slice(0, 12) : "")
                       + (root.version.target ? " → " + root.version.target : "")
             }
@@ -471,7 +492,7 @@ QQC.Popup {
             }
             Caption {
                 visible: !!text
-                text: root.localOnly ? I18n.t("review.draftsLocal")
+                text: root.localOnly || root.saved.localKey ? I18n.t("review.draftsLocal")
                       : root.loading ? I18n.t("review.loading")
                       : root.failed && root.feedback ? root.feedback
                       : !root.original ? I18n.t("review.draftDetached") : ""
@@ -715,28 +736,41 @@ QQC.Popup {
             }
             Caption {
                 visible: text.length > 0
-                color: root.failed || root.moved || root.oldDraft ? Theme.warning : Theme.textMuted
-                text: root.moved ? I18n.t("review.changed") : root.oldDraft ? I18n.t("review.oldDraft").arg(root.draftHead.slice(0,12))
+                color: root.failed || root.moved || root.oldDraft || root.uncertain ? Theme.warning : Theme.textMuted
+                text: root.moved ? I18n.t("review.changed")
+                      : root.uncertain && root.failed && root.feedback ? root.feedback
+                      : root.needsCheck ? I18n.t("review.replyUnknown")
+                      : root.oldDraft ? I18n.t("review.oldDraft").arg(root.draftHead.slice(0,12))
+                      : root.uncertain ? I18n.t("review.replyMissing")
                       : root.feedback || (!root.target.canReview && !root.target.canComment ? I18n.t("review.readOnly") : "")
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 PillButton {
-                    visible: root.oldDraft && !root.moved && !!root.head
+                    objectName: "review-reply-check"
+                    visible: root.needsCheck
+                    enabled: !root.busy && !root.moved && !!root.head && root.target.connected === true && root.target.key === root.targetKey
+                    text: I18n.t("review.replyCheck")
+                    primary: true
+                    onClicked: AppController.publishReview(root.taskId, root.targetKey,
+                        {action:"checkReply", head:root.head, thread:root.threadId, receipt:root.pendingReply.id})
+                }
+                PillButton {
+                    visible: root.oldDraft && !root.needsCheck && !root.moved && !!root.head
                     text: I18n.t("review.keepDraft")
                     onClicked: { root.draftHead = root.head; root.storeDraft(); }
                 }
                 PillButton {
-                    visible: root.inThread && root.target.canReview === true && root.thread.resolve === true
+                    visible: root.inThread && !root.needsCheck && root.target.canReview === true && root.thread.resolve === true
                     enabled: root.canSend
                     text: I18n.t("review.resolve")
                     onClicked: root.ask("resolve")
                 }
                 PillButton {
-                    visible: root.target.canComment === true && (root.line || (root.inThread && root.thread.reply === true))
+                    visible: !root.needsCheck && root.target.canComment === true && (root.line || (root.inThread && root.thread.reply === true))
                     enabled: root.canSend && !!draft.text.trim()
-                    text: I18n.t(root.line ? "review.line" : "review.reply")
+                    text: I18n.t(root.line ? "review.line" : root.uncertain ? "review.replyRetry" : "review.reply")
                     actionHint: text + (Qt.platform.os === "osx" ? "  ⌘↵" : "  Ctrl+Enter")
                     primary: true
                     onClicked: root.ask(root.line ? "line" : "reply")

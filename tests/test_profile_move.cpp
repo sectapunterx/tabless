@@ -505,6 +505,41 @@ TEST(ProfileMoveApp, AnotherProfilesBlockReminderEndsWhereTodayDrawsIt) {
   EXPECT_FALSE(msg.contains(heap::text::formatTime(at.addSecs(3600).time(), false))) << msg.toStdString();
 }
 
+TEST(ProfileMoveApp, TodayKeepsTrackerLabelsAndActionIdsScopedToTheOwningProfile) {
+  const QDate today = QDate::currentDate();
+  const QString at = QDateTime(today, QTime(10, 0)).toString(Qt::ISODate);
+  const QString due = QDateTime(today, QTime(17, 0)).toString(Qt::ISODate);
+  const auto tracked = [&](const QString& repo) {
+    return taskJson("API-1",
+                    {{"externalProvider", "gitlab"},
+                     {"externalId", "382"},
+                     {"externalMeta", QJsonObject{{"project", repo}}},
+                     {"scheduledAt", at},
+                     {"scheduledHasTime", true},
+                     {"status", "prog"},
+                     {"dueAt", due},
+                     {"dueHasTime", true}});
+  };
+  writeState({profileJson("work", {tracked("team/payment")}), profileJson("home", {tracked("own/tools")})}, "work");
+  const auto& app = AppController();
+  const auto all = app.todayData(today, true);
+  for(const auto& section : {QStringLiteral("blocks"), QStringLiteral("deadlines"), QStringLiteral("inProgress")}) {
+    SCOPED_TRACE(section.toStdString());
+    const auto rows = all.value(section).toList();
+    ASSERT_EQ(rows.size(), 2);
+    QSet<QString> labels;
+    for(const auto& item : rows) {
+      const auto row = item.toMap();
+      const auto label = row.value("key").toString();
+      EXPECT_EQ(row.value("id").toString(), QStringLiteral("API-1"));
+      EXPECT_EQ(label, row.value("profileId").toString().isEmpty() ? QStringLiteral("team/payment#382") : QStringLiteral("own/tools#382"));
+      labels.insert(label);
+    }
+    EXPECT_EQ(labels.size(), 2);
+  }
+  EXPECT_EQ(app.displayKey("API-1"), QStringLiteral("team/payment#382"));
+}
+
 TEST(ProfileMoveApp, TodayWithEveryProfileLabelsTheOtherProfilesRows) {
   const QDate today = QDate::currentDate();
   const QString at = QDateTime(today, QTime(15, 0)).toString(Qt::ISODate);

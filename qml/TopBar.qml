@@ -80,6 +80,7 @@ Rectangle {
     onSearchTextChanged: if (!root._sync) root._split(root.searchText)
     // The count under the query ("14 tasks"), from Main.
     property int resultCount: -1
+    property int completedCount: 0
     signal saveViewRequested()
     signal presetSelected(string query)
     readonly property var presets: [
@@ -694,7 +695,9 @@ Rectangle {
             visible: root.queryShown && Style.counters && root.resultCount >= 0 && !headRow.tight
                      && (!headRow.compact || (!immersionPill.visible && (optionBtn.visible || root.calendar)))
             textFormat: Text.PlainText
-            text: I18n.count(Math.max(0, root.resultCount), "query.n.tasks")
+            text: root.completedCount > 0 && root.completedCount <= root.resultCount
+                ? I18n.t("query.n.openDone").arg(root.resultCount - root.completedCount).arg(root.completedCount)
+                : I18n.count(Math.max(0, root.resultCount), "query.n.tasks")
             color: Theme.textDim
             font.family: Theme.fontUi
             font.features: Theme.tabularNums

@@ -203,6 +203,9 @@ FocusScope {
 
     property bool _loading: false
     property bool _savedShown: true
+    // The timer is paused while a proposed series change awaits its scope.
+    // Keep that proposal separate from the text already typed into the panel.
+    property var _scopeDraft: null
     property string _error: ""
     property bool _customOpen: false
 
@@ -308,6 +311,10 @@ FocusScope {
     }
     // What is typed goes in now (a switch, a close, a quit).
     function flush() {
+        if (root._scopeDraft) {
+            root._cancelProposal(root._scopeDraft);
+            scopePrompt.close();
+        }
         if (saveTimer.running) { saveTimer.stop(); root._save("text"); }
     }
 
@@ -558,25 +565,28 @@ FocusScope {
     }
     // `kind`: "text" (the words), "time" (when), "rule" (repeat).
     function _save(kind) {
-        if (root._loading || root.readOnly || !root.opened) return;
+        if (root._loading || root.readOnly || !root.opened || root._scopeDraft) return;
         saveTimer.stop();
         const d = root._draft();
         if (d.title.length === 0) return;   // nothing is made without a name
         if (root._generated && (kind === "time" || kind === "rule")) {
             const fromText = root._scopeFact();
+            root._scopeDraft = d;
             scopePrompt.review(d, d.date, d.start, d.end, kind === "rule" ? "save" : "move", (scope) => {
+                if (root._scopeDraft !== d) return;
                 const savedId = AppController.saveOccurrence(d, scope);
-                if (!savedId) { root._reload(); return; }
+                if (!savedId) { root._cancelProposal(d); return; }
+                root._scopeDraft = null;
                 root._refind(d, savedId);
                 root._markSaved();
-            }, () => root._reload(), fromText);
+            }, () => root._cancelProposal(d), fromText);
             return;
         }
         if (root._generated) {
             // The words of a series are the series'.
-            AppController.saveOccurrence(d, "all");
+            if (!AppController.saveOccurrence(d, "all")) return;
         } else if (root.masterId.length > 0 && root.originalDate) {
-            AppController.saveOccurrence(d, "this");   // a stored override
+            if (!AppController.saveOccurrence(d, "this")) return;   // a stored override
         } else {
             AppController.saveEvent(d);
             root._isDraft = false;
@@ -615,8 +625,11 @@ FocusScope {
         root.rule = master && master.rrule ? master.rrule : String(best.rrule || "");
         root._stored = best;
     }
-    // The scope question was cancelled: the fields go back to what is stored.
-    function _reload() {
+    // Esc, a failed move and leaving the panel all discard just the proposed
+    // clock/rule. A late popup callback must never touch a different meeting.
+    function _cancelProposal(d) {
+        if (root._scopeDraft !== d) return;
+        root._scopeDraft = null;
         const s = root._stored;
         root._loading = true;
         root.pickedDate = s.date;
@@ -628,6 +641,7 @@ FocusScope {
         const master = root.masterId.length > 0 ? AppController.eventSeriesMaster(root.masterId) : null;
         root.rule = master && master.rrule ? master.rrule : String(s.rrule || "");
         root._loading = false;
+        if (!root._savedShown) root._save("text");
     }
     function _textEdited() {
         if (root._loading) return;

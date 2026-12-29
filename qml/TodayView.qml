@@ -287,7 +287,7 @@ FocusScope {
         }
         if (b.unfinished)
             return I18n.t("today.unfinishedFrom").arg(I18n.fmtDate(new Date(b.scheduledAt), "dayMonth"))
-                   + " · " + (b.profileName ? b.profileName + " · " : "") + b.id;
+                   + " · " + (b.profileName ? b.profileName + " · " : "") + (b.key || b.id);
         const meeting = kind !== "task";
         // An all-day block over several days says which days (A6-17); one
         // with no type is not called a meeting (an on-call duty is not one).
@@ -303,13 +303,13 @@ FocusScope {
             // A meeting titled as its type says neither its type twice
             // nor its storage id (F3-EYES-1).
             if (meeting) { if (root._typeWord(b, true)) parts.push(root._typeWord(b, true)); }
-            else parts.push(b.id);
+            else parts.push(b.key || b.id);
             if (kind !== "allday" && !b.dayOnly && !root._onUntil(b)) parts.push(root._rowLen(b));
             if (!meeting && b.waiting) parts.push(I18n.t("today.waitingOn").arg(b.waiting));
         } else {
             if (meeting) { if (root._typeWord(b, false)) parts.push(root._typeWord(b, false)); }
             else {
-                parts.push(b.id);
+                parts.push(b.key || b.id);
                 const t = root._isOther(b) ? null : AppController.taskById(b.id);
                 if (t && t.id) {
                     const ck = AppController.taskChecklist(b.id);
@@ -1438,7 +1438,15 @@ FocusScope {
                                 RowLayout {
                                     Layout.leftMargin: Theme.statusRingSize + Theme.spMd
                                     spacing: Theme.spLg
-                                    Text { text: leadCard.t.id || ""; color: Theme.textDim; font.family: Theme.fontMono; font.pixelSize: Theme.fsXs }
+                                    Text {
+                                        Layout.maximumWidth: leadCard.width * 0.53
+                                        textFormat: Text.PlainText
+                                        text: leadCard.t.key || leadCard.t.id || ""
+                                        elide: Text.ElideLeft
+                                        color: Theme.textDim
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: Theme.fsXs
+                                    }
                                     // Another profile's task says whose it is (A1-17).
                                     Text {
                                         objectName: "today-lead-profile"
@@ -1452,7 +1460,7 @@ FocusScope {
                                     MrDots {
                                         id: leadDots
                                         objectName: "today-lead-mr"
-                                        task: leadCard.t.id ? AppController.taskById(leadCard.t.id) : null
+                                        task: !root._isOther(leadCard.t) && leadCard.t.id ? AppController.taskById(leadCard.t.id) : null
                                     }
                                     Text {
                                         visible: !leadDots.visible && !!leadCard.pr && leadCard.pr.number > 0
@@ -1521,7 +1529,7 @@ FocusScope {
                                 }
                                 MrDots {
                                     objectName: "today-inprogress-mr"
-                                    task: ipRow.modelData.id ? AppController.taskById(ipRow.modelData.id) : null
+                                    task: !root._isOther(ipRow.modelData) && ipRow.modelData.id ? AppController.taskById(ipRow.modelData.id) : null
                                 }
                                 // Whose it is, when it is another profile's (A1-17).
                                 Text {
@@ -1676,7 +1684,7 @@ FocusScope {
                                 id: odTaskRow
                                 required property var modelData
                                 task: odTaskRow.modelData
-                                sub: [odTaskRow.modelData.id, String(odTaskRow.modelData.priority || "").toUpperCase()]
+                                sub: [odTaskRow.modelData.key || odTaskRow.modelData.id, String(odTaskRow.modelData.priority || "").toUpperCase()]
                                      .filter(s => s.length > 0).join(" · ")
                                 when: odTaskRow.modelData.due ? I18n.fmtDate(new Date(odTaskRow.modelData.due), "dayMonth") : ""
                                 whenSignal: true
@@ -1735,7 +1743,7 @@ FocusScope {
                                     sub: {
                                         const t = dlRow.t;
                                         const p = [];
-                                        if (root.cards) p.push(t.id);
+                                        if (root.cards) p.push(t.key || t.id);
                                         // "заблокировано — ждёт ответа: Олег" (R3-002)
                                         const w = t.waiting ? I18n.t("today.waitingOn").arg(t.waiting) : "";
                                         const blocked = t.category === "blocked";
@@ -2632,7 +2640,7 @@ FocusScope {
                     PillButton {
                         objectName: "today-row-timer"
                         visible: !dr.meeting && !dr.b.reminder && !root._isOther(dr.b) && drHover.hovered
-                        text: AppController.taskById(dr.b.id).isTiming ? "⏸" : "▶"
+                        text: visible && AppController.taskById(dr.b.id).isTiming ? "⏸" : "▶"
                         onClicked: {
                             const t = AppController.taskById(dr.b.id);
                             if (t && t.isTiming) AppController.stopTaskTimer(dr.b.id);

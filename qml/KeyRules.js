@@ -16,6 +16,18 @@ function baseId(id) {
     return String(id).replace(/\.alt\d*$/, "");
 }
 
+// A compact bar has space for one working shortcut per command. Use the
+// primary key wherever it is bound, then the first enabled alternative.
+function preferredBindings(shortcuts) {
+    const keys = Object.create(null);
+    for (const binding of shortcuts) {
+        if (!binding.sequence) continue;
+        const id = baseId(binding.id);
+        if (binding.id === id || !keys[id]) keys[id] = binding.sequence;
+    }
+    return keys;
+}
+
 // A second d within half a second is Vim's "dd" habit, not "take Done
 // back" (keymap rule 6) — nor Done for the card that slid under the cursor
 // or the pointer once the first one left (IDIOT-TASKS-18).

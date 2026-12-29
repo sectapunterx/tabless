@@ -398,6 +398,112 @@ TestCase {
         compare(v.cursorKey, key, "the cursor stays on the occurrence");
     }
 
+    // The following day already has its regular 14:00 call. Moving today's
+    // exception at 15:00 must not send Return to the regular one by title.
+    function test_move_keeps_the_exact_exception_beside_tomorrows_call() {
+        const ev = AppController.newEventDraft(14, tc.day);
+        ev.title = "kcur handoff";
+        ev.rrule = "FREQ=DAILY;COUNT=4";
+        AppController.saveEvent(ev);
+        tc.events.push(ev.id);
+        const first = AppController.resolveEventOccurrence(ev.id, tc.day);
+        const moved = AppController.moveOccurrence(first, 1, "this");
+        verify(!!moved && moved !== ev.id);
+        const v = openView("week");
+        v.revealEvent(moved);
+        tryVerify(() => v._cursorItem() && v._cursorItem().id === moved);
+        tc.win._moveViewTask(1, 0);
+        tryVerify(() => v.scopePrompt.opened);
+        v.scopePrompt.answer("this");
+        const tomorrow = new Date(tc.day.getFullYear(), tc.day.getMonth(), tc.day.getDate() + 1);
+        tryVerify(() => v._cursorItem() && v._cursorItem().id === moved
+            && sameDay(v._cursorItem().ev.date, tomorrow));
+        tryCompare(v.scopePrompt, "visible", false);
+        v.openCursor();
+        const panel = byName("event-panel");
+        tryVerify(() => panel && panel.opened);
+        try {
+            compare(panel.eventId, moved);
+            verify(sameDay(panel.originalDate, tc.day));
+            compare(panel.startHour, 15);
+            compare(AppController.resolveEventOccurrence(ev.id, tomorrow).start, 14);
+        } finally {
+            panel.close();
+        }
+    }
+
+    function test_cursor_follows_the_new_id_after_a_split() {
+        const prior = new Date(tc.day.getFullYear(), tc.day.getMonth(), tc.day.getDate() - 1);
+        const ev = AppController.newEventDraft(15, prior);
+        ev.title = "kcur split";
+        ev.rrule = "FREQ=DAILY;COUNT=4";
+        AppController.saveEvent(ev);
+        tc.events.push(ev.id);
+        const v = openView("week");
+        v.revealEvent(ev.id);
+        tryVerify(() => v._cursorItem() && v._cursorItem().id === ev.id);
+        tc.win._moveViewTask(1, 0);
+        tryVerify(() => v.scopePrompt.opened);
+        v.scopePrompt.answer("following");
+        const tomorrow = new Date(tc.day.getFullYear(), tc.day.getMonth(), tc.day.getDate() + 1);
+        const tail = AppController.eventOccurrences(tomorrow, tomorrow).filter(o => o.title === ev.title);
+        compare(tail.length, 1);
+        verify(tail[0].id !== ev.id);
+        tc.events.push(tail[0].id);
+        tryVerify(() => v._cursorItem() && v._cursorItem().id === tail[0].id);
+        verify(sameDay(v._cursorItem().ev.date, tomorrow));
+    }
+
+    function test_meeting_note_returns_to_its_moved_exception_without_changing_the_note() {
+        const ev = AppController.newEventDraft(14, tc.day);
+        ev.title = "kcur meeting link";
+        ev.rrule = "FREQ=DAILY;COUNT=4";
+        AppController.saveEvent(ev);
+        tc.events.push(ev.id);
+        const previous = AppController.activeNoteId;
+        const notes = [];
+        try {
+            const tomorrow = new Date(tc.day.getFullYear(), tc.day.getMonth(), tc.day.getDate() + 1);
+            const regular = AppController.openOrCreateMeetingNote(ev.id, tomorrow);
+            notes.push(regular);
+            const minutes = AppController.openOrCreateMeetingNote(ev.id, tc.day);
+            notes.push(minutes);
+            verify(!!regular && !!minutes && regular !== minutes);
+            tryVerify(() => !!byName("notes-action-meeting") && byName("notes-action-meeting").visible);
+            const action = byName("notes-action-meeting");
+            const text = byName("notesEditor");
+            const body = "# Updated notes\n\nNo meeting URL needed";
+            text.text = body;
+            const moved = AppController.moveOccurrence(AppController.resolveEventOccurrence(ev.id, tc.day), 25, "this");
+            verify(!!moved && moved !== ev.id);
+            tryVerify(() => action.label.includes(AppController.eventHourLabel(15)));
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const panel = byName("event-panel");
+            tryVerify(() => panel && panel.opened);
+            compare(panel.eventId, moved);
+            verify(sameDay(panel.originalDate, tc.day));
+            compare(panel.startHour, 15);
+            panel.close();
+            compare(AppController.currentView, "notes");
+            compare(AppController.activeNoteId, minutes);
+            compare(AppController.notesState, body);
+            AppController.deleteOccurrence(ev.id, tc.day, "this");
+            tryCompare(action, "visible", false);
+            AppController.activeNoteId = regular;
+            tryVerify(() => action.visible && action.label.includes(AppController.eventHourLabel(14)));
+            const plain = AppController.newNote("kcur meeting link");
+            notes.push(plain);
+            AppController.notesState = body;
+            tryCompare(action, "visible", false);
+        } finally {
+            const panel = byName("event-panel");
+            if (panel && panel.opened) panel.close();
+            if (previous) AppController.activeNoteId = previous;
+            for (const id of notes) if (id) AppController.deleteNote(id);
+        }
+    }
+
     // Del on a repeating meeting (review 2026-10-19): Today had no menu for
     // a meeting, so Del did nothing at all. Today says why and what to press;
     // the week opens the meeting's own menu. The meeting stays either way.

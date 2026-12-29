@@ -33,6 +33,102 @@ bool successfulId(const QJsonObject& o) {
   return numberOf(o.value(QStringLiteral("id"))).toULongLong() > 0;
 }
 
+// Scan backwards to the exact note displayed before sending. Keep ids and
+// a match flag, never a growing copy of the conversation.
+struct ReplySearch {
+  QString last;
+  QSet<QString> seen;
+  bool found = false;
+  bool complete = false;
+
+  bool include(const QJsonObject& note, const QString& me, const QString& anchor, const QString& body) {
+    const auto id = numberOf(note.value("id"));
+    if(id.toULongLong() == 0 || seen.contains(id)) {
+      return false;
+    }
+    if(last.isEmpty()) {
+      last = id;
+    }
+    seen.insert(id);
+    if(id == anchor) {
+      complete = true;
+      return true;
+    }
+    const auto author = numberOf(object(note, "author").value("id"));
+    if(author.isEmpty() || !note.value("body").isString()) {
+      return false;
+    }
+    found = found || (author == me && text(note, "body").replace(QStringLiteral("\r\n"), QStringLiteral("\n")).trimmed() == body);
+    return true;
+  }
+
+  QJsonObject result() const {
+    return {{"found", found}, {"last", last}};
+  }
+};
+
+struct ReplyPages {
+  ReplySearch search;
+  QString viewer;
+  QString before;
+  QJsonObject tail;
+  QJsonObject boundary;
+  int total = 0;
+  int pages = 0;
+
+  // Overlap one edge: a changing page boundary cannot skip a reply.
+  // Also pin the tail independently, as newer comments can arrive without
+  // affecting an older page at all.
+  QString append(const QJsonObject& data, const QString& anchor, const QString& body) {
+    const auto me = text(object(data, "viewer"), "id");
+    const auto node = object(data, "node");
+    const auto last = object(node, "last").value("nodes").toArray();
+    const auto comments = object(node, "comments");
+    const auto edges = comments.value("edges").toArray();
+    const auto older = object(comments, "pageInfo").value("hasPreviousPage");
+    const auto count = comments.value("totalCount").toInt();
+    if(me.isEmpty() || last.size() != 1 || edges.isEmpty() || edges.size() > 100 || !older.isBool() || count <= 0) {
+      return QStringLiteral("review.replyHistory");
+    }
+    const auto newest = last.first().toObject();
+    if(pages == 0) {
+      viewer = me;
+      tail = object(edges.last().toObject(), "node");
+      total = count;
+    }
+    if(viewer != me || tail != newest || total != count || (pages > 0 && boundary != edges.last().toObject())) {
+      return QStringLiteral("review.replyMoved");
+    }
+    const auto fresh = edges.size() - (pages > 0 ? 1 : 0);
+    const auto covered = search.seen.size() + fresh;
+    if(fresh <= 0 || covered > total || older.toBool() != (covered < total) || (older.toBool() && edges.size() != 100)) {
+      return QStringLiteral("review.replyHistory");
+    }
+    for(auto i = fresh; i > 0; --i) {
+      const auto note = object(edges.at(i - 1).toObject(), "node");
+      if(!search.include(note, viewer, anchor, body)) {
+        return QStringLiteral("review.replyHistory");
+      }
+      if(search.complete) {
+        return {};
+      }
+    }
+    if(!older.toBool()) {
+      return QStringLiteral("review.replyHistory");
+    }
+    if(++pages >= 10) {
+      return QStringLiteral("review.replyLimit");
+    }
+    const auto cursor = text(edges.at(1).toObject(), "cursor");
+    if(cursor.isEmpty() || cursor == before || cursor.size() > 4096) {
+      return QStringLiteral("review.replyHistory");
+    }
+    before = cursor;
+    boundary = edges.first().toObject();
+    return {};
+  }
+};
+
 bool versionMatches(const QJsonObject& version, const QJsonObject& request) {
   // A general comment from the task composer has no diff coordinates.
   // Validate the open request and the reviewed head, just like a comment
@@ -258,10 +354,107 @@ void RestIssueProvider::reviewThread(const ExternalTask& review, const QString& 
                });
 }
 
-void RestIssueProvider::submitReview(const ExternalTask& review,
-                                     const QJsonObject& draft,
-                                     const Current& stillCurrent,
-                                     const JsonResult& done) {
+// A reply POST can succeed just before we lose the VPN or leave the
+// profile. Only my own reply *after* the note I answered counts. A missing
+// anchor or a partial response does not establish that it is safe to retry.
+void RestIssueProvider::checkReviewReply(
+    const ExternalTask& review, const QString& thread, const QJsonObject& attempt, const Current& stillCurrent, const JsonResult& done) {
+  const auto anchor = text(attempt, "last");
+  const auto body = text(attempt, "body").replace(QStringLiteral("\r\n"), QStringLiteral("\n")).trimmed();
+  static const QRegularExpression threadId(QStringLiteral("^[a-zA-Z0-9_=-]+$"));
+  if(!matchesReview(review) || !stillCurrent || !stillCurrent() || !threadId.match(thread).hasMatch() || anchor.isEmpty() ||
+     body.isEmpty()) {
+    done({}, mismatch());
+    return;
+  }
+  const auto inspect = [anchor, body, stillCurrent, done](const QString& me, const QJsonArray& notes) {
+    if(!stillCurrent() || me.isEmpty()) {
+      done({}, mismatch());
+      return;
+    }
+    ReplySearch search;
+    for(auto i = notes.size(); i > 0; --i) {
+      if(!search.include(notes.at(i - 1).toObject(), me, anchor, body)) {
+        break;
+      }
+      if(search.complete) {
+        done(search.result(), {});
+        return;
+      }
+    }
+    done({}, QStringLiteral("review.replyHistory"));
+  };
+  const auto feature = heap::net::features::mrThreads();
+  if(id() == QLatin1String("gitlab")) {
+    const auto path = reviewPath(review) + QStringLiteral("/discussions/") + thread;
+    forgeRequest(m_desc.selfUserPath,
+                 "GET",
+                 {},
+                 feature,
+                 [this, path, thread, feature, stillCurrent, inspect, done](const QJsonValue& user, const QString& error) {
+                   const auto me = numberOf(user.toObject().value("id"));
+                   if(!error.isEmpty() || me.isEmpty() || !stillCurrent()) {
+                     done({}, error.isEmpty() ? mismatch() : error);
+                     return;
+                   }
+                   forgeRequest(path, "GET", {}, feature, [thread, me, inspect, done](const QJsonValue& response, const QString& failure) {
+                     const auto discussion = response.toObject();
+                     if(!failure.isEmpty() || text(discussion, "id") != thread) {
+                       done({}, failure.isEmpty() ? mismatch() : failure);
+                       return;
+                     }
+                     inspect(me, discussion.value("notes").toArray());
+                   });
+                 });
+    return;
+  }
+  const auto pages = std::make_shared<ReplyPages>();
+  const auto fetch = [this, review, thread, anchor, body, stillCurrent, done, feature, pages](auto next) -> void {
+    if(!stillCurrent() || !matchesReview(review)) {
+      done({}, mismatch());
+      return;
+    }
+    static const QString query = QStringLiteral(
+        "query($id:ID!,$before:String){viewer{id} node(id:$id){... on PullRequestReviewThread{id pullRequest{url headRefOid} "
+        "last:comments(last:1){nodes{...note}} comments(last:100,before:$before){totalCount pageInfo{hasPreviousPage} "
+        "edges{cursor node{...note}}}}}} "
+        "fragment note on PullRequestReviewComment{id:fullDatabaseId author{... on User{id} ... on Bot{id}} body updatedAt}");
+    QJsonObject variables{{"id", thread}};
+    if(!pages->before.isEmpty()) {
+      variables.insert("before", pages->before);
+    }
+    forgeRequest("/graphql",
+                 "POST",
+                 {{"query", query}, {"variables", variables}},
+                 feature,
+                 [review, thread, anchor, body, stillCurrent, done, pages, next](const QJsonValue& result, const QString& failure) {
+                   const auto data = object(result.toObject(), "data");
+                   const auto node = object(data, "node");
+                   const auto pr = object(node, "pullRequest");
+                   if(!failure.isEmpty() || !result.toObject().value("errors").toArray().isEmpty()) {
+                     done({}, QStringLiteral("review.replyPage"));
+                     return;
+                   }
+                   if(!stillCurrent() || text(node, "id") != thread || text(pr, "url") != review.url ||
+                      text(pr, "headRefOid") != text(review.details, "headSha")) {
+                     done({}, mismatch());
+                     return;
+                   }
+                   const auto error = pages->append(data, anchor, body);
+                   if(!error.isEmpty()) {
+                     done({}, error);
+                   } else if(pages->search.complete) {
+                     done(pages->search.result(), {});
+                   } else {
+                     next(next);
+                   }
+                 });
+  };
+  fetch(fetch);
+}
+
+void RestIssueProvider::submitReview(
+    const ExternalTask& review, const QJsonObject& draft, const Current& stillCurrent, const JsonResult& done, const Current& beforeWrite) {
   const bool lab = id() == QLatin1String("gitlab");
   const auto action = text(draft, "action");
   const auto thread = text(draft, "thread");
@@ -281,8 +474,21 @@ void RestIssueProvider::submitReview(const ExternalTask& review,
     done({}, mismatch());
     return;
   }
-  const auto write = [this, lab, review, draft, right, thread, body, reply, resolve, line, approve, comment, stillCurrent, done](
-                         const QJsonValue& conversation, const QString& error) {
+  const auto write = [this,
+                      lab,
+                      review,
+                      draft,
+                      right,
+                      thread,
+                      body,
+                      reply,
+                      resolve,
+                      line,
+                      approve,
+                      comment,
+                      stillCurrent,
+                      done,
+                      beforeWrite](const QJsonValue& conversation, const QString& error) {
     const auto info = conversation.toObject();
     const auto head = text(draft, "head");
     if(!error.isEmpty() || !stillCurrent() || retired() || !m_cfg.value(right).toBool() ||
@@ -359,6 +565,10 @@ void RestIssueProvider::submitReview(const ExternalTask& review,
       if(!body.isEmpty()) {
         payload.insert(QStringLiteral("body"), body);
       }
+    }
+    if(beforeWrite && !beforeWrite()) {
+      done({}, mismatch());
+      return;
     }
     forgeRequest(path,
                  method,

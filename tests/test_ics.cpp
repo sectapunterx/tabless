@@ -969,6 +969,32 @@ TEST(OutlookDesktop, OccurrencesBecomeReadOnlyMeetings) {
   EXPECT_EQ(evs.at(1).endDate, QDate(2026, 10, 10));
 }
 
+TEST(OutlookDesktop, ShowAsIsIndependentOfTheInvitationResponse) {
+  heap::cal::OutlookItem item;
+  item.key = QStringLiteral("G1");
+  item.start = QDateTime(QDate(2031, 6, 2), QTime(10, 0));
+  item.end = item.start.addSecs(3600);
+  item.responseStatus = 3;
+  const auto read = [&](int status) {
+    item.busyStatus = status;
+    return heap::cal::outlookEvents({item}, QStringLiteral("office")).value(0);
+  };
+  for(const int status : {0, 4}) {
+    const auto event = read(status);
+    EXPECT_EQ(event.transparency, QStringLiteral("TRANSPARENT"));
+    EXPECT_EQ(event.response, QStringLiteral("accepted"));
+  }
+  for(const int status : {1, 2, 3}) {
+    const auto event = read(status);
+    EXPECT_EQ(event.transparency, QStringLiteral("OPAQUE"));
+    EXPECT_EQ(event.response, QStringLiteral("accepted"));
+  }
+  EXPECT_TRUE(read(-1).transparency.isEmpty());
+  EXPECT_TRUE(read(99).transparency.isEmpty());
+  item.responseStatus = 4;
+  EXPECT_EQ(read(2).response, QStringLiteral("declined"));
+}
+
 // A meeting that runs to midnight ends on its own day, not on a zero-length
 // sliver of the next one.
 TEST(OutlookDesktop, AMeetingUntilMidnightStaysOnItsDay) {

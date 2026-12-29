@@ -1236,6 +1236,7 @@ class AppController : public QObject {
   // it, so a tracker card's own words live here.
   Q_INVOKABLE QString taskLocalNotes(const QString& id) const;
   Q_INVOKABLE void setTaskLocalNotes(const QString& id, const QString& text);
+  Q_INVOKABLE QVariantMap saveTaskDocumentText(const QString& profileId, const QString& id, const QVariantMap& edit);
   // Notes that name the task (its id as a word), newest first:
   // [{id, title, updated}] — the task document's "Mentioned in" (APP-265).
   Q_INVOKABLE QVariantList notesMentioningTask(const QString& id) const;
@@ -1928,6 +1929,8 @@ class AppController : public QObject {
                                        const QString& title,
                                        const QDate& date,
                                        const QString& sourceDay = {}) const;
+  // Only an unambiguous link recorded in this note's active workspace.
+  Q_INVOKABLE QVariantMap meetingForNote(const QString& noteId) const;
   Q_INVOKABLE QString meetingJoinUrl(const QString& eventId) const;
   // Personal alert for a subscribed event, separate from the feed and
   // never published in an ICS, CalDAV or Outlook write.
@@ -1986,7 +1989,9 @@ class AppController : public QObject {
   // `deltaHours` moves the whole event (a day is 24), so the piece of an
   // overnight event after midnight moves the event it belongs to, by as much
   // as it was dragged. A resize sets a single-day occurrence's own edges.
-  Q_INVOKABLE void moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope);
+  // A move may produce a new override or split the series. Return the saved
+  // id for keyboard navigation, or an empty string on refusal.
+  Q_INVOKABLE QString moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope);
   Q_INVOKABLE void resizeOccurrence(const QVariantMap& occurrence, double start, double end, const QString& scope);
   // The stored event as the editor reads it: every field, on the viewer's
   // clock, with the zone it is kept in as "tz" (and "srcTz"/"srcStart" when
@@ -3391,6 +3396,7 @@ class AppController : public QObject {
   QString m_freshNoteId;
   bool m_noteAppHistory = false;
   QString createScratchpadNote(const QString& text, bool recovered);
+  QString storeTextNote(const QString& title, const QString& text, bool asScratchpad);
   bool freshNoteUntouched() const;
   // Opened notes, the latest first; not saved (Ctrl+Tab).
   QStringList m_noteMru;

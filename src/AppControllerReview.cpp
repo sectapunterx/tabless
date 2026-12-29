@@ -5,8 +5,10 @@
 #include "integrations/TrackerConnections.h"
 #include "net/FeatureGate.h"
 
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QUuid>
 
 #include <algorithm>
 
@@ -16,33 +18,77 @@ QString draftAddress(const QString& profile, const QString& scope, const QString
   return QString::fromUtf8(QJsonDocument(QJsonArray{profile, scope, url, thread}).toJson(QJsonDocument::Compact));
 }
 
+// A detached draft has no live target. The key permits deleting only this
+// exact copy after confirmation, even when two projects have the same thread.
+QString localDraftKey(const QString& taskId, quint64 epoch, const QString& address, const QJsonObject& saved) {
+  const QJsonArray version{taskId, QString::number(epoch), address, saved};
+  const auto bytes = QJsonDocument(version).toJson(QJsonDocument::Compact);
+  return QStringLiteral("local:") + QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+// While composing a replacement, selecting all and deleting the text
+// must not discard the only record of a possibly accepted reply.
+QJsonObject visibleDraft(QJsonObject saved) {
+  const auto pending = saved.value("pendingReply").toObject();
+  if(saved.value("body").toString().isEmpty() && !pending.isEmpty()) {
+    saved.insert("body", pending.value("body"));
+    saved.insert("head", pending.value("head"));
+  }
+  return saved;
+}
+
 }  // namespace
 
 // Drafts belong to the original profile, account and review URL, not to
 // the current diff. A rebase can remove both the line and its discussion.
 int AppController::reviewDraftsAt(const QString& taskId, const ReviewSource& src, QVariantList* rows) const {
   const int row = m_tasks.indexOfId(taskId);
-  if(row < 0 || !src.found || src.url.isEmpty()) {
+  if(row < 0) {
     return 0;
   }
-  const auto& drafts = m_tasks.items().at(row).local.reviewDrafts;
-  if(drafts.isEmpty() || !trackerMatchesScope(src.provider, src.scope)) {
+  const auto& task = m_tasks.items().at(row);
+  const auto& drafts = task.local.reviewDrafts;
+  if(drafts.isEmpty()) {
     return 0;
   }
-  const auto owner = heap::integrations::connections::accountScope(src.provider, integrationConfig(src.provider), src.scope);
+  // The Jira card survives a full pull that no longer includes its MR.
+  // Resolve addresses against the active accounts only, independently of
+  // the current selection, the network and any permission to publish.
+  QHash<QString, QString> providers;
+  QHash<QString, QString> owners;
+  QString live;
+  for(const auto& provider : {QStringLiteral("gitlab"), QStringLiteral("github")}) {
+    if(task.externalProvider != QLatin1String("jira") && task.externalProvider != provider) {
+      continue;
+    }
+    const auto cfg = integrationConfig(provider);
+    const auto profile = cfg.value(QStringLiteral("profileId")).toString();
+    const auto scope = scopeFingerprintFor(provider);
+    if((!profile.isEmpty() && profile != activeProfileId()) || scope.isEmpty()) {
+      continue;
+    }
+    const auto owner = heap::integrations::connections::accountScope(provider, cfg, scope);
+    providers.insert(owner, provider);
+    owners.insert(owner, owner);
+    owners.insert(scope, owner);  // pre-account addresses require the original pull scope
+    if(src.found && src.provider == provider && src.scope == scope) {
+      live = owner;
+    }
+  }
   int count = 0;
   for(auto it = drafts.constBegin(); it != drafts.constEnd(); ++it) {
     const auto address = QJsonDocument::fromJson(it.key().toUtf8()).array();
-    if(address.size() != 4 || !address.at(3).isString() || address.at(0).toString() != activeProfileId() ||
-       address.at(2).toString() != src.url) {
+    if(address.size() != 4 || !address.at(3).isString() || address.at(0).toString() != activeProfileId()) {
       continue;
     }
+    const auto original = address.at(1).toString();
+    const auto owner = owners.value(original);
+    const auto url = address.at(2).toString();
     const auto thread = address.at(3).toString();
-    if(address.at(1).toString() != owner &&
-       (address.at(1).toString() != src.scope || drafts.contains(draftAddress(activeProfileId(), owner, src.url, thread)))) {
+    if(owner.isEmpty() || url.isEmpty() || (owner != original && drafts.contains(draftAddress(activeProfileId(), owner, url, thread)))) {
       continue;
     }
-    const auto saved = it.value().toObject();
+    const auto saved = visibleDraft(it.value().toObject());
     if(saved.value("body").toString().isEmpty()) {
       continue;
     }
@@ -54,6 +100,14 @@ int AppController::reviewDraftsAt(const QString& taskId, const ReviewSource& src
                       {"body", saved.value("body").toString()},
                       {"head", saved.value("head").toString()},
                       {"page", saved.value("page").toInt()}};
+    if(!saved.value("pendingReply").toObject().isEmpty()) {
+      draft["uncertain"] = true;
+    }
+    if(owner != live || url != src.url) {
+      draft["localKey"] = localDraftKey(taskId, m_ciEpoch, it.key(), it.value().toObject());
+      draft["account"] = trackerConnectionLabel(providers.value(owner));
+      draft["url"] = url;
+    }
     if(thread.startsWith(QLatin1String("line:"))) {
       const auto line = QJsonDocument::fromJson(thread.mid(5).toUtf8()).array();
       if(line.size() == 3 && !line.at(0).toString().isEmpty() && line.at(2).toInt() > 0 &&
@@ -83,27 +137,64 @@ QVariantMap AppController::reviewDraft(const QString& taskId, const QString& tar
     return {};
   }
   const auto src = reviewSourceOf(taskId);
-  if(!trackerMatchesScope(src.provider, src.scope)) {
+  if(!src.found || src.scope.isEmpty() || !trackerMatchesScope(src.provider, src.scope)) {
     return {};
   }
-  const auto owner = heap::integrations::connections::accountScope(src.provider, integrationConfig(src.provider), src.scope);
+  const auto cfg = integrationConfig(src.provider);
+  const auto profile = cfg.value(QStringLiteral("profileId")).toString();
+  if(!profile.isEmpty() && profile != activeProfileId()) {
+    return {};
+  }
+  const auto owner = heap::integrations::connections::accountScope(src.provider, cfg, src.scope);
   const auto& drafts = m_tasks.items().at(row).local.reviewDrafts;
   const auto address = draftAddress(activeProfileId(), owner, src.url, threadId);
   const auto legacy = draftAddress(activeProfileId(), src.scope, src.url, threadId);
-  return drafts.value(drafts.contains(address) ? address : legacy).toObject().toVariantMap();
+  return visibleDraft(drafts.value(drafts.contains(address) ? address : legacy).toObject()).toVariantMap();
 }
 
 void AppController::saveReviewDraft(
     const QString& taskId, const QString& targetKey, const QString& threadId, const QString& head, const QString& body, int page) {
   const int row = m_tasks.indexOfId(taskId);
-  if(row < 0 || targetKey.isEmpty() || targetKey != reviewTarget(taskId).value(QStringLiteral("key")).toString()) {
+  if(row < 0 || targetKey.isEmpty()) {
     return;
   }
   const auto src = reviewSourceOf(taskId);
-  if(!trackerMatchesScope(src.provider, src.scope)) {
+  if(targetKey.startsWith(QLatin1String("local:"))) {
+    if(!body.isEmpty() || !head.isEmpty()) {
+      return;
+    }
+    QVariantList rows;
+    reviewDraftsAt(taskId, src, &rows);
+    const bool available = std::any_of(rows.cbegin(), rows.cend(), [&](const QVariant& value) {
+      const auto item = value.toMap();
+      return item.value("localKey").toString() == targetKey && item.value("thread").toString() == threadId;
+    });
+    if(!available) {
+      return;
+    }
+    Task task = m_tasks.items().at(row);
+    auto& drafts = task.local.reviewDrafts;
+    for(auto it = drafts.constBegin(); it != drafts.constEnd(); ++it) {
+      if(localDraftKey(taskId, m_ciEpoch, it.key(), it.value().toObject()) == targetKey) {
+        drafts.remove(it.key());
+        m_tasks.upsert(task);
+        bumpMrRevision();
+        scheduleSave();
+        return;
+      }
+    }
     return;
   }
-  const auto owner = heap::integrations::connections::accountScope(src.provider, integrationConfig(src.provider), src.scope);
+  if(!src.found || src.scope.isEmpty() || targetKey != reviewTarget(taskId).value(QStringLiteral("key")).toString() ||
+     !trackerMatchesScope(src.provider, src.scope)) {
+    return;
+  }
+  const auto cfg = integrationConfig(src.provider);
+  const auto profile = cfg.value(QStringLiteral("profileId")).toString();
+  if(!profile.isEmpty() && profile != activeProfileId()) {
+    return;
+  }
+  const auto owner = heap::integrations::connections::accountScope(src.provider, cfg, src.scope);
   const auto address = draftAddress(activeProfileId(), owner, src.url, threadId);
   const auto legacy = draftAddress(activeProfileId(), src.scope, src.url, threadId);
   Task task = m_tasks.items().at(row);
@@ -112,13 +203,17 @@ void AppController::saveReviewDraft(
   if(!drafts.contains(address) && drafts.contains(legacy)) {
     drafts.insert(address, drafts.take(legacy));
   }
-  if(body.isEmpty()) {
+  const auto pending = drafts.value(address).toObject().value("pendingReply").toObject();
+  if(body.isEmpty() && (head.isEmpty() || pending.isEmpty())) {
     if(!drafts.contains(address)) {
       return;
     }
     drafts.remove(address);
   } else {
     QJsonObject draft{{QStringLiteral("head"), head}, {QStringLiteral("body"), body}};
+    if(!pending.isEmpty()) {
+      draft.insert("pendingReply", pending);
+    }
     if(page > 0 && threadId.startsWith(QLatin1String("line:"))) {
       draft.insert(QStringLiteral("page"), page);
     }
@@ -301,9 +396,11 @@ void AppController::publishReview(const QString& taskId, const QString& targetKe
   const auto action = request.value(QStringLiteral("action")).toString();
   const auto thread = request.value(QStringLiteral("thread")).toString();
   const auto head = request.value(QStringLiteral("head")).toString();
-  const auto right = action == QLatin1String("reply") || action == QLatin1String("line") || action == QLatin1String("comment")
-                         ? QStringLiteral("canComment")
-                         : QStringLiteral("canReview");
+  const bool checking = action == QLatin1String("checkReply");
+  const bool reply = action == QLatin1String("reply");
+  const bool comment = reply || action == QLatin1String("line") || action == QLatin1String("comment");
+  const auto sendRight = comment ? QStringLiteral("canComment") : QStringLiteral("canReview");
+  const auto right = checking ? QStringLiteral("connected") : sendRight;
   const auto current = [this, taskId, targetKey, head, right]() {
     const auto now = reviewTarget(taskId);
     return !targetKey.isEmpty() && now.value(QStringLiteral("key")).toString() == targetKey && now.value(right).toBool() &&
@@ -313,23 +410,100 @@ void AppController::publishReview(const QString& taskId, const QString& targetKe
     emit reviewFinished(taskId, targetKey, tr_("review.changed"), false);
     return;
   }
+  const auto saved = reply || checking ? reviewDraft(taskId, targetKey, thread) : QVariantMap{};
+  const auto prior = saved.value("pendingReply").toMap();
+  const auto last = request.value("last").toString();
+  const auto receipt = request.value("receipt").toString();
+  const bool checked = prior.value("checkedLast").toString() == last && prior.value("checkedHead").toString() == head &&
+                       prior.value("checkedTarget").toString() == targetKey;
+  const bool sameDraft = saved.value("body") == request.value("body") && saved.value("head").toString() == head;
+  if(((checking || reply) && receipt != prior.value("id").toString()) || (checking && prior.isEmpty()) ||
+     (reply && (last.isEmpty() || !sameDraft || (!prior.isEmpty() && !checked)))) {
+    emit reviewFinished(taskId, targetKey, tr_(prior.isEmpty() ? "review.changed" : "review.replyUnknown"), false);
+    return;
+  }
+  // Only the attempted reply owns its receipt. A follow-up draft can be
+  // written while the response is outstanding and must survive the reply.
+  const auto record = [this, taskId, targetKey, thread](const QVariantMap& expected, const QVariantMap& next, bool confirmed) {
+    const auto draft = reviewDraft(taskId, targetKey, thread);
+    if(draft.isEmpty() || draft.value("pendingReply").toMap() != expected) {
+      return false;
+    }
+    if(confirmed && draft.value("body") == expected.value("body") && draft.value("head") == expected.value("head")) {
+      saveReviewDraft(taskId, targetKey, thread, {}, {});
+      return true;
+    }
+    const auto src = reviewSourceOf(taskId);
+    const auto owner = heap::integrations::connections::accountScope(src.provider, integrationConfig(src.provider), src.scope);
+    const auto address = draftAddress(activeProfileId(), owner, src.url, thread);
+    Task task = m_tasks.items().at(m_tasks.indexOfId(taskId));
+    auto& drafts = task.local.reviewDrafts;
+    auto updated = QJsonObject::fromVariantMap(draft);
+    if(next.isEmpty()) {
+      updated.remove("pendingReply");
+    } else {
+      updated.insert("pendingReply", QJsonObject::fromVariantMap(next));
+    }
+    drafts.remove(draftAddress(activeProfileId(), src.scope, src.url, thread));
+    drafts.insert(address, updated);
+    m_tasks.upsert(task);
+    scheduleSave();
+    return true;
+  };
+  const QVariantMap attempt = reply ? QVariantMap{{"id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                                                  {"head", head},
+                                                  {"body", request.value("body")},
+                                                  {"last", last}}
+                                    : QVariantMap{};
+  const auto beforeWrite = [this, taskId, targetKey, thread, reply, saved, prior, attempt, current, record]() {
+    if(reply && (reviewDraft(taskId, targetKey, thread) != saved || !record(prior, attempt, false))) {
+      return false;
+    }
+    return current();
+  };
   m_reviewActions.insert(targetKey);
   bumpMrRevision();
-  const auto done = [this, taskId, targetKey, url, thread, request, action, current](const QJsonValue&, const QString& error) {
+  const auto done = [this, taskId, targetKey, url, thread, request, action, current, checking, reply, prior, attempt, record](
+                        const QJsonValue& value, const QString& error) {
     if(!m_reviewActions.remove(targetKey)) {
       return;
     }
     bumpMrRevision();
     if(!error.isEmpty() || !current()) {
-      const auto message = error.isEmpty() ? tr_("ci.unconfirmed") : providerReason(error);
+      if(reply && !error.isEmpty() && error != QLatin1String("ci.unconfirmed")) {
+        record(attempt, prior, false);
+      }
+      const auto message = error.isEmpty() || error.startsWith(QStringLiteral("review.")) || error.startsWith(QStringLiteral("ci."))
+                               ? tr_(error.isEmpty() ? QStringLiteral("ci.unconfirmed") : error)
+                               : providerReason(error);
       emit reviewFinished(taskId, targetKey, message, false);
       return;
     }
-    const auto draft = reviewDraft(taskId, targetKey, thread);
-    if(action != QLatin1String("resolve") && !draft.isEmpty() &&
-       draft.value(QStringLiteral("body")) == request.value(QStringLiteral("body")) &&
-       draft.value(QStringLiteral("head")) == request.value(QStringLiteral("head"))) {
-      saveReviewDraft(taskId, targetKey, thread, {}, {});
+    if(checking) {
+      const auto result = value.toObject();
+      const bool found = result.value("found").toBool();
+      auto verified = prior;
+      verified.insert("checkedLast", result.value("last").toString());
+      verified.insert("checkedHead", request.value("head"));
+      verified.insert("checkedTarget", targetKey);
+      if(!record(prior, found ? QVariantMap{} : verified, found)) {
+        emit reviewFinished(taskId, targetKey, tr_("review.draftChanged"), false);
+        return;
+      }
+      if(m_threadWatch) {
+        m_threadWatch->invalidate(url);
+        syncMrThreads();
+      }
+      emit reviewFinished(taskId, targetKey, tr_(found ? "review.replyFound" : "review.replyMissing"), true);
+      return;
+    }
+    if(reply) {
+      record(attempt, {}, true);
+    } else if(action != QLatin1String("resolve")) {
+      const auto draft = reviewDraft(taskId, targetKey, thread);
+      if(!draft.isEmpty() && draft.value("body") == request.value("body") && draft.value("head") == request.value("head")) {
+        saveReviewDraft(taskId, targetKey, thread, {}, {});
+      }
     }
     if(action == QLatin1String("approve") || action == QLatin1String("requestChanges")) {
       // The forge echoed this verdict for this head. Stop asking for this
@@ -365,13 +539,18 @@ void AppController::publishReview(const QString& taskId, const QString& targetKe
   };
   ensureFreshToken(
       provider,
-      [this, taskId, request, provider, current, done]() {
+      [this, taskId, request, provider, thread, checking, prior, current, beforeWrite, done]() {
         auto* forge = reviewProvider(provider);
         if(!forge || !current()) {
           done({}, QStringLiteral("review.changed"));
           return;
         }
-        forge->submitReview(reviewTask(reviewSourceOf(taskId)), QJsonObject::fromVariantMap(request), current, done);
+        const auto review = reviewTask(reviewSourceOf(taskId));
+        if(checking) {
+          forge->checkReviewReply(review, thread, QJsonObject::fromVariantMap(prior), current, done);
+          return;
+        }
+        forge->submitReview(review, QJsonObject::fromVariantMap(request), current, done, beforeWrite);
       },
       [done]() {
         done({}, QStringLiteral("token refresh failed"));

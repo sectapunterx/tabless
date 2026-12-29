@@ -525,6 +525,36 @@ Item {
     // a binding can watch, so it is refreshed when the note or the list moves.
     property string _activeTitle: ""
     property var _sourceFile: ({})
+    // The title and Markdown can change independently of the link. Look up
+    // the recorded slot on note/calendar changes, never on every keystroke.
+    ChangeTick { id: meetingTick; active: root.visible && root._noteShown }
+    Connections {
+        target: AppController.events
+        function onDataChanged() { meetingTick.bump(); }
+        function onRowsInserted() { meetingTick.bump(); }
+        function onRowsRemoved() { meetingTick.bump(); }
+        function onModelReset() { meetingTick.bump(); }
+    }
+    readonly property var _linkedMeeting: {
+        const revision = meetingTick.rev;
+        if (!meetingTick.active || !root._loadedNoteId || root._loadedNoteId !== AppController.activeNoteId
+                || root._loadedProfileId !== AppController.activeProfileId) return ({});
+        return AppController.meetingForNote(root._loadedNoteId);
+    }
+    function _openLinkedMeeting() {
+        if (!root._linkedMeeting.id) return;
+        const note = root._loadedNoteId;
+        const owner = root._loadedProfileId;
+        root._flushPending();
+        if (note !== AppController.activeNoteId || owner !== AppController.activeProfileId) return;
+        const current = AppController.meetingForNote(note);
+        if (!current.id) {
+            meetingTick.bump();
+            AppController.showToast(I18n.t("calendar.resultChanged"));
+            return;
+        }
+        root.meetingRequested(current);
+    }
     VaultFileDialog { id: sourceDialog }
     function _refreshSource() {
         root._sourceFile = AppController.vaultFileInfo(AppController.activeNoteId);
@@ -540,12 +570,14 @@ Item {
     Connections {
         target: AppController.notes
         function onDataChanged() { root._refreshTitle() }
-        function onModelReset() { root._refreshTitle(); root._refreshSource() }
+        function onModelReset() { root._refreshTitle(); root._refreshSource(); meetingTick.bump() }
         function onRowsRemoved() { root._refreshTitle() }
     }
     Connections {
         target: AppController
         function onVaultFileChanged() { root._refreshSource(); }
+        // A newly created note becomes active before its link is registered.
+        function onOpenNoteRequested(id) { if (id === root._loadedNoteId) meetingTick.bump(); }
         function onActiveNoteChanged() {
             if (!root.docs) root.pageId = "";
             root._refreshTitle();
@@ -1659,7 +1691,7 @@ Item {
                 Layout.leftMargin: root._docInset + root._mdSide
                 Layout.rightMargin: root._docInset
                 Layout.topMargin: root.docs ? Theme.spLg : Style.quiet ? Theme.px(40) : Theme.px(26)
-                Layout.bottomMargin: root.docs ? Theme.spXs : Theme.spXs + Theme.sp2xl
+                Layout.bottomMargin: root.docs || root._linkedMeeting.id ? Theme.spXs : Theme.spXs + Theme.sp2xl
                 spacing: Theme.spLg
                 Text {
                     objectName: "docs-crumb"
@@ -1760,6 +1792,35 @@ Item {
                             AppController.showToast(I18n.t("taskdoc.linkCopied"));
                         }
                     }
+                }
+            }
+            Text {
+                id: meetingLink
+                objectName: "notes-meeting-link"
+                visible: !!root._linkedMeeting.id
+                Layout.fillWidth: true
+                Layout.maximumWidth: implicitWidth
+                Layout.leftMargin: root._docInset + root._mdSide
+                Layout.rightMargin: root._docInset
+                Layout.bottomMargin: Theme.sp2xl
+                textFormat: Text.PlainText
+                text: {
+                    const item = root._linkedMeeting;
+                    if (!item.id) return "";
+                    const when = I18n.fmtDate(item.date, "dayMonthYear")
+                        + (item.allDay ? "" : " " + AppController.eventHourLabel(item.start));
+                    return I18n.t("notes.openMeeting") + " · " + when + " · " + item.title;
+                }
+                font.family: Theme.fontUi
+                font.pixelSize: Theme.fsSm
+                font.underline: meetingAction.hovered || meetingAction.keyboardFocused
+                color: Theme.accent
+                elide: Text.ElideRight
+                ClickArea {
+                    id: meetingAction
+                    objectName: "notes-action-meeting"
+                    label: meetingLink.text
+                    onActivated: root._openLinkedMeeting()
                 }
             }
             // ── The note's files ──────────────────────────────────────
@@ -3000,6 +3061,7 @@ Item {
     // when it means neither it is an offer to write the note somebody clearly
     // expected to exist.
     signal taskRequested(string taskId)
+    signal meetingRequested(var occurrence)
     signal taskInProfileRequested(string profileId, string taskId)
     function _activateTask(row) {
         root._flushPending();

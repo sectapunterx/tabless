@@ -2128,6 +2128,63 @@ TEST_F(TrackerWrites, SeveralReviewsOnOneJiraTicketSurviveProfileChangesAndNever
   EXPECT_EQ(task(jira)->local.notes, QStringLiteral("my note"));
 }
 
+TEST_F(TrackerWrites, ADetachedReplyCanBeRecoveredLocallyWithoutBecomingADraftOnTheOtherProject) {
+  const auto profile = app_->activeProfileId();
+  const auto jira = QStringLiteral("jira-HT-78");
+  app_->mergeExternalTasks("jira", "jira-", {jiraIssue("HT-78")}, false);
+  auto first = reviewFor("HT-78", "opened");
+  first.details.insert("headSha", "abc");
+  auto second = first;
+  second.project = "acme/jobs";
+  second.url = "https://gitlab.example.com/acme/jobs/-/merge_requests/17";
+  const auto pull = [&](const QVector<ExternalTask>& reviews) {
+    app_->mergeExternalTasks("gitlab", "gitlab-", reviews, true);
+  };
+  const auto key = [&] {
+    return app_->reviewTarget(jira).value("key").toString();
+  };
+  const auto drafts = [&] {
+    return app_->reviewDraftsForTarget(jira, key());
+  };
+  pull({first});
+  const auto original = key();
+  ASSERT_FALSE(original.isEmpty());
+  app_->saveReviewDraft(jira, original, "d1", "abc", "A only");
+  pull({second});
+  ASSERT_EQ(app_->reviewTarget(jira).value("url").toString(), second.url);
+  EXPECT_FALSE(app_->reviewTarget(jira).value("canComment").toBool());
+  EXPECT_TRUE(app_->reviewDraftsForTarget(jira, original).isEmpty());
+  EXPECT_TRUE(app_->reviewDraft(jira, key(), "d1").isEmpty());
+  ASSERT_EQ(drafts().size(), 1);
+  const auto saved = drafts().first().toMap();
+  const auto stale = saved.value("localKey").toString();
+  ASSERT_FALSE(stale.isEmpty());
+  EXPECT_EQ(saved.value("url").toString(), first.url);
+  EXPECT_EQ(saved.value("body").toString(), "A only");
+  app_->saveReviewDraft(jira, stale, "d1", "abc", "not an editor");
+  app_->saveReviewDraft(jira, key(), "d1", "abc", "B only");
+  EXPECT_EQ(drafts().size(), 2);
+  ASSERT_FALSE(app_->createProfile("away").isEmpty());
+  EXPECT_TRUE(drafts().isEmpty());
+  app_->setActiveProfileId(profile);
+  app_->saveReviewDraft(jira, stale, "d1", {}, {});
+  ASSERT_EQ(drafts().size(), 2);
+  EXPECT_EQ(app_->reviewDraft(jira, key(), "d1").value("body").toString(), "B only");
+  pull({first});
+  EXPECT_EQ(app_->reviewDraft(jira, key(), "d1").value("body").toString(), "A only");
+  app_->saveReviewDraft(jira, key(), "d1", {}, {});
+  pull({});
+  ASSERT_EQ(drafts().size(), 1);
+  EXPECT_FALSE(app_->reviewTarget(jira).value("connected").toBool());
+  EXPECT_TRUE(app_->reviewDraft(jira, key(), "d1").isEmpty());
+  const auto local = drafts().first().toMap();
+  EXPECT_EQ(local.value("url").toString(), second.url);
+  EXPECT_EQ(local.value("body").toString(), "B only");
+  app_->saveReviewDraft(jira, local.value("localKey").toString(), "d1", {}, {});
+  EXPECT_TRUE(app_->reviewTarget(jira).isEmpty());
+  EXPECT_TRUE(task(jira)->local.reviewDrafts.isEmpty());
+}
+
 TEST_F(TrackerWrites, DesktopCiClickOpensTheFailedFoldAcrossProfilesAndCannotFollowANewerAttempt) {
   const auto profile = app_->activeProfileId();
   const auto key = QStringLiteral("HT-78");
@@ -2686,6 +2743,109 @@ TEST_F(TrackerWrites, ConfirmedApprovalLeavesTheReviewQueueWithoutTouchingOtherD
   EXPECT_EQ(app_->reviewTarget(id).value(QStringLiteral("roles")).toStringList(), QStringList{QStringLiteral("reviewed")});
   EXPECT_EQ(app_->reviewDraft(id, key, QStringLiteral("thread1")).value(QStringLiteral("body")).toString(), QStringLiteral("draft one"));
   EXPECT_EQ(app_->reviewTarget(id).value(QStringLiteral("seenAt")), target.value(QStringLiteral("seenAt")));
+}
+
+TEST_F(TrackerWrites, AReplySurvivesALostReceiptAndAnotherProfileWithoutPostingTwiceOrDroppingNewText) {
+  FakeHttpServer server;
+  const auto profile = app_->activeProfileId();
+  const auto id = QStringLiteral("gitlab-MR17");
+  app_->setIntegrationSecret("gitlab", "token", "tok");
+  writeConfig("gitlab", {{"host", server.base()}, {"connected", true}, {"profileId", profile}, {"writeComments", true}});
+  const QByteArray path = "/api/v4/projects/acme%2Fapp/merge_requests/17";
+  const QByteArray read = "GET " + path + "/discussions/d1";
+  const QByteArray post = "POST " + path + "/discussions/d1/notes";
+  server.route("GET /api/v4/user", {503, "offline", {}});
+  server.route("GET " + path, {200, R"({"iid":17,"state":"opened","sha":"abc","target_branch":"main"})", {}});
+  server.route("GET " + path + "/discussions", {200, "[]", {}});
+  server.route(read, {200, R"({"id":"d1","notes":[{"id":15}]})", {}});
+  server.routeSequence(post, {{201, R"({"id":16,"body":"answer"})", {}}, {201, "{}", {}}, {201, R"({"id":18,"body":"next"})", {}}});
+  auto review = mergeRequest("MR opened", "opened");
+  review.url = server.base() + "/acme/app/-/merge_requests/17";
+  review.details.insert("headSha", "abc");
+  app_->mergeExternalTasks("gitlab", "gitlab-", {review}, false);
+  const auto key = [&] {
+    return app_->reviewTarget(id).value("key").toString();
+  };
+  const auto draft = [&] {
+    return app_->reviewDraft(id, key(), "d1");
+  };
+  const auto receipt = [&] {
+    return draft().value("pendingReply").toMap().value("id").toString();
+  };
+  app_->saveReviewDraft(id, key(), "d1", "abc", "answer");
+  QSignalSpy finished(app_.get(), &AppController::reviewFinished);
+  QVariantMap reply{{"action", "reply"}, {"head", "abc"}, {"target", "main"}, {"thread", "d1"}, {"last", "15"}, {"body", "answer"}};
+  // Leave after the write starts, before the loopback response reaches the controller.
+  bool leaving = false;
+  QObject context;
+  QObject::connect(app_->tasks(), &QAbstractItemModel::dataChanged, &context, [&] {
+    if(!leaving && !receipt().isEmpty()) {
+      leaving = true;
+      QMetaObject::invokeMethod(
+          &context,
+          [&] {
+            app_->createProfile("away");
+          },
+          Qt::QueuedConnection);
+    }
+  });
+  app_->publishReview(id, key(), reply);
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return app_->activeProfileId() != profile && count(server, post) == 1;
+  }));
+  EXPECT_TRUE(draft().isEmpty());
+  app_->setActiveProfileId(profile);
+  ASSERT_FALSE(receipt().isEmpty());
+  EXPECT_EQ(draft().value("body").toString(), "answer");
+  const auto run = [&](const QVariantMap& action) {
+    finished.clear();
+    app_->publishReview(id, key(), action);
+    return heap::testing::waitUntil([&] {
+             return !finished.isEmpty();
+           }) &&
+           finished.first().at(3).toBool();
+  };
+  const auto check = [&] {
+    return run({{"action", "checkReply"}, {"thread", "d1"}, {"head", "abc"}, {"receipt", receipt()}});
+  };
+  server.route(read, {200, R"({"id":"d1","notes":[{"id":15},{"id":16,"body":"answer","author":{"id":7}}]})", {}});
+  reply.insert("last", "16");
+  EXPECT_FALSE(run(reply)) << "the latest last-note id is not a receipt";
+  EXPECT_EQ(count(server, post), 1);
+  app_->saveReviewDraft(id, key(), "d1", "abc", {});
+  app_->saveReviewDraft(id, key(), "d1", "abc", "next");
+  ASSERT_FALSE(receipt().isEmpty());
+  const auto pending = receipt();
+  EXPECT_FALSE(check()) << "the current GitLab identity could not be established";
+  EXPECT_EQ(receipt(), pending);
+  EXPECT_EQ(count(server, post), 1);
+  // A background assignee lookup may also ask for this identity.
+  server.route("GET /api/v4/user", {200, R"({"id":7,"username":"me"})", {}});
+  EXPECT_TRUE(check());
+  EXPECT_EQ(count(server, "GET /user"), 0);
+  EXPECT_GE(count(server, "GET /api/v4/user"), 2);
+  EXPECT_EQ(count(server, post), 1);
+  EXPECT_TRUE(receipt().isEmpty());
+  EXPECT_EQ(draft().value("body").toString(), "next");
+
+  reply.insert("body", "next");
+  EXPECT_FALSE(run(reply)) << "the second POST has an incomplete response";
+  ASSERT_EQ(count(server, post), 2);
+  ASSERT_FALSE(receipt().isEmpty());
+  reply.insert("receipt", receipt());
+  EXPECT_FALSE(run(reply)) << "a retry always needs a fresh read";
+  server.route(read, {200, R"({"id":"d1","notes":[{"id":17,"body":"next","author":{"id":9}}]})", {}});
+  EXPECT_FALSE(check()) << "the original last note is missing";
+  ASSERT_FALSE(receipt().isEmpty());
+  server.route(read, {200, R"({"id":"d1","notes":[{"id":16},{"id":17,"body":"next","author":{"id":9}}]})", {}});
+  EXPECT_TRUE(check());
+  EXPECT_FALSE(receipt().isEmpty()) << "another author's identical text does not count";
+  EXPECT_FALSE(run(reply)) << "the confirmation still points at note 16";
+  EXPECT_EQ(count(server, post), 2);
+  reply.insert("last", "17");
+  EXPECT_TRUE(run(reply));
+  EXPECT_EQ(count(server, post), 3);
+  EXPECT_TRUE(draft().isEmpty());
 }
 
 TEST_F(TrackerWrites, ReviewDraftStaysWithTheOriginalThreadAndRevision) {

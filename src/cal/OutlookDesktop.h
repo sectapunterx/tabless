@@ -36,6 +36,8 @@ struct OutlookItem {
   QString attendees;
   // Never serialized with the event. Invalidated at the next read.
   QVariantMap target;
+  // AppointmentItem.BusyStatus describes availability independently of RSVP.
+  int busyStatus = -1;
 };
 
 // OlResponseStatus as CalEvent::response.
@@ -200,6 +202,21 @@ inline QVector<CalEvent> outlookEvents(const QVector<OutlookItem>& items, const 
     e.notes = it.body.trimmed().left(4000);
     e.url = firstMeetingUrl(it.location, it.body);
     e.response = outlookResponse(it.responseStatus);
+    // OlBusyStatus. Outlook's merged availability view treats working
+    // elsewhere as available. Tentative holds the slot in the day plan.
+    switch(it.busyStatus) {
+      case 0:  // olFree
+      case 4:  // olWorkingElsewhere
+        e.transparency = QStringLiteral("TRANSPARENT");
+        break;
+      case 1:  // olTentative
+      case 2:  // olBusy
+      case 3:  // olOutOfOffice
+        e.transparency = QStringLiteral("OPAQUE");
+        break;
+      default:
+        break;  // A missing or unfamiliar value keeps the calendar defaults.
+    }
     e.attendees = it.attendees;
     if(!it.organizer.isEmpty()) {
       e.invitation["organizer"] = QStringLiteral("ORGANIZER:") + it.organizer;

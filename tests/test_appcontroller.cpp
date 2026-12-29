@@ -651,6 +651,53 @@ TEST_F(AppControllerTest, DesktopOutlookEventsAreMirroredReadOnly) {
   EXPECT_LT(app_->events()->indexOfId(id), 0);
 }
 
+TEST_F(AppControllerTest, DesktopOutlookRefreshUpdatesAvailabilityWithoutReplacingLocalMeetings) {
+  const QDate day(2031, 6, 2);
+  const QDate next = day.addDays(1);
+  auto local = app_->newEventDraft(16, day);
+  local["title"] = "Design review";
+  app_->saveEvent(local);
+  const auto localId = local.value("id").toString();
+  const auto before = app_->eventById(localId);
+  ASSERT_FALSE(before.isEmpty());
+
+  heap::cal::OutlookItem meeting;
+  meeting.key = "G1";
+  meeting.subject = local.value("title").toString();
+  meeting.start = QDateTime(day, QTime(10, 0));
+  meeting.end = QDateTime(day, QTime(11, 0));
+  meeting.responseStatus = 3;
+  meeting.busyStatus = 0;
+  heap::cal::OutlookItem leave;
+  leave.key = "G2";
+  leave.subject = "Out of office";
+  leave.allDay = true;
+  leave.start = QDateTime(next, QTime(0, 0));
+  leave.end = leave.start.addDays(1);
+  leave.busyStatus = 3;
+  const auto refresh = [&]() {
+    const auto id = QStringLiteral("office");
+    return app_->replaceSubscriptionEvents(id, heap::cal::outlookEvents({meeting, leave}, id));
+  };
+  const auto clashes = [&](const QDate& date) {
+    return app_->calendarChangePreview({}, date, 10, 11).value("conflicts").toStringList();
+  };
+  ASSERT_EQ(refresh(), 2);
+  EXPECT_TRUE(clashes(day).isEmpty());
+  EXPECT_EQ(clashes(next), QStringList{leave.subject});
+  const auto blocks = app_->todayData(day, false).value("blocks").toList();
+  ASSERT_EQ(blocks.size(), 2);
+  EXPECT_FALSE(blocks.first().toMap().value("busy").toBool());
+  EXPECT_EQ(blocks.first().toMap().value("response").toString(), QStringLiteral("accepted"));
+
+  meeting.busyStatus = 2;
+  leave.busyStatus = 4;
+  ASSERT_EQ(refresh(), 2);
+  EXPECT_EQ(clashes(day), QStringList{meeting.subject});
+  EXPECT_TRUE(clashes(next).isEmpty());
+  EXPECT_EQ(app_->eventById(localId), before);
+}
+
 TEST_F(AppControllerTest, ABadLinkIsRefusedBeforeAnythingIsStored) {
   const QVariantMap r = app_->addCalendarSubscription(QStringLiteral("Work"), QStringLiteral("ftp://example.com/cal.ics"), 15);
   EXPECT_FALSE(r.value(QStringLiteral("ok")).toBool());

@@ -5,6 +5,7 @@ import QtQuick.Controls.Basic
 import TodoCpp
 import "QueryWords.js" as QueryWords
 import "TaskDates.js" as TaskDates
+import "KeyRules.js" as KeyRules
 import "Motion.js" as Motion
 
 // Tasks → List (APP-263, sheets H2-List / Q-List): the tasks the query lets
@@ -31,7 +32,7 @@ Item {
     readonly property bool modern: sheet || (!_archive && groupBy === "status")
     readonly property bool wide: list.width >= Theme.px(600)
     readonly property int statusWidth: wide ? Theme.px(132) : Theme.statusRingSize
-    readonly property int dateWidth: list.width > Theme.px(860) ? Theme.px(150) : (wide ? Theme.px(108) : Theme.px(76))
+    readonly property int dateWidth: list.width > Theme.px(860) ? Theme.px(168) : (wide ? Theme.px(126) : Theme.px(96))
     readonly property bool showDate: Workspace.listCol("date") && (!modern || list.width >= Theme.px(360))
     readonly property int actionSpace: modern && wide ? Theme.px(44) + Theme.sp2xs : 0
     property var collapsedParents: ({})
@@ -417,7 +418,7 @@ Item {
             Text {
                 visible: root.showDate
                 Layout.preferredWidth: root.dateWidth
-                text: I18n.t("list.dueHeader")
+                text: I18n.t("list.datesHeader")
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs
@@ -801,27 +802,44 @@ Item {
                             font.features: Theme.tabularNums
                             font.pixelSize: Theme.fsSm
                         }
-                        Text {
-                            objectName: "list-row-date"
+                        Column {
+                            id: dateCell
                             visible: !root._archive && root.showDate
-                            // A fixed column, as the sheet's 92 px: a long date
-                            // ("сегодня · 10:00 · срок 16 окт") widened its own
-                            // row and pushed the label and P out of line. It ends
-                            // with "…" instead (b-03).
-                            Layout.preferredWidth: root.modern ? root.dateWidth : root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(92) : Theme.px(120))
+                            Layout.preferredWidth: root.modern ? root.dateWidth : root.width > Theme.px(860) ? Theme.px(176) : (root.width < Theme.px(560) ? Theme.px(96) : Theme.px(126))
                             Layout.minimumWidth: Layout.preferredWidth
                             Layout.maximumWidth: Layout.preferredWidth
-                            elide: Text.ElideRight
-                            horizontalAlignment: root.sheet ? Text.AlignLeft : Text.AlignRight
-                            readonly property var d: row.isGroup ? null : root.rowDate(row.modelData)
-                            readonly property int days: d ? TaskDates.daysFrom(d.date, AppController.today) : NaN
-                            textFormat: Text.PlainText
-                            text: (I18n.lang, row.isGroup || !d) ? "" : root.rowDateText(row.modelData)
-                            color: days < 0 && row.modelData.category !== "done" ? Theme.signalUrgent
-                                 : days === 0 ? Theme.signalNow : Theme.textMuted
-                            font.family: Theme.fontUi
-                            font.features: Theme.tabularNums
-                            font.pixelSize: Theme.fsSm
+                            spacing: root.modern ? Theme.sp2xs : 0
+                            readonly property var dates: row.isGroup ? null : root.rowDates(row.modelData, width < Theme.px(152))
+                            readonly property bool urgent: !!dates && dates.due && row.modelData.category !== "done"
+                            HoverHandler { id: datesHover }
+                            ToolTip.visible: datesHover.hovered && dates !== null
+                            ToolTip.text: dates ? dates.full : ""
+                            Text {
+                                objectName: "list-row-date"
+                                width: parent.width
+                                elide: Text.ElideRight
+                                horizontalAlignment: root.sheet ? Text.AlignLeft : Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: dateCell.dates ? dateCell.dates.first : ""
+                                color: dateCell.urgent && dateCell.dates.days < 0 ? Theme.signalUrgent
+                                     : dateCell.urgent && dateCell.dates.days === 0 ? Theme.signalNow : Theme.textMuted
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                font.pixelSize: root.modern && dateCell.width >= Theme.px(152) ? Theme.fsSm : Theme.fsXs
+                            }
+                            Text {
+                                objectName: "list-row-planned-date"
+                                visible: text.length > 0
+                                width: parent.width
+                                elide: Text.ElideRight
+                                horizontalAlignment: root.sheet ? Text.AlignLeft : Text.AlignRight
+                                textFormat: Text.PlainText
+                                text: dateCell.dates ? dateCell.dates.second : ""
+                                color: Theme.textDim
+                                font.family: Theme.fontUi
+                                font.features: Theme.tabularNums
+                                font.pixelSize: Theme.fsXs
+                            }
                         }
                         // Inline quick actions on hover (timer toggle & mark done)
                         Row {
@@ -952,24 +970,26 @@ Item {
             Layout.fillWidth: true
             // The selection bar takes this place with its own keys (A5-25).
             visible: Style.keyHints && AppController.selectionCount === 0
-            implicitHeight: hintRow.implicitHeight + 2 * Theme.spLg
+            implicitHeight: hintRow.implicitHeight > 0 ? hintRow.implicitHeight + 2 * Theme.spLg : 0
             color: Theme.bg
             Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: 1; color: Theme.border }
-            Row {
+            Flow {
                 id: hintRow
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.sp2xl
                 anchors.left: parent.left
                 anchors.leftMargin: Theme.sp2xl
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Theme.spXl
                 Repeater {
-                    model: [["j k", "list.hint.move"], ["d", "list.hint.done"], ["s", "list.hint.schedule"],
-                            ["↵", "list.hint.open"], ["m", "list.hint.menu"], ["?", "list.hint.keys"], ["v", "list.hint.mark"]]
+                    model: Style.keyHints ? root.listHints(AppController.shortcuts) : []
                     delegate: Row {
                         id: hint
                         required property var modelData
                         spacing: Theme.spXs
                         Text {
                             textFormat: Text.PlainText
+                            objectName: "list-key-" + hint.modelData[1]
                             text: hint.modelData[0]
                             color: Theme.text
                             font.family: Theme.fontMono
@@ -990,6 +1010,20 @@ Item {
     }
 
     // ── Text ─────────────────────────────────────────────────────────
+    // Use the effective binding, including a secondary key if the main
+    // one is cleared. The classic scheme marks with Space instead of V.
+    function listHints(shortcuts) {
+        const chords = KeyRules.preferredBindings(shortcuts);
+        function keys(action) {
+            return AppController.keyText(chords[action] || "");
+        }
+        const move = [keys("board.cursorDown"), keys("board.cursorUp")].filter(Boolean).join(" ");
+        const mark = (AppController.keymapScheme === "vim" && keys("selection.toggle")) || keys("board.toggleSelect");
+        return [[move, "list.hint.move"], [keys("task.done"), "list.hint.done"], [keys("task.schedule"), "list.hint.schedule"],
+                [keys("board.open"), "list.hint.open"], [keys("board.cardMenu"), "list.hint.menu"],
+                [keys("hotkeys.open"), "list.hint.keys"], [mark, "list.hint.mark"]].filter(item => item[0].length > 0);
+    }
+
     function groupTitle(g) {
         if (g.key === "status") return g.name || g.value;
         if (g.key === "priority") return g.value.length > 0 ? g.value : I18n.t("list.group.noPriority");
@@ -1020,20 +1054,33 @@ Item {
         const day = c && c.getTime && !isNaN(c.getTime()) ? I18n.fmtDate(c, "dayMonth") : "";
         return day.length > 0 ? r.key + " · " + day : r.key;
     }
-    // The date a row shows: when, else the deadline.
-    function rowDate(r) {
-        if (r.when && r.when.getTime && !isNaN(r.when.getTime())) return { date: r.when, timed: !!r.whenHasTime };
-        if (r.due && r.due.getTime && !isNaN(r.due.getTime())) return { date: r.due, timed: !!r.dueHasTime };
-        return null;
-    }
-    // A task with both a "when" and a deadline shows both (APP-263).
-    function rowDateText(r) {
-        const d = root.rowDate(r);
-        if (!d) return "";
-        const main = TaskDates.rowText(d.date, d.timed, AppController.today, !Style.fills);
-        const hasDue = r.due && r.due.getTime && !isNaN(r.due.getTime());
-        if (d.date === r.when && hasDue && TaskDates.daysFrom(r.due, r.when) !== 0)
-            return main + " · " + I18n.t("list.due").arg(TaskDates.rowText(r.due, !!r.dueHasTime, AppController.today, !Style.fills));
-        return main;
+    // A scheduled start is a plan. Only a deadline can be overdue.
+    // Two times on one day still describe two distinct commitments.
+    function rowDates(r, compact) {
+        const due = r.due && r.due.getTime && !isNaN(r.due.getTime());
+        const plan = r.when && r.when.getTime && !isNaN(r.when.getTime());
+        if (!due && !plan) return null;
+        const today = AppController.today;
+        const when = due ? r.due : r.when;
+        const timed = due ? !!r.dueHasTime : !!r.whenHasTime;
+        const days = TaskDates.daysFrom(when, today);
+        const same = due && plan && TaskDates.sameSlot(when, timed, r.when, !!r.whenHasTime);
+        const label = same ? "list.sameDate" : due ? "list.due" : "list.plan";
+        const second = due && plan && !same;
+        function dateText(d, hasTime) {
+            if (!compact) return TaskDates.rowText(d, hasTime, today, !Style.fills);
+            if (hasTime && TaskDates.daysFrom(d, today) === 0) return I18n.fmtTime(d);
+            return I18n.fmtDate(d, "dayMonth") + (hasTime ? " " + I18n.fmtTime(d) : "");
+        }
+        function full(d, hasTime) {
+            return I18n.fmtDate(d, "dayMonthYear") + (hasTime ? " " + I18n.fmtTime(d) : "");
+        }
+        return {
+            due: !!due, days: days,
+            first: I18n.t(label).arg(dateText(when, timed)),
+            second: second ? I18n.t("list.plan").arg(dateText(r.when, r.whenHasTime)) : "",
+            full: I18n.t(label).arg(full(when, timed))
+                + (second ? "\n" + I18n.t("list.plan").arg(full(r.when, r.whenHasTime)) : "")
+        };
     }
 }

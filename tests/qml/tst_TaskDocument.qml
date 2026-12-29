@@ -81,6 +81,84 @@ TestCase {
         verify(!doc.opened);
     }
 
+    function test_live_debug_entry_preserves_both_sides_of_the_next_keystroke() {
+        const id = mkTask("debug race", "in flight");
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        const field = body.editor;
+        tryVerify(() => field.activeFocus);
+        field.cursorPosition = field.length;
+        typeText(" before");
+        verify(AppController.appendTaskDebugLog(id, "server replied"));
+        compare(field.cursorPosition, "in flight before".length);
+        typeText(" after");
+        tryVerify(() => String(AppController.taskById(id).desc).includes("in flight before after"), 2200);
+        const saved = AppController.taskById(id).desc;
+        compare(saved.split("server replied").length, 2);
+        verify(saved.startsWith("in flight before after\n\n## Debug Log"));
+        compare(field.text, saved);
+        doc.close();
+        doc.open(id);
+        compare(field.text, saved);
+        doc.close();
+    }
+
+    function test_live_debug_entry_reanchors_a_selection_after_an_existing_log_section() {
+        const original = "## Debug Log\r\nprior evidence\r\n\r\n## Next\r\nLeave\u00a0this alone";
+        const id = mkTask("debug before selection", original);
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        const field = body.editor;
+        tryVerify(() => field.activeFocus);
+        field.select(field.text.indexOf("alone"), field.length);
+        compare(field.selectedText, "alone");
+        verify(AppController.appendTaskDebugLog(id, "worker finished"));
+        compare(field.selectedText, "alone");
+        verify(field.activeFocus);
+        typeText("intact");
+        doc.flush();
+        const saved = AppController.taskById(id).desc;
+        compare(saved.split("worker finished").length, 2);
+        verify(saved.indexOf("worker finished") < saved.indexOf("## Next"));
+        verify(saved.endsWith("## Next\r\nLeave\u00a0this intact"), JSON.stringify(saved));
+        doc.close();
+    }
+
+    function test_concurrent_local_body_updates_keep_a_separate_exact_draft() {
+        const id = mkTask("two writers", "one");
+        const doc = make();
+        doc.open(id);
+        const body = findChild(doc, "task-doc-body");
+        body.focusEditor();
+        tryVerify(() => body.editor.activeFocus);
+        typeText(" two");
+        const prior = AppController.activeNoteId;
+        const notes = AppController.recentNoteIds();
+        const other = AppController.taskById(id);
+        other._originalId = id;
+        other.desc = "three";
+        verify(AppController.saveTask(other));
+        doc.flush();
+        compare(AppController.taskById(id).desc, "three");
+        const copies = AppController.recentNoteIds().filter(note => notes.indexOf(note) < 0);
+        compare(copies.length, 1);
+        try {
+            compare(AppController.noteBody(copies[0]), "one two");
+            compare(AppController.activeNoteId, prior);
+            compare(body.editor.text, "three");
+            verify(doc._recoveredNote.length > 0);
+            doc.flush();
+            doc.close();
+            compare(AppController.recentNoteIds().filter(note => notes.indexOf(note) < 0).length, 1);
+        } finally {
+            AppController.deleteNote(copies[0]);
+        }
+    }
+
     function test_body_is_edited_where_it_is_drawn() {
         const id = mkTask("body probe", "first line\n\n- [ ] item");
         const doc = make();

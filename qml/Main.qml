@@ -667,13 +667,17 @@ ApplicationWindow {
         onTriggered: win._flushFilters(true)
     }
 
-    // Reactive task / status counts. statusCounts is one pass over the model,
-    // recomputed when the model changes; these used to be four separate full
-    // scans, re-run from all four of the model's signals.
-    readonly property var _counts: AppController.statusCounts
-    readonly property int _activeCount:  (_counts["prog"] || 0) + (_counts["half"] || 0)
-    readonly property int _blockedCount: _counts["blocked"] || 0
-    readonly property int _reviewCount:  _counts["review"] || 0
+    // A card can change a query match without moving to another column.
+    // Avoid a second count scan just to track filter invalidation.
+    property int _countsRevision: 0
+    Connections {
+        target: AppController
+        function onStatusCountsChanged() { win._countsRevision++; }
+        function onStatusesChanged() { win._countsRevision++; }
+        function onTodayChanged() { win._countsRevision++; }
+        function onStrictQueryChanged() { win._countsRevision++; }
+        function onSyncNewTaskIdsChanged() { win._countsRevision++; }
+    }
     readonly property var _activePriorities: {
         const out = [];
         for (const k in win.prioritiesFilter) if (win.prioritiesFilter[k]) out.push(k);
@@ -1242,34 +1246,6 @@ ApplicationWindow {
         else win.contentItem.forceActiveFocus();
     }
 
-    function activeCount() {
-        return win._activeCount;
-    }
-    function scheduleMap() {
-        const out = {};
-        const m = AppController.events;
-        const sel = AppController.selectedDate;
-        for (let i = 0; i < m.rowCount(); i++) {
-            const idx = m.index(i, 0);
-            const date = m.data(idx, Qt.UserRole + 7);
-            const taskId = m.data(idx, Qt.UserRole + 8);
-            if (!taskId) continue;
-            if (date && sel && date.getFullYear() === sel.getFullYear()
-                    && date.getMonth() === sel.getMonth()
-                    && date.getDate() === sel.getDate()) {
-                out[taskId] = AppController.eventHourLabel(m.data(idx, Qt.UserRole + 4));
-            }
-        }
-        return out;
-    }
-    property var _scheduleMap: scheduleMap()
-    Connections {
-        target: AppController.events
-        function onRowsInserted() { win._scheduleMap = win.scheduleMap() }
-        function onRowsRemoved()  { win._scheduleMap = win.scheduleMap() }
-        function onDataChanged()  { win._scheduleMap = win.scheduleMap() }
-        function onModelReset()   { win._scheduleMap = win.scheduleMap() }
-    }
     // Bring the window to the foreground from any state (minimized, hidden to
     // tray, or merely unfocused). Shared by the two global-capture hotkeys and
     // the tray "Show" affordance.
@@ -1418,7 +1394,6 @@ ApplicationWindow {
 
     Connections {
         target: AppController
-        function onSelectedDateChanged() { win._scheduleMap = win.scheduleMap() }
         // OS-level global hotkeys. With heap focused the popup opens in the
         // app as usual; from anywhere else only the capture window comes up —
         // the main window stays minimized, in the tray or behind other apps.
@@ -1888,6 +1863,7 @@ ApplicationWindow {
                 }
                 onSeenBeforeActivated: (hit) => win.openSeenBefore(hit)
                 resultCount: _taskish ? filterBar._fc.total : -1
+                completedCount: filterBar.countQuery !== win.searchText ? filterBar._fc.done : 0
                 // Ctrl S in the field (A6-25): the typed filter applies first.
                 onSaveViewRequested: {
                     searchApply.stop();
@@ -1948,14 +1924,13 @@ ApplicationWindow {
                     // Under the filters the bar itself shows (TASKS-20): the
                     // counts used to include archived tasks and ignore the
                     // search and the priority chips.
-                    // The board keeps done cards in its folded Done column under the
-                    // default "not done", so its count includes them: "0 tasks"
-                    // over a Done column of 42 (EYE-27).
+                    // Only the default board query includes an extra Done column.
+                    // Distinguish it from open matches without a second task scan.
+                    readonly property string countQuery: AppController.currentView === "board"
+                        ? QueryWords.boardQuery(win.searchText) : win.searchText
                     readonly property var _fc: (filterBar.visible || (topBar.visible && topBar.queryShown))
-                        ? AppController.filteredCounts(
-                            AppController.currentView === "board" ? QueryWords.boardQuery(win.searchText) : win.searchText,
-                            win._activePriorities, win.tasksShowArchived, false, win._counts)
-                        : ({ total: 0, active: 0, blocked: 0, review: 0 })
+                        ? AppController.filteredCounts(countQuery, win._activePriorities, win.tasksShowArchived, false, win._countsRevision)
+                        : ({ total: 0, done: 0, active: 0, blocked: 0, review: 0 })
                     totalCount: _fc.total
                     activeCount: _fc.active
                     blockedCount: _fc.blocked
@@ -2149,7 +2124,6 @@ ApplicationWindow {
                     // lens never re-filters hidden kept-alive views.
                     Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "searchText"; value: win.searchText }
                     Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "prioritiesFilter"; value: win.prioritiesFilter }
-                    Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "scheduleMap"; value: win._scheduleMap }
                     Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "showArchived"; value: win.tasksShowArchived }
                     Binding { when: boardLoader.visible && boardLoader.item !== null; target: boardLoader.item; property: "sortMode"; value: win.boardSortMode }
 
@@ -2426,6 +2400,7 @@ ApplicationWindow {
                         }
                         onTaskRequested: (id) => win.openTaskById(id)
                         onTaskInProfileRequested: (profileId, id) => win.openInProfile(id, profileId)
+                        onMeetingRequested: (occurrence) => win.openEvent(occurrence.id, occurrence)
                         onPersonRequested: (id) => win._ensureDialog(peopleDialogLoader).showFor(id)
                         onImportRequested: importVaultDialog.open()
                         // Its keys stand down behind a panel or a dialog (IDIOT-KNOW-4).

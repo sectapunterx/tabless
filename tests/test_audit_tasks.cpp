@@ -543,6 +543,24 @@ TEST_F(AuditTasksTest, TheFilterBarCountsFollowTheFilters) {
   EXPECT_EQ(app_->filteredCounts(QStringLiteral("status:prog"), {}, false).value("total").toInt(), 1);
 }
 
+TEST_F(AuditTasksTest, BoardCountsUseTheSameColumnStagesAsTheOpenFilter) {
+  app_->addStatus(QStringLiteral("Shipped"), QStringLiteral("#123456"));
+  app_->setStatusCategory(QStringLiteral("shipped"), QStringLiteral("done"));
+  app_->setStatusCategory(QStringLiteral("todo"), QStringLiteral("blocked"));
+  app_->setStatusCategory(QStringLiteral("done"), QStringLiteral("review"));
+  Task archived = makeTask(QStringLiteral("D"), QStringLiteral("shipped"));
+  archived.archived = true;
+  app_->tasks()->reset({makeTask("A", "todo"), makeTask("B", "shipped"), makeTask("C", "done"), archived});
+  const auto board = app_->filteredCounts({}, {}, false);
+  const auto open = app_->filteredCounts(QStringLiteral("is:open"), {}, false);
+  EXPECT_EQ(board.value("total").toInt(), 3);
+  EXPECT_EQ(board.value("done").toInt(), 1);
+  EXPECT_EQ(board.value("blocked").toInt(), 1);
+  EXPECT_EQ(board.value("review").toInt(), 1);
+  EXPECT_EQ(open.value("total").toInt(), 2);
+  EXPECT_EQ(open.value("done").toInt(), 0);
+}
+
 // ── TASKS-32: priority and labels without the editor ──
 
 TEST_F(AuditTasksTest, BulkPriorityAndLabelsAreOneUndoStepEach) {

@@ -164,7 +164,8 @@ bool getBool(IDispatch* obj, const wchar_t* name) {
 
 int getInt(IDispatch* obj, const wchar_t* name) {
   Var r;
-  if(FAILED(invoke(obj, name, DISPATCH_PROPERTYGET, &r.v)) || FAILED(VariantChangeType(&r.v, &r.v, 0, VT_I4))) {
+  // VT_EMPTY converts to zero, which would turn missing BusyStatus into olFree.
+  if(FAILED(invoke(obj, name, DISPATCH_PROPERTYGET, &r.v)) || r.v.vt == VT_EMPTY || FAILED(VariantChangeType(&r.v, &r.v, 0, VT_I4))) {
     return -1;
   }
   return static_cast<int>(r.v.lVal);
@@ -394,6 +395,7 @@ OutlookRead readOutlookCalendar(const QDateTime& from, const QDateTime& to, cons
       it.location = getString(item.get(), L"Location");
       it.body = getString(item.get(), L"Body");
       it.responseStatus = getInt(item.get(), L"ResponseStatus");
+      it.busyStatus = getInt(item.get(), L"BusyStatus");
       QString gid = getString(item.get(), L"GlobalAppointmentID");
       it.organizer = getString(item.get(), L"Organizer");
       it.attendees = getString(item.get(), L"RequiredAttendees");

@@ -651,6 +651,10 @@ FocusScope {
     }
     // Write what is typed now (before a switch, a quit, a close).
     function flush() {
+        if ((titleField.activeFocus && titleField.inputMethodComposing)
+            || (body.editor.activeFocus && body.editor.inputMethodComposing)
+            || (root.descEditing && descEditor.editor.activeFocus && descEditor.editor.inputMethodComposing))
+            InputMethod.commit();
         if (root._draft) root._draft.flush();
         if (root._plan) root._plan.flush();
         if (root.descEditing) descEditor.flush();
@@ -671,6 +675,8 @@ FocusScope {
         if (!root.opened) return;
         const t = AppController.taskById(root.taskId);
         if (t && t.id) { root._rev++; return; }
+        // A deletion from another view can race the two typing timers.
+        root.flush();
         root.taskId = "";
         root.full = false;
         root.closed("");
@@ -683,53 +689,83 @@ FocusScope {
     property bool _loading: false
     property bool _dirtyTitle: false
     property bool _dirtyBody: false
+    property string _savedTitle: ""
+    property string _savedBody: ""
+    property var _textOrigin: ({})
+    property string _recoveredNote: ""
+    property real _doneClickAt: 0
+
+    function _modelText() {
+        return root._isTicket ? AppController.taskLocalNotes(root.taskId) : String(root.task.desc || "");
+    }
     function _load() {
         if (!root._exists) return;
         root._loading = true;
         root._passingThrough = false;
-        titleField.text = root.task.title;
-        body.load(root._isTicket ? AppController.taskLocalNotes(root.taskId) : String(root.task.desc || ""));
+        root._textOrigin = { provider: root.task.externalProvider || "", url: root.task.externalUrl || "",
+                             externalKey: root.task.externalKey || "" };
+        root._savedTitle = root.task.title;
+        titleField.text = root._savedTitle;
+        root._savedBody = root._modelText();
+        body.load(root._savedBody);
         root._loadedId = root.taskId;
         root._dirtyTitle = false;
         root._dirtyBody = false;
+        root._recoveredNote = "";
         root._loading = false;
     }
-    // The model changed under us (a pull, an undo): take it in unless the
-    // person is typing in that very field.
-    on_RevChanged: {
-        if (!root._exists || root._loadedId !== root.taskId) return;
-        if (!titleField.activeFocus && !root._dirtyTitle && !root._titleEdited && titleField.text !== root.task.title) {
-            root._loading = true; titleField.text = root.task.title; root._loading = false;
+
+    // Rich mode keeps its editor alive even outside keyboard focus. A
+    // visible editor can still be clean, including right after an IPC flush.
+    // Wait for the new task map. A revision signal can arrive before
+    // its binding has pulled the new local description from the model.
+    onTaskChanged: {
+        if (root._loading || !root.task || !root.task.id || root._loadedId !== root.taskId || root._profileId !== AppController.activeProfileId) return;
+        if (!root._dirtyTitle && !root._titleEdited && !titleField.inputMethodComposing && root._savedTitle !== root.task.title) {
+            root._loading = true;
+            root._savedTitle = root.task.title;
+            titleField.text = root._savedTitle;
+            root._loading = false;
         }
-        const fresh = root._isTicket ? AppController.taskLocalNotes(root.taskId) : String(root.task.desc || "");
-        if (!body.editing && !root._dirtyBody && body.source.text !== fresh) {
-            root._loading = true; body.load(fresh); root._loading = false;
-        }
-        root._changedUnder = body.editing && body.source.text !== fresh && !root._dirtyBody;
+        const fresh = root._modelText();
+        if (fresh === root._savedBody || root._dirtyBody || body.editor.inputMethodComposing || body.editor.text !== body.source.text) return;
+        root._loading = true;
+        root._savedBody = fresh;
+        if (body.rawText !== fresh) body.loadAtCaret(fresh);
+        root._loading = false;
     }
-    property bool _changedUnder: false
-    property real _doneClickAt: 0
+
     function _save() {
-        if (!root._exists) return;
+        if (!root.taskId || root._loadedId !== root.taskId || root._profileId !== AppController.activeProfileId) return;
         saveTimer.stop();
-        if (root._dirtyBody && root._isTicket) {
-            AppController.setTaskLocalNotes(root.taskId, body.source.text);
-            root._dirtyBody = false;
+        const edit = Object.assign({}, root._textOrigin);
+        // Keep a blank title marked unsaved until focus leaves the field.
+        const title = root._cleanTitle(titleField.text);
+        const saveTitle = root._dirtyTitle && title.length > 0;
+        if (saveTitle) {
+            edit.beforeTitle = root._savedTitle;
+            edit.title = title;
         }
-        if (root._dirtyTitle || root._dirtyBody) {
-            const d = Object.assign({}, root.task);
-            d._originalId = root.taskId;
-            // One line, and not a pasted page (IDIOT-DOC-14): line breaks
-            // become spaces, the title stops at 500 characters.
-            const title = root._cleanTitle(titleField.text);
-            // An emptied title is not saved, and stays "not saved": the
-            // indicator said "Saved" over an empty field (IDIOT-DOC-15).
-            const titleOk = title.length > 0;
-            if (!root._dirtyBody && !titleOk) return;
-            if (root._dirtyTitle && titleOk) d.title = title;
-            if (root._dirtyBody) d.desc = body.source.text;
-            if (AppController.saveTask(d)) {
-                if (titleOk) root._dirtyTitle = false;
+        if (root._dirtyBody) {
+            edit.beforeText = root._savedBody;
+            edit.text = body.rawText;
+        } else if (!saveTitle) return;
+
+        const result = AppController.saveTaskDocumentText(root._profileId, root.taskId, edit);
+        if (result.recovered) {
+            // The newer value stayed in the task and our changes are in a
+            // separate local note. Never retry against the replaced value.
+            root._dirtyBody = false;
+            root._dirtyTitle = false;
+            if (root._exists) root._load();
+            root._recoveredNote = result.recovered;
+        } else if (result.saved) {
+            if (saveTitle) {
+                root._savedTitle = title;
+                root._dirtyTitle = false;
+            }
+            if (root._dirtyBody) {
+                root._savedBody = edit.text;
                 root._dirtyBody = false;
             }
         }
@@ -1594,9 +1630,9 @@ FocusScope {
                 Layout.leftMargin: root._padX
                 Layout.rightMargin: root._padX
                 Layout.bottomMargin: Theme.spMd
-                visible: root._changedUnder
+                visible: root._recoveredNote.length > 0
                 textFormat: Text.PlainText
-                text: I18n.t("taskdoc.changedUnder")
+                text: I18n.t("taskdoc.changedUnder").arg(root._recoveredNote)
                 color: Theme.warning
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsSm
@@ -2407,9 +2443,12 @@ FocusScope {
                                     const before = AppController.taskLocalNotes(root.taskId);
                                     const next = before + (before ? "\n\n" : "") + note;
                                     AppController.setTaskLocalNotes(root.taskId, next);
-                                    root._loading = true;
-                                    body.load(next);
-                                    root._loading = false;
+                                    if (body.rawText !== next) {
+                                        root._loading = true;
+                                        root._savedBody = next;
+                                        body.load(next);
+                                        root._loading = false;
+                                    }
                                     body.focusEnd();
                                 }
                             }

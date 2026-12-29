@@ -22,7 +22,6 @@ Item {
     // than whatever the last sort left behind.
     property string sortMode: "manual"
     property var prioritiesFilter: ({})
-    property var scheduleMap: ({})
     property bool showArchived: false
     // The card under the cursor, read by Main.qml so a single-key action knows
     // which ticket it means when nothing is selected (HEAP-117).
@@ -2061,7 +2060,6 @@ Item {
                                             function _settlingIn(view) {
                                                 return !!(view && view.column && view.column.settling);
                                             }
-                                            scheduled: root.scheduleMap[tc.id] || ""
                                             // Clicking a card also puts the
                                             // keyboard cursor on it, so mouse
                                             // and keyboard never disagree about

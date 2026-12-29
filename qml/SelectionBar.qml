@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import TodoCpp
+import "KeyRules.js" as KeyRules
 
 // The multi-select bar along the bottom (X-Menus-Task, DG-026): "3 выбрано",
 // then each bulk action as a word with its key — Готово d, Запланировать s,
@@ -19,6 +20,18 @@ Rectangle {
     readonly property bool compact: bar.room < Theme.px(bar.foldedCount ? 936 : 816)
     readonly property bool tiny: bar.room < Theme.px(bar.foldedCount ? 604 : 494)
     readonly property bool showHints: Style.keyHints && bar.room >= Theme.px(bar.foldedCount ? 1420 : 1280)
+    readonly property var bindings: bar.showHints && bar.visible ? KeyRules.preferredBindings(AppController.shortcuts) : ({})
+    function hint(action) {
+        return AppController.keyText(bar.bindings[action] || "");
+    }
+    function priorityKeys() {
+        const keys = [0, 1, 2, 3].map(p => bar.hint("task.priority" + p));
+        if (keys.some(key => !key)) return "";
+        // A remapped key in the middle makes a numeric range misleading.
+        if (keys.every((key, i) => /^\d$/.test(key) && Number(key) === Number(keys[0]) + i))
+            return keys[0] + "–" + keys[3];
+        return keys.join(" ").length < 13 ? keys.join(" ") : "";
+    }
     property int _archiveRevision: 0
     readonly property int archivedCount: {
         void bar._archiveRevision;
@@ -98,14 +111,14 @@ Rectangle {
             objectName: "sel-done"
             visible: !bar.tiny
             text: I18n.t("selection.bar.done")
-            keys: AppController.shortcutText("task.done")
+            keys: bar.hint("task.done")
             onActivated: bar.commandRequested("task.done")
         }
         BarAction {
             objectName: "sel-schedule"
             visible: !bar.tiny
             text: I18n.t("selection.bar.schedule")
-            keys: AppController.shortcutText("task.schedule")
+            keys: bar.hint("task.schedule")
             onActivated: bar.commandRequested("task.schedule")
         }
         // Priority for the whole selection (TASKS-32): 1–4 on the keyboard.
@@ -114,7 +127,7 @@ Rectangle {
             objectName: "sel-priority"
             visible: !bar.compact
             text: I18n.t("selection.bar.priority")
-            keys: AppController.shortcutText("task.priority0") + "–" + AppController.shortcutText("task.priority3")
+            keys: bar.priorityKeys()
             onActivated: priorityMenu.popup(priBtn, 0, -priorityMenu.implicitHeight - Theme.spSm)
         }
         BarAction {
@@ -122,7 +135,7 @@ Rectangle {
             objectName: "sel-move"
             visible: !bar.compact
             text: I18n.t("selection.bar.move")
-            keys: AppController.shortcutText("board.moveLeft") + " / " + AppController.shortcutText("board.moveRight").replace(/^Shift\s+/, "")
+            keys: [bar.hint("board.moveLeft"), bar.hint("board.moveRight")].filter(Boolean).join(" / ")
             onActivated: moveMenu.popup(moveBtn, 0, -moveMenu.implicitHeight - Theme.spSm)
         }
         // To another profile (A5-14); with one profile there is nowhere to go.
@@ -130,7 +143,7 @@ Rectangle {
             objectName: "sel-profile"
             visible: !bar.compact && (AppController.profiles || []).length > 1
             text: I18n.t("selection.bar.profile")
-            keys: AppController.shortcutText("task.moveProfile")
+            keys: bar.hint("task.moveProfile")
             onActivated: bar.commandRequested("task.moveProfile")
         }
         BarAction {
@@ -139,14 +152,14 @@ Rectangle {
             objectName: "sel-archive"
             visible: !bar.tiny
             text: bar.archiveTitle
-            keys: AppController.shortcutText("board.archive")
+            keys: bar.hint("board.archive")
             onActivated: AppController.setSelectedTasksArchived(!bar.restoring)
         }
         BarAction {
             objectName: "sel-delete"
             visible: !bar.tiny
             text: I18n.t("selection.bar.delete")
-            keys: AppController.shortcutText("selection.deleteSel")
+            keys: bar.hint("selection.deleteSel")
             onActivated: bar.commandRequested("selection.deleteSel")
         }
         BarAction {
@@ -159,7 +172,7 @@ Rectangle {
         BarAction {
             objectName: "sel-clear"
             text: I18n.t("selection.bar.clear")
-            keys: AppController.shortcutText("selection.clearSel")
+            keys: bar.hint("selection.clearSel")
             onActivated: AppController.clearSelection()
         }
     }

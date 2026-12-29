@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 namespace heap::devtools {
 
@@ -474,17 +475,186 @@ void tryUrl(const QString& q, QVector<DevUtilResult>& out) {
               .subtitle = QStringLiteral("UTF-8")});
 }
 
+// A timestamp in nanoseconds already exceeds a double's exact integer range.
+// Keep a signed fraction until display, including across /, % and parentheses.
+// Decimal digits keep this portable to MSVC without a wide-integer dependency.
+// Bound every operand, including intermediate results, for live evaluation.
+constexpr qsizetype kMathDigits = 384;
+using Digits = QByteArray;
+
+void trimZeros(Digits& value) {
+  qsizetype start = 0;
+  while(start + 1 < value.size() && value.at(start) == '0') {
+    ++start;
+  }
+  value.remove(0, start);
+}
+
+bool lessThan(const Digits& a, const Digits& b) {
+  return a.size() == b.size() ? a < b : a.size() < b.size();
+}
+
+// For a subtraction the caller has put the greater magnitude first.
+Digits combine(const Digits& a, const Digits& b, bool subtract) {
+  Digits result(std::max(a.size(), b.size()) + 1, '0');
+  int carry = 0;
+  for(qsizetype i = 1; i < result.size(); ++i) {
+    const int x = i <= a.size() ? a.at(a.size() - i) - '0' : 0;
+    const int y = i <= b.size() ? b.at(b.size() - i) - '0' : 0;
+    const int sum = x + (subtract ? -y : y) + carry;
+    result[result.size() - i] = static_cast<char>('0' + (sum + 10) % 10);
+    carry = sum < 0 ? -1 : sum / 10;
+  }
+  result[0] = static_cast<char>('0' + carry);
+  trimZeros(result);
+  return result;
+}
+
+Digits product(const Digits& a, const Digits& b) {
+  if(a == "1" || b == "0") {
+    return b;
+  }
+  if(b == "1" || a == "0") {
+    return a;
+  }
+  Digits result(a.size() + b.size(), '0');
+  for(qsizetype i = a.size(); i-- > 0;) {
+    int carry = 0;
+    for(qsizetype j = b.size(); j-- > 0;) {
+      const auto pos = i + j + 1;
+      const int total = (a.at(i) - '0') * (b.at(j) - '0') + (result.at(pos) - '0') + carry;
+      result[pos] = static_cast<char>('0' + total % 10);
+      carry = total / 10;
+    }
+    result[i] = static_cast<char>('0' + carry);
+  }
+  trimZeros(result);
+  return result;
+}
+
+// One long-division step. Remainder was below divisor, so at most 9
+// subtractions are needed, regardless of the size of the input numbers.
+char divideDigit(Digits& remainder, const Digits& divisor, char digit) {
+  if(remainder == "0") {
+    remainder.clear();
+  }
+  remainder.append(digit);
+  char result = '0';
+  while(!lessThan(remainder, divisor)) {
+    remainder = combine(remainder, divisor, true);
+    ++result;
+  }
+  return result;
+}
+
+struct MathValue {
+  Digits numerator;
+  Digits denominator{"1"};
+  bool negative = false;
+
+  bool apply(QChar op, const MathValue& right) {
+    if(op == '*' || op == '/') {
+      if(op == '/' && right.numerator == "0") {
+        return false;
+      }
+      numerator = product(numerator, op == '*' ? right.numerator : right.denominator);
+      denominator = product(denominator, op == '*' ? right.denominator : right.numerator);
+      negative = negative != right.negative;
+    } else {
+      Digits other = right.numerator;
+      if(denominator != right.denominator) {
+        numerator = product(numerator, right.denominator);
+        other = product(other, denominator);
+        denominator = product(denominator, right.denominator);
+      }
+      if(op == '%') {
+        if(other == "0") {
+          return false;
+        }
+        Digits remainder("0");
+        for(const char digit : std::as_const(numerator)) {
+          divideDigit(remainder, other, digit);
+        }
+        numerator = remainder;
+      } else {
+        const bool subtract = negative != (right.negative != (op == '-'));
+        if(subtract && lessThan(numerator, other)) {
+          numerator.swap(other);
+          negative = !negative;
+        }
+        numerator = combine(numerator, other, subtract);
+      }
+    }
+    if(numerator == "0") {
+      negative = false;
+      denominator = "1";
+    } else if(numerator == denominator) {
+      numerator = denominator = "1";
+    } else {
+      while(numerator.endsWith('0') && denominator.endsWith('0')) {
+        numerator.chop(1);
+        denominator.chop(1);
+      }
+    }
+    return true;
+  }
+
+  QString formatted(bool& approximate) const {
+    const auto sign = negative && numerator != "0" ? QStringLiteral("-") : QString();
+    if(denominator == "1") {
+      return sign + QString::fromLatin1(numerator);
+    }
+    Digits whole;
+    Digits fraction;
+    Digits remainder("0");
+    for(const char digit : numerator) {
+      whole.append(divideDigit(remainder, denominator, digit));
+    }
+    trimZeros(whole);
+    // A terminating decimal has at most log2(denominator) fractional
+    // digits. Beyond that point it repeats. Round only for display.
+    const auto limit = denominator.size() * 4 + 16;
+    while(remainder != "0" && fraction.size() < limit) {
+      fraction.append(divideDigit(remainder, denominator, '0'));
+    }
+    if(remainder != "0") {
+      approximate = true;
+      qsizetype keep = 12;
+      while(keep + 1 < fraction.size() && fraction.at(keep - 12) == '0') {
+        ++keep;
+      }
+      const bool up = fraction.at(keep) >= '5';
+      fraction.truncate(keep);
+      if(up) {
+        fraction = combine(fraction, "1", false).rightJustified(keep, '0');
+        if(fraction.size() > keep) {
+          whole = combine(whole, "1", false);
+          fraction.clear();
+        }
+      }
+      while(fraction.endsWith('0')) {
+        fraction.chop(1);
+      }
+    }
+    return sign + QString::fromLatin1(fraction.isEmpty() ? whole : whole + '.' + fraction);
+  }
+};
+
 class MathParser {
  public:
   explicit MathParser(QString s) : m_s(std::move(s)) {
   }
 
-  std::optional<double> parse(bool* sawOp) {
+  bool overflow() const {
+    return m_overflow;
+  }
+
+  std::optional<MathValue> parse(bool* sawOp) {
     m_pos = 0;
     m_sawOp = false;
     const auto v = parseExpr();
     skipWs();
-    if(!v || m_pos != m_s.size() || !std::isfinite(*v)) {
+    if(!v || m_pos != m_s.size()) {
       return std::nullopt;
     }
     if(sawOp != nullptr) {
@@ -494,13 +664,18 @@ class MathParser {
   }
 
  private:
+  bool withinLimit(const MathValue& v) {
+    m_overflow = v.numerator.size() > kMathDigits || v.denominator.size() > kMathDigits;
+    return !m_overflow;
+  }
+
   void skipWs() {
     while(m_pos < m_s.size() && m_s.at(m_pos).isSpace()) {
       ++m_pos;
     }
   }
 
-  std::optional<double> parseExpr() {
+  std::optional<MathValue> parseExpr() {
     auto left = parseTerm();
     if(!left) {
       return std::nullopt;
@@ -517,15 +692,14 @@ class MathParser {
       ++m_pos;
       m_sawOp = true;
       const auto right = parseTerm();
-      if(!right) {
+      if(!right || !left->apply(op, *right) || !withinLimit(*left)) {
         return std::nullopt;
       }
-      left = (op == QLatin1Char('+')) ? (*left + *right) : (*left - *right);
     }
     return left;
   }
 
-  std::optional<double> parseTerm() {
+  std::optional<MathValue> parseTerm() {
     auto left = parseFactor();
     if(!left) {
       return std::nullopt;
@@ -542,12 +716,14 @@ class MathParser {
         skipWs();
         if(m_pos < m_s.size() && (m_s.at(m_pos).isDigit() || m_s.at(m_pos) == '(')) {
           const auto divisor = parseFactor();
-          if(!divisor || *divisor == 0.) {
+          if(!divisor || !left->apply(op, *divisor)) {
             return std::nullopt;
           }
-          left = std::fmod(*left, *divisor);
-        } else {
-          left = *left / 100.;
+        } else if(!left->apply('/', MathValue{"100"})) {
+          return std::nullopt;
+        }
+        if(!withinLimit(*left)) {
+          return std::nullopt;
         }
         continue;
       }
@@ -557,22 +733,14 @@ class MathParser {
       ++m_pos;
       m_sawOp = true;
       const auto right = parseFactor();
-      if(!right) {
+      if(!right || !left->apply(op, *right) || !withinLimit(*left)) {
         return std::nullopt;
-      }
-      if(op == QLatin1Char('/')) {
-        if(*right == 0.) {
-          return std::nullopt;
-        }
-        left = *left / *right;
-      } else {
-        left = *left * *right;
       }
     }
     return left;
   }
 
-  std::optional<double> parseFactor() {
+  std::optional<MathValue> parseFactor() {
     if(m_depth >= 64) {
       return std::nullopt;
     }
@@ -583,8 +751,11 @@ class MathParser {
     }
     if(m_s.at(m_pos) == QLatin1Char('-')) {
       ++m_pos;
-      const auto v = parseFactor();
-      return v ? std::optional<double>(-*v) : std::nullopt;
+      auto v = parseFactor();
+      if(v && v->numerator != "0") {
+        v->negative = !v->negative;
+      }
+      return v;
     }
     if(m_s.at(m_pos) == QLatin1Char('(')) {
       ++m_pos;
@@ -606,20 +777,20 @@ class MathParser {
         }
         bool ok = false;
         const auto value = m_s.mid(start, m_pos - start).toULongLong(&ok, radix == 'x' ? 16 : 2);
-        if(!ok || value > 9007199254740991ULL) {
+        if(!ok) {
           return std::nullopt;
         }
-        return static_cast<double>(value);
+        return MathValue{Digits::number(value)};
       }
     }
     const qsizetype start = m_pos;
-    bool dot = false;
+    qsizetype dot = -1;
     while(m_pos < m_s.size()) {
       const QChar ch = m_s.at(m_pos);
-      if(ch.isDigit()) {
+      if(ch >= '0' && ch <= '9') {
         ++m_pos;
-      } else if(ch == QLatin1Char('.') && !dot) {
-        dot = true;
+      } else if(ch == QLatin1Char('.') && dot < 0) {
+        dot = m_pos;
         ++m_pos;
       } else {
         break;
@@ -628,15 +799,23 @@ class MathParser {
     if(m_pos == start) {
       return std::nullopt;
     }
-    bool ok = false;
-    const double val = m_s.mid(start, m_pos - start).toDouble(&ok);
-    return ok ? std::optional<double>(val) : std::nullopt;
+    MathValue value{m_s.mid(start, m_pos - start).toLatin1()};
+    if(dot >= 0) {
+      value.numerator.remove(dot - start, 1);
+      value.denominator.append(Digits(m_pos - dot - 1, '0'));
+    }
+    if(value.numerator.isEmpty() || !withinLimit(value)) {
+      return std::nullopt;
+    }
+    trimZeros(value.numerator);
+    return value;
   }
 
   QString m_s;
   qsizetype m_pos = 0;
   int m_depth = 0;
   bool m_sawOp = false;
+  bool m_overflow = false;
 };
 
 void tryMath(const QString& q, QVector<DevUtilResult>& out) {
@@ -656,15 +835,19 @@ void tryMath(const QString& q, QVector<DevUtilResult>& out) {
   bool sawOp = false;
   MathParser parser(QString(q).replace(',', '.'));
   const auto val = parser.parse(&sawOp);
-  if(!val || !std::isfinite(*val)) {
-    failure(out, "math");
+  if(!val) {
+    failure(out, parser.overflow() ? "mathSize" : "math");
     return;
   }
   if(!sawOp) {
     return;
   }
-  QString formatted = QString::number(*val, 'g', 12);
-  out.append({.kind = QStringLiteral("math"), .title = QStringLiteral("Result"), .value = formatted, .subtitle = q});
+  bool approximate = false;
+  const auto formatted = val->formatted(approximate);
+  out.append({.kind = QStringLiteral("math"),
+              .title = QStringLiteral("Result"),
+              .value = formatted,
+              .subtitle = approximate ? QStringLiteral("≈") : QString()});
 }
 
 }  // namespace

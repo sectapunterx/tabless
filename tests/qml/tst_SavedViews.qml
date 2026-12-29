@@ -132,6 +132,29 @@ TestCase {
 
     // ── Save from the filter bar: the dialog, Enter and Esc ──
 
+    function test_default_board_separates_closed_cards_from_open_matches() {
+        const previous = Style.name;
+        Style.apply("bold");
+        try {
+            AppController.toggleDone([tc.seeded[0]]);
+            tc.win.searchText = "is:open";
+            const count = () => byName("view-header-count");
+            const open = () => AppController.filteredCounts("is:open", [], false).total;
+            const total = () => AppController.filteredCounts("", [], false).total;
+            verify(total() > open());
+            tryVerify(() => !!count() && count().text === I18n.t("query.n.openDone").arg(open()).arg(total() - open()));
+            AppController.currentView = "list";
+            tryVerify(() => !!count() && count().text === I18n.count(open(), "query.n.tasks"));
+            AppController.currentView = "board";
+            tc.win.searchText = "is:open svprobe";
+            tryVerify(() => !!count() && count().text === I18n.count(2, "query.n.tasks"));
+            tc.win.searchText = "is:done";
+            tryVerify(() => !!count() && count().text === I18n.count(total() - open(), "query.n.tasks"));
+        } finally {
+            Style.apply(previous);
+        }
+    }
+
     function test_save_from_the_filter_bar_with_enter() {
         tc.win.searchText = "svprobe priority:P0";
         clickLaidOut("query-save-view");

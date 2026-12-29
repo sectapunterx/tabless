@@ -1384,6 +1384,10 @@ TEST_F(TimeAudit, NoStandupOnAWeekend) {
 
 namespace {
 
+QVariantMap occurrenceOn(AppController& app, const QDate& day) {
+  return app.eventOccurrences(day, day).value(0).toMap();
+}
+
 Task task(const QString& id, const QString& status) {
   Task t;
   t.id = id;
@@ -1424,6 +1428,7 @@ TEST_F(TimeAudit, CalendarLinksAndMeetingNotesStayWithTheOriginalWorkspace) {
   ASSERT_FALSE(noteId.isEmpty());
   app_->updateEvent(event, 10, 11, kMon.addDays(1));
   EXPECT_EQ(app_->openOrCreateMeetingNote(event, kMon.addDays(1)), noteId);
+  EXPECT_EQ(app_->meetingForNote(noteId).value("date").toDate(), kMon.addDays(1));
 
   const auto other = app_->createProfile("Meeting links");
   ASSERT_FALSE(other.isEmpty());
@@ -1434,6 +1439,7 @@ TEST_F(TimeAudit, CalendarLinksAndMeetingNotesStayWithTheOriginalWorkspace) {
   EXPECT_EQ(app_->eventTaskTarget("T-1", other, true).value("title").toString(), duplicate.title);
   EXPECT_TRUE(app_->eventTaskTarget("T-1", {}, true).value("ambiguous").toBool());
   EXPECT_EQ(app_->meetingNoteIdFor(event, {}, kMon.addDays(1)), noteId);
+  EXPECT_TRUE(app_->meetingForNote(noteId).isEmpty());
   const auto count = app_->notes()->items().size();
   QSignalSpy route(app_.get(), &AppController::meetingNoteProfileRequested);
   EXPECT_TRUE(app_->openOrCreateMeetingNote(event, kMon.addDays(1)).isEmpty());
@@ -1441,7 +1447,34 @@ TEST_F(TimeAudit, CalendarLinksAndMeetingNotesStayWithTheOriginalWorkspace) {
   EXPECT_EQ(route.first().at(2).toString(), owner);
   EXPECT_EQ(app_->notes()->items().size(), count);
   app_->setActiveProfileId(owner);
+  EXPECT_EQ(app_->meetingForNote(noteId).value("id").toString(), event);
   app_->deleteProfile(other);
+}
+
+TEST_F(TimeAudit, MeetingBacklinkFollowsTheMovedSlotAndNeverItsSameDayNeighbor) {
+  const QString id = seed(QStringLiteral("FREQ=DAILY;COUNT=4"));
+  const auto next = kMon.addDays(1);
+  const auto early = app_->openOrCreateMeetingNote(id, next);
+  const auto late = app_->openOrCreateMeetingNote(id, kMon);
+  ASSERT_FALSE(early.isEmpty());
+  ASSERT_FALSE(late.isEmpty());
+  ASSERT_NE(early, late);
+
+  const auto moved = app_->moveOccurrence(occurrenceOn(*app_, kMon), 25.0, QStringLiteral("this"));
+  ASSERT_FALSE(moved.isEmpty());
+  ASSERT_NE(moved, id);
+  const auto actual = app_->meetingForNote(late);
+  EXPECT_EQ(actual.value("id").toString(), moved);
+  EXPECT_EQ(actual.value("date").toDate(), next);
+  EXPECT_EQ(actual.value("occurrenceDate").toDate(), kMon);
+  EXPECT_EQ(actual.value("start").toDouble(), 11);
+  EXPECT_EQ(app_->openOrCreateMeetingNote(moved, next, kMon.toString(Qt::ISODate)), late);
+  EXPECT_EQ(app_->meetingForNote(early).value("id").toString(), id);
+  EXPECT_EQ(app_->meetingForNote(early).value("start").toDouble(), 10);
+
+  app_->deleteOccurrence(id, kMon, QStringLiteral("this"));
+  EXPECT_TRUE(app_->meetingForNote(late).isEmpty());
+  EXPECT_EQ(app_->meetingForNote(early).value("id").toString(), id);
 }
 
 TEST_F(TimeAudit, TwoOvernightOccurrencesOnOneScreenHaveSeparateMinutesAcrossProfiles) {
@@ -1468,6 +1501,8 @@ TEST_F(TimeAudit, TwoOvernightOccurrencesOnOneScreenHaveSeparateMinutesAcrossPro
   ASSERT_NE(morning, evening);
   EXPECT_EQ(app_->meetingNoteIdFor(id, {}, kMon, prior), morning);
   EXPECT_EQ(app_->meetingNoteIdFor(id, {}, day, later), evening);
+  EXPECT_EQ(app_->meetingForNote(morning).value("occurrenceDate").toDate(), kMon);
+  EXPECT_EQ(app_->meetingForNote(evening).value("occurrenceDate").toDate(), day);
   EXPECT_TRUE(app_->openOrCreateMeetingNote(id, day, day.addDays(1).toString(Qt::ISODate)).isEmpty());
   const auto other = app_->createProfile("Night handover personal", "");
   ASSERT_FALSE(other.isEmpty());
@@ -1730,10 +1765,6 @@ QVector<QDate> datesOf(const QVariantList& occurrences) {
   return out;
 }
 
-QVariantMap occurrenceOn(AppController& app, const QDate& day) {
-  return app.eventOccurrences(day, day).value(0).toMap();
-}
-
 bool writeFile(const QString& path, const QString& text) {
   QFile f(path);
   if(!f.open(QIODevice::WriteOnly)) {
@@ -1798,7 +1829,7 @@ TEST_F(TimeAudit, MovingAMonthDaySeriesForAllMovesEveryOccurrence) {
   const QString id = seed(QStringLiteral("FREQ=MONTHLY;BYMONTHDAY=15"), 10.0, 11.0, first);
   app_->deleteOccurrence(id, QDate(2031, 10, 15), QStringLiteral("this"));
 
-  app_->moveOccurrence(occurrenceOn(*app_, QDate(2031, 9, 15)), 24.0, QStringLiteral("all"));
+  EXPECT_EQ(app_->moveOccurrence(occurrenceOn(*app_, QDate(2031, 9, 15)), 24.0, QStringLiteral("all")), id);
 
   EXPECT_EQ(datesOf(app_->eventOccurrences(first, QDate(2031, 11, 30))),
             (QVector<QDate>{QDate(2031, 8, 16), QDate(2031, 9, 16), QDate(2031, 11, 16)}))
@@ -1823,7 +1854,7 @@ TEST_F(TimeAudit, AnUnmovableRuleIsNotMovedInPart) {
   const QString id = seed(QStringLiteral("FREQ=MONTHLY;BYDAY=1MO,3MO"), 10.0, 11.0, first);
   QSignalSpy spy(app_.get(), &AppController::toast);
 
-  app_->moveOccurrence(occurrenceOn(*app_, QDate(2031, 9, 15)), 24.0, QStringLiteral("all"));
+  EXPECT_TRUE(app_->moveOccurrence(occurrenceOn(*app_, QDate(2031, 9, 15)), 24.0, QStringLiteral("all")).isEmpty());
 
   EXPECT_EQ(app_->eventById(id).value("date").toDate(), first);
   EXPECT_EQ(app_->eventById(id).value("rrule").toString(), QStringLiteral("FREQ=MONTHLY;BYDAY=1MO,3MO"));

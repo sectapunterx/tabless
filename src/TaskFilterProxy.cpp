@@ -31,6 +31,53 @@ TaskFilterProxy::TaskFilterProxy(QObject* parent) : QSortFilterProxyModel(parent
   connect(this, &QAbstractItemModel::modelReset, this, rowsMoved);
 }
 
+void TaskFilterProxy::setSourceModel(QAbstractItemModel* source) {
+  if(source == sourceModel()) {
+    return;
+  }
+  for(const auto& connection : std::as_const(m_blockConnections)) {
+    disconnect(connection);
+  }
+  m_blockConnections.clear();
+  QSortFilterProxyModel::setSourceModel(source);
+  if(!source) {
+    return;
+  }
+
+  // A blocker may be in a completely different column or filtered out
+  // itself. Dynamic sorting only revisits the changed source row. Read
+  // the graph again after a burst of changes, once per active query.
+  const auto changed = [this]() {
+    if(!m_query.usesBlocked() || m_blockRefreshPending) {
+      return;
+    }
+    m_blockRefreshPending = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this]() {
+          m_blockRefreshPending = false;
+          if(sourceModel() && m_query.usesBlocked()) {
+            refilter();
+            emit countChanged();
+          }
+        },
+        Qt::QueuedConnection);
+  };
+  m_blockConnections.append(connect(source, &QAbstractItemModel::rowsInserted, this, changed));
+  m_blockConnections.append(connect(source, &QAbstractItemModel::rowsRemoved, this, changed));
+  m_blockConnections.append(connect(source, &QAbstractItemModel::modelReset, this, changed));
+  m_blockConnections.append(
+      connect(source, &QAbstractItemModel::dataChanged, this, [changed](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+        if(roles.isEmpty() || roles.contains(TaskModel::StatusRole) || roles.contains(TaskModel::ArchivedRole)) {
+          changed();
+        }
+      }));
+  if(m_query.usesBlocked()) {
+    refilter();
+    emit countChanged();
+  }
+}
+
 void TaskFilterProxy::refilter() {
   // `is:blocked` is a fact about other rows: taken from the model now.
   if(m_query.usesBlocked()) {

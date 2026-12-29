@@ -144,6 +144,7 @@ Day buildDay(const QDate& date,
     Block b;
     b.kind = QStringLiteral("task");
     b.id = t.id;
+    b.ticketKey = t.ticketKey;
     b.title = t.title;
     b.status = t.status;
     b.category = t.category;

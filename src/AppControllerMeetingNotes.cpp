@@ -200,6 +200,46 @@ QString AppController::meetingNoteIdFor(const QString& eventId, const QString& t
   return {};
 }
 
+QVariantMap AppController::meetingForNote(const QString& noteId) const {
+  const int profile = profileIndexOf(m_activeProfileId);
+  if(profile < 0 || noteId.isEmpty() || m_notes.indexOfId(noteId) < 0) {
+    return {};
+  }
+  const auto links = meetingNotesMap(m_profiles.at(profile));
+  QString key;
+  for(auto it = links.constBegin(); it != links.constEnd(); ++it) {
+    if(it.value().toString() == noteId) {
+      if(!key.isEmpty()) {
+        return {};
+      }
+      key = it.key();
+    }
+  }
+  // Do not infer the destination from the heading, a join URL or a legacy
+  // title key. The date in a series key is the slot before any moves.
+  const QString id = heap::notes::eventIdFromMeetingNoteKey(key);
+  const int row = m_events.indexOfId(id);
+  if(id.isEmpty() || row < 0) {
+    return {};
+  }
+  const auto& event = m_events.items().at(row);
+  if(!event.profileId.isEmpty() && event.profileId != m_activeProfileId) {
+    return {};
+  }
+  const auto slot = key.mid(key.lastIndexOf(QLatin1Char('@')) + 1);
+  const bool standalone = event.rrule.isEmpty() && event.masterId.isEmpty();
+  if(standalone != (slot == QLatin1String("undated"))) {
+    return {};
+  }
+  const auto day = standalone ? heap::cal::localized(event, QTimeZone::systemTimeZone()).date : QDate::fromString(slot, Qt::ISODate);
+  auto target = resolveEventOccurrence(id, day);
+  const auto owner = target.value("profileId").toString();
+  if(!owner.isEmpty() && owner != m_activeProfileId) {
+    return {};
+  }
+  return target;
+}
+
 QString AppController::openOrCreateMeetingNote(const QString& eventId, const QDate& occurrenceDate, const QString& sourceDay) {
   const int eRow = m_events.indexOfId(eventId);
   if(eRow < 0) {

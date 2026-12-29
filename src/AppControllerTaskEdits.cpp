@@ -4,6 +4,7 @@
 
 #include "AppController.h"
 
+#include "board/ColumnCategory.h"
 #include "local/Effective.h"
 #include "query/TaskQuery.h"
 
@@ -30,6 +31,58 @@ bool AppController::setPriorityOf(const QString& id, const QString& priority) {
   heap::local::setMyPriority(t, priority);  // a tracker card's is mine (APP-238)
   m_tasks.upsert(t);
   return true;
+}
+
+// The text editor owns precisely the fields it changed. Reusing an entire
+// task snapshot here could overwrite a new schedule or tracker metadata.
+// If another writer got to the same field first, retain the draft separately.
+QVariantMap AppController::saveTaskDocumentText(const QString& profileId, const QString& id, const QVariantMap& edit) {
+  if(profileId.isEmpty() || profileId != m_activeProfileId || id.isEmpty()) {
+    return {};
+  }
+  const bool titleEdited = edit.contains("title");
+  const bool textEdited = edit.contains("text");
+  if((!titleEdited && !textEdited) || (textEdited && !edit.contains("beforeText")) ||
+     (titleEdited && (!edit.contains("beforeTitle") || edit.value("title").toString().trimmed().isEmpty()))) {
+    return {};
+  }
+  const int row = m_tasks.indexOfId(id);
+  const QString title = edit.value("title").toString();
+  const QString text = edit.value("text").toString();
+  if(row >= 0) {
+    Task task = m_tasks.items().at(row);
+    QString& body = task.externalProvider.isEmpty() ? task.desc : task.local.notes;
+    const bool sameTarget = task.externalProvider == edit.value("provider").toString() &&
+                            task.externalUrl == edit.value("url").toString() && externalKeyOf(task) == edit.value("externalKey").toString();
+    const bool titleMatches = !titleEdited || title == task.title || task.title == edit.value("beforeTitle").toString();
+    const bool textMatches = !textEdited || text == body || body == edit.value("beforeText").toString();
+    if(sameTarget && titleMatches && textMatches) {
+      if((textEdited && text != body) || (titleEdited && title != task.title)) {
+        const UndoScope scope(this, tr_("task.editUndone").arg(displayKey(id)));
+        if(textEdited) {
+          body = text;
+        }
+        if(titleEdited) {
+          task.title = title;
+        }
+        m_tasks.upsert(task);
+        scheduleSave();
+      }
+      return {{"saved", true}};
+    }
+  }
+
+  const QString key = edit.value("externalKey").toString();
+  const QString caption = tr_("task.recoveredEdit").arg(key.isEmpty() ? id : key);
+  const QString contents = titleEdited ? QStringLiteral("# ") + title + QStringLiteral("\n\n") + text : text;
+  const QString noteId = storeTextNote(caption, contents, false);
+  const int note = m_notes.indexOfId(noteId);
+  if(note < 0) {
+    return {};
+  }
+  const QString actual = m_notes.items().at(note).title;
+  emit toast(tr_("task.recoveryCopy").arg(actual), QStringLiteral("warning"));
+  return {{"recovered", actual}};
 }
 
 void AppController::setTaskPriority(const QString& taskId, const QString& priority) {
@@ -130,7 +183,9 @@ bool AppController::passesFilter_(
 QVariantMap AppController::filteredCounts(
     const QString& search, const QStringList& priorities, bool showArchived, bool hideDone, const QVariant&) const {
   const heap::query::TaskQuery q = compileTaskQuery_(search);
+  const auto stages = heap::board::columnStages(m_statuses);
   int total = 0;
+  int done = 0;
   int active = 0;
   int blocked = 0;
   int review = 0;
@@ -140,11 +195,14 @@ QVariantMap AppController::filteredCounts(
     }
     const Task& t = m_tasks.items().at(row);
     ++total;
-    active += (t.status == QStringLiteral("prog") || t.status == QStringLiteral("half")) ? 1 : 0;
-    blocked += t.status == QStringLiteral("blocked") ? 1 : 0;
-    review += t.status == QStringLiteral("review") ? 1 : 0;
+    const auto stage = heap::board::stageFor(stages, t.status);
+    done += q.isDone(t) ? 1 : 0;
+    active += (stage.doing || stage.category == QLatin1String("half")) ? 1 : 0;
+    blocked += stage.category == QLatin1String("blocked") ? 1 : 0;
+    review += stage.category == QLatin1String("review") ? 1 : 0;
   }
   return {{QStringLiteral("total"), total},
+          {QStringLiteral("done"), done},
           {QStringLiteral("active"), active},
           {QStringLiteral("blocked"), blocked},
           {QStringLiteral("review"), review}};

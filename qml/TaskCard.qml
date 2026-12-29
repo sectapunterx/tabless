@@ -14,7 +14,6 @@ Rectangle {
     id: card
     objectName: "tc-card"
     property var task         // QVariantMap-like with id,title,desc,priority,status,deadline,branch,archived,blockedStuck
-    property string scheduled
     property string taskId: task ? task.id : ""
     readonly property string returnKey: "task:" + card.taskId
     readonly property bool _isStuck: !!(card.task && card.task.blockedStuck === true)
@@ -111,19 +110,19 @@ Rectangle {
         if (dlg) dlg.showFor(fresh && fresh.id ? fresh : card.task);
     }
 
-    // When the work is planned, for a task that has a scheduledAt of its own
-    // worth showing: no deadline, a different day, or a clock time. Before,
-    // a task with only a schedule looked undated (TASKS-12).
+    // The card follows the task's plan, including when another profile
+    // has a block for an identically named task on the selected calendar day.
+    readonly property bool _sameDates: {
+        const t = card.task;
+        if (!t || !t.scheduledAt || !t.deadline) return false;
+        const timed = t.dueHasTime !== undefined ? t.dueHasTime : t.hasTime;
+        return TaskDates.sameSlot(timed ? t.dueAt : t.deadline, timed, t.scheduledAt, t.scheduledHasTime);
+    }
     function _schedLabel(noClock) {
-        if (card.scheduled && card.scheduled.length > 0) return card.scheduled;
         const t = card.task;
         if (!t || !t.scheduledAt || !t.scheduledAt.getTime || isNaN(t.scheduledAt.getTime())) return "";
-        const s = t.scheduledAt;
-        const dl = t.deadline;
-        const sameDay = dl && dl.getTime && !isNaN(dl.getTime())
-            && dl.getFullYear() === s.getFullYear() && dl.getMonth() === s.getMonth() && dl.getDate() === s.getDate();
-        if (sameDay && !t.scheduledHasTime) return "";
-        return TaskDates.cardText(s, !!t.scheduledHasTime && !noClock, AppController.today);
+        if ((card._done || card._isArchived) && TaskDates.daysFrom(t.scheduledAt, AppController.today) < 0) return "";
+        return TaskDates.cardText(t.scheduledAt, !!t.scheduledHasTime && !noClock, AppController.today, true);
     }
 
     signal rangeSelectRequested(string anchorId)
@@ -761,7 +760,8 @@ Rectangle {
                      || progressRow.shown
             Icon {
                 visible: dueBox.visible || schedBox.visible
-                name: "calendar"
+                objectName: "tc-date-icon"
+                name: dueBox.visible ? "flag" : "calendar"
                 size: Theme.fsSm
                 color: dueBox.visible ? dueT.color : Theme.textDim
             }
@@ -828,16 +828,21 @@ Rectangle {
                     if (overdue) return I18n.t("task.due.overdueShort").arg(-days);
                     return TaskDates.cardText(card.task.deadline, false, AppController.today);
                 }
-                TextMetrics { id: dueFull; font: dueT.font; text: dueT.dlText }
+                readonly property string caption: !dlText.length || overdue ? dlText
+                    : I18n.t(card._sameDates ? "list.sameDate" : "list.due").arg(dlText)
+                TextMetrics { id: dueFull; font: dueT.font; text: dueT.caption }
                 TextMetrics { id: dueShort; font: dueT.font; text: dueT.shortText }
                 // While a column resizes the layout can still report the
                 // previous width. Never keep a clock wider than the card.
                 readonly property real available: Math.min(dueBox.width, card.width - 2 * Theme.spLg - Theme.fsSm - Theme.spSm)
                 textFormat: Text.PlainText
-                text: available >= dueFull.advanceWidth ? dlText
-                    : overdue && available >= dueShort.advanceWidth ? shortText
+                text: available >= dueFull.advanceWidth ? caption
+                    : available >= dueShort.advanceWidth ? shortText
                     : bareText
-                Accessible.name: dlText
+                Accessible.name: caption
+                QQC.ToolTip.visible: dueHover.hovered && (truncated || text !== caption)
+                QQC.ToolTip.text: caption
+                HoverHandler { id: dueHover }
                 // Never under the card edge: the Russian overdue text ran past
                 // it with the number cut off (EYES-2).
                 elide: Text.ElideRight
@@ -865,9 +870,16 @@ Rectangle {
                     readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
                     // Without the clock when the line is short of room (b-20).
                     readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
-                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.label }
+                    readonly property string caption: label.length ? I18n.t("list.plan").arg(label) : ""
+                    TextMetrics { id: schedFull; font: schedT.font; text: schedT.caption }
+                    TextMetrics { id: schedShort; font: schedT.font; text: schedT.label }
                     textFormat: Text.PlainText
-                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? label : bare
+                    text: schedBox.width <= 0 || schedBox.width >= schedFull.advanceWidth ? caption
+                        : schedBox.width >= schedShort.advanceWidth ? label : bare
+                    Accessible.name: caption
+                    QQC.ToolTip.visible: planHover.hovered && (truncated || text !== caption)
+                    QQC.ToolTip.text: caption
+                    HoverHandler { id: planHover }
                     elide: Text.ElideRight
                     color: Theme.textDim
                     font.family: Theme.fontUi
@@ -1080,10 +1092,10 @@ Rectangle {
                     Text {
                         id: schedMore
                         objectName: "tc-scheduled-more"
-                        readonly property string label: dueT.visible ? schedT.label : ""
+                        readonly property string label: dueT.visible && !card._sameDates ? schedT.caption : ""
                         visible: label.length > 0 && card.detailsOpen
                         textFormat: Text.PlainText
-                        text: "▸ " + label
+                        text: label
                         color: Theme.textMuted
                         font.family: Theme.fontUi
                         font.features: Theme.tabularNums

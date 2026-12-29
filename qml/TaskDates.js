@@ -10,13 +10,18 @@ function daysFrom(d, today) {
     return Math.round((b - a) / 86400000);
 }
 
-// The card: "сегодня" / "завтра", a weekday this week ("сб"), else "13 окт";
-// a clock time after it when the date has one. Past dates are counted.
-function cardText(d, hasTime, today) {
+// A day without a time and midnight on that day are different commitments.
+function sameSlot(a, aTimed, b, bTimed) {
+    if (!a || !a.getTime || !b || !b.getTime || !!aTimed !== !!bTimed) return false;
+    return aTimed ? a.getTime() === b.getTime() : daysFrom(a, b) === 0;
+}
+
+// Only deadlines can become overdue. A missed plan still names its date.
+function cardText(d, hasTime, today, plan) {
     const days = daysFrom(d, today);
     if (isNaN(days)) return "";
     const clock = hasTime ? " " + I18n.fmtTime(d) : "";
-    if (days < 0) return I18n.t("task.due.overdue").arg(-days) + clock;
+    if (days < 0) return (plan ? I18n.fmtDate(d, "dayMonth") : I18n.t("task.due.overdue").arg(-days)) + clock;
     if (days === 0) return I18n.t("task.due.today") + clock;
     if (days === 1) return I18n.t("task.due.tomorrow") + clock;
     if (days < 7) return I18n.dayName(d.getDay()) + clock;

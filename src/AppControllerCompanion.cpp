@@ -294,11 +294,22 @@ bool AppController::usePinnedScratchpad(const QVariantMap& original) {
 }
 
 QString AppController::createScratchpadNote(const QString& text, bool recovered) {
+  const auto title = m_language == QLatin1String("ru") ? QStringLiteral("Черновик") : QStringLiteral("Scratchpad");
+  const QString id = storeTextNote(title, text, !recovered);
+  if(recovered) {
+    const int row = m_notes.indexOfId(id);
+    if(row >= 0) {
+      emit toast(tr_("scratch.conflict").arg(m_notes.items().at(row).title), QStringLiteral("warning"));
+    }
+  }
+  return id;
+}
+
+QString AppController::storeTextNote(const QString& title, const QString& text, bool asScratchpad) {
   const int profile = profileIndexOf(m_activeProfileId);
   if(profile < 0) {
     return {};
   }
-  const auto title = m_language == QLatin1String("ru") ? QStringLiteral("Черновик") : QStringLiteral("Scratchpad");
   Note n;
   n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
   n.title = title;
@@ -308,16 +319,13 @@ QString AppController::createScratchpadNote(const QString& text, bool recovered)
   n.body = text;
   n.created = n.updated = QDateTime::currentDateTime();
   n.pinned = true;
-  if(!recovered) {
+  if(asScratchpad) {
     m_profiles[profile].extra["scratchpadNoteId"] = n.id;
   }
   // Writing in a small widget must not navigate Notes or change the note
   // to which a subsequent quick capture is appended.
   m_notes.upsert(n);
   scheduleSave();
-  if(recovered) {
-    emit toast(tr_("scratch.conflict").arg(n.title), QStringLiteral("warning"));
-  }
   return n.id;
 }
 

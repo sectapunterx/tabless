@@ -394,6 +394,10 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"task.idRequired", {"A task needs an id", "У задачи должен быть id"}},
       {"task.titleRequired", {"A task needs a title", "У задачи должен быть заголовок"}},
       {"task.idInvalid", {"“%1” can't be an id — no spaces or slashes", "«%1» не подходит для id — без пробелов и слэшей"}},
+      {"task.recoveredEdit", {"Recovered draft · %1", "Восстановленная правка · %1"}},
+      {"task.recoveryCopy",
+       {"The task changed elsewhere. Your edits are in the note “%1”.",
+        "Задача изменилась в другом месте. Ваши правки сохранены в заметке «%1»."}},
       {"task.editUndone", {"Edit undone: %1", "Правка отменена: %1"}},
       {"task.createUndone", {"Creation undone: %1", "Создание отменено: %1"}},
       // The local layer (APP-236…241, 251).
@@ -775,6 +779,8 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"person.createUndone", {"Creation undone: %1", "Создание отменено: %1"}},
       // The people a merge request waits on, onto "Кому написать" (dogfood 2026-10-20).
       {"mr.ping.added", {"Who to message: %1", "В «Кому написать»: %1"}},
+      {"mr.ping.existing", {"Already listed: %1", "Уже в списке: %1"}},
+      {"mr.ping.failed", {"Could not add: %1", "Не удалось добавить: %1"}},
       {"mr.ping.undone", {"Off Who to message: %1", "Убраны из «Кому написать»: %1"}},
       {"mr.ping.nobody", {"The request waits on no one", "Запрос никого не ждёт"}},
       {"mr.ping.noRequest", {"No open merge request on this task", "У задачи нет открытого запроса на слияние"}},
@@ -7267,6 +7273,7 @@ namespace {
 QVariantMap blockToVariant(const heap::plan::Block& b) {
   return {{"kind", b.kind},
           {"id", b.id},
+          {"key", b.ticketKey},
           {"title", b.title},
           {"eventType", b.eventType},
           {"response", b.response},
@@ -7396,11 +7403,12 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
   QVector<heap::plan::TaskIn> timed;
   for(const Src& s : std::as_const(all)) {
     const Task& t = *s.task;
-    if(t.archived || !t.scheduledHasTime || !t.scheduledAt.isValid()) {
+    if(t.archived || !t.scheduledHasTime || t.scheduledAt.date() != date) {
       continue;
     }
     heap::plan::TaskIn in;
     in.id = t.id;
+    in.ticketKey = displayTicketKey(t);
     in.title = t.title;
     in.status = t.status;
     in.category = s.stage.category;
@@ -7480,6 +7488,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     const bool dueHasTime = heap::local::effectiveDueHasTime(t);
     if(s.stage.doing) {
       QVariantMap m{{"id", t.id},
+                    {"key", displayTicketKey(t)},
                     {"title", t.title},
                     {"status", t.status},
                     {"category", cat},
@@ -7499,6 +7508,8 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     // profile's tasks only (A1-17).
     if(s.own && due.isValid() && due.date() < date && date == m_today) {
       overdue.append(QVariantMap{{"id", t.id},
+                                 {"key", displayTicketKey(t)},
+                                 {"priority", heap::local::effectivePriority(t)},
                                  {"title", t.title},
                                  {"category", cat},
                                  {"due", due},
@@ -7520,6 +7531,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
       entry.priority = heap::local::effectivePriority(t);
       dueEntries.append(entry);
       deadlines.append(QVariantMap{{"id", t.id},
+                                   {"key", displayTicketKey(t)},
                                    {"waiting", s.own ? waitingName.value(t.id) : QString()},
                                    {"title", t.title},
                                    {"status", t.status},
@@ -7570,6 +7582,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     if(date == m_today && !t.someday && !t.local.reminder && t.scheduledAt.isValid() && t.scheduledAt.date() < date) {
       unfinished.append(QVariantMap{{"kind", "task"},
                                     {"id", t.id},
+                                    {"key", displayTicketKey(t)},
                                     {"title", t.title},
                                     {"status", t.status},
                                     {"category", cat},
@@ -7586,6 +7599,7 @@ QVariantMap AppController::todayData(const QDate& date, bool allProfiles) const 
     if(t.scheduledAt.isValid() && !t.scheduledHasTime && t.scheduledAt.date() == date) {
       dayOnly.append(QVariantMap{{"kind", "task"},
                                  {"id", t.id},
+                                 {"key", displayTicketKey(t)},
                                  {"title", t.title},
                                  {"status", t.status},
                                  {"category", cat},
@@ -8378,18 +8392,18 @@ QString AppController::splitEditedSeries(
   return tail.id;
 }
 
-void AppController::moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope) {
+QString AppController::moveOccurrence(const QVariantMap& occurrence, double deltaHours, const QString& scope) {
   if(refuseSubscriptionEdit(occurrence.value("id").toString(), occurrence.value("masterId").toString())) {
-    return;
+    return {};
   }
-  const QString id = occurrence.value("id").toString();
-  if(id.isEmpty() || !std::isfinite(deltaHours)) {
-    return;
+  QString id = occurrence.value("id").toString();
+  if(id.isEmpty() || m_events.indexOfId(id) < 0 || !std::isfinite(deltaHours)) {
+    return {};
   }
   const bool allDay = occurrence.value("allDay").toBool();
   const QDate date = occurrence.value("date").toDate();
   if(!date.isValid()) {
-    return;
+    return {};
   }
   QDate endDate = occurrence.value("endDate").toDate();
   if(!endDate.isValid() || endDate < date) {
@@ -8404,7 +8418,7 @@ void AppController::moveOccurrence(const QVariantMap& occurrence, double deltaHo
   const double step = snapStepHours();
   const double delta = allDay ? std::round(deltaHours / 24.0) * 24.0 : std::round(deltaHours / step) * step;
   if(std::abs(delta) < 1e-9) {
-    return;
+    return {};
   }
   const auto shifted = [&](const QDate& d, double h, QDate* outD, double* outH) {
     const double total = h + delta;
@@ -8441,10 +8455,10 @@ void AppController::moveOccurrence(const QVariantMap& occurrence, double deltaHo
     d.remove("occurrenceDate");
     d.remove("generated");
     saveEvent(d);
-    return;
+    return id;
   }
   d["originalDate"] = occurrence.contains("occurrenceDate") ? occurrence.value("occurrenceDate") : occurrence.value("originalDate");
-  saveOccurrence(d, scope);
+  return saveOccurrence(d, scope);
 }
 
 void AppController::resizeOccurrence(const QVariantMap& occurrence, double start, double end, const QString& scope) {
@@ -11244,6 +11258,17 @@ bool AppController::savePerson(const QVariantMap& draft) {
   } else {
     p.stateAt = QDateTime::currentDateTime();
   }
+  const auto review = draft.value("_reviewQuestion").toMap();
+  if(!review.isEmpty()) {
+    p.extra.insert("reviewQuestion", QJsonObject::fromVariantMap(review));
+  } else if(beforeRow >= 0) {
+    // Editing an open request keeps its identity. Reusing the person after
+    // finishing it must not make the next question look like the old review.
+    const auto& previous = m_people.items().at(beforeRow);
+    if(previous.question != p.question && (p.question.isEmpty() || previous.state == "idle" || previous.state == "replied")) {
+      p.extra.remove("reviewQuestion");
+    }
+  }
   if(isNew && !draft.value("_captureHandle").toString().isEmpty()) {
     // Additional questions do not overwrite the original person's current
     // question or impersonate them on the next handle lookup. Only attach
@@ -11321,7 +11346,7 @@ bool AppController::savePerson(const QVariantMap& draft) {
   } else {
     linkDocsContact(contactKey, p.id);
   }
-  if(isNew && !draft.contains("_captureHandle")) {
+  if(isNew && !draft.contains("_captureHandle") && review.isEmpty()) {
     emit undoableToast(tr_("person.added").arg(p.name), 5);
   }
   scheduleSave();

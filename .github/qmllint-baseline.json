@@ -3,7 +3,7 @@
   "qml/CommandPalette.qml": 5,
   "qml/FilterBar.qml": 4,
   "qml/FocusRing.qml": 2,
-  "qml/KanbanBoard.qml": 68,
+  "qml/KanbanBoard.qml": 67,
   "qml/Main.qml": 31,
   "qml/MdEditorPane.qml": 8,
   "qml/MdView.qml": 3,

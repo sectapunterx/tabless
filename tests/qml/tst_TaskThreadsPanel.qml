@@ -109,6 +109,45 @@ TestCase {
         compare(rows[8].line, 85);
     }
 
+    function test_unlinked_reply_has_its_own_address_and_no_destination_on_the_current_review() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        const row = {localKey: "local:old", thread: "d1", head: "abc", body: "A only", url: tc.url, account: "Work"};
+        dialog.draftRows = [row];
+        dialog.draftsOpen = true;
+        dialog.open();
+        tryVerify(() => dialog.opened);
+        findChild(dialog, "review-drafts-list").currentIndex = 0;
+        const preview = findChild(dialog, "review-draft-preview");
+        tryCompare(preview, "text", "A only");
+        verify(preview.readOnly);
+        verify(dialog.draftLabel(row).includes(tc.url));
+        verify(dialog.draftLabel(row).includes("d1"));
+        compare(dialog.original, null);
+        verify(!findChild(dialog, "review-draft-open-original").visible);
+        verify(!findChild(dialog, "review-draft-reuse").visible);
+        verify(!dialog.canSend);
+        dialog.close();
+    }
+
+    function test_an_unconfirmed_reply_offers_a_read_before_another_post() {
+        const dialog = createTemporaryQmlObject('import TodoCpp; ReviewDialog {}', host);
+        dialog.section = "conversation";
+        dialog.threadId = "d1";
+        dialog.pendingReply = {id: "attempt", last: "15"};
+        dialog.open();
+        tryVerify(() => dialog.opened);
+        const check = findChild(dialog, "review-reply-check");
+        verify(check.visible);
+        verify(dialog.needsCheck);
+        verify(!dialog.canSend);
+        dialog.ask("reply");
+        verify(!findChild(dialog, "review-confirm").visible);
+        dialog.pendingReply = {};
+        verify(!dialog.needsCheck);
+        verify(!check.visible);
+        dialog.close();
+    }
+
     function test_i_sets_the_focused_thread_aside_and_undo_brings_it_back() {
         const s = setUp(false);
         const p = s.panel;

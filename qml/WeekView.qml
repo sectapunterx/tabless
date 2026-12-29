@@ -907,8 +907,9 @@ Item {
         const start = at - days * 24;
         const duration = Number(occ.end) - Number(occ.start) + 24 * (occ.endDate ? root._daysBetween(occ.date, occ.endDate) : 0);
         scopeAsk.review(occ, day, start, Math.min(24, start + duration), "move", (scope) => {
-            AppController.moveOccurrence(occ, deltaHours, scope);
-            if (done) done();
+            const savedId = AppController.moveOccurrence(occ, deltaHours, scope);
+            if (!savedId) { if (cancel) cancel(); return; }
+            if (done) done(savedId, day, start);
         }, cancel);
     }
     function _commitResize(occ, start, end, cancel) {
@@ -1075,11 +1076,13 @@ Item {
         return null;
     }
     function clearCursor() {
+        root._pendingMove = null;
         root.cursorVisible = false;
         root.cursorKey = "";
     }
     function _place(d, i) {
         if (root.days.length === 0) return;
+        root._pendingMove = null;
         d = Math.max(0, Math.min(root.days.length - 1, d));
         const items = root._dayItems(d);
         root.cursorDay = d;
@@ -1143,6 +1146,7 @@ Item {
         Qt.callLater(root._reconcile);
     }
     function _reconcile() {
+        if (root._pendingMove) { root._findMoved(); return; }
         if (!root.cursorVisible || root.cursorKey === "" || root._cursorIndex() >= 0) return;
         for (let d = 0; d < root.days.length; d++) {
             const items = root._dayItems(d);
@@ -1218,27 +1222,37 @@ Item {
         // (IDIOT-CAL-14): Esc left it a day off, on the series' next
         // occurrence, and the next Return opened another meeting.
         const occ = it.ev.occ;
-        const days = Math.abs(deltaHours) >= 24 ? Math.round(deltaHours / 24) : 0;
-        root._commitMove(occ, deltaHours, null, () => {
+        root._commitMove(occ, deltaHours, null, (savedId, day, start) => {
+            const days = root._daysBetween(occ.date, day);
+            root.cursorKey = "";
+            root._pendingMove = { id: savedId, date: day, start: start };
             if (days !== 0) root._follow(days);
-            Qt.callLater(root._findMoved, occ);
+            root._findMoved();
         });
         return true;
     }
-    // After a move the occurrence may have a new id (an override): the cursor
-    // goes on it in its day by its series and name.
-    function _findMoved(occ) {
+    // Both an exception and a split can have a new id. A second occurrence
+    // of the same series may already be on the destination day. Keep the
+    // cursor off that neighbor while ChangeTick delivers the last model edit.
+    property var _pendingMove: null
+    function _findMoved() {
+        const target = root._pendingMove;
+        if (!target) return;
+        const day = root.days[root.cursorDay];
+        if (!day || !root.isSameDay(day.date, AppController.selectedDate)) {
+            root.clearCursor();
+            return;
+        }
         const items = root._dayItems(root.cursorDay);
-        const series = String(occ.masterId || occ.id);
         for (let i = 0; i < items.length; i++) {
             const e = items[i].ev;
-            if (!e || !e.occ) continue;
-            if ((String(e.occ.masterId || e.occ.id) === series || e.occ.id === occ.id) && e.occ.title === occ.title) {
-                root.cursorKey = items[i].key;
-                root._cursorIdx = i;
+            if (e && e.id === target.id && root.isSameDay(e.occ.date, target.date)
+                    && Math.abs(e.occ.start - target.start) < 1e-8) {
+                root._place(root.cursorDay, i);
                 return;
             }
         }
+        if (!eventTick._pending) root.clearCursor();
     }
     // Ctrl Shift J / K (APP-278): the block under the cursor a grid step
     // longer or shorter — what stretching its lower edge does.

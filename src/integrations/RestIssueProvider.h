@@ -106,7 +106,13 @@ class RestIssueProvider : public IntegrationProvider {
   void sentryEvent(const QString& groupId, const QString& projectId, const JsonResult& done);
   void reviewPage(const ExternalTask& review, int page, const JsonResult& done);
   void reviewHistory(const ExternalTask& review, const QString& thread, const QString& last, const QString& before, const JsonResult& done);
-  void submitReview(const ExternalTask& review, const QJsonObject& draft, const Current& stillCurrent, const JsonResult& done);
+  void checkReviewReply(
+      const ExternalTask& review, const QString& thread, const QJsonObject& attempt, const Current& stillCurrent, const JsonResult& done);
+  void submitReview(const ExternalTask& review,
+                    const QJsonObject& draft,
+                    const Current& stillCurrent,
+                    const JsonResult& done,
+                    const Current& beforeWrite = {});
 
  signals:
   void reviewPollingChanged();

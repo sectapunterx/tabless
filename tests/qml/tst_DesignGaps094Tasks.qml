@@ -216,6 +216,69 @@ TestCase {
         for (const p of pris) compare(p.mapToItem(l, 0, 0).x, pris[0].mapToItem(l, 0, 0).x, "P out of line");
     }
 
+    function test_list_due_and_plan_are_distinct_on_one_day() {
+        Style.apply("bold");
+        const start = today(10, 0), finish = today(17, 0);
+        addTask({ title: "uniqueclock dual", scheduledAt: start, scheduledHasTime: true, hasTime: true, dueAt: finish, dueHasTime: true });
+        addTask({ title: "uniqueclock planned", scheduledAt: start, scheduledHasTime: true, hasTime: true });
+        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { anchors.fill: parent }', host);
+        l.groupBy = "tickets";
+        l.searchText = "uniqueclock";
+        l.refresh();
+        const lines = name => all(l, name, []).filter(d => d.visible && d.text.length > 0);
+        tryVerify(() => lines("list-row-date").length === 2, 2000);
+        const first = lines("list-row-date");
+        const deadline = first.find(d => d.text.includes(I18n.fmtTime(finish)));
+        const scheduled = first.find(d => d.text.includes(I18n.fmtTime(start)));
+        verify(!!deadline && !!scheduled, first.map(d => d.text).join(" / "));
+        const second = lines("list-row-planned-date");
+        compare(second.length, 1);
+        compare(second[0].parent, deadline.parent);
+        verify(second[0].text.includes(I18n.fmtTime(start)));
+        compare(second[0].text, scheduled.text);
+        compare(scheduled.color, Theme.textMuted);
+        compare(deadline.color, Theme.signalNow);
+        verify(!deadline.truncated && !second[0].truncated);
+        const allDay = l.rowDates({ due: today(), when: today(), dueHasTime: false, whenHasTime: false }, false);
+        compare(allDay.second, "");
+        verify(allDay.first.includes(I18n.t("task.due.today")));
+        const midnight = l.rowDates({ due: today(), when: today(), whenHasTime: true }, true);
+        verify(midnight.second.includes(I18n.fmtTime(today())));
+    }
+
+    function test_list_hints_follow_the_enabled_scheme_and_rebinding() {
+        Style.apply("bold");
+        const was = AppController.keymapScheme;
+        AppController.keymapScheme = "classic";
+        const l = createTemporaryQmlObject('import TodoCpp; TaskListView { width: 580; height: 600 }', host);
+        const key = name => findChild(l, "list-key-list.hint." + name);
+        try {
+            tryVerify(() => !!key("done"));
+            compare(key("done").text, AppController.shortcutText("task.done"));
+            compare(key("mark").text, AppController.shortcutText("board.toggleSelect"));
+            compare(key("move").text, AppController.shortcutText("board.cursorDown") + " " + AppController.shortcutText("board.cursorUp"));
+            const hints = findChild(l, "list-hints");
+            for (const name of ["move", "done", "schedule", "open", "menu", "keys", "mark"]) {
+                const group = key(name).parent;
+                tryVerify(() => group.mapToItem(hints, group.width, group.height).x <= hints.width
+                                 && group.mapToItem(hints, group.width, group.height).y <= hints.height);
+            }
+            verify(AppController.setShortcut("task.done", "Ctrl+Alt+F9"));
+            tryVerify(() => !!key("done") && key("done").text === AppController.keyText("Ctrl+Alt+F9"));
+            verify(AppController.setShortcut("task.done", ""));
+            tryVerify(() => !key("done"));
+            AppController.resetShortcut("task.done");
+            AppController.keymapScheme = "vim";
+            tryVerify(() => !!key("done") && key("done").text === "d");
+            compare(key("mark").text, AppController.shortcutText("selection.toggle"));
+            compare(key("move").text, "j k");
+        } finally {
+            AppController.keymapScheme = "classic";
+            AppController.resetShortcut("task.done");
+            AppController.keymapScheme = was;
+        }
+    }
+
     // ── b-07: both delete rows of an event's menu are red ──
     function test_delete_series_is_danger() {
         const wv = createTemporaryQmlObject('import TodoCpp; WeekView { anchors.fill: parent }', host);

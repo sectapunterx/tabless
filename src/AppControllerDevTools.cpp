@@ -158,7 +158,10 @@ QVariantList AppController::evaluateDevUtils(const QString& input, bool window) 
       detail = tr_("devtools.unverified");
     } else if(row.kind == "uuid") {
       detail = tr_("devtools.enter");
-    } else if(row.kind == "math" || (row.kind == "base64" && detail.endsWith(" chars"))) {
+    } else if(row.kind == "math" && detail == QStringLiteral("≈")) {
+      title.prepend(QStringLiteral("≈ "));
+      detail.clear();
+    } else if(row.kind == "base64" && detail.endsWith(" chars")) {
       detail.clear();
     } else if(row.kind == "timestamp" && detail.endsWith(" epoch")) {
       detail = detail.section(' ', 0, 0);
@@ -675,8 +678,16 @@ bool AppController::appendTaskDebugLog(const QString& taskId, const QString& mes
 
 int AppController::appendDebugLogAndGetLine(const QString& taskId, const QString& message) {
   const QString msg = message.trimmed();
+  if(taskId.isEmpty() || msg.isEmpty() || !devToolsSettings().value(QStringLiteral("debugLog"), true).toBool()) {
+    return -1;
+  }
+  // An IPC request can arrive between typing a character and either of
+  // the editor's debounce timers. Take the live text before locating the
+  // insertion, and look the task up again after the synchronous flush.
+  const QString owner = m_activeProfileId;
+  emit flushEditorsRequested();
   const int row = m_tasks.indexOfId(taskId);
-  if(taskId.isEmpty() || row < 0 || msg.isEmpty() || !devToolsSettings().value(QStringLiteral("debugLog"), true).toBool()) {
+  if(row < 0 || owner != m_activeProfileId) {
     return -1;
   }
   Task task = m_tasks.items().at(row);

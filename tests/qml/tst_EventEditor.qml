@@ -582,6 +582,88 @@ TestCase {
         AppController.deleteEvent(s.ev.id);
     }
 
+    function test_cancelled_zone_change_keeps_the_agenda_typed_before_autosave() {
+        const s = tc._series("zone and agenda", 502);
+        const ed = make('import TodoCpp; EventEditor { }');
+        try {
+            ed.showForOccurrence(s.occ);
+            findChild(ed, "event-agenda").text = "Discuss rollback";
+            ed.setZone("America/New_York");
+            verify(ed.scopePrompt.opened);
+            ed.scopePrompt.close();
+            tryCompare(ed, "tz", s.occ.tz);
+            ed.close();
+            ed.showForId(s.ev.id);
+            compare(findChild(ed, "event-agenda").text, "Discuss rollback");
+            compare(ed.tz, s.occ.tz);
+            compare(ed.startHour, 9);
+            compare(ed.endHour, 10);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(s.ev.id);
+        }
+    }
+
+    function test_leaving_during_scope_review_saves_only_text_in_the_original_series() {
+        const s = tc._series("switch from", 505);
+        const next = tc._series("switch to", 510);
+        const ed = make('import TodoCpp; EventEditor { }');
+        try {
+            ed.showForOccurrence(s.occ);
+            findChild(ed, "event-title").text = "Revised before switching";
+            compare(ed.applyWhen("14:00-15:30"), "");
+            verify(ed.scopePrompt.opened);
+            ed.showForOccurrence(next.occ);
+            tryCompare(ed.scopePrompt, "visible", false);
+            compare(ed.eventId, next.ev.id);
+            compare(findChild(ed, "event-title").text, next.ev.title);
+            ed.close();
+            const saved = AppController.eventSeriesMaster(s.ev.id);
+            compare(saved.title, "Revised before switching");
+            compare(saved.start, 9);
+            compare(saved.end, 10);
+            compare(AppController.eventSeriesMaster(next.ev.id).title, next.ev.title);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(s.ev.id);
+            AppController.deleteEvent(next.ev.id);
+        }
+    }
+
+    function test_refused_series_move_still_saves_the_edited_title() {
+        // Moving the 1st and 31st forward by one day has no single monthly rule.
+        const day = new Date(2032, 0, 1);
+        const ev = AppController.newEventDraft(9, day);
+        ev.title = "Month boundary";
+        ev.end = 10;
+        ev.rrule = "FREQ=MONTHLY;BYMONTHDAY=1,31;COUNT=4";
+        AppController.saveEvent(ev);
+        const ed = make('import TodoCpp; EventEditor { }');
+        try {
+            const occ = AppController.eventOccurrences(day, day).find(o => o.id === ev.id);
+            verify(!!occ);
+            ed.showForOccurrence(occ);
+            findChild(ed, "event-title").text = "Edited at the boundary";
+            ed.pickedDate = ed.pickedEndDate = new Date(2032, 0, 2);
+            ed.startHour = 14;
+            ed.endHour = 15;
+            ed._save("time");
+            verify(ed.scopePrompt.opened);
+            ed.scopePrompt.answer("all");
+            compare(ed.startHour, 9);
+            ed.close();
+            const saved = AppController.eventSeriesMaster(ev.id);
+            compare(saved.title, "Edited at the boundary");
+            compare(saved.date.getDate(), 1);
+            compare(saved.start, 9);
+            compare(saved.end, 10);
+            compare(saved.rrule, ev.rrule);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(ev.id);
+        }
+    }
+
     function test_override_keeps_identity_when_a_different_meeting_has_the_same_title_and_start() {
         const s = tc._series("two exact names", 514);
         const other = AppController.newEventDraft(9, s.occ.date);
