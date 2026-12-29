@@ -66,6 +66,10 @@ Use the same tasks and size for each palette so the comparison lines up.
   available, the tour links to the guide on the default branch. The download page always
   follows the latest verified package list from GitHub.
 
+After updating the two default board captures, run `node tools/social-card.mjs`
+from this directory with Playwright Chromium installed. It renders the English
+and Russian link previews at 2560 × 1280 using the local wordmark and fonts.
+
 The [asset tests](tests/unit/screens.test.ts) check image pairs and dimensions.
 The [browser tests](tests/e2e/site.spec.ts) change the themes and test the divider with the keyboard.
 

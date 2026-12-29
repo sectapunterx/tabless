@@ -67,17 +67,27 @@ test('published pages, search data and the public guide use the current product 
   }
 });
 
-test('every page has a social card picture that loads', async ({ page, request }) => {
+test('each page shares a 2× board preview in the right language', async ({ page, request }) => {
+  const checked = new Set<string>();
   for (const path of PAGES) {
     await page.goto(path);
     const image = await page.locator('meta[property="og:image"]').getAttribute('content');
-    expect(image, `/${path}`).toMatch(/^https:\/\/[^/]+\/og\.png$/);
+    const ru = path.startsWith('ru/');
+    expect(image, `/${path}`).toBe(SITE_ORIGIN + (ru ? '/ru/og.png' : '/og.png'));
+    await expect(page.locator('meta[property="og:image:alt"]')).toHaveAttribute('content', ru ? /канбан-доска/ : /Kanban board/);
+    await expect(page.locator('meta[property="og:image:width"]')).toHaveAttribute('content', '2560');
+    await expect(page.locator('meta[property="og:image:height"]')).toHaveAttribute('content', '1280');
     await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute('content', 'summary_large_image');
     const local = new URL(image!).pathname;
+    if (checked.has(local)) continue;
+    checked.add(local);
     const res = await request.get(`${BASE}${local}`);
     expect(res.status(), local).toBe(200);
     expect(res.headers()['content-type']).toContain('image/png');
+    const card = await res.body();
+    expect([card.readUInt32BE(16), card.readUInt32BE(20)]).toEqual([2560, 1280]);
   }
+  expect(checked.size).toBe(2);
 });
 
 test('unknown pages get the 404 page', async ({ page }) => {

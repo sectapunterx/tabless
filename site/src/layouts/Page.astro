@@ -39,8 +39,10 @@ const homeHref = url(prefix(lang));
 const sec = (id: string) => (home ? `#${id}` : `${homeHref}#${id}`);
 const canonical = links[lang];
 const homeUrls = localizedUrls('', Astro.site!);
-// The social card: the same 1280×640 picture as the repository's social preview.
-const ogImage = new URL(url('og.png'), Astro.site).href;
+const ogImage = new URL(url(prefix(lang) + 'og.png'), Astro.site).href;
+const ogAlt = lang === 'ru'
+  ? 'Tabless. Личная канбан-доска с задачами из Jira, GitLab и GitHub.'
+  : 'Tabless. A personal Kanban board with Jira, GitLab and GitHub issues.';
 const structured = [...jsonLd];
 if (home) {
   if (lang === 'en') structured.push(webSite(homeUrls.en));
@@ -71,9 +73,10 @@ const topicLinks = topics[lang].map((x) => ({ href: url(prefix(lang) + x.slug + 
     <meta property="og:type" content="website" />
     <meta property="og:locale" content={lang === 'ru' ? 'ru_RU' : 'en_US'} />
     <meta property="og:image" content={ogImage} />
-    <meta property="og:image:width" content="1280" />
-    <meta property="og:image:height" content="640" />
-    <meta property="og:image:alt" content="Tabless — Just makes your day easier. A developer’s workday in one window." />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="2560" />
+    <meta property="og:image:height" content="1280" />
+    <meta property="og:image:alt" content={ogAlt} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="dark" />
     {structured.map((d) => <script type="application/ld+json" set:html={ld(d)} />)}
