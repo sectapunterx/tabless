@@ -1227,8 +1227,7 @@ void JiraProvider::sendOnce(const QByteArray& method,
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
   }
 
-  QNetworkReply* reply = m_nam->sendCustomRequest(req, method, body);
-  connect(reply, &QNetworkReply::finished, this, [reply, done]() {
+  const auto finish = [done](QNetworkReply* reply) {
     reply->deleteLater();
     ApiResult r;
     r.status = replyHttpStatus(reply);
@@ -1239,6 +1238,28 @@ void JiraProvider::sendOnce(const QByteArray& method,
       r.error = describeHttpError(r.status, r.body, reply->errorString());
     }
     done(r);
+  };
+  QNetworkReply* reply = m_nam->sendCustomRequest(req, method, body);
+  // Jira's two JQL searches are reads sent as POST. A proxy may close a
+  // reused connection between pages. Never replay a mutation or an HTTP
+  // response, including a rate limit, and keep the original account.
+  if(siteRelative || method != "POST" || (path != QStringLiteral("/search") && path != QStringLiteral("/search/jql"))) {
+    connect(reply, &QNetworkReply::finished, this, [reply, finish]() {
+      finish(reply);
+    });
+    return;
+  }
+  connect(reply, &QNetworkReply::finished, this, [this, reply, finish, body, base = m_apiBase, email = m_email, token = m_token]() {
+    if(reply->error() != QNetworkReply::RemoteHostClosedError || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid() ||
+       reply->bytesAvailable() != 0 || retired() || base != m_apiBase || email != m_email || token != m_token) {
+      finish(reply);
+      return;
+    }
+    QNetworkReply* retry = m_nam->sendCustomRequest(reply->request(), "POST", body);
+    reply->deleteLater();
+    connect(retry, &QNetworkReply::finished, this, [retry, finish]() {
+      finish(retry);
+    });
   });
 }
 

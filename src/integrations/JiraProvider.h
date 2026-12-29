@@ -318,9 +318,9 @@ class JiraProvider : public IntegrationProvider {
   // time a callback runs, because a retry may outlive it.
   struct ApiResult {
     bool ok = false;
-    int status = 0;   // 0 = the request never reached the server
-    QByteArray body;  // response body (valid on success and on failure)
-    QString error;    // human-readable, empty when ok
+    int status = 0;         // 0 = no HTTP status received. A write may still have reached Jira.
+    QByteArray body;        // response body (valid on success and on failure)
+    QString error;          // human-readable, empty when ok
     QByteArray retryAfter;  // the Retry-After header, raw; empty when none
   };
 
