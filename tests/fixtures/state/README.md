@@ -1,24 +1,27 @@
-# Profiles from released versions
+# State migration fixtures
 
-Each `<version>.json` is a `state.json` written by that release's own code:
-its `AppController`, started on a fresh test-mode profile (the demo seed),
-given a typed note with non-ASCII text, and saved. `heap_state_fixture_tests`
-opens every file here with the current code and checks that each task, event,
-person and the note come through, and survive a save and the next launch.
+Each JSON file is a synthetic `state.json` written by the named release.
+Keep these files unchanged so a later build still reads the original format.
 
-| File | Schema | Releases |
-|---|---|---|
-| `v0.4.7.json` | 3 | up to 0.4.7 |
-| `v0.4.9.json` | 4 | 0.4.8 – 0.4.9 |
-| `v0.5.1.json` | 9 | 0.5.0 – 0.5.2 |
-| `v0.5.3.json` | 10 | the release after 0.5.2 (per-field clock flags, spread ranks) |
-| `v0.5.4.json` | 11 | the release after 0.5.3 (task attachments, saved views; one file is attached to APP-101 — the file itself is not here, so it reads as a broken chip) |
-| `v0.7.2.json` | 11 | 0.7.0 – 0.7.2, written by 0.7.2 (the last schema-11 release; `heap_upgrade_lossless_tests` checks the 0.7.x → 0.8.0 upgrade key by key against it) |
-| `v0.8.0.json` | 12 | 0.8.0, written by 0.8.0 before it shipped. A fresh install no longer seeds the demo (APP-271), so the file is the example profile (`openExample()`, the empty starting profile deleted) plus the note. It is also the old example the reworked one must still recognise (`SampleData::legacy`): untouched samples are no changes, and removing it takes its meetings |
+| Files | Schema | Coverage |
+| --- | --- | --- |
+| `v0.4.7.json` | 3 | Early profile format |
+| `v0.4.9.json` | 4 | Profile data before rank migration |
+| `v0.5.1.json` | 9 | Shared time flag |
+| `v0.5.3.json` | 10 | Separate deadline and schedule flags, distinct ranks |
+| `v0.5.4.json`, `v0.7.2.json` | 11 | Task attachment references and saved views |
+| `v0.8.0.json` | 12 | Local task data and the historical example profile |
 
-**A release that bumps `heap::state::kSchemaVersion` adds its own file** before
-it ships, so the version after it is tested against it. To make one: build the
-release's `AppController` (any of its AppController test suites' sources), boot
-it with `QStandardPaths::setTestModeEnabled(true)` on an empty profile, call
-`setNotesState()` with the note used in the files above, save, and copy the
-`state.json` it wrote. Never commit a real user profile.
+[The fixture tests](../../test_state_fixtures.cpp) discover every `*.json`
+here. They check task, event and contact IDs and names, attachment IDs and
+a note containing `Планёрка` after loading and again after saving and
+reopening. The attachment payloads are intentionally absent.
+[The upgrade tests](../../test_upgrade_lossless.cpp) also compare schema 11
+fields before and after migration.
+
+When [`kSchemaVersion`](../../../src/StateSerializer.h) changes, add a
+`v<release>.json` fixture generated with that release’s code. Start
+`AppController` in an isolated Qt test data directory. Use one synthetic
+profile with tasks, events, contacts and a note containing the marker.
+Save, inspect the JSON for the expected schema and copy only that file here.
+Keep real profiles, private URLs and credentials out of fixtures.

@@ -7,11 +7,12 @@
 
 <h3 align="center">Just makes your day easier.</h3>
 
-<p align="center">Plan a task, leave a note and pick it up after an interruption. Your work stays on your computer.</p>
+<p align="center">A developer’s workday in one window. Plan a ticket around meetings and keep your notes with the work.</p>
 
 <p align="center">
   <a href="#install"><b>Install</b></a> ·
   <a href="#first-task">Try one task offline</a> ·
+  <a href="#whats-new">What’s new in 0.14.1</a> ·
   <a href="https://tabless.dev/">Tour</a> ·
   <a href="https://tabless.dev/ru/">По-русски</a> ·
   <a href="#docs">Docs</a>
@@ -21,14 +22,32 @@
   <img src="docs/assets/img/readme/today.png" width="100%" alt="Today in Deepwater with meetings, planned work and upcoming deadlines">
 </p>
 
-Tabless is a free, open-source desktop app for developers. Keep personal tasks, Markdown notes and a
-calendar together. Start offline without signing up. Connect a work account when you need its tickets.
+Tabless is an offline-first desktop app for developers. Start with a personal task, a calendar
+and Markdown notes. Connect Jira, GitLab or GitHub when you want to bring in work from your team.
+Your board stays personal. You can try it without an account.
+
+## What's new
+
+- **Get back to a review.** Type `has:draft` in the Tasks search to find unfinished replies.
+  Check the destination and current revision before sending.
+- **Return to a meeting.** Open a meeting from its note, even after moving that occurrence
+  of a recurring series. Keep a scheduled block separate from the task deadline.
+- **Investigate a failed build.** Open the failed job from Inbox or [capture a local log](#terminal).
+  Search takes you to the matching line. You can still open the original file.
+- **Pick a theme.** [Compare all seven on one board](https://tabless.dev/#styles).
+  Orchid pairs a near-black background with muted red accents.
+
+[0.14.1 release notes and upgrade guidance](docs/releases/v0.14.1.md) ·
+[Что изменилось на русском](https://tabless.dev/ru/#changes)
 
 ## Install
 
 Choose a package from [the latest stable release by sectapunterx](https://github.com/sectapunterx/tabless/releases/latest).
 Check the version in the filename against the release tag. The workflows below describe **0.14.1**.
 If the release page shows an earlier version, check its notes for available features.
+
+> **Updating from 0.13.10?** If Tabless reports a save error, keep it open. Retry saving
+> or export the changes to a writable folder and check the copy before restarting.
 
 | System | Choose | Before opening |
 | --- | --- | --- |
@@ -70,18 +89,18 @@ Choose a palette in **Settings → Appearance**. The screenshots below show all 
 from Tabless Default to Orchid with its muted red accents.
 
 <details>
-<summary><b>Browse the keyboard demo</b></summary>
-
-The animation uses the optional **Vim** keymap. New installations start with **Classic**.
+<summary><b>See Quick capture with a scheduled task</b></summary>
 
 <p align="center">
-  <img src="docs/assets/img/readme/capture.gif" width="100%" alt="With Vim selected, letter shortcuts switch views. Quick capture schedules a task for Friday at 10:00.">
+  <img src="docs/assets/img/readme/capture.png" width="100%" alt="Quick capture in Aurora with a date, time, priority and a tag">
 </p>
+
+[Try entering a task in your browser](https://tabless.dev/#try). This example resets on reload.
 </details>
 
 ## Keyboard
 
-Use **Settings → Hotkeys** to choose Classic or Vim and check custom bindings. An existing installation
+Use **Settings → Keys** to choose Classic or Vim and check custom bindings. An existing installation
 can keep its previous keymap. The table shows the default desktop shortcuts. On macOS, use the
 Command key for the Ctrl shortcuts shown by the app as ⌘.
 
@@ -104,7 +123,7 @@ Closing the window can leave Tabless in the tray. Quit the app to stop backgroun
 
 ## Add a work source
 
-- **Tracker.** In Settings → Integrations choose your provider. For a self-hosted GitLab or Jira,
+- **Tracker.** In Settings → Trackers choose your provider. For a self-hosted GitLab or Jira,
   check the server address first. Select an authentication method available for that server,
   review the account and scope, and sync. Keep writes off for a first read. A token can allow
   more than you enable in Tabless.
@@ -167,16 +186,25 @@ request can still be refused by the server. Check the result in the task.
 
 ## Terminal
 
-Use `tabless today` to see the day or `tabless now` to check the current task. On Windows the
-command is `tabless-cli`. See [CLI setup and examples](docs/CLI.md).
+Use `tabless today` for the plan or `tabless now` for the current task.
+Start a separate note or pipe a command’s output into a searchable log.
+
+```sh
+tabless note --new "Investigate build 42"
+./my_app --debug 2>&1 | tabless note --stdin --title "Build 42"
+```
+
+On Windows use `tabless-cli.exe`. The app and the CLI share the same local profiles.
+For PowerShell examples and details about the original bytes, see [capturing a terminal log](docs/CLI.md#capture-a-terminal-log).
 
 ## Docs
 
+- [First day](docs/TUTORIAL.md) · [Interface glossary](docs/GLOSSARY.md)
 - [Keyboard](docs/HOTKEYS.md) — presets and custom bindings
 - [Integrations](docs/INTEGRATIONS.md) — connections, read access and optional writes ·
   [Add your tracker](docs/ADD_A_TRACKER.md)
 - [Data and backups](docs/DATA.md) — where files live, restores, moving between machines
-- [Command line](docs/CLI.md) · [Tutorial](docs/TUTORIAL.md)
+- [Command line](docs/CLI.md) · [Desktop packages](docs/DISTRIBUTION.md)
 - [Building from source](docs/BUILDING.md) — Qt 6.9+, C++20 · [Contributing](CONTRIBUTING.md)
 
 Open **Ctrl+K → Report an issue** to prepare a report. Include the app version, operating system

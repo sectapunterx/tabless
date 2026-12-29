@@ -674,8 +674,9 @@ FocusScope {
     on_ExistsChanged: if (root.opened && !root._exists && root._loadedId.length > 0) Qt.callLater(root._closeIfGone)
     function _closeIfGone() {
         if (!root.opened) return;
-        const t = AppController.taskById(root.taskId);
-        if (t && t.id) { root._rev++; return; }
+        // A missing task returns an empty QVariantMap. A redundant truth test on
+        // the map makes Qt 6.9 compile the next lookup against an untyped QVariant.
+        if (AppController.taskById(root.taskId).id) { root._rev++; return; }
         // A deletion from another view can race the two typing timers.
         root.flush();
         root.taskId = "";

@@ -288,6 +288,20 @@ TestCase {
         tryVerify(() => !doc.opened, 1000, "the document stayed on a deleted task");
     }
 
+    function test_deleted_task_check_does_not_close_the_next_document() {
+        const old = mkTask("gone before the next event");
+        const next = mkTask("keep this one open");
+        const doc = make();
+        doc.open(old);
+        AppController.deleteTask(old);
+        // The missing-row check is deferred across model resets.
+        doc.open(next);
+        waitForRendering(doc);
+        compare(doc.taskId, next);
+        verify(doc.opened);
+        compare(doc.task.title, "keep this one open");
+    }
+
     function test_slash_offers_blocks() {
         const id = mkTask("slash probe");
         const doc = make();

@@ -1,7 +1,8 @@
 # Tabless from the terminal
 
-<img src="assets/img/readme/cli.gif" width="100%" alt="tabless today lists what is overdue and due, tabless add captures a task, and after git checkout of a task branch tabless now and the shell prompt show that task">
-
+Use `tabless` on macOS and Linux, or `tabless-cli.exe` on Windows.
+To create a separate note, run `tabless note --new "Investigate build 42"`.
+To [keep a log from a command](#capture-a-terminal-log), pipe its output to `tabless note --stdin`.
 
 Note a task or check the current one without leaving the terminal. With Tabless open on the same data
 directory, changes go through the running window. With it closed, Tabless reads and saves `state.json`

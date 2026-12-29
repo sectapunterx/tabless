@@ -4,7 +4,9 @@ import Page from '../layouts/Page.astro';
 import Screen from './Screen.astro';
 import { copy, dataPaths, trackers, type Lang } from '../data/i18n';
 import stateExample from '../data/state-example.json';
-import { url } from '../lib/site';
+import { url, GITHUB_URL, TOUR_VERSION } from '../lib/site';
+import { getLatestRelease } from '../lib/github';
+import { palettes, screenshot, type ScreenName } from '../lib/screens';
 
 interface Props {
   lang: Lang;
@@ -13,14 +15,16 @@ const { lang } = Astro.props;
 const t = copy[lang];
 const downloadPage = url((lang === 'ru' ? 'ru/' : '') + 'download/');
 
+const latest = await getLatestRelease();
+const notesUrl = latest?.tag === 'v' + TOUR_VERSION
+  ? latest.url : `${GITHUB_URL}/blob/master/docs/releases/v${TOUR_VERSION}.md`;
 
-type Crop = [number, number, number];
-const shots: { img: string; crop: Crop }[] = [
-  { img: 'H2-Today', crop: [210, 0, 1230] },
-  { img: 'H2-Calendar', crop: [222, 0, 1218] },
-  { img: 'X-Capture', crop: [30, 130, 1060] },
-  { img: 'H2-Task', crop: [220, 0, 1180] },
-  { img: 'H2-Knowledge', crop: [214, 0, 1210] },
+const shots: { img: ScreenName; crop: [number, number, number] }[] = [
+  { img: 'today', crop: [229, 0, 1211] },
+  { img: 'calendar', crop: [229, 0, 1211] },
+  { img: 'capture', crop: [328, 210, 784] },
+  { img: 'task', crop: [218, 0, 1222] },
+  { img: 'knowledge', crop: [209, 0, 1231] },
 ];
 const day = t.day.moments.map((m, i) => ({ ...m, ...shots[i] }));
 
@@ -72,9 +76,18 @@ const name = (i: number) => t.sections[i];
         <a class="btn ghost" href="#try" data-scroll="#try">{t.hero.try}</a>
       </div>
       <p class="facts fade">{t.hero.facts[0]} <i></i> {t.hero.facts[1]} <i></i> {t.hero.facts[2]}</p>
+      <details class="changes fade" id="changes">
+        <summary>{t.changes.heading} {TOUR_VERSION}</summary>
+        <div>
+          <p><code>has:draft</code> {t.changes.draft}</p>
+          <p>{t.changes.note} <code>tabless note --new "{t.changes.example}"</code>. {t.changes.windows} <code>tabless-cli.exe</code>.</p>
+          <p>{t.changes.theme} <a href="#styles" data-scroll="#styles">{t.changes.compare}</a></p>
+          <a class="notes-link" href={notesUrl}>{t.changes.notes} ↗</a>
+        </div>
+      </details>
     </div>
     <figure class="hero-shot">
-      <Screen name="H2-Today" lang={lang} label={t.hero.shot} />
+      <Screen name="today" lang={lang} label={t.hero.shot} priority />
       <figcaption class="muted">{t.hero.preview}</figcaption>
     </figure>
   </section>
@@ -221,11 +234,22 @@ const name = (i: number) => t.sections[i];
       <h2 class="h2 reveal">{t.styles.h}</h2>
       <p class="muted reveal">{t.styles.p}</p>
     </div>
+    <div class="theme-picks" hidden>
+      {([t.styles.left, t.styles.right] as const).map((label, index) => (
+        <label>{label}
+          <select data-theme-side={index}>
+            {palettes.map(([file, title], i) => <option value={file} data-src={screenshot(lang, file)} selected={index === i}>{title}</option>)}
+          </select>
+        </label>
+      ))}
+    </div>
     <div class="compare reveal" style="--pos:50%">
-      <Screen name="Q-Board" lang={lang} label={t.styles.quiet} />
-      <div class="compare-top"><Screen name="H2-Board" lang={lang} label={t.styles.bold} /></div>
-      <span class="cmp-label l">{t.styles.l}</span><span class="cmp-label r">{t.styles.r}</span>
-      <div class="handle" role="slider" tabindex="0" aria-label={t.styles.handle} aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><i></i></div>
+      <img class="compare-right" width="1440" height="900" loading="lazy" draggable="false"
+        src={screenshot(lang, palettes[1][0])} alt={t.styles.board + palettes[1][1]} />
+      <img class="compare-top" width="1440" height="900" loading="lazy" draggable="false"
+        src={screenshot(lang, palettes[0][0])} alt={t.styles.board + palettes[0][1]} />
+      <div class="handle" role="slider" tabindex="0" aria-label={t.styles.handle} aria-valuemin="0" aria-valuemax="100"
+        aria-valuenow="50" data-alt={t.styles.board}><i></i></div>
     </div>
   </section>
 

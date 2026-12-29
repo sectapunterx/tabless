@@ -45,10 +45,7 @@ Popup {
     readonly property var current: snapList.currentIndex >= 0 && snapList.currentIndex < root.snapshots.length
                                    ? root.snapshots[snapList.currentIndex] : null
 
-    readonly property var dataSettings: {
-        const s = AppController.appSettings;
-        return (s && s.data) ? s.data : ({});
-    }
+    readonly property var dataSettings: AppController.appSettings.data || ({})
     readonly property int keepDays: root.dataSettings.historyDays || 30
     readonly property int capMb: root.dataSettings.historyMaxMb || 200
 

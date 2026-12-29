@@ -1,16 +1,12 @@
 # Keyboard reference
 
-Tabless has two keymaps; **Settings → Keys → Keymap** switches between them.
+Choose a keymap in **Settings → Keys**.
 
-- **Classic** (the default of a new install): arrows, `Enter`, `Del`, `F2`,
-  `Home` / `End`, and chords with `Ctrl` or `Alt` — the way Linear and Todoist
-  are driven. Nothing needs a bare letter or a two-key sequence (the Calendar's
-  `P` / `T` / `N` are an extra, on its grid only). Its keys are
-  listed in [Classic keymap](#classic-keymap) below.
-- **Vim**: `h j k l`, the `g` / `y` / `z` / `c` sequences, single letters on
-  the task under the cursor, `d d`. An install that was on the Vim-based keymap
-  of 0.8 stays on it after the update. The rest of this page is written for
-  this keymap.
+- **Classic** is the default for new profiles on a fresh install. Use arrows, `Enter`, `Del`,
+  `F2`, `Home`, `End` and shortcuts with `Ctrl` or `Alt`. See [Classic keymap](#classic-keymap).
+- **Vim** adds `h j k l`, sequences starting with `g`, `y`, `z` or `c` and single-letter actions.
+  Existing installations retain their choice. After the Classic table, single-letter sequences
+  in this guide refer to the Vim preset unless a section specifies otherwise.
 
 The arrows, `Enter`, `Esc`, `Del` and `Space` work in both. A key you gave an
 action yourself stays when you switch; a default of the other keymap that it
@@ -116,16 +112,21 @@ Keys go to the innermost thing that holds the keyboard:
 
 ## Global
 
+Quick capture, the mini-panel and developer utilities work outside the main window while
+Tabless is running and the operating system grants the shortcut. Close to the tray to keep
+those bindings active when a tray is available. If another app owns a key, change the
+binding in **Settings → Keys**. Other commands in this table work inside Tabless.
+
 | Action | Default |
 |--------|---------|
 | Command line | `Ctrl+K` or `Ctrl+P` |
 | Command line on its commands | `:` |
 | Section filter | `/`, `Ctrl+F` or `Ctrl+L` |
 | New task (in Notes: a new note) | `Ctrl+N` |
-| Quick-capture task (from any app) | `Ctrl+Shift+Space` |
+| Quick-capture task | `Ctrl+Shift+Space` |
 | Quick-capture note | `Ctrl+Shift+N` |
-| Mini-panel (from any app) | `Ctrl+Alt+Space` |
-| Dev utilities (from any app) | `Ctrl+Alt+U` |
+| Mini-panel | `Ctrl+Alt+Space` |
+| Dev utilities | `Ctrl+Alt+U` |
 | Quit Tabless, including background capture | `Ctrl+Q` |
 | Switch profile (`profile.open`) | Assign a shortcut in Settings → Keys |
 | Preview an issue report (`app.report`) | Assign a shortcut in Settings → Keys |
@@ -225,7 +226,7 @@ For log streams and the shell equivalent see [Terminal](CLI.md).
 
 ## Task under the cursor
 
-Every view has one keyboard cursor (0.8.0): the card on the board, the row
+Each task view has a keyboard cursor. It follows the card on the board, the row
 in the List, the meeting or task on Today and in the calendar, the note in
 Notes. Without one the keys act on the selection or the task under the
 pointer.
@@ -326,21 +327,6 @@ its key from the catalog; in Priority `1`–`4` pick, in Column the column's
 number. Typing letters finds a row by the start of its name (a pause of a
 second starts over); in a drop-down the letters open the list on the match and
 `Enter` takes it.
-
-## What changed for 0.7 users
-
-| Was | Now |
-|---|---|
-| `Ctrl+1`…`Ctrl+8` (Board, Timeline, Week, Month, Archive, Docs, Notes, Settings) | `Ctrl+1`–`Ctrl+3` sections, `G, B` / `G, L` / `G, C` / `G, N`, `Ctrl+,`; archive is a filter |
-| `O` open in tracker | `G, X` |
-| `Z` fold column | `Z, A` |
-| `T` back to today | `0`; `T` is the timer |
-| `G` go to date | `:` and the date; `Shift+G` is "to the last" |
-| 0.9: `Ctrl+4` / `Ctrl+5` My views 1 and 2 | `Ctrl+4` the Calendar, `Ctrl+5` Docs; My views are `Ctrl+6`…`Ctrl+9` |
-
-The first time after the update that you press one of the old keys you
-actually used, a toast says once where its action went. Keys you rebound
-yourself are not touched.
 
 ## Interface scale
 

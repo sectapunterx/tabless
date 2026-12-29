@@ -1,6 +1,6 @@
 {
     "version": "0.10.0",
-    "description": "A developer's workday in one window: the tasks assigned to you from 13 trackers, today's meetings and your notes, from the keyboard.",
+    "description": "Offline-first desktop planner for developers. Keep Jira, GitLab and GitHub issues alongside your calendar and Markdown notes.",
     "homepage": "https://tabless.dev/",
     "license": "MIT",
     "architecture": {
@@ -20,8 +20,8 @@
         ]
     ],
     "post_install": [
-        "# Scoop updates this copy; the portable marker would let the in-app updater rewrite Scoop's folder.",
-        "Remove-Item \"$dir\tabless-portable.txt\" -ErrorAction SilentlyContinue"
+        "# Scoop owns updates in this directory.",
+        "Remove-Item -LiteralPath (Join-Path $dir 'tabless-portable.txt') -ErrorAction SilentlyContinue"
     ],
     "persist": [],
     "checkver": "github",

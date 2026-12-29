@@ -1,5 +1,15 @@
-This folder holds a portable copy of Tabless (formerly lowkey, and heap before that).
+Tabless for Windows
 
-The in-app update (Settings > About > Updates) replaces the files of this
-folder with the new version's and leaves everything else in it alone. Delete
-this file to turn that off; Tabless will then only point you to the release page.
+If you downloaded the portable ZIP, extract the whole archive into its own
+writable folder. Start tabless.exe for the desktop or tabless-cli.exe for
+the command line.
+
+Your profiles and attachments normally live in %APPDATA%\Tabless\Tabless,
+even with a portable copy. Settings > About shows the active data folder.
+
+Settings > About > Updates can replace the files and entire folders shipped
+in the ZIP. Keep personal files outside the program folder.
+
+This file marks a portable copy for in-app updates. To manage a fresh ZIP
+copy yourself, remove this file before starting Tabless. If you used the
+Windows installer, Tabless uses the installer for updates instead.

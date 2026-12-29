@@ -1,33 +1,22 @@
 ---
-// Render a static example as HTML for sharp text at different scales.
-// scripts/landing.ts scales the 1440×900 canvas to fit.
-// The screen lives in a declarative shadow root so the site's styles cannot leak into it.
+import type { Lang } from '../data/i18n';
+import { screenshot, type ScreenName } from '../lib/screens';
+
 interface Props {
-  name: string;
+  name: ScreenName;
+  lang: Lang;
   label: string;
-  lang?: 'ru' | 'en';
   class?: string;
-  // [x, y, width] of the 1440×900 canvas to frame instead of the whole screen
+  // x, y and width of a 16:10 area in the 1440 × 900 capture
   crop?: [number, number, number];
+  priority?: boolean;
 }
-const { name, label, class: cls, crop, lang = 'ru' } = Astro.props;
-const all = import.meta.glob<string>('../screens/*.html', { query: '?raw', import: 'default', eager: true });
-// English pages use the translated copy made by tools/translate-screens.mjs
-const html = (lang === 'en' && all[`../screens/${name}.en.html`]) || all[`../screens/${name}.html`];
-if (!html) throw new Error(`no screen ${name}`);
-// The mockups' headings are part of a picture (role="img"), not of the page: as h1–h6 they
-// would give every page a dozen top-level headings for search engines. Their styles are inline.
-// The mockup's sidebar labels are part of the picture too. Exposing its
-// placeholder anchors as links makes them indistinguishable from broken
-// navigation to link checkers and readers inspecting the shadow tree.
-const flat = html
-  .replace(/<(\/?)h[1-6](?=[\s>])/g, '<$1div')
-  .replace(/<(\/?)a(?=[\s>])/gi, '<$1span');
-// :host starts from initial values, like the mockup's own <body> did; card meta rows
-// (id · date · priority) wrap between items, never inside an id like TASK-3
-const shadow = `<template shadowrootmode="open"><style>:host{all:initial;display:block}*{scrollbar-width:none}*::-webkit-scrollbar{display:none}div[style*="align-items: baseline"]{flex-wrap:wrap;row-gap:2px}div[style*="align-items: baseline"]>span{white-space:nowrap}</style>${flat}</template>`;
+const { name, lang, label, class: cls, crop, priority } = Astro.props;
+const [x, y, w] = crop ?? [0, 0, 1440];
+const frame = `width:${144000 / w}%;left:${-100 * x / w}%;top:${-160 * y / w}%`;
 ---
 
-<div class:list={['screen', cls]} role="img" aria-label={label} data-crop={crop?.join(' ')}>
-  <div class="screen-canvas" inert set:html={shadow} />
+<div class:list={['screen', cls]}>
+  <img src={screenshot(lang, name)} alt={label} width="1440" height="900" style={frame}
+    loading={priority ? 'eager' : 'lazy'} fetchpriority={priority ? 'high' : 'auto'} draggable="false" />
 </div>

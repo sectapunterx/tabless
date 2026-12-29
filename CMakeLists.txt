@@ -171,7 +171,7 @@ qt_standard_project_setup(REQUIRES 6.4)
 
 # ── Vendored third-party code ─────────────────────────────────────
 # md4c: the CommonMark parser the notes editor is built on. Static, so nothing
-# new enters the Windows portable bundle. See third_party/md4c/README.heap.md.
+# new enters the Windows portable bundle. See third_party/md4c/README.md.
 add_subdirectory(third_party/md4c)
 
 # ── Markdown engine ───────────────────────────────────────────────
@@ -453,6 +453,14 @@ set_source_files_properties(
     qml/QueryWords.js qml/Search.js qml/SettingsIndex.js
     PROPERTIES QT_QML_SKIP_QMLDIR_ENTRY TRUE
 )
+
+# Qt 6.9.3 can loop while tracing nested QVariantMaps held by generated
+# C++ bindings. Changing profiles in Today triggered this in the GC.
+# Retain cached bytecode on these SDKs. Qt 6.10.2 has the corrected
+# AOT traversal, so newer kits still get the native bindings.
+if(Qt6_VERSION VERSION_LESS "6.10.2" AND NOT HEAP_FAST_QML)
+    set_property(TARGET heap_core APPEND PROPERTY QT_QMLCACHEGEN_ARGUMENTS "--only-bytecode")
+endif()
 
 # URI stays "TodoCpp" so existing `import TodoCpp` statements throughout qml/
 # don't have to be touched. The user-facing app name is Tabless.

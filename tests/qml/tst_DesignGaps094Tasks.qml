@@ -1,6 +1,5 @@
-// Design gaps 0.9.4, group "tasks" (docs/DESIGN-GAPS-0.9.4.md): the app
-// against the reference sheets — board, list, calendar, menus, dialogs,
-// Settings → Appearance — and the binding loops the log showed (b-01, b-23).
+// Personal task views, menus, dialogs and appearance settings.
+// Keep the layout and binding-loop regressions in docs/DESIGN-DECISIONS.md covered.
 import QtQuick
 import QtQuick.Controls
 import QtTest

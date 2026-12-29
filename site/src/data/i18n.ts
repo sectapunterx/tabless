@@ -2,7 +2,7 @@
 // Rule for every block (APP-281 B6/B7): a fact you can check in the app, listed in site/PROMISES.md.
 // At most one emotional line per page. The product name is "Tabless", capital T, an ordinary proper
 // noun (it may start a sentence). The tagline "Just makes your day easier." is English on both pages.
-// Commands and file names stay lowercase: tabless, tabless-v0.9.0-….
+// Commands and file names stay lowercase: tabless, tabless-v0.14.1-….
 export type Lang = 'ru' | 'en';
 
 // Qt's AppDataLocation is <organization>/<application>; both are "Tabless" (src/main.cpp,
@@ -32,11 +32,23 @@ const ru = {
   releases: 'Релизы',
   otherLang: { label: 'EN', lang: 'en', title: 'English' },
   hero: {
-    sub: 'Планируйте день, ведите заметки и находите задачи с клавиатуры. Начните без аккаунта. Подключить трекер или календарь можно позже.',
+    sub: 'Запланируйте время на задачу из Jira, GitLab или GitHub. Оставьте в ней заметку, чтобы после встречи вспомнить, на чём остановились.',
     try: 'Попробовать на примере',
     facts: ['Бесплатно', 'Открытый код', 'Работает офлайн'],
-    preview: 'Пример интерфейса. На иллюстрациях показаны демонстрационные данные и могут отличаться сочетания клавиш.',
-    shot: 'Tabless: экран «Сегодня» — встречи и задачи на день',
+    preview: 'Экран «Сегодня» в теме Deepwater. Все данные в примерах вымышлены.',
+    shot: 'Встречи, запланированная работа и ближайшие сроки в профиле Payments',
+  },
+  changes: {
+    heading: 'Что нового в',
+    draft: 'в поиске задач покажет начатые ответы. Откройте черновик и проверьте адресата перед отправкой.',
+    note: 'Чтобы создать отдельную заметку из терминала, выполните',
+    example: 'Проверить сборку 42',
+    windows: 'В Windows замените имя команды на',
+    theme: 'У Orchid почти чёрный фон и приглушённые красные акценты.',
+    compare: 'Сравнить семь тем на одной доске',
+    notes: 'Подробнее о версии и обновлении',
+    upgrade: 'Обновляетесь с 0.13.10?',
+    save: 'Если Tabless сообщает об ошибке сохранения, оставьте его открытым. Повторите сохранение или экспортируйте изменения в доступную для записи папку и проверьте копию перед перезапуском.',
   },
   noise: {
     pings: [
@@ -102,7 +114,7 @@ const ru = {
   keys: {
     kicker: 'Клавиатура',
     h: 'Начните с Classic',
-    p: 'Classic включён при новой установке. Чтобы работать одиночными клавишами, выберите Vim в разделе «Настройки → Горячие клавиши». Здесь можно сравнить обе схемы.',
+    p: 'Classic включён при новой установке. Чтобы работать одиночными клавишами, выберите Vim в разделе «Настройки → Клавиши». Здесь можно сравнить обе схемы.',
     mode: 'Клавиши в примере',
     cards: [
       ['Вниз и вверх', 'Перемещайтесь по списку задач.'],
@@ -119,13 +131,12 @@ const ru = {
   },
   styles: {
     kicker: 'Оформление',
-    h: 'Сравните два стиля',
-    p: 'Потяните разделитель или используйте стрелки на клавиатуре. В приложении выберите оформление в настройках.',
-    bold: 'Доска в насыщенном стиле',
-    quiet: 'Доска в тихом стиле',
-    l: 'Насыщенный',
-    r: 'Тихий',
-    handle: 'Граница между стилями',
+    h: 'Семь тем на одной доске',
+    p: 'Выберите две темы. Сдвиньте разделитель мышью или стрелками. В Tabless темы находятся в разделе «Настройки → Внешний вид».',
+    board: 'Личная доска в теме ',
+    left: 'Слева',
+    right: 'Справа',
+    handle: 'Граница между темами',
   },
   tool: {
     kicker: 'Приложение',
@@ -166,7 +177,7 @@ const ru = {
       ['Mattermost', 'после подключения', 'Можно загрузить коллег и открыть переписку. Для отправки сообщения нужны отдельное разрешение и ваше подтверждение.'],
     ],
     marquee: 'Примеры интеграций',
-    signIn: 'Для подключения откройте «Настройки → Интеграции». Выберите сервис, проверьте адрес вашей установки и способ входа до авторизации. Если вход недоступен, продолжайте работать локально.',
+    signIn: 'Для подключения откройте «Настройки → Трекеры». Выберите сервис, проверьте адрес вашей установки и способ входа до авторизации. Если вход недоступен, продолжайте работать локально.',
   },
   faq: {
     kicker: 'Вопросы',
@@ -221,7 +232,7 @@ const ru = {
   },
   notFound: { title: 'Страница не найдена', h: 'Такой страницы нет.', p: 'Возможно, она переехала, когда сайт пересобирали.', home: 'На главную' },
   dock: { label: 'Где вы на странице', next: 'Перейти к следующему разделу' },
-  sections: ['Начало', 'Одно окно', 'Попробуйте', 'Один день', 'Git', 'Клавиатура', 'Стиль', 'Как сделано', 'Ваши данные', 'Вопросы', 'Скачать'],
+  sections: ['Начало', 'Одно окно', 'Попробуйте', 'Один день', 'Git', 'Клавиатура', 'Темы', 'Как сделано', 'Ваши данные', 'Вопросы', 'Скачать'],
 };
 
 const en: typeof ru = {
@@ -240,11 +251,23 @@ const en: typeof ru = {
   releases: 'Releases',
   otherLang: { label: 'RU', lang: 'ru', title: 'Русский' },
   hero: {
-    sub: 'Plan your day, take notes and find tasks from the keyboard. Start without an account. Connect a tracker or calendar when you need one.',
+    sub: 'Plan time for a Jira, GitLab or GitHub issue. Leave a note on the task so you can pick up where you left off after a meeting.',
     try: 'Try a sample task',
     facts: ['Free', 'Open source', 'Works offline'],
-    preview: 'Illustrative screens use sample data. Your keyboard shortcuts may differ.',
-    shot: 'Tabless: the Today screen — meetings and tasks for the day',
+    preview: 'Today in Deepwater. All examples use fictional data.',
+    shot: 'The Payments workspace showing meetings, planned work and upcoming deadlines',
+  },
+  changes: {
+    heading: 'What’s new in',
+    draft: 'finds tasks with unfinished replies. Open a draft and check the destination before sending.',
+    note: 'To start a separate note from the terminal, run',
+    example: 'Check build 42',
+    windows: 'On Windows, replace the command name with',
+    theme: 'Orchid pairs a near-black background with muted red accents.',
+    compare: 'Compare all seven themes on one board',
+    notes: 'Release notes and upgrade guidance',
+    upgrade: 'Updating from 0.13.10?',
+    save: 'If Tabless shows a save error, keep it open. Retry saving or export your changes to a writable folder and check the copy before restarting.',
   },
   noise: {
     pings: [
@@ -310,7 +333,7 @@ const en: typeof ru = {
   keys: {
     kicker: 'Keyboard',
     h: 'Start with Classic',
-    p: 'New installations use Classic. For single-letter commands, choose Vim in Settings → Hotkeys. Compare the two layouts here.',
+    p: 'New installations use Classic. For single-letter commands, choose Vim in Settings → Keys. Compare the two layouts here.',
     mode: 'Preview keys',
     cards: [
       ['Move down or up', 'Select a task in the list.'],
@@ -327,13 +350,12 @@ const en: typeof ru = {
   },
   styles: {
     kicker: 'Appearance',
-    h: 'Compare two styles',
-    p: 'Drag the divider or use the arrow keys. Choose your preferred style in the app’s settings.',
-    bold: 'Board in the bold style',
-    quiet: 'Board in the quiet style',
-    l: 'Bold',
-    r: 'Quiet',
-    handle: 'Divider between the styles',
+    h: 'One board, seven themes',
+    p: 'Pick two themes, then drag the divider or use the arrow keys. Set yours in Settings → Appearance.',
+    board: 'Personal board in ',
+    left: 'Left',
+    right: 'Right',
+    handle: 'Divider between themes',
   },
   tool: {
     kicker: 'Desktop app',
@@ -374,7 +396,7 @@ const en: typeof ru = {
       ['Mattermost', 'once connected', 'Import colleagues and open a conversation. Sending a message requires separate permission and your confirmation.'],
     ],
     marquee: 'Example integrations',
-    signIn: 'Open Settings → Integrations. Choose the service and check the server address and authentication method before signing in. If access is unavailable, you can keep working locally.',
+    signIn: 'Open Settings → Trackers. Choose the service and check the server address and authentication method before signing in. If access is unavailable, you can keep working locally.',
   },
   faq: {
     kicker: 'FAQ',
@@ -429,7 +451,7 @@ const en: typeof ru = {
   },
   notFound: { title: 'Page not found', h: 'This page is not here.', p: 'It may have moved when the site was rebuilt.', home: 'Home' },
   dock: { label: 'Where you are on the page', next: 'Go to the next section' },
-  sections: ['Start', 'One window', 'Try it', 'A day', 'Git', 'Keyboard', 'Style', 'How it’s built', 'Your data', 'FAQ', 'Download'],
+  sections: ['Start', 'One window', 'Try it', 'A day', 'Git', 'Keyboard', 'Themes', 'How it’s built', 'Your data', 'FAQ', 'Download'],
 };
 
 export const copy = { ru, en };

@@ -10,7 +10,7 @@ license, reproduced in full alongside the code it covers.
 - License: MIT — `third_party/md4c/LICENSE.md`
 - Copyright © 2016-2024 Martin Mitáš
 - Vendored at `third_party/md4c/`; provenance and update steps in
-  `third_party/md4c/README.heap.md`.
+  [vendor notes](third_party/md4c/README.md).
 
 md4c is the CommonMark parser behind Tabless's notes editor. Its sources are
 included verbatim and compiled into the application.

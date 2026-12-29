@@ -20,6 +20,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 
 std::string baseName(std::string p) {
@@ -60,10 +64,29 @@ int main(int argc, char** argv) {
     }
     args += argv[i];
   }
+  const std::string entry = self + ' ' + args + '\n';
+#ifdef _WIN32
+  // The login and PR processes write concurrently. Seeking to EOF in each
+  // stream can overwrite the other record. Append one whole line per call.
+  if(const wchar_t* log = _wgetenv(L"FAKE_FORGE_LOG")) {
+    HANDLE file =
+        CreateFileW(log, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if(file == INVALID_HANDLE_VALUE) {
+      return 2;
+    }
+    DWORD written = 0;
+    const bool ok = WriteFile(file, entry.data(), static_cast<DWORD>(entry.size()), &written, nullptr) != 0;
+    CloseHandle(file);
+    if(!ok || written != entry.size()) {
+      return 2;
+    }
+  }
+#else
   if(const char* log = std::getenv("FAKE_FORGE_LOG")) {
     std::ofstream f(log, std::ios::app | std::ios::binary);
-    f << self << ' ' << args << '\n';
+    f << entry;
   }
+#endif
   const char* rules = std::getenv("FAKE_FORGE_RULES");
   if(rules == nullptr) {
     return 1;

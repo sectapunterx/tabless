@@ -1,150 +1,115 @@
 # Contributing to Tabless
 
-Thanks for taking a look. This page covers building, testing, what CI checks, and where things live.
-
-Want a tracker Tabless doesn't read yet? [Add your tracker](docs/ADD_A_TRACKER.md) walks through it; most are one
-function and a test.
+A good change starts with a developer's day. Describe what you were trying
+to do, where you lost time or context and how you can tell the change helped.
+For a bug, a small example with a fictional issue, note or calendar entry
+makes it easier to reproduce. Keep real projects, tokens and personal data out
+of issues, screenshots and logs.
 
 ## Build and test
 
-Toolchain setup per platform is in [docs/BUILDING.md](docs/BUILDING.md). Once Qt 6.9+ is in place:
+Follow [Building Tabless](docs/BUILDING.md) to set up Qt, the system keychain
+and a disposable data folder. From the repository root, with the toolchain
+configured, build the app and test executables.
 
 ```sh
-git clone https://github.com/sectapunterx/tabless && cd tabless
-cmake -S . -B build && cmake --build build -j        # app
-cmake --build build --target heap_all_tests          # tests
-ctest --test-dir build/tests --output-on-failure
+cmake -S . -B build -DHEAP_BUILD_TESTS=ON
+cmake --build build --parallel 2 --target heap heap_all_tests
+ctest --test-dir build/tests --parallel 2 --output-on-failure
 ```
 
-## Workflow
+The desktop executable is called Tabless. CMake targets and test names retain
+the internal `heap` prefix. To run just the task document tests, use
+`ctest --test-dir build/tests -R 'heap_qml_tests[.]TaskDocument' --output-on-failure`.
+For a UI change, check the [desktop checklist](docs/DESKTOP_QOL.md) and
+[design decisions](docs/DESIGN-DECISIONS.md). Try it with the keyboard, in
+both languages and at a narrow window size.
 
-Two long-lived branches:
+## Pull requests and releases
 
-- **`master`** — the stable line. Every release is tagged here. It only takes a PR from `feature` (a release,
-  merged with a merge commit so the two branches keep one history) or from `hotfix/*` (an urgent fix to the
-  released version, which is then merged back into `feature`). Any other PR into `master` fails the
-  `branch flow` job and with it `ci`.
-- **`feature`** — the next release in the making. New work lands here and is tested here before it ships.
-
-Work on a branch off `feature` named `heap-<ticket>_<short-desc>` and open the PR against `feature` (squash-merged).
-Keep the tree green. Both branches are protected by repository rulesets: no direct pushes, no force-pushes, no
-deletion, and a green `ci` check before a merge.
-
-To release: open a PR `feature` → `master`, merge it once `ci` is green, then bump the version on `master` and
-push the `vX.Y.Z` tag (see `release.yml`).
+- Target `feature` for ordinary contributions. The [branch rule](.github/workflows/ci.yml)
+  accepts a release from `feature` or a maintenance branch named `hotfix/*`
+  into `master`. Include the fix in any continuing development line.
+- Keep the scope reviewable. Mention the tested platforms and any unverified
+  cases. Include a short reproduction or regression test for behavior changes.
+- Prepare the version and release notes **before** the release PR is merged.
+  Tag the reviewed commit on `master`. [Packaging](docs/PACKAGING.md) explains
+  how builds, checks and publication fit together.
 
 ## CI
 
-CI (`.github/workflows/ci.yml`) checks clang-format and clang-tidy on the changed lines, builds and tests on Linux,
-Windows and macOS, runs an ASan/UBSan pass, a qmllint ratchet and actionlint, and smoke-tests the app — the `ci`
-check gates the merge into `master` and `feature`. A PR that only touches docs or Markdown skips the build. A nightly run
-(`nightly.yml`) adds the next Qt, fuzzing, coverage and a full release build. The website in `site/` has its own
-workflow (`pages.yml`); see [`site/README.md`](site/README.md).
+[CI](.github/workflows/ci.yml) selects work based on the changed paths.
+Code changes run builds and tests on Windows, Linux and macOS. Regular PRs
+run the QML interaction suites on Windows. The full workflow adds the other
+platforms' QML suites and a sanitizer build. Check the individual jobs and
+the first failing test log when a retry succeeds. Formatting, changed-line
+analysis and QML warnings have separate diagnostics.
+
+The [website](site/README.md) and [distribution files](docs/DISTRIBUTION.md)
+also have checks. Update the [public examples](site/PROMISES.md) and the
+screenshots when a user-facing workflow changes.
 
 ### Running the qmllint ratchet locally
 
-The qmllint ratchet runs CI's Qt (6.9.3), whose qmllint reports differently from newer ones. To get CI's verdict
-before pushing, install that Qt's QML modules once and run the same check against your build:
+Use the same Qt 6.9.3 tools as CI for comparable warnings. For example, on
+Windows, in a Python environment with access to the Qt archives, run
 
 ```sh
-pip install aqtinstall
+python -m pip install aqtinstall
 python -m aqt install-qt windows desktop 6.9.3 win64_msvc2022_64 -O C:/Qt -m qtnetworkauth --archives qtbase qtdeclarative qtsvg
-python .github/scripts/qmllint_local.py --build build --qt C:/Qt/6.9.3/msvc2022_64   # or set HEAP_QMLLINT_QT
+python .github/scripts/qmllint_local.py --build build --qt C:/Qt/6.9.3/msvc2022_64
 ```
 
-Once that Qt is in `C:/Qt/6.9.3`, `~/Qt/6.9.3` or `HEAP_QMLLINT_QT`, configuring the build finds it and `ctest` runs the
-same check as `heap_qmllint_qt69` (lines changed since `origin/master`), so a green `ctest` means a green ratchet.
-Set `-DHEAP_QMLLINT_QT=` to another Qt 6.9 dir, or leave the Qt out to skip it.
+CMake can discover the SDK under `C:/Qt/6.9.3` or `~/Qt/6.9.3`. You can also
+set `HEAP_QMLLINT_QT` to the kit directory. Check for `heap_qmllint_qt69`
+in `ctest --test-dir build/tests -N`. Without that SDK, local tests can pass
+without running the warning check.
 
 ### Performance budgets
 
-Speed is a feature, so it is gated. `heap_perf_tests` (`tests/test_perf_budget.cpp`) generates a 10k-task profile
-and times state parse, app boot, save, full-text search, the board's filter proxies, 1k capture strings through the
-date parser and a 256 KB note through the markdown renderer. Each is the median of several runs, compared against
-the table in `tests/PerfBudgets.h`; every run prints measured vs budget, so CI logs show the trend:
+[The performance tests](tests/test_perf_budget.cpp) measure startup, saving,
+search, task filters, date parsing and Markdown rendering. The fixtures
+include 10,000 tasks and a 256 KiB note. Run an optimized build without
+sanitizers or coverage to enforce the [budgets](tests/PerfBudgets.h).
 
 ```sh
-build/heap_perf_tests --gtest_filter=PerfBudget*      # [ perf-budget ] lines
+ctest --test-dir build/tests -R heap_perf_tests -V
 ```
 
-Budgets are about 4x a local median (noted next to each one), because CI runners are slow and noisy — they catch
-an accidental quadratic or a lost cache, not a 10% drift. A median over budget is measured twice more before it
-counts, and ctest runs the suite alone (`RUN_SERIAL`). The gate is armed only in an optimised build without
-sanitizers or coverage; elsewhere the table is printed and nothing fails. `HEAP_PERF_REPORT_ONLY=1` disarms it by hand.
+Investigate a slower operation before changing a budget. If the scenario
+itself changed, take the median of three comparable runs, update the local
+measurement and limit together, and include the reason in your PR.
 
-When a budget fails, find what got slower first. Change a budget only on purpose (a feature that costs time, a
-deliberately larger fixture): re-measure locally in a Release build, take the middle of three runs, update `localMs`
-and `budgetMs` together, and say why in the commit.
+- `tabless --perf-log` or `HEAP_PERF_LOG=1` records startup and Quick Capture
+  timings in the application log.
+- `HEAP_FRAME_LOG=<file>` records late frames and UI thread stalls. See
+  [FrameLog.h](src/diag/FrameLog.h) for instrumentation. Use an actual display
+  to measure frame presentation. The stall watchdog also works offscreen.
 
-For the UI, `tabless --perf-log` (or `HEAP_PERF_LOG=1`) writes `perf:` lines to the log: time from `main()` to the QML
-being loaded and to the main window's first frame, and from the capture hotkey (or `open()`) to the first frame
-showing the capture popup. It only logs.
+## Where to make a change
 
-For animation jank, `HEAP_FRAME_LOG=<file>` (off by default, `src/diag/FrameLog.h`) appends one line per late frame
-(more than 16.7 ms after an on-time one, i.e. mid-motion) and per GUI-thread stall (a 4 ms watchdog timer firing
-20 ms or more late), each naming the instrumented work that ran in it (`saveStateNow`, `mergeExternalTasks`,
-`runAutomation`, ...; add a `heap::frame::Span` around anything you suspect). A log message starting
-`frame-note: ` is copied in, so a scripted scenario can mark where it is. Stalls need no vsync and are the number to
-trust under `QT_QPA_PLATFORM=offscreen`; frame gaps are only meaningful on a display that presents. Combine with
-`qmlprofiler` for the QML side of a stall.
+| Area | Start here |
+| --- | --- |
+| App startup and models | [main.cpp](src/main.cpp), [AppController.h](src/AppController.h) and [Models.h](src/Models.h) |
+| Views, theme and translations | [qml/](qml/), [brand assets](design/brand-export/README.md) and [keyboard reference](docs/HOTKEYS.md) |
+| Personal task fields | [Local layer](docs/adr/0001-task-local-layer.md) and [data guide](docs/DATA.md) |
+| Notes and calendar | [Markdown](src/markdown/) and [calendar](src/cal/) |
+| Git, sync and trackers | [Git](src/git/), [sync](src/sync/) and [adding a tracker](docs/ADD_A_TRACKER.md) |
+| Regression tests | [C++](tests/), [Qt Quick](tests/qml/) and [saved states](tests/fixtures/state/README.md) |
+| User documentation | [First-day guide](docs/TUTORIAL.md), [CLI](docs/CLI.md) and [terminology](docs/GLOSSARY.md) |
 
-## Project layout
+## Local data and external actions
 
-```
-.
-├─ CMakeLists.txt          ← heap_core (qt_add_library + qt_add_qml_module) + thin tabless exe (target `heap`)
-├─ src/
-│  ├─ main.cpp             ← QApplication entry, window icon, signal handlers
-│  ├─ AppController.{h,cpp}← QML_SINGLETON exposing models, profiles, automation, undo
-│  ├─ Logger.{h,cpp}       ← rotating file logger, installed from main
-│  ├─ Models.{h,cpp}       ← TaskModel / EventModel / PersonModel (QAbstractListModel)
-│  ├─ SampleData.{h,cpp}   ← seed tasks / events / people for first run
-│  ├─ CodeHighlighter.{h,cpp}  ← QSyntaxHighlighter for the docs snippet editor
-│  ├─ board/               ← card ranks for the manual board order
-│  ├─ cal/                 ← calendar: recurrence rules, occurrences, reminders, .ics, event clamping
-│  ├─ undo/                ← the undo / redo stack
-│  ├─ markdown/            ← parser, block model and editor ops for Notes
-│  ├─ chrono/              ← natural-language date parser (Quick-capture)
-│  ├─ git/                 ← GitWatcher + branch↔task matcher (git-aware board)
-│  ├─ text/                ← task-text classification / parsing helpers
-│  ├─ notes/               ← note backlinks + @people / #ticket link parsing
-│  ├─ recur/               ← recurring-task engine
-│  ├─ query/               ← Notes query-language parser
-│  ├─ notify/              ← cross-platform notifications (tray / D-Bus)
-│  ├─ platform/            ← global hotkey backend (Win32 RegisterHotKey)
-│  ├─ integrations/        ← tracker sync: 12 trackers + Mattermost contacts, OAuth, keychain, opt-in writes
-│  ├─ sync/                ← BYOS serializer + 3-way JSON merge (internal)
-│  └─ update/              ← GitHub-releases update check
-├─ qml/                    ← all views + singletons (Theme, Brand, I18n) — see below
-├─ tests/                  ← GoogleTest (C++) + Qt Quick Test (QML) suites
-├─ docs/                   ← guides (also published on the website) + screenshots
-├─ site/                   ← the website: Astro + React islands, deployed to GitHub Pages
-├─ design/                 ← original React prototype (reference) + brand-export bundle
-└─ README.md
-```
+A disconnected profile must remain useful. Check upgrades against older saved
+states. Preserve the user's local plan when imported fields change. Include
+attachments and recoverable drafts when testing export, restore and conflicts.
 
-The `qml/` tree holds one file per surface (`KanbanBoard`, `WeekView`, `DayCalendar`, `DocsView`, `NotesView`,
-`PeopleList`, …), the modal editors, and the `Theme` / `Brand` / `I18n` singletons. `BrandLogo.qml` paints the mark
-with native primitives so the brand renders without `Qt6::Svg`.
-
-## Data model
-
-Profiles own their tasks, people, statuses, docs, and notes. Events are global (the calendar spans every profile) and
-carry an optional `profileId`. Everything persists as JSON under `QStandardPaths::AppDataLocation`; settings live in a
-single `appSettingsJson` blob edited by `SettingsView`. See [docs/DATA.md](docs/DATA.md) for backups and recovery.
-
-## Writing to other systems
-
-The app reads from trackers and writes to them only where the user switched that write on. Any new write to an external
-system (a status, a comment, a label, a PR/MR action…) gets its own per-tracker switch, **off by default** for new and
-updated installs alike, and a row in the table in [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#the-rule-every-external-write-is-opt-in).
-Comments are never sent. Local data is never overwritten by a sync.
-
-## Brand
-
-Logo, palette, tokens and mark geometry live in [`design/brand-export/`](design/brand-export/README.md) and are wired
-into the runtime via the `Brand` QML singleton. Tagline: *Just makes your day easier.*
+Tracker connections start with read access. A write needs explicit permission
+for that operation and confirmation of the destination and change. Test
+cancellation, permission denial, failure, retry and the returned state. Use
+fixtures or a dedicated test service. Document the behavior in the
+[integration guide](docs/INTEGRATIONS.md#confirming-changes-in-a-tracker).
 
 ## License
 
-By contributing you agree your work is released under the [MIT license](LICENSE).
+Contributions are released under the [MIT license](LICENSE).

@@ -1,4 +1,4 @@
-# Vendored sources are copied verbatim — see each directory's README.heap.md.
+# Vendored sources are copied verbatim — see each directory's README.md.
 # CI runs clang-format --fix over changed files and would otherwise rewrite
 # upstream code, turning every future re-copy into a conflict.
 DisableFormat: true

@@ -1,4 +1,4 @@
-// The home page: live screens, scroll scenes, the capture demo, the git scene, the key cards,
+// The home page: desktop captures, scroll scenes, the capture demo, the git scene, the key cards,
 // the style divider and the dock. Shared behaviour (smooth scroll, search, downloads) is in site.ts.
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
@@ -28,23 +28,6 @@ const T = EN
       allDone: 'всё сделано',
       tick: ['Готово', 'Вернуть'],
     };
-
-/* ---------- live screens: scale the 1440×900 canvas to cover its frame ---------- */
-const fit = new ResizeObserver((entries) => {
-  for (const e of entries) {
-    const { width, height } = e.contentRect;
-    if (!width) continue;
-    const el = e.target as HTMLElement;
-    const crop = el.dataset.crop?.split(' ').map(Number);
-    if (crop) {
-      const k = width / crop[2];
-      el.style.setProperty('--k', String(k));
-      el.style.setProperty('--tx', -crop[0] * k + 'px');
-      el.style.setProperty('--ty', -crop[1] * k + 'px');
-    } else el.style.setProperty('--k', String(Math.max(width / 1440, height / 900)));
-  }
-});
-$$('.screen').forEach((s) => fit.observe(s));
 
 /* ---------- hero ---------- */
 if (!reduce) {
@@ -377,32 +360,57 @@ const runGit = () => {
 replay.addEventListener('click', runGit);
 ScrollTrigger.create({ trigger: gitStage, start: 'top 70%', once: true, onEnter: () => setTimeout(() => gitPlayed || runGit(), 400) });
 
-/* ---------- quiet vs bold ---------- */
+/* ---------- compare two themes on the same personal board ---------- */
 const cmp = $('.compare');
 const handle = $('.handle', cmp);
+const themeFields = $$<HTMLSelectElement>('[data-theme-side]');
+const boards = [$<HTMLImageElement>('.compare-top', cmp), $<HTMLImageElement>('.compare-right', cmp)];
 const pos = { v: 50 };
-const applyPos = () => {
+const setPos = (v: number) => {
+  pos.v = Math.max(0, Math.min(100, v));
+  const pct = Math.round(pos.v);
   cmp.style.setProperty('--pos', pos.v + '%');
-  handle.setAttribute('aria-valuenow', String(Math.round(pos.v)));
+  handle.setAttribute('aria-valuenow', String(pct));
+  const [a, b] = themeFields.map((el) => el.selectedOptions[0].text);
+  handle.setAttribute('aria-valuetext', `${a} ${pct}%, ${b} ${100 - pct}%`);
 };
-const setPos = (v: number, animate = false) => {
-  v = Math.max(0, Math.min(100, v));
-  if (animate && !reduce) gsap.to(pos, { v, duration: 0.9, ease: 'expo.inOut', onUpdate: applyPos, overwrite: true });
-  else {
-    gsap.killTweensOf(pos);
-    pos.v = v;
-    applyPos();
-  }
+const showThemes = () => {
+  themeFields.forEach((field, i) => {
+    const option = field.selectedOptions[0];
+    const src = option.dataset.src!;
+    if (boards[i].getAttribute('src') !== src) boards[i].src = src;
+    boards[i].alt = (handle.dataset.alt ?? '') + option.text;
+    field.dataset.previous = option.value;
+  });
+  setPos(pos.v);
 };
+themeFields.forEach((field, i) => {
+  field.addEventListener('change', () => {
+    const other = themeFields[1 - i];
+    // Choosing the opposite theme swaps the two, keeping both choices available.
+    if (field.value === other.value) other.value = field.dataset.previous!;
+    if ((i === 0 && pos.v === 0) || (i === 1 && pos.v === 100)) pos.v = 50;
+    showThemes();
+  });
+});
+showThemes();
+$('.theme-picks').hidden = false;
+const changes = $<HTMLDetailsElement>('#changes');
+changes.addEventListener('toggle', () => ScrollTrigger.refresh());
+const showChanges = () => {
+  if (location.hash !== '#changes') return;
+  changes.open = true;
+  changes.scrollIntoView({ block: 'start' });
+};
+window.addEventListener('hashchange', showChanges);
+showChanges();
 const xOf = (e: PointerEvent) => {
   const r = cmp.getBoundingClientRect();
   return ((e.clientX - r.left) / r.width) * 100;
 };
 let pointer: number | null = null;
-let adjusted = false;
 cmp.addEventListener('pointerdown', (e) => {
   if (!e.isPrimary || e.button !== 0) return;
-  adjusted = true;
   pointer = e.pointerId;
   cmp.setPointerCapture(pointer);
   setPos(xOf(e));
@@ -419,20 +427,8 @@ handle.addEventListener('keydown', (e) => {
   };
   if (!Object.hasOwn(values, e.key)) return;
   e.preventDefault();
-  adjusted = true;
   setPos(values[e.key]);
 });
-if (!reduce)
-  ScrollTrigger.create({
-    trigger: cmp,
-    start: 'top 65%',
-    once: true,
-    onEnter: () => {
-      if (adjusted) return;
-      setPos(75, true);
-      setTimeout(() => { if (!adjusted) setPos(50, true); }, 1000);
-    },
-  });
 
 /* ---------- dock: which section you are in, and the way out ---------- */
 const sections = $$<HTMLElement>('main section[data-name]');

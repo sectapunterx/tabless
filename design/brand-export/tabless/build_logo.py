@@ -3,8 +3,7 @@
 Wordmark: "Tabless" in Golos Text Medium, shaped with HarfBuzz (font kerning), tracking -3.5 %,
 "Tab" underlined by a rounded lavender bar — the way the app marks the active tab.
 Icon: a "T" whose crossbar is the lavender bar (one tab), stem in ink, on a dark tile.
-Carried over from the lowkey package (2026-10-08): font, tracking, bar proportions, colours, tile.
-Run: python build_logo.py   (needs fontTools, uharfbuzz, Pillow)
+Run with Python, fontTools, uharfbuzz and Pillow. Review the output in logo/ before copying.
 """
 import json, os
 import uharfbuzz as hb
@@ -15,7 +14,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FONT = os.path.join(HERE, 'fonts', 'GolosText-Medium.ttf')
+FONT = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'resources', 'fonts', 'GolosText-Medium.ttf'))
 OUT = os.path.join(HERE, 'logo')
 os.makedirs(OUT, exist_ok=True)
 

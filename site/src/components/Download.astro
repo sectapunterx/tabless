@@ -4,7 +4,7 @@ import { copy, type Lang } from '../data/i18n';
 import { getLatestRelease } from '../lib/github';
 import { formatDate, megabytes, versionOf } from '../lib/releases';
 import { OS_LABEL } from '../lib/os';
-import { GITHUB_URL, RELEASES_URL, LATEST_URL } from '../lib/site';
+import { GITHUB_URL, RELEASES_URL, LATEST_URL, TOUR_VERSION } from '../lib/site';
 import { canUseScoop } from '../lib/scoop';
 
 interface Props {
@@ -36,6 +36,9 @@ const setup = latest && canUseScoop(latest) ? `scoop bucket add tabless ${GITHUB
       </p>
     )}
 
+    {latest?.tag === 'v' + TOUR_VERSION && (
+      <p class="upgrade"><strong>{t.changes.upgrade}</strong> {t.changes.save}</p>
+    )}
     <div class="os-cols">
       {order.map((os) => (
         <div class="os-col" data-os={os}>

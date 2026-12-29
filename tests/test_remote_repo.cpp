@@ -1063,13 +1063,16 @@ TEST_F(FakeSsh, PrChecksAskGhByTheUrl) {
 // 60 s poll. Now it waits out the shared back-off (5 min first).
 TEST_F(FakeSsh, AForgeToolThatGetsNoAnswerIsNotAskedAgainAtOnce) {
   FakeForge forge(dir.path());
-  ASSERT_TRUE(forge.setRules({{"gh", "pr view", 0, R"({"state":"OPEN","number":1})", 10000}, {"gh", "api user", 0, "me\n", 10000}}));
+  ASSERT_TRUE(forge.setRules({{"gh", "--version", 0, "test forge\n"},
+                              {"gh", "pr view", 0, R"({"state":"OPEN","number":1})", 10000},
+                              {"gh", "api user", 0, "me\n", 10000}}));
   EnvGuard e1("FAKE_FORGE_RULES", forge.rules.toLocal8Bit());
   EnvGuard e2("FAKE_FORGE_LOG", forge.log.toLocal8Bit());
   GitWatcher w;
   w.setForgePrograms(forge.gh, QString());
-  // Allow the copied helper to start and log its call on a loaded Windows
-  // runner. Its ten-second delay still exercises the timeout and back-off.
+  // Check that the copied test executable starts before timing real requests.
+  // The two delayed calls must still time out and five retries must stay quiet.
+  ASSERT_EQ(QProcess::execute(forge.gh, {QStringLiteral("--version")}), 0);
   w.setForgeTimeoutMs(2000);
   w.setCacheTtlMs(0);
   int answers = 0;

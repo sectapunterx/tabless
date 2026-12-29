@@ -1,210 +1,166 @@
-# Packaging & release
+# Packaging and releasing Tabless
 
-Every release of Tabless ships from a single GitHub Actions workflow,
-[`.github/workflows/release.yml`](../.github/workflows/release.yml). It builds
-native artifacts for Windows, Linux and macOS and attaches them to a GitHub
-Release.
-
-
-> **Old file names (APP-280, APP-283).** Release files are `tabless-<tag>-…`.
-> Up to v0.9.1 the same files were also published as `lowkey-<tag>-…`, the
-> names a lowkey 0.8 install's updater looks for; since APP-309 they are not.
-> A 0.8 install that has not updated yet is still told about the new release
-> but finds no file of its name to install, so it updates by hand (or first to
-> v0.9.1, which still carries the copies). Its data folder, keychain entries
-> and `lowkey.exe` launcher are still taken over as before.
+For downloads, see the [0.14.1 package list](DISTRIBUTION.md#stable-packages).
+For a local development build, see [Building Tabless](BUILDING.md).
 
 ## Triggering a release
 
-The version lives in **one** place — `project(heap VERSION X.Y.Z …)` in
-[`CMakeLists.txt`](../CMakeLists.txt). The release tag mirrors it, and the
-workflow refuses to publish if the two disagree.
+The [Release workflow](../.github/workflows/release.yml) reads the project
+version from [CMakeLists.txt](../CMakeLists.txt). For a stable release, land
+the version change and any highlights in `docs/releases/vX.Y.Z.md` on
+`master`. Tag the reviewed commit with the matching `vX.Y.Z`. For 0.14.1
+the tag is `v0.14.1` and the [notes](releases/v0.14.1.md) come from that
+revision. The `meta` job rejects a tag whose numeric core differs from CMake.
 
-- **Cut a release (primary path):** bump `CMakeLists.txt` to the new version,
-  land it on `master`, then push the matching semver tag:
-  ```bash
-  git tag v1.2.3
-  git push origin v1.2.3
-  ```
-  The tag name is used verbatim for the release and artifact names. A guard in
-  the `meta` job fails the run if the tag's numeric core (`1.2.3`) does not
-  equal the CMake version. The workflow publishes a pre-release first.
-  Place optional highlights in `docs/releases/vX.Y.Z.md` before tagging.
-  Stable versions require all three packaging jobs. After the full test suite
-  passes, promotion verifies the four uploaded desktop files and `SHA256SUMS`
-  before making the release visible to the in-app updater.
+| Trigger | Result |
+| --- | --- |
+| Push a stable tag | Build all three platforms. Publish a pre-release first, then promote it after the checks below. |
+| Push a hyphenated tag such as `v0.14.1-rc.1` | Publish as a pre-release. Windows and Linux packaging must pass. The macOS package can be absent. The stable updater skips it. |
+| Run **Release** on a branch with `channel=none` | Build `vX.Y.Z-dev.<short-sha>` artifacts for that workflow run. This creates no tag or release. |
 
-- **Pre-release:** push a hyphenated tag such as `v1.2.3-rc.1` (its core must
-  still match CMake). It is published but flagged **pre-release** and kept off
-  `/releases/latest`, so the auto-updater never offers it.
+A channel selection can publish files. For a packaging dry run, keep
+`channel=none` and select a **branch**. The workflow treats a tag ref as a
+release even on a manual run.
 
-- **Manual test build:** run the *Release* workflow from the Actions tab
-  (`workflow_dispatch`). It builds a `vX.Y.Z-dev.<short-sha>` bundle and
-  attaches the artifacts to the workflow run — **nothing is tagged or
-  published**. Use it to smoke-test packaging without cutting a release.
+## Package jobs
 
-- **Channel builds** ([`channels.yml`](../.github/workflows/channels.yml)):
-  two rolling pre-releases, `channel-feature` and `channel-unstable`, each
-  with the newest `vX.Y.Z-<channel>.<short-sha>` bundle. Every push to
-  `feature` replaces the files of `channel-feature`; running *Channel builds*
-  from the Actions tab on any branch replaces `channel-unstable` (so does
-  *Release* run by hand with the `channel` input set). The tag
-  moves to the built commit, the release is never the latest (the updater
-  ignores it), and the builds are unsigned — so testers get a download link
-  without a release per push.
+All release packages require QtKeychain. Linux and macOS build it against the
+same Qt 6.9.3 SDK as the app. Windows uses the current MSYS2 UCRT64 packages.
+Each job starts the packaged UI with `--smoke` and a temporary data directory.
 
-  A channel build (CMake `-DHEAP_CHANNEL=feature|unstable`) lives beside the
-  user's own Tabless and never touches it:
-  - its own data folder, `<AppData>/Tabless/Tabless-<channel>`, filled on
-    first launch with a **copy** of `<AppData>/Tabless/Tabless` — whatever it
-    migrates or breaks stays in the copy;
-  - the installer has its own AppId, folder and Start-menu name ("Tabless
-    feature") and leaves the URL schemes and login item alone, so installing
-    or uninstalling it does not affect the real install;
-  - no start-at-login, no background update check, and it never repoints the
-    toast/URL registrations at itself;
-  - the OS keychain is shared, so integrations stay signed in.
+- **Windows x64.** The `portable` target runs `windeployqt`, keeps the Basic
+  Controls style and [prunes unused QML modules](../packaging/windows/prune-bundle.sh).
+  [Dependency checks](../packaging/windows/copy-deps.sh) copy missing runtime
+  DLLs and fail the build on unresolved imports. The smoke test removes
+  MSYS2 from `PATH`. The ZIP and [Inno Setup installer](../installer/tabless.iss)
+  use the same `build/heap-portable` contents.
+- **Linux x86_64.** The Ubuntu 24.04 job verifies the hashes of `linuxdeploy`
+  and its Qt plugin before building the AppImage. A [clean container](../packaging/linux/smoke-appimage.sh)
+  extracts it and runs `AppRun` under Xvfb with a D-Bus session.
+- **macOS arm64.** On `macos-26` the build sets the deployment target to
+  12.0. After `macdeployqt`, the job checks for bundled QtCore and leftover
+  SDK paths, signs and verifies the app, then
+  [builds a drag-to-Applications DMG](../packaging/macos/make-dmg.sh).
+  The release smoke test runs the app from the mounted image.
 
-## Artifacts
+These checks exercise startup. They do not simulate a Windows setup upgrade,
+an OS policy decision on another computer or a full update from an older app.
 
-| Platform | Format | How it is built |
-|----------|--------|-----------------|
-| Windows  | `…-windows-portable.zip` | CMake `portable` target (windeployqt bundle) |
-| Windows  | `…-windows-setup.exe`    | Inno Setup ([`installer/tabless.iss`](../installer/tabless.iss)) wrapping the portable bundle. Asks for all users (Program Files, admin; the default) or only for me (no elevation), and always lets you pick the folder |
-| Linux    | `…-linux-x86_64.AppImage`| `linuxdeploy` + the Qt plugin over a Qt 6.9.3 build (install-qt-action), smoke-tested in a clean `ubuntu:24.04` ([`packaging/linux/smoke-appimage.sh`](../packaging/linux/smoke-appimage.sh)) |
-| macOS    | `…-macos.dmg`            | Qt 6.9.3 and `macdeployqt` → `hdiutil` drag-to-Applications dmg, **ad-hoc codesigned** (Developer ID + notarized when signing secrets are set) |
+## Release verification
 
-Every asset is listed in `SHA256SUMS` and, in the same form, in a collapsed
-"SHA-256 checksums" block of the release notes; each also has a build-provenance
-attestation (`gh attestation verify <file> --repo sectapunterx/tabless`).
+1. The `publish` job collects the platform artifacts. For a stable tag it
+   requires successful Windows, Linux **and** macOS jobs. It creates an SPDX
+   software bill of materials, writes hashes of the packages and SBOM into
+   `SHA256SUMS` and attests the files in the release directory. The notes
+   include the same checksums and any applicable signing warnings.
+2. In parallel, `full-ci` calls [CI](../.github/workflows/ci.yml) with
+   `full: true` for the tagged revision. This includes the C++ and QML suites
+   on all three platforms, platform smoke tests and a Linux ASan/UBSan job.
+   A green pull-request build alone does not promote a release.
+3. For a stable tag, `promote` waits for publication and full CI. It checks
+   that the published release matches the tag and is out of draft, then
+   requires exactly one uploaded, nonempty copy of each desktop package
+   and `SHA256SUMS`. Only then does it mark the release **Latest**.
+   A failed full CI leaves a published build as a pre-release and the
+   workflow opens an issue.
 
-## In-app update (APP-125)
+The upload check verifies names, states and sizes. To verify downloaded
+bytes, [compare SHA-256](DISTRIBUTION.md#stable-packages). This example
+uses GitHub CLI to check the downloaded DMG's build provenance.
 
-Settings → About → Updates (or the "Update" action of the update toast)
-downloads this copy's package from the latest release, checks it against
-`SHA256SUMS`, and, after the user presses **Restart and update**, puts it in
-place and starts Tabless again. The file is installed only if its SHA-256 matches
-the published one (and is checked once more right before installing); the
-checksum is shown to the user. A mismatch deletes the file.
+```sh
+gh attestation verify tabless-v0.14.1-macos.dmg --repo sectapunterx/tabless
+```
 
-| Copy of Tabless | Detected by | Package | How it is replaced |
-|---|---|---|---|
-| Windows installer | `unins000.exe` beside `tabless.exe` | `…-windows-setup.exe` | `tabless-updater.exe` runs it `/VERYSILENT` with `/ALLUSERS` or `/CURRENTUSER`, whichever the previous install used (same AppId → in-place upgrade; UAC only for an all-users install) |
-| Windows portable | `tabless-portable.txt` (or 0.8's `lowkey-portable.txt`, 0.7's `heap-portable.txt`) beside `tabless.exe` | `…-windows-portable.zip` | `tabless-updater.exe` unpacks it with Windows' `tar.exe` and swaps the shipped entries, rolling back on any failure; other files in the folder stay |
-| macOS | running from `*.app/Contents/MacOS` | `…-macos.dmg` | The running copy mounts the dmg, `ditto`s `Tabless.app` beside itself and swaps the bundles |
-| Linux | `$APPIMAGE` set | `…-linux-x86_64.AppImage` | The running copy writes it beside the old one and `rename(2)`s it over |
+An attestation ties the file to its build. OS publisher requirements still apply.
 
-Anything else (a build folder, Scoop, Flatpak/Snap, a folder Tabless cannot write)
-keeps the old behaviour: "Download" opens the release page.
+## In-app updates
 
-`tabless-updater.exe` (CMake target `heap-updater`, [`src/updater/`](../src/updater))
-exists because Windows cannot overwrite a running exe or its DLLs. It has no Qt
-and a static runtime; Tabless copies it to its own update folder (the user's
-cache folder, `…\cache\update`; never the shared temp folder) and quits. The
-helper loads DLLs from System32 only, opens the package with no sharing for
-writing or deleting, checks its SHA-256 through that handle against the one
-Tabless verified (`--sha256`), and keeps it locked until the install is over;
-it waits for Tabless's process to end, installs, writes `outcome.txt`, and
-starts Tabless again, which reports the outcome in a toast. The AppImage copy
-and the dmg are checked the same way right before they are put in place. On macOS and Linux the files of a
-running program can be replaced, so Tabless does the swap itself and a detached
-`/bin/sh` waits for it to exit before starting the new version.
+Open **Settings → About → Updates**. By default the desktop app checks GitHub
+shortly after launch. While open, it checks hourly whether another request
+is due, normally 24 hours after a successful check. Failed requests use a
+retry delay. **Check now** allows a manual check at least 30 seconds after
+the previous attempt. Choose **Only by hand** to disable automatic checks,
+or [disable them for one session](DATA.md#disable-background-update-checks).
 
-The Windows bundle carries only the Qt Quick Controls style Tabless uses (Basic;
-`main.cpp` forces it). [`packaging/windows/prune-bundle.sh`](../packaging/windows/prune-bundle.sh)
-drops the other styles and the unused Particles / LocalStorage (Qt6Sql) modules
-before `copy-deps.sh` walks and verifies the DLL closure, and fails the build if
-`qml/` ever starts importing one of them.
+1. The stable updater compares versions against GitHub's latest release
+   and looks for the exact package name for this installation. A check
+   alone never downloads a package.
+2. **Download and install** starts the download. You can cancel while it
+   is in progress. Tabless checks the package against the matching entry
+   in `SHA256SUMS`. A missing entry or mismatched digest stops the update.
+3. Choose **Restart and update** when ready. Tabless verifies the download
+   again, saves the current edits and writes a Time Machine snapshot.
+   A failed save or snapshot stops installation. This snapshot covers
+   workspace state. [Back up attachments separately](DATA.md#attachments).
+4. After the restart, check the version in **About**. If the app failed to
+   start, keep any reported recovery copies until you have a working version.
 
-## macOS signing & notarization
+### Replacement and recovery
 
-After `macdeployqt` rewrites paths, the workflow signs the complete app
-bundle. The default signature is ad hoc. Without a Developer ID and Apple
-notarization, [macOS can block the app](https://support.apple.com/en-us/102445).
-On a managed Mac, use your organization's approved distribution channel.
+- **Windows setup.** `unins000.exe` identifies an installed copy.
+  [The helper](../src/updater/main_win.cpp) locks and rechecks the download,
+  waits for exit and runs setup in the detected user or machine scope.
+  Machine-wide setup can request elevation.
+- **Windows portable.** A writable folder with the
+  [portable marker](../packaging/windows/tabless-portable.txt) uses the ZIP.
+  The helper extracts it with `tar.exe` and
+  [replaces matching top-level entries](../src/updater/BundleSwap.cpp),
+  including whole directories. It attempts to restore replaced entries
+  if copying fails.
+- **macOS app.** In a writable parent folder, a detached installer verifies
+  the DMG, copies `Tabless.app` to the same volume and atomically exchanges
+  bundles after exit. The new GUI confirms its launch before the old copy
+  is removed. Cancellation or an early exit triggers a rollback. If startup
+  is still pending after 90 seconds, a bundle changed or rollback failed,
+  the installer reports both paths for recovery on the next launch.
+- **Linux AppImage.** With `APPIMAGE` set and the parent folder writable,
+  Tabless stages and verifies the image on the same volume. It checks both
+  files again before renaming the new image over the old one. If it cannot
+  schedule the restart, reopen the installed AppImage manually.
 
-To enable Developer ID signing, notarization and stapling, configure these
-repository secrets. The workflow activates when `MACOS_CERT_P12` is present.
-It uses the hardened runtime with the `allow-jit` entitlement in
-[`packaging/macos/heap.entitlements`](../packaging/macos/heap.entitlements).
+The installer comes from **the version you are leaving**. In particular,
+a Mac running 0.13.10 uses that version's installer to reach 0.14.1.
+[Launch confirmation and rollback](../src/update/UpdateInstall.cpp) apply
+to upgrades started from 0.14.1.
 
-| Secret | Meaning |
-|--------|---------|
-| `MACOS_CERT_P12` | base64 of a *Developer ID Application* `.p12` certificate |
-| `MACOS_CERT_PASSWORD` | password for that `.p12` |
-| `MACOS_NOTARY_APPLE_ID` | Apple ID used for notarization |
-| `MACOS_NOTARY_PASSWORD` | app-specific password for that Apple ID |
-| `MACOS_NOTARY_TEAM_ID` | Apple Developer Team ID |
+When the running copy cannot install a matching package, **Download** opens
+the release page. This includes Windows copies under the usual Scoop path.
+Flatpak skips in-app checks and downloads entirely. Use the store or
+package manager for managed copies.
 
 ## Windows signing
 
-The default Windows packages are unsigned. The workflow uses
-[SignPath Foundation](https://signpath.org) when the project has been
-approved and `SIGNPATH_API_TOKEN` is present. Verify the signatures on both
-the portable package contents and the installer. [Microsoft Defender
-SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
-can warn about a new file even when it carries a valid signature.
-Follow your organization's software policy if a package is blocked.
+The 0.14.1 Windows packages are unsigned. The workflow can use SignPath
+for approved builds. It requires the `SIGNPATH_API_TOKEN`
+secret, the `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG` and
+`SIGNPATH_POLICY_SLUG` variables, and the [portable and installer artifact
+configurations](../packaging/windows/signpath/).
 
-Post-2023 CA rules forbid downloadable `.pfx` keys for publicly-trusted
-certificates (keys must live on an HSM/token or a managed service), which is why
-signing goes through SignPath's cloud service rather than a `.pfx` secret. The
-flow: CI uploads the unsigned artifact as a GitHub workflow artifact,
-[`signpath/github-action-submit-signing-request`](https://docs.signpath.io/trusted-build-systems/github)
-submits a signing request, SignPath verifies the build origin, signs the
-configured PE files (with an RFC-3161 timestamp, so signatures outlive the cert),
-and returns the signed files. `tabless.exe` + the bundled Qt DLLs are signed before
-packaging, then the setup `.exe` is signed after Inno builds it.
+When enabled, the job checks Authenticode signatures on every bundled
+`.exe` and `.dll` before packaging, then checks the setup executable
+separately. Missing variables with a configured token or invalid signatures
+fail the job. Without the token, a stable build carries an unsigned warning.
 
-Configure it after the SignPath Foundation application is approved:
+## macOS signing and notarization
 
-| Repo setting | Kind | Meaning |
-|--------------|------|---------|
-| `SIGNPATH_API_TOKEN` | secret | SignPath API token with submitter permission |
-| `SIGNPATH_ORG_ID` | variable | SignPath organization ID |
-| `SIGNPATH_PROJECT_SLUG` | variable | SignPath project slug (e.g. `tabless`) |
-| `SIGNPATH_POLICY_SLUG` | variable | signing policy slug (e.g. `release-signing`) |
+The 0.14.1 app is ad hoc signed. It has no Developer ID signature or Apple
+notarization. The workflow always checks bundle integrity with `codesign`.
 
-In the SignPath console the project needs the **GitHub.com** trusted build system
-(with the SignPath GitHub App installed on the repo) and two **artifact
-configurations**: `portable` (recursively signs `*.exe`/`*.dll` in the bundle) and
-`installer` (signs the setup `.exe`). Their XML lives in
-[`packaging/windows/signpath/`](../packaging/windows/signpath) — paste each into
-the console under the slug of the same name.
+For an approved Developer ID build, `MACOS_CERT_P12` enables signing with
+the certificate and `MACOS_CERT_PASSWORD`. The workflow signs nested code
+before the app, uses the [hardened runtime entitlements](../packaging/macos/heap.entitlements)
+and signs the DMG. Notarization uses `MACOS_NOTARY_APPLE_ID`,
+`MACOS_NOTARY_PASSWORD` and `MACOS_NOTARY_TEAM_ID`. The workflow then staples
+the ticket and checks the DMG with `spctl`.
 
-**Status (0.5.3):** not active. The repository has none of the settings above,
-so every release so far shipped unsigned (`Get-AuthenticodeSignature` →
-`NotSigned`) and the release notes say so. What the owner has to do, once:
+If the OS or your organization blocks a package, request an approved build.
 
-1. Apply to the SignPath Foundation OSS programme (signpath.org → Apply) with
-   the repo URL, MIT licence and `package-windows` as the build definition, and
-   wait for approval. MFA must be on for the GitHub and SignPath accounts.
-2. In SignPath: create the project (slug e.g. `tabless`), a signing policy (e.g.
-   `release-signing`), link the **GitHub.com** trusted build system and install
-   the SignPath GitHub App on `sectapunterx/tabless`.
-3. Add the two artifact configurations from `packaging/windows/signpath/`.
-4. Create an API token for a user with *submitter* rights on that policy.
-5. In GitHub → Settings → Secrets and variables → Actions: secret
-   `SIGNPATH_API_TOKEN`; variables `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG`,
-   `SIGNPATH_POLICY_SLUG`.
-6. Run the Release workflow manually (workflow_dispatch) once and check the
-   `Verify the portable signatures` / `Verify the installer signature` steps.
+## Separate development builds
 
-The workflow checks this configuration before it builds: no token means
-"unsigned, with a warning on a stable release and a note in the release
-notes"; a token with a missing variable fails the job, and a signing request
-that hands back unsigned files fails the verify steps rather than shipping. SignPath's OSS program requires every job up
-to the signing request to run on GitHub-hosted runners — `package-windows` already
-does. The uninstaller (`unins000.exe`, which Inno generates on the target machine)
-is not signed.
-
-## Follow-ups (not yet automated)
-
-These formats from the original scope are intentionally deferred — each needs
-extra tooling/infra that is easiest to add once the core three platforms are
-proven:
-
-- **Flatpak** — the `io.github.sectapunterx.tabless.yaml` manifest built via `flatpak-builder`
-  and pushed to a Flathub repo.
-- **`.deb` / `.rpm`** — only with Qt bundled or against a distribution whose Qt is 6.9+: until 0.5.1 a
-  `.deb` built on Ubuntu 24.04's Qt 6.4 shipped, and the UI does not run there.
+The [channel workflow](../.github/workflows/channels.yml) reuses the package
+jobs. The `unstable` channel replaces the rolling `channel-unstable`
+pre-release. The `feature` publishing job can attach separately named preview
+files and `SHA256SUMS-feature` to an existing latest release. It omits the
+Windows setup executable. Stable updates use the exact stable filenames and
+`SHA256SUMS`. Preview files are outside the stable package set.

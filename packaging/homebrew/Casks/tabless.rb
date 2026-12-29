@@ -22,9 +22,8 @@ cask "tabless" do
   zap trash: "~/Library/Application Support/Tabless"
 
   caveats <<~EOS
-    Tabless is not notarized yet. On the first launch macOS may refuse to open it:
-    right-click Tabless in Applications and choose Open, or on macOS 15 and later
-    open it once, then System Settings > Privacy & Security > Open Anyway.
-    Every release ships SHA256SUMS next to the files.
+    This cask installs an older build without Apple notarization.
+    Compare the version with the stable release at https://tabless.dev/download/.
+    On a managed device, use an approved package and follow your IT policy.
   EOS
 end

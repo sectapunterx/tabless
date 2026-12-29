@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { BASE, REPO } from '../../repo.mjs';
+import { TOUR_VERSION } from '../../src/lib/site';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
@@ -31,7 +32,7 @@ for (const path of PAGES) {
 
   test(`/${path} writes the product name as Tabless`, async ({ page }) => {
     await page.goto(path);
-    // Commands (scoop install tabless) and file names (tabless-v0.9.0-…) are lowercase on purpose.
+    // Commands (scoop install tabless) and file names (tabless-v0.14.1-…) are lowercase on purpose.
     const text = await page.locator('body').evaluate((body) => {
       const copy = body.cloneNode(true) as HTMLElement;
       copy.querySelectorAll('code, pre, kbd, script, style').forEach((el) => el.remove());
@@ -313,5 +314,55 @@ test('downloads offer a full stable set or an explicit link to the current relea
       await expect(a).toContainText(new RegExp(`\\d+\\.\\d ${mb}`));
       await expect(a).toHaveAttribute('href', new RegExp(`^https://github\\.com/${REPO}/releases/download/`));
     }
+  }
+});
+
+test('the release tour and theme comparison use the desktop screenshots in both languages', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const [path, title] of [['', 'What’s new in'], ['ru/', 'Что нового в']]) {
+    const errors = collectErrors(page);
+    await page.goto(path);
+    await page.locator('#changes summary').click();
+    await expect(page.locator('#changes summary')).toContainText(title);
+    await expect(page.locator('#changes summary')).toContainText(TOUR_VERSION);
+    await expect(page.locator('#changes code').first()).toHaveText('has:draft');
+    const notes = await page.locator('#changes .notes-link').getAttribute('href');
+    expect([`https://github.com/${REPO}/blob/master/docs/releases/v${TOUR_VERSION}.md`,
+      `https://github.com/${REPO}/releases/tag/v${TOUR_VERSION}`]).toContain(notes);
+    await page.locator('#changes a[href="#styles"]').click();
+    const [left, right] = [page.locator('[data-theme-side="0"]'), page.locator('[data-theme-side="1"]')];
+    const slider = page.locator('.compare [role="slider"]');
+    await expect(left).toHaveValue('board');
+    await expect(right).toHaveValue('board-porcelain');
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Orchid 50%, Porcelain 50%');
+    await slider.press('Home');
+    await expect(slider).toHaveAttribute('aria-valuenow', '0');
+    await left.selectOption({ label: 'Porcelain' });
+    await expect(right).toHaveValue('board');
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Porcelain 50%, Orchid 50%');
+    await slider.press('ArrowRight');
+    await expect(slider).toHaveAttribute('aria-valuenow', '52');
+    await slider.press('End');
+    await expect(slider).toHaveAttribute('aria-valuenow', '100');
+    const selected = new Set<string>();
+    const frame = page.locator('.compare-right');
+    for (const title of ['Aurora', 'Linen', 'Tabless Default', 'Ember', 'Deepwater', 'Orchid', 'Porcelain']) {
+      await right.selectOption({ label: title });
+      await expect(frame).toHaveAttribute('alt', new RegExp(title + '$'));
+      await frame.scrollIntoViewIfNeeded();
+      selected.add(await frame.evaluate(async (el: HTMLImageElement) => {
+        await el.decode();
+        if (el.naturalWidth !== 1440) throw new Error('Bad desktop capture');
+        return el.currentSrc;
+      }));
+      await expect(slider).toHaveAttribute('aria-valuenow', '50');
+    }
+    expect(selected.size).toBe(7);
+    await page.locator('#changes summary').click();
+    await expect(page.locator('#changes')).toHaveJSProperty('open', false);
+    await page.goto(path + '#changes');
+    await expect(page.locator('#changes')).toHaveJSProperty('open', true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    expect(errors).toEqual([]);
   }
 });

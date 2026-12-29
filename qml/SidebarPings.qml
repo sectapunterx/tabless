@@ -130,14 +130,8 @@ ColumnLayout {
         onTriggered: root._rev++
     }
 
-    // Folded or not, kept with the other settings of the window.
-    property bool open: {
-        if (root.inPopover) return true;
-        const s = AppController.appSettings;
-        // Folded until opened (dogfood 2026-10-23 #11): one line with
-        // its count; opening it is remembered.
-        return !!(s && s.sidebarPingsOpen === true);
-    }
+    // Popovers always show the list. The sidebar remembers its last choice.
+    property bool open: root.inPopover || AppController.appSettings.sidebarPingsOpen === true
     // "AS" for "Anton S.", "K" for "kirill": the avatar's letters.
     function initials(name) {
         const words = String(name || "").replace(/^@+/, "").trim().split(/[\s._\/-]+/).filter(w => w.length > 0);

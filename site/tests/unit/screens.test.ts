@@ -1,45 +1,35 @@
-// The live screens: the English copies are made from the Russian ones by tools/translate-screens.mjs,
-// which must refuse a string it has no translation for.
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { russianStrings, translateScreen, translateString } from '../../tools/screens-i18n.mjs';
+import { palettes, screenshot, type ScreenName } from '../../src/lib/screens';
+import { TOUR_VERSION } from '../../src/lib/site';
+import { copy } from '../../src/data/i18n';
 
-const dir = new URL('../../src/screens/', import.meta.url);
-const dict = JSON.parse(readFileSync(new URL('../../tools/screens.en.json', import.meta.url), 'utf8')) as Record<string, string>;
-const russian = readdirSync(dir).filter((f) => f.endsWith('.html') && !f.endsWith('.en.html'));
+const capture = (name: string) => new URL('../../../docs/assets/img/readme/' + name + '.png', import.meta.url);
 
-describe('translate-screens', () => {
-  it('fails on an untranslated string', () => {
-    expect(() => translateString('Совсем новая строка', dict)).toThrow('untranslated: Совсем новая строка');
-    expect(() => translateScreen('<div title="Новая подсказка">x</div>', dict)).toThrow(/untranslated/);
-    expect(() => translateScreen('<span>Строка без перевода</span>', dict)).toThrow(/untranslated/);
-  });
-
-  it('leaves styles and non-Russian text alone', () => {
-    expect(translateScreen('<style>.a{content:"Привет"}</style><b>APP-112</b>', dict)).toBe('<style>.a{content:"Привет"}</style><b>APP-112</b>');
-  });
-
-  it('has a translation for every string on every screen', () => {
-    const missing = russian.flatMap((f) => [...russianStrings(readFileSync(new URL(f, dir), 'utf8'))].filter((s: string) => !dict[s]));
-    expect(missing).toEqual([]);
-  });
-
-  it('the committed English screens are what the translator makes now', () => {
-    for (const f of russian) {
-      const made = translateScreen(readFileSync(new URL(f, dir), 'utf8'), dict);
-      expect(readFileSync(new URL(f.replace('.html', '.en.html'), dir), 'utf8'), `${f}: rerun npm run screens:en`).toBe(made);
-      expect(made.replace(/<style>[\s\S]*?<\/style>/g, '')).not.toMatch(/[А-Яа-яЁё]/);
+describe('captured desktop screens', () => {
+  it('ships every scene and palette in both languages and keeps the 16:10 framing', () => {
+    expect(palettes.map(([, title]) => title).sort()).toEqual([
+      'Aurora', 'Deepwater', 'Ember', 'Linen', 'Orchid', 'Porcelain', 'Tabless Default',
+    ]);
+    const scenes: ScreenName[] = ['today', 'calendar', 'capture', 'task', 'knowledge', ...palettes.map(([file]) => file)];
+    for (const name of scenes) {
+      expect(screenshot('ru', name)).not.toBe(screenshot('en', name));
+      const en = readFileSync(capture(name));
+      const ru = readFileSync(capture('ru/' + name));
+      expect(en.equals(ru), name).toBe(false);
+      for (const img of [en, ru]) {
+        expect(img.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+        expect([img.readUInt32BE(16), img.readUInt32BE(20)]).toEqual([1440, 900]);
+      }
     }
   });
 
-  it('every screen names the product Tabless, never by an old name or in capitals', () => {
-    for (const f of readdirSync(dir)) {
-      const html = readFileSync(new URL(f, dir), 'utf8');
-      // the wordmark splits the name across tags (<span>Tab</span>less), so read the text too
-      const text = html.replace(/<[^>]*>/g, '');
-      expect(html, f).not.toMatch(/lowkey/i);
-      expect(text, f).not.toMatch(/lowkey/i);
-      expect(html, f).not.toMatch(/TABLESS|(?<![\w/.-])tabless(?![\w/.-])/);
-    }
+  it('has a public release guide for the featured version and translated examples', () => {
+    const notes = readFileSync(new URL(`../../../docs/releases/v${TOUR_VERSION}.md`, import.meta.url), 'utf8');
+    expect(notes).toContain('has:draft');
+    expect(notes).toContain('Orchid');
+    expect(notes).toContain('note --new');
+    expect(copy.ru.changes.heading).toMatch(/нового/);
+    expect(copy.en.changes.heading).toMatch(/new/);
   });
 });

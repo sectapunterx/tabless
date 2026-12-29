@@ -13,9 +13,8 @@ Keep both languages, [llms.txt](public/llms.txt) and the [main README](../README
   `prefers-reduced-motion`.
 - Fonts are self-hosted via `@fontsource` (Golos Text, JetBrains Mono). The site makes no third-party
   requests, runs no analytics and sets no cookies — an e2e test fails if a page requests another host.
-- The home page uses illustrative examples in declarative shadow roots. The capture list is
-  an interactive preview in memory. The Git scene simulates an optional status change.
-  Neither connects to a real account.
+- Desktop screenshots use fictional data. The capture list and Git scene run in the
+  browser without connecting to a tracker or saving changes.
 
 ## Where things are
 
@@ -26,7 +25,8 @@ Keep both languages, [llms.txt](public/llms.txt) and the [main README](../README
 | Download files and sizes | GitHub’s latest stable release at build time (`src/lib/github.ts`), falling back to the official release page if its file list is incomplete or unavailable |
 | Scoop on the download page | shown only while `../bucket/tabless.json` installs the latest release (`src/lib/scoop.ts`) |
 | state.json example | `src/data/state-example.json`, generated — see below |
-| Screens | `src/screens/<name>.html` (ru) and `<name>.en.html` (generated) |
+| Screens | [Desktop captures](../docs/assets/img/readme/), [manifest](src/lib/screens.ts), [image framing](src/components/Screen.astro) |
+| Version tour | `TOUR_VERSION` in `src/lib/site.ts`, [release guides](../docs/releases/), and translated copy in `src/data/i18n.ts` |
 | Page frame, search, nav | `src/layouts/Page.astro`, `src/scripts/site.ts` |
 | Home page | `src/components/Landing.astro`, `src/scripts/landing.ts` |
 | Offline guides | `src/components/Topic.astro`, `src/data/topics.ts` |
@@ -49,24 +49,20 @@ Set `ASTRO_TELEMETRY_DISABLED=1` to stop Astro's anonymous CLI telemetry (CI doe
 
 ## Screens
 
-After the mockups change, re-extract the fragments (Playwright's Chromium renders the `.dc.html` sheets):
+Capture the running desktop app at 1440 × 900 in an isolated example profile.
+Keep real names, company servers, paths and credentials out of the images.
+Use the same tasks and size for each palette so the comparison lines up.
 
-```sh
-MOCKUPS="/path/to/screens" node tools/extract-screens.mjs H2-Board H2-Today H2-Calendar H2-Task H2-Knowledge Q-Board
-```
+- The English images live in [docs/assets/img/readme](../docs/assets/img/readme/).
+  Russian images have the same names under [ru](../docs/assets/img/readme/ru/).
+- The five scenes are `today`, `calendar`, `capture`, `task` and `knowledge`.
+  The Orchid board is `board.png`. See [screens.ts](src/lib/screens.ts) for the other six.
+- Check both languages before changing the version in the tour. Before a stable tag is
+  available, the tour links to the guide on the default branch. The download page always
+  follows the latest verified package list from GitHub.
 
-`X-Capture.html` was made from `X-Oth-Capture` by hand (sheet title and frame removed, windows moved into
-the frame) — repeat that when re-extracting it.
-
-English screens are generated from the Russian ones with the dictionary `tools/screens.en.json`:
-
-```sh
-node tools/screen-strings.mjs strings.json   # every Russian string, with the translations known so far
-npm run screens:en                           # fails on any string without a translation
-```
-
-`tests/unit/screens.test.ts` fails when a screen has a string without a translation, or when the committed
-`.en.html` files are not what the translator makes now.
+The [asset tests](tests/unit/screens.test.ts) check image pairs and dimensions.
+The [browser tests](tests/e2e/site.spec.ts) change the themes and test the divider with the keyboard.
 
 ## The state.json example
 
@@ -78,5 +74,6 @@ when the schema moves, port the new rung into `tools/state-example.mjs` and reru
 ## Deploy
 
 `.github/workflows/pages.yml` builds, type-checks and tests the site on every pull request that touches
-`site/`, the state fixtures, `src/StateSerializer.h` or `bucket/`, and deploys to GitHub Pages on pushes to
+`site/`, the screenshots and release guides, the state fixtures, `src/StateSerializer.h` or `bucket/`,
+and deploys to GitHub Pages on pushes to
 `master`. It also rebuilds after the Release workflow, so the download sizes follow each release.

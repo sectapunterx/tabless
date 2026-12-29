@@ -1,26 +1,30 @@
-# Homebrew tap
+# Maintaining the Tabless Homebrew cask
 
-`Casks/tabless.rb` is the cask for a tap of our own, `sectapunterx/homebrew-tabless`.
-The official `homebrew/cask` needs a notarized app, so it waits for that (see DISTRIBUTION.md).
+The [cask in this repository](Casks/tabless.rb) still targets 0.10.0.
+The release workflow publishes a DMG to GitHub. It does not update the
+[separate tap](https://github.com/sectapunterx/homebrew-tabless).
+For 0.14.1, follow the [stable package instructions](../../docs/DISTRIBUTION.md#stable-packages).
 
-## The tap
+## Before updating the tap
 
-Live at [`sectapunterx/homebrew-tabless`](https://github.com/sectapunterx/homebrew-tabless) since 2026-10-15.
+1. Confirm the stable tag and the exact DMG filename in the published
+   release. Compare `shasum -a 256 tabless-v0.14.1-macos.dmg` with the
+   matching line in that release's `SHA256SUMS`.
+2. Set `version` to the numeric version without the leading `v` and `sha256`
+   to the verified digest. Check that the generated URL resolves to that
+   DMG. The `livecheck` stanza only discovers a version.
+3. Verify the app name, the `tabless` command pointing to
+   `Tabless.app/Contents/MacOS/Tabless`, and the platform requirements.
+   The 0.14.1 build targets Apple silicon and macOS 12 or later.
+4. Review the caveats against the release notes. The 0.14.1 app is
+   ad hoc signed and lacks Apple notarization. Replace any instructions
+   for overriding macOS policy with guidance to request an approved build.
+   Check the `zap` stanza as well. It targets the user's Tabless data
+   folder, including profiles and attachments.
+5. Apply the same reviewed cask to the tap and audit the updated copy
+   before publishing it. Check the version and checksum in the tap after
+   publication.
 
-## Set the tap up (done once)
-
-1. Create the public repository `sectapunterx/homebrew-tabless`. The `homebrew-` prefix makes it a tap.
-2. Copy `Casks/tabless.rb` into it, at the same path, and push.
-3. Users install with:
-   ```sh
-   brew install --cask sectapunterx/tabless/tabless
-   ```
-
-## On each release
-
-Bump `version` and `sha256` (the `tabless-v<version>-macos.dmg` line of the release's SHA256SUMS),
-in this file and in the tap. `brew audit --cask --online sectapunterx/tabless/tabless` checks the cask
-before a push.
-
-The release is arm64 only (built on macos-14) and needs macOS 12 or later; the cask says so with
-`depends_on`.
+```sh
+brew audit --cask --online sectapunterx/tabless/tabless
+```

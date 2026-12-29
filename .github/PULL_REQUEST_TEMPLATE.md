@@ -1,17 +1,13 @@
-## Summary
+## What changes for the user
 
-<!-- One or two sentences: what changes, why now. Link tickets / issues. -->
+<!-- Describe the workflow, how to try it and the expected result. Link the relevant issue. -->
 
-## Test plan
+## Verification
 
-- [ ] `cmake --build build --target heap` succeeds locally
-- [ ] `ctest --test-dir build --output-on-failure` is green
-- [ ] Manual UI smoke if QML / interaction was touched
-- [ ] New behaviour covered by a unit test (or explicit reason why not)
+<!-- List the checks you ran, their results and any platforms you could not test. -->
+<!-- For UI changes, show the result using synthetic data and mention keyboard access and both languages. -->
 
-## Notes for reviewer
+## Data and permissions
 
-<!--
-Anything that needs context: trade-offs, follow-ups, intentionally skipped
-checks, screenshots of UI changes, etc. Delete if empty.
--->
+<!-- If relevant, explain the upgrade path, what remains local and what requires consent. -->
+<!-- Include how to cancel or recover from a failed operation. Remove unused sections. -->

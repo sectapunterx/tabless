@@ -40,12 +40,12 @@ const en: Topic[] = [
     moreH: 'Keep both hands on the keyboard',
     more: [
       'New installations use `Classic`. Switch from board to list with `Alt+L` or return with `Alt+B`.',
-      'Prefer `Vim`? Select it in Settings → Hotkeys. Press `G` then `B` for the board and `D` on a selected task to mark it done.',
+      'Prefer `Vim`? Select it in Settings → Keys. Press `G` then `B` for the board and `D` on a selected task to mark it done.',
       'Check your own bindings with `Ctrl+/`. Use ⌘ on Mac where shown by the app.',
     ],
     faqH: 'Using a board at work',
     faq: [
-      ['Can my team see this board?', 'It belongs to your local workspace. Connect your team tracker in Settings → Integrations to read shared issues. Verify your company’s server address before signing in.'],
+      ['Can my team see this board?', 'It belongs to your local workspace. Connect your team tracker in Settings → Trackers to read shared issues. Verify your company’s server address before signing in.'],
       ['Does moving a card change a remote issue?', 'By default the move is local. For supported trackers, enable status writes separately and check the response after submitting a change.'],
       ['What if the VPN drops?', 'Your local board stays available. A cached issue may be stale. After reconnecting, refresh the source and verify the current status before retrying.'],
     ],
@@ -101,12 +101,12 @@ const ru: Topic[] = [
     moreH: 'Работа с клавиатуры',
     more: [
       'При новой установке включена схема `Classic`. Перейдите к списку через `Alt+L` или вернитесь к доске через `Alt+B`.',
-      'Привыкли к `Vim`? Выберите эту схему в разделе «Настройки → Горячие клавиши». Нажмите `G`, затем `B` для перехода к доске. Клавиша `D` завершит выбранную задачу.',
+      'Привыкли к `Vim`? Выберите эту схему в разделе «Настройки → Клавиши». Нажмите `G`, затем `B` для перехода к доске. Клавиша `D` завершит выбранную задачу.',
       'Проверьте свои сочетания через `Ctrl+/`. На Mac используйте ⌘ там, где он показан в приложении.',
     ],
     faqH: 'Работа с командой',
     faq: [
-      ['Коллеги увидят мою доску?', 'Это личная доска. Чтобы получить общие задачи, откройте «Настройки → Интеграции». Перед входом проверьте адрес сервера компании.'],
+      ['Коллеги увидят мою доску?', 'Это личная доска. Чтобы получить общие задачи, откройте «Настройки → Трекеры». Перед входом проверьте адрес сервера компании.'],
       ['Перенос карточки изменит статус в трекере?', 'По умолчанию перемещение локальное. Для поддерживаемых трекеров запись статуса разрешается отдельно. После отправки проверьте ответ сервиса.'],
       ['Что будет при разрыве VPN?', 'Локальная доска останется доступна. Данные тикета могут устареть. После восстановления связи обновите источник и проверьте статус перед повторной отправкой.'],
     ],

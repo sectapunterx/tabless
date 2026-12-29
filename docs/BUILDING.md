@@ -1,99 +1,164 @@
 # Building Tabless from source
 
-Prebuilt binaries for Windows, macOS and Linux are attached to every
-[GitHub release](https://github.com/sectapunterx/tabless/releases). Build from source if you want to hack on Tabless or
-run an unreleased commit.
+To install a release, see [desktop packages](DISTRIBUTION.md#stable-packages).
+To build 0.14.1, start at the repository root with CMake 3.21 or newer,
+Ninja, a C and C++20 toolchain, zlib development files and Qt 6.9 or newer.
 
-You need **Qt 6.9+** (what CI builds and tests) and a **C++20** toolchain. On any platform:
+The app uses Qt Core, Gui, Widgets, QML, Quick, Quick Controls 2, Network
+and **NetworkAuth**. Include SVG for image support. Linux also requires
+Qt D-Bus. The tests use Qt Test and Quick Test. CMake can find some older
+Qt installations, but a successful configure with Qt 6.4 can still leave
+the UI unable to start.
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 2
-./build/tabless               # ./build/tabless.exe on Windows
-```
+| Platform | SDK used in CI and for packaging |
+| --- | --- |
+| Linux x86_64 | Qt 6.9.3 with `qtnetworkauth` on Ubuntu 24.04 |
+| macOS arm64 | Qt 6.9.3 with `qtnetworkauth` on `macos-26`, targeting macOS 12.0 |
+| Windows x64 | MSYS2 UCRT64's current Qt 6 packages |
 
-## Credential storage
-
-Release packages require QtKeychain. Use `-DHEAP_REQUIRE_KEYCHAIN=ON`
-to catch a missing backend at configuration time. A local build without it
-keeps new sign-ins in memory until you quit. Tests and redirected data
-folders also use session-only credentials.
-
-When no matching QtKeychain package is available, the release helper can
-build it against an installed Qt 6 SDK. This separate step downloads the
-pinned source archive, verifies its checksum and uses Ninja. With your Qt
-prefix in `CMAKE_PREFIX_PATH` and the platform build dependencies installed,
-run the following from the repository root.
-
-```sh
-cmake -DKEYCHAIN_BUILD_ROOT="$PWD/build/deps" -P cmake/BuildQtKeychain.cmake
-cmake -S . -B build -DHEAP_REQUIRE_KEYCHAIN=ON \
-  -DQt6Keychain_DIR="$PWD/build/deps/tabless-keychain/sdk/lib/cmake/Qt6Keychain"
-cmake --build build --parallel 2
-```
-
-On Linux the helper uses libsecret. Install its development files and
-pkg-config before running it. An offline build can point `Qt6Keychain_DIR`
-directly at an existing installation.
+On Qt versions before 6.10.2, Tabless embeds QML bytecode without native
+bindings. This avoids a hang when Qt collects nested data during a profile
+switch. Newer SDKs also compile bindings to C++. The developer option
+`HEAP_FAST_QML` skips cache generation altogether.
 
 ## Linux
 
-On a rolling distribution with a current Qt (Arch ships 6.11), the system packages are enough:
+On Arch Linux, install the development packages for the system Qt.
 
 ```sh
-sudo pacman -S --needed qt6-base qt6-declarative qt6-svg qt6-networkauth qtkeychain-qt6 cmake ninja
+sudo pacman -S --needed base-devel cmake ninja git zlib qt6-base \
+  qt6-declarative qt6-svg qt6-networkauth qtkeychain-qt6
 ```
 
-Elsewhere distribution Qt is often too old: Ubuntu 24.04 ships 6.4, on which the UI does not run. Take Qt 6.9 from
-[aqtinstall](https://github.com/miurahr/aqtinstall) (what CI does) or the Qt online installer:
+On Ubuntu 24.04, use the Qt 6.9.3 desktop SDK with NetworkAuth to match CI.
+The following commands install the system dependencies and use
+[aqtinstall](https://github.com/miurahr/aqtinstall) to fetch that SDK.
 
 ```sh
-pip install aqtinstall
-aqt install-qt linux desktop 6.9.3 linux_gcc_64 -m qtnetworkauth -O ~/Qt
-cmake -S . -B build -DCMAKE_PREFIX_PATH=~/Qt/6.9.3/gcc_64 && cmake --build build --parallel 2
+sudo apt-get update
+sudo apt-get install -y cmake ninja-build g++ git zlib1g-dev python3-venv \
+  libsecret-1-dev pkg-config libgl1-mesa-dev libegl1-mesa-dev \
+  libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev libfreetype-dev \
+  libdbus-1-dev libxcb1-dev libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+  libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+  libxcb-xinerama0 libxcb-xkb1
+python3 -m venv "$HOME/.venvs/tabless-qt"
+"$HOME/.venvs/tabless-qt/bin/python" -m pip install aqtinstall
+"$HOME/.venvs/tabless-qt/bin/aqt" install-qt linux desktop 6.9.3 linux_gcc_64 \
+  -m qtnetworkauth -O "$HOME/Qt"
+export CMAKE_PREFIX_PATH="$HOME/Qt/6.9.3/gcc_64"
 ```
 
-Releases up to 0.5.1 also shipped a `.deb` and a tarball built against Ubuntu 24.04's Qt 6.4. The UI does not run on
-Qt 6.4, so those are gone; the AppImage carries its own Qt.
+Continue with [credential storage](#credential-storage) in the same shell.
 
 ## macOS
 
+Install the Xcode command line tools for C, C++ and Objective-C++, plus
+CMake and Ninja. Choose the Qt 6.9.3 macOS desktop kit with NetworkAuth
+to match CI. Qt 6.9.1 still links the AGL framework removed from the
+macOS 26 SDK. Adjust the Qt directory if you installed it elsewhere.
+
 ```sh
-brew install qt cmake
-cmake -S . -B build -DCMAKE_PREFIX_PATH=$(brew --prefix qt)
-cmake --build build --parallel 2
+export CMAKE_PREFIX_PATH="$HOME/Qt/6.9.3/macos"
+export MACOSX_DEPLOYMENT_TARGET=12.0
 ```
 
-## Windows (MSYS2 UCRT64 + CLion)
+Continue with [credential storage](#credential-storage) in the same shell.
 
-1. Install [MSYS2](https://www.msys2.org/) into `C:\msys64`.
-2. Open the **MSYS2 UCRT64** shell (not "MSYS" or "MinGW64").
-3. Sync and install the toolchain:
+## Windows with MSYS2 UCRT64
 
-   ```sh
-   pacman -Syu          # restart the shell if prompted
-   pacman -S --needed \
-       mingw-w64-ucrt-x86_64-toolchain \
-       mingw-w64-ucrt-x86_64-cmake \
-       mingw-w64-ucrt-x86_64-ninja \
-       mingw-w64-ucrt-x86_64-qt6-base \
-       mingw-w64-ucrt-x86_64-qt6-declarative \
-       mingw-w64-ucrt-x86_64-qt6-svg \
-       mingw-w64-ucrt-x86_64-qt6-tools \
-       mingw-w64-ucrt-x86_64-qt6-networkauth \
-       mingw-w64-ucrt-x86_64-qtkeychain \
-       git
-   ```
+Install [MSYS2](https://www.msys2.org/) and open **MSYS2 UCRT64**.
+Run `pacman -Syu` and reopen the same shell if prompted. Install the
+matching compiler, Qt and build tools.
 
-4. Open the project in CLion. Under **Settings → Build, Execution, Deployment → Toolchains → + → MinGW**:
-   - **Name:** `MSYS2 UCRT64`
-   - **Toolset:** `C:\msys64\ucrt64`
-5. In **Settings → CMake**, add to **CMake options**: `-DCMAKE_PREFIX_PATH=C:/msys64/ucrt64`
-6. Pick the `heap` run configuration (the CMake target keeps its code name; it builds `tabless.exe`). `Shift+F10` to launch.
-7. To run `tabless.exe` outside CLion, add `C:\msys64\ucrt64\bin` to `PATH`, or bundle the Qt DLLs once with
-   `windeployqt6 --qmldir ../qml tabless.exe` from the build directory.
+```sh
+pacman -S --needed git \
+  mingw-w64-ucrt-x86_64-toolchain \
+  mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-zlib \
+  mingw-w64-ucrt-x86_64-qt6-base \
+  mingw-w64-ucrt-x86_64-qt6-declarative \
+  mingw-w64-ucrt-x86_64-qt6-svg \
+  mingw-w64-ucrt-x86_64-qt6-tools \
+  mingw-w64-ucrt-x86_64-qt6-networkauth \
+  mingw-w64-ucrt-x86_64-qtkeychain
+```
 
-## Next
+Use the UCRT64 shell for [building and running](#build-and-run) so the Qt
+DLLs are on `PATH`. For MSYS2 installed outside `C:\msys64`, pass
+`-DMSYS_ROOT="$(cygpath -m /)"` when configuring the portable target.
 
-- [CONTRIBUTING.md](../CONTRIBUTING.md) — tests, CI, branch naming, project layout.
-- [PACKAGING.md](PACKAGING.md) — how the installer / AppImage / portable bundles are built.
+In CLion, select a MinGW toolchain with `C:\msys64\ucrt64` as its toolset
+and add `-DCMAKE_PREFIX_PATH=C:/msys64/ucrt64` to the CMake options.
+The `heap` run configuration builds `tabless.exe`.
+
+## Credential storage
+
+Release packages require QtKeychain. The build below uses
+`-DHEAP_REQUIRE_KEYCHAIN=ON` to catch a missing backend at configure time.
+With a matching QtKeychain package already installed, go directly to
+[Build and run](#build-and-run).
+
+For a standalone Qt SDK, the [helper](../cmake/BuildQtKeychain.cmake)
+downloads the QtKeychain 0.18.0 source archive, verifies its SHA-256 and
+builds a static copy against the selected Qt. Set `CMAKE_PREFIX_PATH` first.
+On Linux, this step requires libsecret development files and pkg-config.
+
+```sh
+cmake -DKEYCHAIN_BUILD_ROOT="$PWD/build/deps" -P cmake/BuildQtKeychain.cmake
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DHEAP_BUILD_TESTS=OFF -DHEAP_REQUIRE_KEYCHAIN=ON \
+  -DQt6Keychain_DIR="$PWD/build/deps/tabless-keychain/sdk/lib/cmake/Qt6Keychain"
+```
+
+For an offline build, skip the download helper and set `Qt6Keychain_DIR`
+to an existing directory containing `Qt6KeychainConfig.cmake`. A local
+developer can configure with `-DHEAP_REQUIRE_KEYCHAIN=OFF` to allow a
+missing backend. Without QtKeychain, new sign-ins last only for the session.
+Tests and [redirected data folders](DATA.md#using-a-different-directory)
+also use session-only credentials.
+
+## Build and run
+
+If you already configured `build` above, start at the second command.
+The app-only configuration avoids fetching test dependencies.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DHEAP_BUILD_TESTS=OFF -DHEAP_REQUIRE_KEYCHAIN=ON
+cmake --build build --parallel 2 --target heap
+```
+
+Run the command for your platform. These examples disable the automatic
+update check and use a disposable profile inside the build directory.
+Keep real work outside that directory.
+
+| Platform | Launch from the repository root |
+| --- | --- |
+| Linux | `./build/tabless --data-dir ./build/dev-data --no-update-check` |
+| macOS | `./build/Tabless.app/Contents/MacOS/Tabless --data-dir ./build/dev-data --no-update-check` |
+| Windows UCRT64 | `./build/tabless.exe --data-dir ./build/dev-data --no-update-check` |
+
+For a startup check, add `--smoke`. Tabless loads the UI against a temporary
+profile, exits and keeps the log under `build/dev-data/logs/smoke.log`.
+For CLI commands on Windows use `./build/tabless-cli.exe` with the same
+`--data-dir`. To run outside MSYS2, build the complete portable folder with
+`cmake --build build --parallel 2 --target portable`. This recreates
+`build/heap-portable`, so keep local work outside that folder.
+
+## Tests
+
+Tests are enabled by default unless you opted out above. The first test
+configuration fetches GoogleTest v1.15.2 through Git. Offline, add
+`-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=/path/to/googletest` pointing to
+a local source tree at that version.
+
+```sh
+cmake -S . -B build -DHEAP_BUILD_TESTS=ON
+cmake --build build --parallel 2 --target heap heap_all_tests
+ctest --test-dir build/tests --parallel 2 --output-on-failure
+```
+
+See [Contributing](../CONTRIBUTING.md) for individual checks and
+[Packaging](PACKAGING.md) for the release jobs and smoke tests.
