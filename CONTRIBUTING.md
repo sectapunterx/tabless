@@ -43,16 +43,16 @@ workflow (`pages.yml`); see [`site/README.md`](site/README.md).
 
 ### Running the qmllint ratchet locally
 
-The qmllint ratchet runs CI's Qt (6.9.1), whose qmllint reports differently from newer ones. To get CI's verdict
+The qmllint ratchet runs CI's Qt (6.9.3), whose qmllint reports differently from newer ones. To get CI's verdict
 before pushing, install that Qt's QML modules once and run the same check against your build:
 
 ```sh
 pip install aqtinstall
-python -m aqt install-qt windows desktop 6.9.1 win64_msvc2022_64 -O C:/Qt -m qtnetworkauth --archives qtbase qtdeclarative qtsvg
-python .github/scripts/qmllint_local.py --build build --qt C:/Qt/6.9.1/msvc2022_64   # or set HEAP_QMLLINT_QT
+python -m aqt install-qt windows desktop 6.9.3 win64_msvc2022_64 -O C:/Qt -m qtnetworkauth --archives qtbase qtdeclarative qtsvg
+python .github/scripts/qmllint_local.py --build build --qt C:/Qt/6.9.3/msvc2022_64   # or set HEAP_QMLLINT_QT
 ```
 
-Once that Qt is in `C:/Qt/6.9.1`, `~/Qt/6.9.1` or `HEAP_QMLLINT_QT`, configuring the build finds it and `ctest` runs the
+Once that Qt is in `C:/Qt/6.9.3`, `~/Qt/6.9.3` or `HEAP_QMLLINT_QT`, configuring the build finds it and `ctest` runs the
 same check as `heap_qmllint_qt69` (lines changed since `origin/master`), so a green `ctest` means a green ratchet.
 Set `-DHEAP_QMLLINT_QT=` to another Qt 6.9 dir, or leave the Qt out to skip it.
 

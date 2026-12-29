@@ -365,7 +365,7 @@ jobs:
           if-no-files-found: error
 
   # ──────────────────────────────────────────────────────────────────
-  # Linux: one AppImage, built on Qt 6.9.1 — the Qt CI tests — with Qt bundled.
+  # Bundle the same Qt 6.9.3 used by the Linux CI build in one AppImage.
   # Earlier releases also shipped a .deb and a tarball built against Ubuntu
   # 24.04's system Qt 6.4.2; the UI does not run on 6.4 (Main.qml's compiled
   # bindings hang, and without them the TodoCpp singletons fail to resolve), so
@@ -399,7 +399,7 @@ jobs:
       - name: Install Qt6
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.9.3"
           cache: true
           modules: qtnetworkauth
 

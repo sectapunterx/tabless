@@ -44,6 +44,7 @@ TestCase {
         tryVerify(() => link && link.visible && link.width > 0 && link.height > 0);
         if (byMouse) {
             tryVerify(() => state.opacity > 0.9);
+            waitForRendering(link);
             mouseClick(link, link.width / 2, link.height / 2, Qt.LeftButton);
             return;
         }
@@ -286,7 +287,7 @@ TestCase {
 
     function test_notes_list() {
         const p = make('import TodoCpp; NotesListPane { width: 240; height: 600 }');
-        p.filter = tc.nothing;
+        p.setFilter(tc.nothing);
         const state = findChild(p, "notes-empty");
         verifyState(state, "notes");
         compare(state.line, I18n.t("notes.noMatches.hint"));

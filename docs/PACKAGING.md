@@ -71,7 +71,7 @@ workflow refuses to publish if the two disagree.
 |----------|--------|-----------------|
 | Windows  | `…-windows-portable.zip` | CMake `portable` target (windeployqt bundle) |
 | Windows  | `…-windows-setup.exe`    | Inno Setup ([`installer/tabless.iss`](../installer/tabless.iss)) wrapping the portable bundle. Asks for all users (Program Files, admin; the default) or only for me (no elevation), and always lets you pick the folder |
-| Linux    | `…-linux-x86_64.AppImage`| `linuxdeploy` + the Qt plugin over a Qt 6.9.1 build (install-qt-action), smoke-tested in a clean `ubuntu:24.04` ([`packaging/linux/smoke-appimage.sh`](../packaging/linux/smoke-appimage.sh)) |
+| Linux    | `…-linux-x86_64.AppImage`| `linuxdeploy` + the Qt plugin over a Qt 6.9.3 build (install-qt-action), smoke-tested in a clean `ubuntu:24.04` ([`packaging/linux/smoke-appimage.sh`](../packaging/linux/smoke-appimage.sh)) |
 | macOS    | `…-macos.dmg`            | Qt 6.9.3 and `macdeployqt` → `hdiutil` drag-to-Applications dmg, **ad-hoc codesigned** (Developer ID + notarized when signing secrets are set) |
 
 Every asset is listed in `SHA256SUMS` and, in the same form, in a collapsed

@@ -230,11 +230,13 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
             libfontconfig1-dev libfreetype-dev libdbus-1-3 libxcb1-dev
 
+      # Keep the Linux test runner and AppImage on the same patch. Qt 6.9.3
+      # includes the QML compiler's GC fixes (QTBUG-139059, QTBUG-138919).
       - name: Install Qt6 (linux)
         if: runner.os == 'Linux'
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.9.3"
           cache: true
           modules: qtnetworkauth
 
@@ -656,12 +658,11 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev \
             libfontconfig1-dev libfreetype-dev libdbus-1-3 libxcb1-dev
 
-      # Qt via install-qt-action (6.8.1) — apt's 6.4.2 can't run heap_qml_tests
-      # (HEAP-71); its own QML modules ship with the install.
+      # Use the same Qt and QML modules as the Linux build (HEAP-71).
       - name: Install Qt6
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.9.3"
           cache: true
           modules: qtnetworkauth
 

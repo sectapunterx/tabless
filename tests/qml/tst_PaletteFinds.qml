@@ -303,7 +303,17 @@ TestCase {
             tryCompare(doc, "taskId", d.id);
             const body = findChild(doc, "task-doc-body");
             tryCompare(body.editor, "cursorPosition", d.desc.indexOf("zqv"));
-            tryVerify(() => doc.scrollPos() > 0);
+            const scroll = findChild(doc, "task-doc-scroll");
+            // Formatting a long wrapped line can increase the editor height
+            // after the initial jump. A non-zero scroll is not sufficient.
+            const matchVisible = function () {
+                const rect = body.editor.cursorRectangle;
+                const y = body.editor.mapToItem(scroll, 0, rect.y).y;
+                return y >= -1 && y + rect.height <= scroll.height + 1;
+            };
+            waitForRendering(body);
+            tryVerify(matchVisible, 3000, "the search match must be visible after rich layout");
+            verify(doc.scrollPos() > 0);
             compare(AppController.taskById(d.id).desc, d.desc);
         } finally {
             if (doc && doc.opened) doc.close();

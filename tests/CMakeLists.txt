@@ -1259,24 +1259,30 @@ endif ()
 set_tests_properties(heap_perf_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
 
 # ─── CI's qmllint, locally ───
-# CI judges QML with Qt 6.9.1's qmllint (the qmllint ratchet). A newer local
+# CI judges QML with Qt 6.9.3's qmllint (the qmllint ratchet). A newer local
 # Qt reports different findings, so a PR that built and tested green here
 # went red on its first CI run nearly every time. With a Qt 6.9 install
 # present (HEAP_QMLLINT_QT, or found under ~/Qt or C:/Qt), ctest runs the
 # same ratchet on the lines changed since origin/master: green here, green
 # there. Install: see .github/scripts/qmllint_local.py --help.
 if (NOT HEAP_QMLLINT_QT)
-    set(_heap_qt69_globs "C:/Qt/6.9.1/*/bin/qmllint*")
-    foreach (_root IN ITEMS "$ENV{USERPROFILE}" "$ENV{HOME}")
-        if (_root)
-            list(APPEND _heap_qt69_globs "${_root}/Qt/6.9.1/*/bin/qmllint*")
-        endif ()
-    endforeach ()
     set(_heap_qt69_lint "")
     if (DEFINED ENV{HEAP_QMLLINT_QT})
         set(_heap_qt69_lint "$ENV{HEAP_QMLLINT_QT}/bin/qmllint")
     else ()
-        file(GLOB _heap_qt69_lint ${_heap_qt69_globs})
+        # Prefer CI's patch and keep the check active on existing installations.
+        foreach (_version IN ITEMS "6.9.3" "6.9.1")
+            set(_heap_qt69_globs "C:/Qt/${_version}/*/bin/qmllint*")
+            foreach (_root IN ITEMS "$ENV{USERPROFILE}" "$ENV{HOME}")
+                if (_root)
+                    list(APPEND _heap_qt69_globs "${_root}/Qt/${_version}/*/bin/qmllint*")
+                endif ()
+            endforeach ()
+            file(GLOB _heap_qt69_lint ${_heap_qt69_globs})
+            if (_heap_qt69_lint)
+                break()
+            endif ()
+        endforeach ()
     endif ()
     if (_heap_qt69_lint)
         list(GET _heap_qt69_lint 0 _heap_qt69_lint)

@@ -49,8 +49,8 @@ Elsewhere distribution Qt is often too old: Ubuntu 24.04 ships 6.4, on which the
 
 ```sh
 pip install aqtinstall
-aqt install-qt linux desktop 6.9.1 linux_gcc_64 -m qtnetworkauth -O ~/Qt
-cmake -S . -B build -DCMAKE_PREFIX_PATH=~/Qt/6.9.1/gcc_64 && cmake --build build --parallel 2
+aqt install-qt linux desktop 6.9.3 linux_gcc_64 -m qtnetworkauth -O ~/Qt
+cmake -S . -B build -DCMAKE_PREFIX_PATH=~/Qt/6.9.3/gcc_64 && cmake --build build --parallel 2
 ```
 
 Releases up to 0.5.1 also shipped a `.deb` and a tarball built against Ubuntu 24.04's Qt 6.4. The UI does not run on

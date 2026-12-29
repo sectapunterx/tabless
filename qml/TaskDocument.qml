@@ -579,8 +579,9 @@ FocusScope {
             field.forceActiveFocus(Qt.ShortcutFocusReason);
             field.cursorPosition = start;
             if (fromTracker && !(hit.column >= 0)) field.select(start, target._lineEnd(field.text, line));
-            const at = field.mapToItem(docContent, 0, field.positionToRectangle(start).y);
+            const at = field.mapToItem(docScroll.contentItem, 0, field.positionToRectangle(start).y);
             root._scrollTo(at.y - docScroll.height / 3);
+            root._requestCaret();
         });
     }
     // Where the keyboard goes in the document: a task with no title yet into
@@ -1325,6 +1326,32 @@ FocusScope {
         Qt.callLater(() => root._scrollTo(descSection.y));
     }
 
+    // The rich editor lays out the text before its enclosing column grows.
+    // Wait for that geometry, otherwise the old scroll limit clips long hits.
+    readonly property QQC.TextArea _activeText: body.editor.activeFocus ? body.editor
+        : trackerBody.editor.activeFocus ? trackerBody.editor
+        : descEditor.editor.activeFocus ? descEditor.editor : null
+    property bool _caretPending: false
+    on_ActiveTextChanged: root._caretPending = false
+
+    function _requestCaret() {
+        if (!root._activeText || !root.opened) return;
+        root._caretPending = true;
+        Qt.callLater(root._placeCaret);
+    }
+    function _placeCaret() {
+        const field = root._activeText;
+        if (!root._caretPending || !field || !root.opened) return;
+        const rect = field.cursorRectangle;
+        if (docScroll.height <= 0 || field.mapToItem(docScroll.contentItem, 0, rect.y + rect.height).y > docScroll.contentHeight + 1) return;
+        root._caretPending = false;
+        root._keepInView(field, rect.y, rect.height);
+    }
+    Connections {
+        target: root._activeText
+        function onCursorRectangleChanged() { root._requestCaret(); }
+    }
+
     // The one scroll of the text column.
     function _scrollTo(y) {
         const max = Math.max(0, docScroll.contentHeight - docScroll.height);
@@ -1334,7 +1361,7 @@ FocusScope {
     // checklist row reached with Tab.
     function _keepInView(item, y, h) {
         if (!item || !docContent) return;
-        const p = item.mapToItem(docContent, 0, y);
+        const p = item.mapToItem(docScroll.contentItem, 0, y);
         const top = docScroll.contentY, bottom = top + docScroll.height;
         if (p.y < top) root._scrollTo(p.y - Theme.spLg);
         else if (p.y + h > bottom) root._scrollTo(p.y + h - docScroll.height + Theme.spLg);
@@ -1702,6 +1729,9 @@ FocusScope {
                     anchors.fill: parent
                     contentWidth: width
                     contentHeight: docContent.y + docContent.implicitHeight + root._tailRoom
+                    onContentHeightChanged: if (root._caretPending) Qt.callLater(root._placeCaret)
+                    onHeightChanged: if (root._caretPending) Qt.callLater(root._placeCaret)
+                    onMovementStarted: root._caretPending = false
                     boundsBehavior: Flickable.StopAtBounds
                     // Whole pixels: a wheel step left the column between two, and
                     // its text drawn there read stepped (owner review 2026-10-23).
@@ -2856,14 +2886,6 @@ FocusScope {
                                     event.accepted = true;
                                 }
                                 tail: Component { DocTail {} }
-                            }
-                        }
-                        // The caret kept in view while typing down my notes.
-                        Connections {
-                            target: body.editor
-                            function onCursorRectangleChanged() {
-                                if (body.editor.activeFocus)
-                                    root._keepInView(body.editor, body.editor.cursorRectangle.y, body.editor.cursorRectangle.height);
                             }
                         }
 
