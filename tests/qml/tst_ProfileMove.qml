@@ -112,6 +112,26 @@ TestCase {
         return found;
     }
 
+    // The profile signal precedes layout of the new Today view. The
+    // confirmation also needs its first frame after reopening in Russian.
+    // Wait for the rendered target, then verify the actual pointer click.
+    function clickVisibleButton(button) {
+        tryVerify(() => button && button.visible && button.enabled && button.width > 0 && button.height > 0);
+        waitForPolish(button.parent);
+        waitForRendering(button, 350);
+        waitForPolish(button.parent);
+        tryVerify(() => {
+            const p = button.mapToItem(tc.win.contentItem, button.width / 2, button.height / 2);
+            return p.x > 0 && p.y > 0 && p.x < tc.win.width && p.y < tc.win.height;
+        });
+        let clicks = 0;
+        function countClick() { ++clicks; }
+        button.clicked.connect(countClick);
+        mouseClick(button, button.width / 2, button.height / 2);
+        button.clicked.disconnect(countClick);
+        compare(clicks, 1);
+    }
+
     function test_example_exit_returns_to_the_origin_and_removal_always_asks() {
         const origin = tc.other("Example origin");
         const before = AppController.selectedDate;
@@ -125,8 +145,7 @@ TestCase {
             tryCompare(AppController, "activeProfileId", "tabless-example");
             verify(AppController.hasExample());
             const leave = findChild(tc.win, "today-leave-example");
-            tryVerify(() => leave && leave.visible);
-            mouseClick(leave);
+            clickVisibleButton(leave);
             tryCompare(AppController, "activeProfileId", origin);
             compare(AppController.selectedDate.toDateString(), day.toDateString());
             verify(AppController.hasExample(), "leaving must preserve the example");
@@ -141,7 +160,7 @@ TestCase {
             const task = tc.mk("My changes in the example");
             tc.win.removeExample();
             tryVerify(() => dialog.opened);
-            mouseClick(findChild(dialog, "remove-example-confirm"));
+            clickVisibleButton(findChild(dialog, "remove-example-confirm"));
             tryVerify(() => !AppController.hasExample());
             AppController.undo();
             tryCompare(AppController, "activeProfileId", "tabless-example");
