@@ -538,6 +538,34 @@ TestCase {
         ed.close();
     }
 
+    // An open meeting must re-read the source on the subscription signal even
+    // when the event id is unchanged. An unused read is elided by qmlcachegen.
+    function test_open_meeting_refreshes_its_source() {
+        const saved = AppController.appSettingsJson;
+        const ed = make('import TodoCpp; EventEditor { }');
+        const d = AppController.newEventDraft(10, new Date());
+        d.id = "sub:changedsource:meeting";
+        d.title = "Calendar handover";
+        try {
+            AppController.appSettingsJson = JSON.stringify({ calendars: { subscriptions: [
+                { id: "changedsource", name: "Original", kind: "link", auto: false } ] } });
+            ed.showForDraft(d);
+            tryVerify(() => ed.opened);
+            compare(ed.sourceCalendar, "Original");
+            compare(ed.external.kind, "link");
+            AppController.appSettingsJson = JSON.stringify({ calendars: { subscriptions: [
+                { id: "changedsource", name: "Renamed", kind: "caldav" } ] } });
+            AppController.setCalendarSubscriptionAuto("changedsource", false);
+            compare(ed.external.kind, "caldav");
+            compare(ed.sourceCalendar, "Renamed");
+            verify(ed.readOnly && !ed.external.writeEnabled);
+            verify(!findChild(ed, "event-source-confirm").visible);
+        } finally {
+            ed.close();
+            AppController.appSettingsJson = saved;
+        }
+    }
+
     function test_an_own_event_is_editable() {
         const ed = make('import TodoCpp; EventEditor { }');
         ed.showForDraft(AppController.newEventDraft(10, new Date()));

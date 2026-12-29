@@ -139,6 +139,7 @@ Rectangle {
         running: card.visible && card._timing && Workspace.cardField("timer")
                  && AppController.appActive
                  && (!card.Window.window || (card.Window.window.visible && card.Window.window.visibility !== Window.Minimized))
+        triggeredOnStart: true
         onTriggered: card._timerTick++
     }
     function _recurLabel(r) {
@@ -895,8 +896,7 @@ Rectangle {
                 visible: Workspace.cardField("timer") && card._timing
                 textFormat: Text.PlainText
                 text: {
-                    card._timerTick;  // re-evaluate each tick while running
-                    return card.task && card._timing ? "● " + I18n.fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
+                    return card._timerTick >= 0 && card.task && card._timing ? "● " + I18n.fmtElapsed(AppController.elapsedSecondsFor(card.task.id)) : "";
                 }
                 color: Theme.textMuted
                 font.family: Theme.fontUi

@@ -264,10 +264,10 @@ Popup {
                         id: taskRow
                         required property var modelData
                         required property int index
-                        readonly property var task: {
-                            void taskRow.mode;
-                            return AppController.taskById(taskRow.modelData.id);
-                        }
+                        // Both carry and undo re-read the summary. Keep the original row
+                        // order while showing the new dates of the task.
+                        readonly property var task: root.summary && taskRow.modelData.id
+                                                    ? AppController.taskById(taskRow.modelData.id) : ({})
                         readonly property bool afterDue: {
                             const t = taskRow.task;
                             if (!t || !t.scheduledAt || !t.dueAt) return false;

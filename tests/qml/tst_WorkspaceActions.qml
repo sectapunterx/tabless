@@ -209,7 +209,61 @@ TestCase {
         keyClick(Qt.Key_Return);
         tryVerify(()=>!picker.visible);
         compare(AppController.runningTimer().id,last);
-        AppController.stopTaskTimer(last);
+        try {
+            compare(body(w).rt.id, last);
+            verify(body(w).active && !start.visible);
+            const clock = findChild(w, "studio-timer-elapsed");
+            const before = clock.text;
+            verify(clock.visible && before.length > 0);
+            body(w).nowMs += 65000;
+            verify(clock.text !== before);
+        } finally {
+            AppController.stopTaskTimer(last);
+            w.revBump();
+        }
+        verify(!body(w).active && start.visible);
+    }
+    function test_06_dashboard_updates_while_open() {
+        Workspace.enterEdit();
+        const draft = AppController.newTaskDraft("todo");
+        draft.title = "Count this task immediately";
+        draft._isNew = true;
+        try {
+            const id = Workspace.addCustomPage("Dashboard", "columns", "");
+            Workspace.addWidget(id, "pulse", {});
+            const dash = createTemporaryQmlObject('import TodoCpp; CustomDashboardView { width:900; height:600 }', host);
+            dash.pageId = id;
+            tryVerify(() => dash.needsSummary && dash.summary.open > 0);
+            const count = dash.summary.open;
+            verify(AppController.saveTask(draft));
+            tryVerify(() => dash.summary.open === count + 1);
+            AppController.moveTask(draft.id, "done");
+            tryVerify(() => dash.summary.open === count);
+        } finally {
+            if (AppController.taskById(draft.id).id) AppController.deleteTask(draft.id);
+            Workspace.cancelDraft();
+        }
+    }
+    function test_06a_both_sync_widgets_follow_the_configured_destination() {
+        const card = widget("gitStatus", {});
+        const shortcut = widget("actionButton", {action:"sync.git"});
+        const button = findChild(shortcut, "studio-action-button");
+        const remote = "https://example.invalid/team/tabless.git";
+        compare(body(card).st.remote, "");
+        compare(button.sync.remote, "");
+        try {
+            AppController.setGitSyncRemote(remote);
+            card.revBump();
+            shortcut.revBump();
+            compare(body(card).st.remote, remote);
+            compare(button.sync.remote, remote);
+        } finally {
+            AppController.setGitSyncRemote("");
+        }
+        card.revBump();
+        shortcut.revBump();
+        compare(body(card).st.remote, "");
+        compare(button.sync.remote, "");
     }
     function test_07_widget_review_keeps_drafts_in_their_profiles_and_clears_only_the_saved_line() {
         const w = widget("quickAdd", {defaultPriority:"P1"});

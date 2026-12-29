@@ -20,8 +20,7 @@ QtObject {
     readonly property var nextSteps: state.checklist.filter(item => !item.done)
         .concat(state.checklist.filter(item => item.done))
     readonly property string breadcrumb: {
-        void(state.breadcrumbRevision);
-        if (!state.enabled || !state.taskId) return "";
+        if (state.breadcrumbRevision < 0 || !state.enabled || !state.taskId) return "";
         return String(AppController.contextBreadcrumb(state.taskId, state.profileId).note || "");
     }
 

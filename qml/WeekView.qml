@@ -612,9 +612,8 @@ Item {
     // once with the old week's input and again when that caught up — and
     // every extra run of eventDays rebuilt all the event delegates (TIME-18).
     function buildSpans() {
-        const _e = root.eventRev;
         const start = root.weekStart;
-        if (!start || !start.getFullYear) return [];
+        if (root.eventRev < 0 || !start || !start.getFullYear) return [];
         // A day either side of the week: a timed event that crosses midnight
         // reaches in from the Sunday before, and out into the Monday after.
         const from = new Date(start.getFullYear(), start.getMonth(), start.getDate() - 1);
@@ -701,7 +700,7 @@ Item {
     readonly property var eventDays: buildEventDays()
 
     function buildDays() {
-        const _t = root.taskRev;
+        if (root.taskRev < 0) return [];
         const ev = root.eventDays;
         const start = ev.weekStart;
         const colOf = ev.colOf;

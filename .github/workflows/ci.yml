@@ -293,12 +293,13 @@ jobs:
 
       # macOS: build the .app bundle + tests to validate the native bundle,
       # Objective-C++ Carbon hotkey backend, and tray-fallback notifications
-      # (HEAP-68). Qt 6.8.1 to match Linux.
+      # (HEAP-68). Keep Qt in sync with package-macos. Qt 6.9.1 still links
+      # the removed AGL framework even when the SDK has no such library.
       - name: Install Qt6 (macos)
         if: runner.os == 'macOS'
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.9.3"
           cache: true
           modules: qtnetworkauth
 

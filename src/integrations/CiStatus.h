@@ -1,5 +1,7 @@
 #pragma once
 
+#include "markdown/TerminalText.h"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QJsonArray>
@@ -338,10 +340,9 @@ inline QString logTail(const QByteArray& raw, int lines = kLogTailLines) {
   if(lines < 1) {
     return {};
   }
-  static const QRegularExpression kAnsi(QStringLiteral(R"(\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07)"));
   static const QRegularExpression kSection(QStringLiteral(R"(section_(?:start|end):\d+:[A-Za-z0-9_.-]+(?:\[[^\]]*\])?\r?)"));
   QString text = QString::fromUtf8(raw);
-  text.remove(kAnsi);
+  heap::terminal::stripFormatting(text);
   text.remove(kSection);
   text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   QStringList tail;

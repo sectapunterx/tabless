@@ -45,14 +45,12 @@ FocusScope {
     property bool _isDraft: false
     property string masterId: ""
     property var originalDate: undefined
-    readonly property string sourceCalendar: root.opened
+    readonly property string sourceCalendar: root._sourceRevision >= 0 && root.opened
         ? AppController.subscriptionNameOf(root.eventId.length > 0 ? root.eventId : root.masterId) : ""
     readonly property bool readOnly: root.sourceCalendar.length > 0
     property int _sourceRevision: 0
-    readonly property var external: {
-        const revision = root._sourceRevision;
-        return root.readOnly ? AppController.calendarActions(root.eventId) : ({});
-    }
+    readonly property var external: root._sourceRevision >= 0 && root.readOnly
+        ? AppController.calendarActions(root.eventId) : ({})
     readonly property bool canChange: !!(root.external.actions && root.external.actions.length)
     property string pendingAction: ""
     property string pendingVersion: ""

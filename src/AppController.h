@@ -754,14 +754,9 @@ class AppController : public QObject {
   Q_INVOKABLE QVariantList describeAttachments(const QVariantList& attachments) const;
   Q_INVOKABLE QVariantList markdownAttachments(const QString& markdown) const;
   Q_INVOKABLE QVariantMap attachmentRemoval(const QString& markdown, const QString& id) const;
-  // Opens a stored file in its default application. Returns "opened",
-  // "confirm" (a type that runs something: ask, then call again with
-  // confirmed), "missing" or "invalid".
-  // A table or a text file (.csv .tsv .xlsx .txt .log) returns "view": the
-  // app shows it itself (attachmentPreview, APP-315).
-  Q_INVOKABLE QString openAttachment(const QString& id, bool confirmed = false);
-  // The same file in its own application, for the viewer's "open outside".
-  Q_INVOKABLE bool openAttachmentExternally(const QString& id);
+  // Supported text and tables open locally ("view"). External launches
+  // including from that viewer can require a second, confirmed request.
+  Q_INVOKABLE QString openAttachment(const QString& id, bool confirmed = false, bool outside = false);
   // What the in-app viewer shows (APP-315): { kind: "table" | "text" | "none",
   // name, sheets: [{ name, rows: [[cell…]…], total, columns }], text,
   // language ("log" for a log), truncated, error }. At most a few thousand

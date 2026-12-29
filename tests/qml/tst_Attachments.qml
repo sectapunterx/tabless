@@ -159,6 +159,32 @@ TestCase {
         viewer.close();
     }
 
+    function test_trace_previews_locally_and_escape_cancels_only_the_outside_open() {
+        const files = AppController.importAttachments([Qt.resolvedUrl("../fixtures/attachments/build.trace")]);
+        compare(files.length, 1);
+        const file = files[0];
+        compare(AppController.openAttachment(file.id), "view");
+        const viewer = make('import TodoCpp; FileViewerDialog {}');
+        viewer.show(file.id, file.name, {});
+        tryCompare(viewer, "opened", true);
+        tryVerify(() => !viewer.reading);
+        compare(viewer.preview.language, "log");
+        verify(viewer.preview.text.includes("ERROR compiler"));
+        const outside = findChild(viewer.header, "file-viewer-outside");
+        verify(outside && outside.visible);
+        outside.forceActiveFocus(Qt.TabFocusReason);
+        keyClick(Qt.Key_Return);
+        tryVerify(() => viewer._openPrompt && viewer._openPrompt.opened);
+        compare(viewer._openPrompt.attId, file.id);
+        keyClick(Qt.Key_Escape);
+        tryCompare(viewer._openPrompt, "visible", false);
+        verify(viewer.opened);
+        viewer.openOutside();
+        tryCompare(viewer._openPrompt, "opened", true);
+        viewer.close();
+        tryCompare(viewer._openPrompt, "visible", false);
+    }
+
     function test_editor_script_asks_before_opening() {
         const id = newTask("att script probe");
         const te = make('import TodoCpp; TaskEditor { }');

@@ -32,6 +32,7 @@
 #include <QJsonObject>
 #include <QMimeData>
 #include <QStandardPaths>
+#include <QStringEncoder>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
@@ -584,6 +585,10 @@ TEST_F(AttachmentAppTest, ExplicitLogImportRecognisesTextTraceAndRotatedFilesAnd
     ASSERT_EQ(result.size(), 1);
     const auto file = result.first().toMap();
     EXPECT_TRUE(file["ref"].toString().startsWith(QStringLiteral("\x60\x60\x60log\nDEBUG")));
+    EXPECT_EQ(file["name"].toString(), name);
+    EXPECT_EQ(app_->openAttachment(file["id"].toString()), QStringLiteral("view"));
+    EXPECT_EQ(app_->attachmentPreview(file["id"].toString()).value("language").toString(), QStringLiteral("log"));
+    EXPECT_TRUE(opened_.isEmpty());
     QFile stored(app_->attachmentPath(file["id"].toString()));
     ASSERT_TRUE(stored.open(QIODevice::ReadOnly));
     EXPECT_EQ(stored.readAll(), bytes);
@@ -591,6 +596,67 @@ TEST_F(AttachmentAppTest, ExplicitLogImportRecognisesTextTraceAndRotatedFilesAnd
   const auto ordinary = app_->importAttachments(urls({write(QStringLiteral("other.txt"), "plain")}), true);
   ASSERT_EQ(ordinary.size(), 1);
   EXPECT_FALSE(ordinary.first().toMap()["ref"].toString().contains("\x60\x60\x60log"));
+}
+
+TEST_F(AttachmentAppTest, WindowsLogEncodingsAndTerminalFormattingAreReadableInTheNoteAndTheViewer) {
+  const auto head = QStringLiteral("INFO — окно открыто 🎯\r\n");
+  const auto tail = QStringLiteral(
+      "\x1b[31mERROR\x1b[0m проверка №1 🧪\r\n"
+      "\x1b]8;;https://example.invalid/build\x1b\\Путь\x1b]8;;\x1b\\ к сборке\r\n");
+  for(const auto codec : {QStringConverter::Utf8,
+                          QStringConverter::Utf16LE,
+                          QStringConverter::Utf16BE,
+                          QStringConverter::Utf32LE,
+                          QStringConverter::Utf32BE}) {
+    for(const bool longRun : {false, true}) {
+      QStringEncoder encoder(codec, QStringConverter::Flag::WriteBom);
+      const auto body = head + (longRun ? QStringLiteral("INFO проверка строки\r\n").repeated(13000) : QString()) + tail;
+      const QByteArray bytes = encoder.encode(body);
+      const auto result = app_->importAttachments(urls({write(QStringLiteral("console.log"), bytes)}), true);
+      ASSERT_EQ(result.size(), 1);
+      const auto file = result.first().toMap();
+      const auto ref = file.value("ref").toString();
+      EXPECT_EQ(file.value("previewClipped").toBool(), longRun);
+      EXPECT_TRUE(ref.contains(QStringLiteral("INFO — окно открыто 🎯\n")));
+      EXPECT_TRUE(ref.contains(QStringLiteral("ERROR проверка №1 🧪\nПуть к сборке\n")));
+      EXPECT_FALSE(ref.contains(QChar(0x1b)));
+      EXPECT_FALSE(ref.contains(QChar::ReplacementCharacter));
+      const auto id = file.value("id").toString();
+      const auto viewer = app_->attachmentPreview(id);
+      EXPECT_EQ(viewer.value("language").toString(), QStringLiteral("log"));
+      const auto display = viewer.value("text").toString();
+      EXPECT_TRUE(display.startsWith(QStringLiteral("INFO — окно открыто 🎯\n")));
+      if(!longRun) {
+        EXPECT_TRUE(display.contains(QStringLiteral("ERROR проверка №1 🧪\nПуть к сборке\n")));
+      }
+      QFile stored(app_->attachmentPath(id));
+      ASSERT_TRUE(stored.open(QIODevice::ReadOnly));
+      EXPECT_EQ(stored.readAll(), bytes);
+    }
+  }
+}
+
+TEST_F(AttachmentAppTest, ExplicitLogImportKeepsTheFileNameAndFormatOnReopenEvenWithOneLine) {
+  const auto result = app_->importAttachments(urls({write(QStringLiteral("crash.txt"), "HTTP failure")}), true, true);
+  ASSERT_EQ(result.size(), 1);
+  const auto file = result.first().toMap();
+  const auto id = file.value("id").toString();
+  EXPECT_EQ(file.value("name").toString(), QStringLiteral("crash.txt"));
+  EXPECT_EQ(app_->openAttachment(id), QStringLiteral("view"));
+  EXPECT_EQ(app_->attachmentPreview(id).value("language").toString(), QStringLiteral("log"));
+  const auto trace = app_->importAttachments(urls({write(QStringLiteral("program.out"), "one line")}));
+  ASSERT_EQ(trace.size(), 1);
+  const auto out = trace.first().toMap().value("id").toString();
+  EXPECT_EQ(app_->openAttachment(out), QStringLiteral("view"));
+  EXPECT_EQ(app_->openAttachment(out, false, true), QStringLiteral("confirm"));
+  EXPECT_TRUE(opened_.isEmpty());
+  EXPECT_EQ(app_->openAttachment(out, true, true), QStringLiteral("opened"));
+  EXPECT_EQ(opened_.size(), 1);
+  att::setShellForTesting([](const QString&, bool) {
+    return false;
+  });
+  EXPECT_EQ(app_->openAttachment(out, true, true), QStringLiteral("failed"));
+  EXPECT_FALSE(app_->revealAttachment(out));
 }
 
 TEST_F(AttachmentAppTest, LargeAsyncImportsDoNotOverwriteTheNextTaskOrTheNextProfile) {

@@ -29,8 +29,10 @@ workflow refuses to publish if the two disagree.
   The tag name is used verbatim for the release and artifact names. A guard in
   the `meta` job fails the run if the tag's numeric core (`1.2.3`) does not
   equal the CMake version. The workflow publishes a pre-release first.
-  After the full test suite passes, promotion marks the release as latest
-  and makes it visible to the in-app updater.
+  Place optional highlights in `docs/releases/vX.Y.Z.md` before tagging.
+  Stable versions require all three packaging jobs. After the full test suite
+  passes, promotion verifies the four uploaded desktop files and `SHA256SUMS`
+  before making the release visible to the in-app updater.
 
 - **Pre-release:** push a hyphenated tag such as `v1.2.3-rc.1` (its core must
   still match CMake). It is published but flagged **pre-release** and kept off
@@ -70,7 +72,7 @@ workflow refuses to publish if the two disagree.
 | Windows  | `…-windows-portable.zip` | CMake `portable` target (windeployqt bundle) |
 | Windows  | `…-windows-setup.exe`    | Inno Setup ([`installer/tabless.iss`](../installer/tabless.iss)) wrapping the portable bundle. Asks for all users (Program Files, admin; the default) or only for me (no elevation), and always lets you pick the folder |
 | Linux    | `…-linux-x86_64.AppImage`| `linuxdeploy` + the Qt plugin over a Qt 6.9.1 build (install-qt-action), smoke-tested in a clean `ubuntu:24.04` ([`packaging/linux/smoke-appimage.sh`](../packaging/linux/smoke-appimage.sh)) |
-| macOS    | `…-macos.dmg`            | `macdeployqt` → `hdiutil` drag-to-Applications dmg, **ad-hoc codesigned** (Developer ID + notarized when signing secrets are set) |
+| macOS    | `…-macos.dmg`            | Qt 6.9.3 and `macdeployqt` → `hdiutil` drag-to-Applications dmg, **ad-hoc codesigned** (Developer ID + notarized when signing secrets are set) |
 
 Every asset is listed in `SHA256SUMS` and, in the same form, in a collapsed
 "SHA-256 checksums" block of the release notes; each also has a build-provenance

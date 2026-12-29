@@ -59,6 +59,8 @@ TestCase {
             compare(pill.checklist[0].text, "F");
             compare(pill.ckDone, 5);
             compare(findChild(pill, "focus-pill-status").text, "check artifacts");
+            AppController.saveContextBreadcrumb(id, "reopen deployment");
+            tryCompare(findChild(pill, "focus-pill-status"), "text", "reopen deployment");
             // The state is filled synchronously. The floating window can
             // still be waiting for its own first layout and expose event.
             const timer = findChild(pill, "focus-pill-timer");

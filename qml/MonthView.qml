@@ -124,7 +124,7 @@ Item {
     readonly property int anchorMonth: anchorDate.getMonth()
 
     function buildCells() {
-        const _t = root.taskRev; const _e = root.eventRev;   // track for reactivity
+        if (root.taskRev < 0 || root.eventRev < 0) return [];
         const start = gridStart;
         const n = rows * 7;
         const cells = [];

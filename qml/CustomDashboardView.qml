@@ -73,10 +73,10 @@ FocusScope {
     // no background work, even when the editor leaves them instantiated.
     readonly property bool needsSummary: visible && Array.prototype.some.call(widgets, w => ["pulse","progressRing","gitStatus"].includes(w.type))
     readonly property bool timeDependent: needsSummary || (visible && Array.prototype.some.call(widgets, w => ["dayPlan","waits"].includes(w.type)))
-    readonly property var summary: {
-        void(_rev);
-        return needsSummary ? AppController.widgetTaskPage({type:"summary"},0,0) : ({});
-    }
+    // qmlcachegen can discard an unused read of _rev and leave saved pages
+    // showing the counts from when they were opened.
+    readonly property var summary: root.needsSummary && root._rev >= 0
+                                   ? AppController.widgetTaskPage({type:"summary"},0,0) : ({})
     function refreshSoon() {
         if (visible && !refresh.running) refresh.start();
     }

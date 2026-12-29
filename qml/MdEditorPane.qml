@@ -190,7 +190,7 @@ Item {
                     // kept the old title after every rename.
                     textFormat: Text.PlainText
                     text: {
-                        const _r = root._titleRev;
+                        if (root._titleRev < 0) return "";
                         const m = AppController.docPages;
                         const r = m.roleOf("title");
                         const at = m.indexOfId(root.pageId);

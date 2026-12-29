@@ -9,6 +9,7 @@
 #include "markdown/TableImport.h"
 #include "markdown/TablePaste.h"
 #include "markdown/TableText.h"
+#include "markdown/TerminalText.h"
 #include "markdown/Xlsx.h"
 #include "notes/FindMatches.h"
 #include "notify/NotificationCenter.h"
@@ -36,6 +37,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace att = heap::attachments;
@@ -62,6 +64,8 @@ const QHash<QString, AttText>& attTable() {
       {"attached.undo", {"Attachment undone: %1", "Вложение отменено: %1"}},
       {"removed", {"Detached %1 from %2", "«%1» откреплён от %2"}},
       {"removed.undo", {"Reattached %1 to %2", "«%1» снова прикреплён к %2"}},
+      {"open.failed", {"The system could not open this file.", "Система не смогла открыть файл."}},
+      {"reveal.failed", {"The system could not show the file in its folder.", "Система не смогла показать файл в папке."}},
       {"missing", {"%1 is no longer in the attachments folder", "«%1» больше нет в папке вложений"}},
       {"pasted", {"pasted-%1.png", "вставка-%1.png"}},
       {"export.omitted",
@@ -117,20 +121,24 @@ FileKind kindOf(const QString& name) {
   return FileKind::Other;
 }
 
-// A text file's characters: UTF-8 (its BOM dropped), else the system's
-// code page (a csv from Excel on a Russian Windows is cp1251).
-QString decodeText(const QByteArray& bytes) {
-  QByteArray b = bytes;
-  if(b.startsWith("\xEF\xBB\xBF")) {
-    b.remove(0, 3);
+// PowerShell and Windows applications also write UTF-16/32 logs. A BOM
+// determines the encoding for the whole file, including the tail excerpt.
+using TextEncoding = QStringConverter::Encoding;
+
+QString decodeText(const QByteArray& bytes, std::optional<TextEncoding> encoding = {}) {
+  const auto codec = encoding ? encoding : QStringConverter::encodingForData(bytes);
+  if(codec && *codec != QStringConverter::Utf8) {
+    QStringDecoder wide(*codec, QStringDecoder::Flag::Stateless);
+    return wide.decode(bytes);
   }
   QStringDecoder utf8(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
-  QString s = utf8.decode(b);
-  if(!utf8.hasError()) {
-    return s;
+  QString text = utf8.decode(bytes);
+  if(!utf8.hasError() || codec) {
+    return text;
   }
+  // Old text exports without a BOM can use the system code page.
   QStringDecoder system(QStringDecoder::System);
-  return system.decode(b);
+  return system.decode(bytes);
 }
 
 // Reserve room for the end of the run: CI errors often occur after many
@@ -142,8 +150,10 @@ QString logPreview(QFile& file, const QString& gap, bool& clipped) {
   if(!file.open(QIODevice::ReadOnly)) {
     return {};
   }
-  const auto decode = [](const QByteArray& bytes) {
-    return decodeText(bytes).replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  const auto decode = [](const QByteArray& bytes, std::optional<TextEncoding> encoding = {}) {
+    auto text = decodeText(bytes, encoding);
+    heap::terminal::stripFormatting(text);
+    return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
   };
   QString start;
   QString end;
@@ -157,30 +167,52 @@ QString logPreview(QFile& file, const QString& gap, bool& clipped) {
     if(head.size() != kBytes / 2 || tail.size() != kBytes / 2) {
       return {};
     }
-    if(const auto last = head.lastIndexOf('\n'); last >= 0) {
-      head.truncate(last + 1);
+    const auto encoding = QStringConverter::encodingForData(head);
+    if(encoding && *encoding != QStringConverter::Utf8) {
+      // The byte budget is a multiple of four. Use character boundaries,
+      // not a byte search for 0x0a inside a multibyte character.
+      const bool utf32 = *encoding == QStringConverter::Utf32LE || *encoding == QStringConverter::Utf32BE;
+      if(file.size() % (utf32 ? 4 : 2) != 0) {
+        return {};
+      }
+      start = decode(head, encoding);
+      end = decode(tail, encoding);
+      if(const auto last = start.lastIndexOf(QLatin1Char('\n')); last >= 0) {
+        start.truncate(last + 1);
+      } else if(!start.isEmpty() && (start.back().isHighSurrogate() || start.back() == QChar::ReplacementCharacter)) {
+        start.chop(1);
+      }
+      if(const auto first = end.indexOf(QLatin1Char('\n')); first >= 0 && first + 1 < end.size()) {
+        end.remove(0, first + 1);
+      } else if(!end.isEmpty() && (end.front().isLowSurrogate() || end.front() == QChar::ReplacementCharacter)) {
+        end.remove(0, 1);
+      }
     } else {
-      // Discard the boundary codepoint if it can be incomplete.
-      qsizetype i = head.size() - 1;
-      while(i > 0 && (static_cast<unsigned char>(head.at(i)) & 0xc0) == 0x80) {
-        --i;
+      if(const auto last = head.lastIndexOf('\n'); last >= 0) {
+        head.truncate(last + 1);
+      } else {
+        // Discard the boundary codepoint if it can be incomplete.
+        qsizetype i = head.size() - 1;
+        while(i > 0 && (static_cast<unsigned char>(head.at(i)) & 0xc0) == 0x80) {
+          --i;
+        }
+        if(static_cast<unsigned char>(head.at(i)) >= 0xc0) {
+          head.truncate(i);
+        }
       }
-      if(static_cast<unsigned char>(head.at(i)) >= 0xc0) {
-        head.truncate(i);
+      const auto first = tail.indexOf('\n');
+      if(first >= 0 && first + 1 < tail.size()) {
+        tail.remove(0, first + 1);
+      } else {
+        qsizetype i = 0;
+        while(i < tail.size() && (static_cast<unsigned char>(tail.at(i)) & 0xc0) == 0x80) {
+          ++i;
+        }
+        tail.remove(0, i);
       }
+      start = decode(head);
+      end = decode(tail);
     }
-    const auto first = tail.indexOf('\n');
-    if(first >= 0 && first + 1 < tail.size()) {
-      tail.remove(0, first + 1);
-    } else {
-      qsizetype i = 0;
-      while(i < tail.size() && (static_cast<unsigned char>(tail.at(i)) & 0xc0) == 0x80) {
-        ++i;
-      }
-      tail.remove(0, i);
-    }
-    start = decode(head);
-    end = decode(tail);
   } else {
     start = decode(file.read(kBytes));
     split = start.count(QLatin1Char('\n')) + (start.endsWith(QLatin1Char('\n')) ? 0 : 1) > kLines;
@@ -428,7 +460,14 @@ AttachmentBatch prepareAttachments(
     if(path.isEmpty()) {
       continue;
     }
-    const att::AddResult r = store.addFile(path, {}, att::kMaxFileBytes, expected);
+    const auto name = QFileInfo(path).fileName();
+    // The viewer may be opened from just a Markdown reference. Keep an
+    // unambiguous log suffix on disk for explicit text imports and numeric
+    // rotations. The original display name and the bytes remain intact.
+    const auto kind = kindOf(name);
+    const bool logSuffix = (forceLog && kind == FileKind::Text) || (kind == FileKind::Log && QFileInfo(name).suffix().at(0).isDigit());
+    auto r = store.addFile(path, logSuffix ? name + QStringLiteral(".log") : name, att::kMaxFileBytes, expected);
+    r.attachment.name = name;
     if(!r.ok()) {
       batch.warnings << att::errorText(r.error, QFileInfo(path).fileName(), ru);
       continue;
@@ -814,7 +853,7 @@ QVariantMap AppController::attachmentRemoval(const QString& markdown, const QStr
   return {{"from", static_cast<int>(from)}, {"to", static_cast<int>(to)}, {"text", between}, {"count", count}};
 }
 
-QString AppController::openAttachment(const QString& id, bool confirmed) {
+QString AppController::openAttachment(const QString& id, bool confirmed, bool outside) {
   const att::Store store(attachmentsDir());
   if(!att::isValidId(id)) {
     return QStringLiteral("invalid");
@@ -823,26 +862,19 @@ QString AppController::openAttachment(const QString& id, bool confirmed) {
     emit toast(attText("missing").arg(id), QStringLiteral("warning"));
     return QStringLiteral("missing");
   }
-  // The same rule links follow (LinkConfirmDialog): anything that would run
-  // rather than show is asked about first. The id carries the extension the
-  // shell decides by.
+  // Viewing a log (including .out and .trace) never invokes the shell.
+  // An explicit external open goes through the same gate from every menu.
+  if(!outside && kindOf(id) != FileKind::Other) {
+    return QStringLiteral("view");
+  }
   if(!confirmed && att::needsOpenConfirmation(id)) {
     return QStringLiteral("confirm");
   }
-  // Tables and text the app reads itself (APP-315).
-  if(kindOf(id) != FileKind::Other) {
-    return QStringLiteral("view");
+  if(!att::shell(store.pathFor(id), false)) {
+    emit toast(attText("open.failed"), QStringLiteral("warning"));
+    return QStringLiteral("failed");
   }
-  att::shell(store.pathFor(id), false);
   return QStringLiteral("opened");
-}
-
-bool AppController::openAttachmentExternally(const QString& id) {
-  const att::Store store(attachmentsDir());
-  if(!att::isValidId(id) || !store.contains(id)) {
-    return false;
-  }
-  return att::shell(store.pathFor(id), false);
 }
 
 QVariantMap AppController::findTextWindow(const QString& text, const QString& query, bool sensitive, int anchor, int ordinal) const {
@@ -891,6 +923,9 @@ att::AttachmentPages readAttachment(const QString& dir, const QString& id, bool 
     }
     auto text = decodeText(bytes);
     const auto log = kind == FileKind::Log || heap::md::looksLikeLog(text.left(128LL * 1024));
+    if(log) {
+      heap::terminal::stripFormatting(text);
+    }
     pages.setText(std::move(text), log);
   }
   return pages;
@@ -1014,7 +1049,11 @@ bool AppController::revealAttachment(const QString& id) {
     }
     return false;
   }
-  return att::shell(store.pathFor(id), true);
+  if(!att::shell(store.pathFor(id), true)) {
+    emit toast(attText("reveal.failed"), QStringLiteral("warning"));
+    return false;
+  }
+  return true;
 }
 
 QString AppController::attachmentPath(const QString& id) const {

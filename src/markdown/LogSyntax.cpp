@@ -1,4 +1,5 @@
 #include "markdown/LogSyntax.h"
+#include "markdown/TerminalText.h"
 
 #include <QRegularExpression>
 
@@ -14,7 +15,14 @@ bool isLogLanguage(const QString& language) {
 }
 
 bool looksLikeLog(const QString& text) {
-  const QStringView sample = QStringView(text).left(16384);
+  const auto prefix = QStringView(text).left(16384);
+  QString plain;
+  QStringView sample = prefix;
+  if(prefix.contains(QChar(0x1b))) {
+    plain = prefix.toString();
+    heap::terminal::stripFormatting(plain);
+    sample = plain;
+  }
   if(!sample.contains(QLatin1Char('\n'))) {
     return false;
   }
@@ -54,6 +62,7 @@ bool looksLikeLog(const QString& text) {
 }
 
 QString logMarkdown(QString text, bool literal) {
+  heap::terminal::stripFormatting(text);
   text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
   static const QRegularExpression fence(QStringLiteral("^[ \\t]*(?:```|~~~)"), QRegularExpression::MultilineOption);

@@ -488,10 +488,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   package-macos:
     name: Package (macOS)
-    # Re-enabled in HEAP-68: the earlier failure was install-qt-action on Qt
-    # 6.7.* / macos-14; 6.9.1 provisions fine (same version now used across CI),
-    # and the .app bundle (Info.plist + Carbon hotkey) builds there. Qt 6.9+ is
-    # required for the browser-OAuth device flow (QOAuth2DeviceAuthorizationFlow).
+    # Match the macOS CI SDK. Qt 6.9.3 supports the device flow and no
+    # longer links the AGL framework removed from the macOS 26 SDK.
     needs: meta
     runs-on: macos-26
     timeout-minutes: 60
@@ -519,7 +517,7 @@ jobs:
         # OAuth flow needs, so it must be requested explicitly.
         uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
         with:
-          version: "6.9.1"
+          version: "6.9.3"
           modules: qtnetworkauth
 
       - name: Build QtKeychain for this Qt SDK
@@ -530,7 +528,7 @@ jobs:
 
       # arm64 (native to macos-26). CMAKE_OSX_DEPLOYMENT_TARGET pins the Mach-O
       # `minos` to match Info.plist's LSMinimumSystemVersion (12.0) — otherwise it
-      # is stamped from the runner SDK (15), silently blocking macOS 12/13 users.
+      # is stamped from the runner SDK, silently blocking macOS 12/13 users.
       - name: Configure & build
         # Baked-in OAuth app credentials for one-click browser sign-in. CMake reads
         # these from the environment and writes a generated header into the build
@@ -674,16 +672,15 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   publish:
     name: Publish release
-    # Wait for macOS (so its .dmg is uploaded before we gather artifacts) but
-    # don't let it block the release: as long as Windows + Linux packaged, we
-    # publish whatever artifacts exist. A macOS failure no longer sinks the
-    # whole release (it did twice before).
+    # The stable site and updater need all desktop packages. A preview
+    # tag may still be shared while a macOS runner is unavailable.
     needs: [meta, package-windows, package-linux, package-macos]
     # release=true only for a pushed tag, so a manual (workflow_dispatch) run
     # never publishes — its artifacts stay attached to the run as a test build.
     if: >-
       ${{ always() && needs.meta.result == 'success'
           && needs.meta.outputs.release == 'true'
+          && (needs.meta.outputs.prerelease == 'true' || needs.package-macos.result == 'success')
           && needs.package-windows.result == 'success'
           && needs.package-linux.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -750,11 +747,24 @@ jobs:
         with:
           subject-path: dist/*
 
+      - name: Read the release notes from the tagged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-source
+          sparse-checkout: docs/releases
+          persist-credentials: false
+
       - name: Release notes preamble
         env:
           REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           {
+            notes="release-source/docs/releases/$TAG.md"
+            if [ -f "$notes" ]; then
+              cat "$notes"
+              echo
+            fi
             if [ "$MACOS_NOTARIZED" != "true" ] && compgen -G 'dist/*.dmg' > /dev/null; then
               echo "> **macOS** — the app uses an ad-hoc signature and lacks Apple notarization."
               echo
@@ -942,6 +952,29 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Verify the uploaded packages before offering the update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/tabless-release.json"
+          python3 - "$TAG" "$RUNNER_TEMP/tabless-release.json" <<'PY'
+          import json, sys
+
+          tag, path = sys.argv[1:]
+          with open(path, encoding="utf-8") as f:
+              release = json.load(f)
+          if release["tag_name"] != tag or release["draft"]:
+              raise SystemExit("Expected the published release for " + tag)
+          expected = ["SHA256SUMS"]
+          expected += [f"tabless-{tag}-{suffix}" for suffix in (
+              "windows-setup.exe", "windows-portable.zip", "linux-x86_64.AppImage", "macos.dmg"
+          )]
+          for name in expected:
+              matches = [a for a in release["assets"] if a["name"] == name]
+              if len(matches) != 1 or matches[0]["state"] != "uploaded" or matches[0]["size"] <= 0:
+                  raise SystemExit(f"Cannot promote {tag}. Check the upload of {name}.")
+          PY
       - name: Make the release the latest
         env:
           GH_TOKEN: ${{ github.token }}

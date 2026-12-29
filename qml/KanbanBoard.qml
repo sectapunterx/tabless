@@ -1142,10 +1142,9 @@ Item {
                     // cap would make a drag silently do nothing, which reads
                     // as a bug rather than as a rule.
                     readonly property int wipLimit: {
-                        void(AppController.devTools.wipCycleTime);
-                        void(AppController.devTools.softWipDefault);
-                        void(AppController.statuses);
-                        return col.swip > 0 ? col.swip : AppController.effectiveWipLimit(col.statusId);
+                        if (col.swip > 0) return col.swip;
+                        if (!AppController.statuses.length || AppController.devTools.wipCycleTime === false) return 0;
+                        return AppController.effectiveWipLimit(col.statusId);
                     }
                     // The column's real load, not what a filter leaves on
                     // screen (IDIOT-TASKS-12).

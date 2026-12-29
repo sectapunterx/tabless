@@ -635,19 +635,19 @@ Rectangle {
             Behavior on color { ColorAnimation { duration: Theme.durTap; easing.type: Theme.easeEnter } }
             border.color: Theme.accent
             border.width: 1
-            property int _tick: 0
+            property double _nowMs: Date.now()
             Timer {
                 interval: 1000
                 repeat: true
                 running: immersionPill.visible && AppController.immersion && AppController.appActive
                          && (!root.Window.window || (root.Window.window.visible && root.Window.window.visibility !== Window.Minimized))
-                onTriggered: immersionPill._tick++
+                triggeredOnStart: true
+                onTriggered: immersionPill._nowMs = Date.now()
             }
             function _elapsed() {
-                immersionPill._tick;
                 const start = AppController.immersionStartedAt;
                 if (!start || !start.getTime) return "0:00";
-                return I18n.fmtElapsed((Date.now() - start.getTime()) / 1000);
+                return I18n.fmtElapsed((immersionPill._nowMs - start.getTime()) / 1000);
             }
             RowLayout {
                 id: immersionRow

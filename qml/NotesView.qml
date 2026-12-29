@@ -536,8 +536,10 @@ Item {
         function onModelReset() { meetingTick.bump(); }
     }
     readonly property var _linkedMeeting: {
-        const revision = meetingTick.rev;
-        if (!meetingTick.active || !root._loadedNoteId || root._loadedNoteId !== AppController.activeNoteId
+        // Use the revision in the result. AOT drops an unused read and
+        // misses links registered after the new note became active.
+        if (meetingTick.rev < 0 || !meetingTick.active || !root._loadedNoteId
+                || root._loadedNoteId !== AppController.activeNoteId
                 || root._loadedProfileId !== AppController.activeProfileId) return ({});
         return AppController.meetingForNote(root._loadedNoteId);
     }

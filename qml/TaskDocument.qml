@@ -865,10 +865,7 @@ FocusScope {
     // My timer, the running session included (a minute at a time).
     property int _clockTick: 0
     readonly property int _timerSeconds: {
-        void(root._clockTick);
-        void(AppController.appActive);
-        void(root.opened);
-        if (!root._exists) return 0;
+        if (root._clockTick < 0 || !root._exists) return 0;
         return root.task.isTiming ? Math.max(0, AppController.elapsedSecondsFor(root.taskId))
                                   : Math.max(0, Number(root.task.trackedSeconds || 0));
     }
@@ -876,6 +873,7 @@ FocusScope {
         interval: (60 - (root._timerSeconds % 60)) * 1000
         repeat: true
         running: !!root.task.isTiming && root.opened && AppController.appActive
+        onRunningChanged: if (running) root._clockTick++
         onTriggered: root._clockTick++
     }
     readonly property int _timerMin: Math.floor(root._timerSeconds / 60)

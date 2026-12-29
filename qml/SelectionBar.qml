@@ -20,7 +20,8 @@ Rectangle {
     readonly property bool compact: bar.room < Theme.px(bar.foldedCount ? 936 : 816)
     readonly property bool tiny: bar.room < Theme.px(bar.foldedCount ? 604 : 494)
     readonly property bool showHints: Style.keyHints && bar.room >= Theme.px(bar.foldedCount ? 1420 : 1280)
-    readonly property var bindings: bar.showHints && bar.visible ? KeyRules.preferredBindings(AppController.shortcuts) : ({})
+    // Narrow bars put the same current shortcut in the tooltip.
+    readonly property var bindings: bar.visible ? KeyRules.preferredBindings(AppController.shortcuts) : ({})
     function hint(action) {
         return AppController.keyText(bar.bindings[action] || "");
     }
@@ -33,11 +34,8 @@ Rectangle {
         return keys.join(" ").length < 13 ? keys.join(" ") : "";
     }
     property int _archiveRevision: 0
-    readonly property int archivedCount: {
-        void bar._archiveRevision;
-        void AppController.selectedTaskIds;
-        return AppController.selectionCount > 0 ? AppController.selectedArchivedCount() : 0;
-    }
+    readonly property int archivedCount: bar._archiveRevision >= 0 && AppController.selectedTaskIds.length > 0
+                                         ? AppController.selectedArchivedCount() : 0
     readonly property bool restoring: bar.archivedCount > 0
     readonly property string archiveTitle: bar.restoring
         ? I18n.t("selection.bar.unarchive") + (bar.archivedCount !== AppController.selectionCount ? " · " + bar.archivedCount : "")
@@ -214,7 +212,9 @@ Rectangle {
             anchors.fill: parent
             anchors.margins: -Theme.spXs
             label: act.text
-            showTip: false
+            tip: act.text + "  " + act.keys
+            showTip: !bar.showHints && act.keys.length > 0
+            Accessible.description: act.keys
             onActivated: act.activated()
         }
     }

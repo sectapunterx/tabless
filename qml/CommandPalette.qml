@@ -1649,16 +1649,13 @@ Popup {
                 readonly property bool isTask: entry.kind === "task" && (!entry.profileId || entry.profileId === AppController.activeProfileId)
                 readonly property bool isNote: entry.kind === "note"
                 readonly property var taskData: {
-                    void(root._previewRev);
-                    return isTask && entry.taskId ? (AppController.taskById(entry.taskId) || ({})) : ({});
+                    return root._previewRev >= 0 && isTask && entry.taskId ? (AppController.taskById(entry.taskId) || ({})) : ({});
                 }
                 readonly property var checklistItems: {
-                    void(root._previewRev);
-                    return isTask && entry.taskId ? AppController.taskChecklist(entry.taskId) : [];
+                    return root._previewRev >= 0 && isTask && entry.taskId ? AppController.taskChecklist(entry.taskId) : [];
                 }
                 readonly property string noteContent: {
-                    void(root._previewRev);
-                    if (!isNote || !entry.noteId) return "";
+                    if (root._previewRev < 0 || !isNote || !entry.noteId) return "";
                     if (entry.matchLine !== undefined || (entry.profileId && entry.profileId !== AppController.activeProfileId))
                         return entry.body || "";
                     return AppController.noteBody(entry.noteId);

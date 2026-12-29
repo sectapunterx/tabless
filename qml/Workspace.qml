@@ -90,13 +90,11 @@ QtObject {
     // Theme choices belong to appearance, outside the exported workspace.
     // Keep only the pending choice here so Cancel never writes either setting.
     property var themePreview: null
-    property int _rev: 0
     property string selectedTarget: ""
     readonly property string selectedWidgetId: ws.selectedTarget.indexOf("widget:") === 0
                                                ? ws.selectedTarget.slice(7) : ""
 
     readonly property var _persisted: {
-        void(ws._rev);
         const raw = AppController.appSettingsJson || "";
         if (!raw.length) return WP.defaultConfig();
         try {
@@ -338,7 +336,6 @@ QtObject {
         }
         AppController.appSettingsJson = JSON.stringify(s);
         if (preview && AppController.theme !== preview.base) AppController.theme = preview.base;
-        ws._rev++;
     }
 
     function enterEdit() : void {
@@ -347,7 +344,6 @@ QtObject {
         ws._draft = WP.cloneObj(ws._persisted);
         ws.selectedTarget = "";
         ws.editMode = true;
-        ws._rev++;
     }
 
     function saveDraft() : bool {
@@ -368,7 +364,6 @@ QtObject {
         }
         ws._draft = null;
         ws.editMode = false;
-        ws._rev++;
         return true;
     }
 
@@ -377,7 +372,6 @@ QtObject {
         ws.selectedTarget = "";
         ws._draft = null;
         ws.editMode = false;
-        ws._rev++;
     }
 
     function resetToDefault(commitNow: bool) : void {
@@ -440,8 +434,7 @@ QtObject {
     function pinOwner(kind: string, cfg: var): var {
         if (!cfg) return {};
         const id = String(kind === "note" ? cfg.noteId || "" : cfg.taskId || "");
-        if (!id) return {};
-        void(AppController.profiles);
+        if (!id || !AppController.profiles.length) return {};
         const owner = AppController.workspacePinOwner(kind, id, String(cfg.pinProfileId || ""));
         if (!owner.profileId || (cfg.pinCreated && cfg.pinCreated !== owner.created)) return {};
         return owner;
@@ -728,11 +721,6 @@ QtObject {
     function convertTodayToCustomPage() : string {
         ws.setTodayCanvasMode(true);
         return "__today__";
-    }
-
-    function setPageGridCols(pageId: string, cols: int) : void {
-        // Legacy no-op preserved for API compatibility; canvas uses normalized free coords.
-        void(pageId); void(cols);
     }
 
     function updateCustomPage(pageId: string, patch) : void {

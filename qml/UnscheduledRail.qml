@@ -57,10 +57,8 @@ Rectangle {
     // The candidates come from C++ (calendarTasks): reading roles of every
     // task in the profile for a week's worth was the slow part at 10k tasks.
     function buildItems() {
-        const _t = root.taskRev;
-        const _e = root.eventRev;
         const out = [];
-        if (root.days.length === 0) return out;
+        if (root.taskRev < 0 || root.eventRev < 0 || root.days.length === 0) return out;
         const first = root.days[0];
         const last = root.days[root.days.length - 1];
         const slotted = {};

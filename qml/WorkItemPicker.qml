@@ -134,8 +134,7 @@ Popup {
         sortBy: unscheduled ? "priority" : "manual"
     })
     readonly property var result: {
-        void(_rev);
-        if (!visible) return {rows: [], total: 0};
+        if (!visible || _rev < 0) return {rows: [], total: 0};
         if (slot) return AppController.todaySlotChoices(slot.day, slot.start, slot.end, slot.all, _limit, _filter);
         if (!notes) return AppController.widgetTaskPage(request, 0, _limit);
         const needle = _filter.toLocaleLowerCase();

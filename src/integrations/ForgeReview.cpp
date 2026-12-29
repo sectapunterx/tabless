@@ -474,161 +474,149 @@ void RestIssueProvider::submitReview(
     done({}, mismatch());
     return;
   }
-  const auto write = [this,
-                      lab,
-                      review,
-                      draft,
-                      right,
-                      thread,
-                      body,
-                      reply,
-                      resolve,
-                      line,
-                      approve,
-                      comment,
-                      stillCurrent,
-                      done,
-                      beforeWrite](const QJsonValue& conversation, const QString& error) {
-    const auto info = conversation.toObject();
-    const auto head = text(draft, "head");
-    if(!error.isEmpty() || !stillCurrent() || retired() || !m_cfg.value(right).toBool() ||
-       ((reply || resolve) && (text(info, "last").isEmpty() || text(info, "last") != text(draft, "last"))) ||
-       (reply && !info.value(QStringLiteral("canReply")).toBool()) || (resolve && !info.value(QStringLiteral("canResolve")).toBool())) {
-      done({}, error.isEmpty() ? mismatch() : error);
-      return;
-    }
-    QString path = reviewPath(review);
-    QByteArray method = "POST";
-    QJsonObject payload;
-    if(comment) {
-      path = lab ? path + QStringLiteral("/notes")
-                 : repositoryPath(review.project) + QStringLiteral("/issues/") + review.externalId + QStringLiteral("/comments");
-      payload.insert(QStringLiteral("body"), body);
-    } else if(resolve) {
-      if(lab) {
-        path += QStringLiteral("/discussions/") + thread;
-        method = "PUT";
-        payload.insert(QStringLiteral("resolved"), true);
-      } else {
-        path = QStringLiteral("/graphql");
-        payload.insert(QStringLiteral("query"),
-                       QStringLiteral("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"));
-        payload.insert(QStringLiteral("variables"), QJsonObject{{QStringLiteral("id"), thread}});
-      }
-    } else if(reply) {
-      if(lab) {
-        path += QStringLiteral("/discussions/") + thread + QStringLiteral("/notes");
-      } else {
-        const auto first = text(info, "first");
-        if(first.toULongLong() == 0) {
+  const auto write =
+      [this, lab, review, draft, right, thread, body, reply, resolve, line, approve, comment, stillCurrent, done, beforeWrite](
+          const QJsonValue& conversation, const QString& error) {
+        const auto info = conversation.toObject();
+        const auto head = text(draft, "head");
+        if(!error.isEmpty() || !stillCurrent() || retired() || !m_cfg.value(right).toBool() ||
+           ((reply || resolve) && (text(info, "last").isEmpty() || text(info, "last") != text(draft, "last"))) ||
+           (reply && !info.value(QStringLiteral("canReply")).toBool()) || (resolve && !info.value(QStringLiteral("canResolve")).toBool())) {
+          done({}, error.isEmpty() ? mismatch() : error);
+          return;
+        }
+        QString path = reviewPath(review);
+        QByteArray method = "POST";
+        QJsonObject payload;
+        if(comment) {
+          path = lab ? path + QStringLiteral("/notes")
+                     : repositoryPath(review.project) + QStringLiteral("/issues/") + review.externalId + QStringLiteral("/comments");
+          payload.insert(QStringLiteral("body"), body);
+        } else if(resolve) {
+          if(lab) {
+            path += QStringLiteral("/discussions/") + thread;
+            method = "PUT";
+            payload.insert(QStringLiteral("resolved"), true);
+          } else {
+            path = QStringLiteral("/graphql");
+            payload.insert(QStringLiteral("query"),
+                           QStringLiteral("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"));
+            payload.insert(QStringLiteral("variables"), QJsonObject{{QStringLiteral("id"), thread}});
+          }
+        } else if(reply) {
+          if(lab) {
+            path += QStringLiteral("/discussions/") + thread + QStringLiteral("/notes");
+          } else {
+            const auto first = text(info, "first");
+            if(first.toULongLong() == 0) {
+              done({}, mismatch());
+              return;
+            }
+            path += QStringLiteral("/comments/") + first + QStringLiteral("/replies");
+          }
+          payload.insert(QStringLiteral("body"), body);
+        } else if(line) {
+          const auto file = text(draft, "path");
+          const auto oldPath = text(draft, "oldPath");
+          const auto side = text(draft, "side");
+          const int number = draft.value(QStringLiteral("line")).toInt();
+          if(file.isEmpty() || oldPath.isEmpty() || number <= 0 || (side != QLatin1String("LEFT") && side != QLatin1String("RIGHT")) ||
+             (lab && (text(draft, "base").isEmpty() || text(draft, "start").isEmpty()))) {
+            done({}, mismatch());
+            return;
+          }
+          payload.insert(QStringLiteral("body"), body);
+          if(lab) {
+            path += QStringLiteral("/discussions");
+            QJsonObject position{{QStringLiteral("position_type"), QStringLiteral("text")},
+                                 {QStringLiteral("base_sha"), text(draft, "base")},
+                                 {QStringLiteral("head_sha"), head},
+                                 {QStringLiteral("start_sha"), text(draft, "start")},
+                                 {QStringLiteral("old_path"), oldPath},
+                                 {QStringLiteral("new_path"), file}};
+            position.insert(side == QLatin1String("LEFT") ? QStringLiteral("old_line") : QStringLiteral("new_line"), number);
+            payload.insert(QStringLiteral("position"), position);
+          } else {
+            path += QStringLiteral("/comments");
+            payload.insert(QStringLiteral("commit_id"), head);
+            payload.insert(QStringLiteral("path"), file);
+            payload.insert(QStringLiteral("side"), side);
+            payload.insert(QStringLiteral("line"), number);
+          }
+        } else if(lab) {
+          path += QStringLiteral("/approve");
+          payload.insert(QStringLiteral("sha"), head);
+        } else {
+          path += QStringLiteral("/reviews");
+          payload.insert(QStringLiteral("commit_id"), head);
+          payload.insert(QStringLiteral("event"), approve ? QStringLiteral("APPROVE") : QStringLiteral("REQUEST_CHANGES"));
+          if(!body.isEmpty()) {
+            payload.insert(QStringLiteral("body"), body);
+          }
+        }
+        if(beforeWrite && !beforeWrite()) {
           done({}, mismatch());
           return;
         }
-        path += QStringLiteral("/comments/") + first + QStringLiteral("/replies");
-      }
-      payload.insert(QStringLiteral("body"), body);
-    } else if(line) {
-      const auto file = text(draft, "path");
-      const auto oldPath = text(draft, "oldPath");
-      const auto side = text(draft, "side");
-      const int number = draft.value(QStringLiteral("line")).toInt();
-      if(file.isEmpty() || oldPath.isEmpty() || number <= 0 || (side != QLatin1String("LEFT") && side != QLatin1String("RIGHT")) ||
-         (lab && (text(draft, "base").isEmpty() || text(draft, "start").isEmpty()))) {
-        done({}, mismatch());
-        return;
-      }
-      payload.insert(QStringLiteral("body"), body);
-      if(lab) {
-        path += QStringLiteral("/discussions");
-        QJsonObject position{{QStringLiteral("position_type"), QStringLiteral("text")},
-                             {QStringLiteral("base_sha"), text(draft, "base")},
-                             {QStringLiteral("head_sha"), head},
-                             {QStringLiteral("start_sha"), text(draft, "start")},
-                             {QStringLiteral("old_path"), oldPath},
-                             {QStringLiteral("new_path"), file}};
-        position.insert(side == QLatin1String("LEFT") ? QStringLiteral("old_line") : QStringLiteral("new_line"), number);
-        payload.insert(QStringLiteral("position"), position);
-      } else {
-        path += QStringLiteral("/comments");
-        payload.insert(QStringLiteral("commit_id"), head);
-        payload.insert(QStringLiteral("path"), file);
-        payload.insert(QStringLiteral("side"), side);
-        payload.insert(QStringLiteral("line"), number);
-      }
-    } else if(lab) {
-      path += QStringLiteral("/approve");
-      payload.insert(QStringLiteral("sha"), head);
-    } else {
-      path += QStringLiteral("/reviews");
-      payload.insert(QStringLiteral("commit_id"), head);
-      payload.insert(QStringLiteral("event"), approve ? QStringLiteral("APPROVE") : QStringLiteral("REQUEST_CHANGES"));
-      if(!body.isEmpty()) {
-        payload.insert(QStringLiteral("body"), body);
-      }
-    }
-    if(beforeWrite && !beforeWrite()) {
-      done({}, mismatch());
-      return;
-    }
-    forgeRequest(path,
-                 method,
-                 payload,
-                 heap::net::features::edit(id()),
-                 [lab, thread, resolve, reply, comment, line, approve, head, body, draft, done, review, info](const QJsonValue& response,
-                                                                                                              const QString& failure) {
-                   if(!failure.isEmpty()) {
-                     done({}, failure);
-                     return;
-                   }
-                   const auto result = response.toObject();
-                   const auto notes = result.value(QStringLiteral("notes")).toArray();
-                   bool confirmed = false;
-                   if(resolve) {
-                     if(lab) {
-                       bool any = false;
-                       bool pending = false;
-                       for(const auto& value : notes) {
-                         const auto note = value.toObject();
-                         if(note.value(QStringLiteral("resolvable")).toBool()) {
-                           any = true;
-                           pending = pending || !note.value(QStringLiteral("resolved")).toBool();
-                         }
+        forgeRequest(path,
+                     method,
+                     payload,
+                     heap::net::features::edit(id()),
+                     [lab, thread, resolve, reply, comment, line, approve, head, body, draft, done, review, info](
+                         const QJsonValue& response, const QString& failure) {
+                       if(!failure.isEmpty()) {
+                         done({}, failure);
+                         return;
                        }
-                       confirmed = text(result, "id") == thread && any && !pending;
-                     } else {
-                       const auto checked = object(object(object(result, "data"), "resolveReviewThread"), "thread");
-                       confirmed = text(checked, "id") == thread && checked.value(QStringLiteral("isResolved")).toBool() &&
-                                   result.value(QStringLiteral("errors")).toArray().isEmpty();
-                     }
-                   } else if(reply || comment) {
-                     confirmed = successfulId(result) && text(result, "body").trimmed() == body;
-                     if(reply && !lab) {
-                       confirmed = confirmed && numberOf(result.value(QStringLiteral("in_reply_to_id"))) == text(info, "first");
-                     }
-                   } else if(line) {
-                     if(lab && !notes.isEmpty()) {
-                       const auto pos = object(notes.first().toObject(), "position");
-                       confirmed = !text(result, "id").isEmpty() && text(notes.first().toObject(), "body").trimmed() == body &&
-                                   text(pos, "head_sha") == head && text(pos, "new_path") == text(draft, "path") &&
-                                   pos.value(text(draft, "side") == QLatin1String("LEFT")
-                                                 ? QStringLiteral("old_line")
-                                                 : QStringLiteral("new_line")) == draft.value(QStringLiteral("line"));
-                     } else if(!lab) {
-                       confirmed = successfulId(result) && text(result, "body").trimmed() == body &&
-                                   text(result, "side") == text(draft, "side") && text(result, "commit_id") == head &&
-                                   text(result, "path") == text(draft, "path") &&
-                                   result.value(QStringLiteral("line")) == draft.value(QStringLiteral("line"));
-                     }
-                   } else if(lab) {
-                     confirmed = successfulId(result) && numberOf(result.value(QStringLiteral("iid"))) == review.externalId.mid(1) &&
-                                 !result.value(QStringLiteral("approved_by")).toArray().isEmpty();
-                   } else {
-                     confirmed = successfulId(result) && text(result, "commit_id") == head &&
-                                 text(result, "state") == (approve ? QStringLiteral("APPROVED") : QStringLiteral("CHANGES_REQUESTED"));
-                   }
-                   done(result, confirmed ? QString() : unknown());
-                 });
-  };
+                       const auto result = response.toObject();
+                       const auto notes = result.value(QStringLiteral("notes")).toArray();
+                       bool confirmed = false;
+                       if(resolve) {
+                         if(lab) {
+                           bool any = false;
+                           bool pending = false;
+                           for(const auto& value : notes) {
+                             const auto note = value.toObject();
+                             if(note.value(QStringLiteral("resolvable")).toBool()) {
+                               any = true;
+                               pending = pending || !note.value(QStringLiteral("resolved")).toBool();
+                             }
+                           }
+                           confirmed = text(result, "id") == thread && any && !pending;
+                         } else {
+                           const auto checked = object(object(object(result, "data"), "resolveReviewThread"), "thread");
+                           confirmed = text(checked, "id") == thread && checked.value(QStringLiteral("isResolved")).toBool() &&
+                                       result.value(QStringLiteral("errors")).toArray().isEmpty();
+                         }
+                       } else if(reply || comment) {
+                         confirmed = successfulId(result) && text(result, "body").trimmed() == body;
+                         if(reply && !lab) {
+                           confirmed = confirmed && numberOf(result.value(QStringLiteral("in_reply_to_id"))) == text(info, "first");
+                         }
+                       } else if(line) {
+                         if(lab && !notes.isEmpty()) {
+                           const auto pos = object(notes.first().toObject(), "position");
+                           confirmed = !text(result, "id").isEmpty() && text(notes.first().toObject(), "body").trimmed() == body &&
+                                       text(pos, "head_sha") == head && text(pos, "new_path") == text(draft, "path") &&
+                                       pos.value(text(draft, "side") == QLatin1String("LEFT")
+                                                     ? QStringLiteral("old_line")
+                                                     : QStringLiteral("new_line")) == draft.value(QStringLiteral("line"));
+                         } else if(!lab) {
+                           confirmed = successfulId(result) && text(result, "body").trimmed() == body &&
+                                       text(result, "side") == text(draft, "side") && text(result, "commit_id") == head &&
+                                       text(result, "path") == text(draft, "path") &&
+                                       result.value(QStringLiteral("line")) == draft.value(QStringLiteral("line"));
+                         }
+                       } else if(lab) {
+                         confirmed = successfulId(result) && numberOf(result.value(QStringLiteral("iid"))) == review.externalId.mid(1) &&
+                                     !result.value(QStringLiteral("approved_by")).toArray().isEmpty();
+                       } else {
+                         confirmed = successfulId(result) && text(result, "commit_id") == head &&
+                                     text(result, "state") == (approve ? QStringLiteral("APPROVED") : QStringLiteral("CHANGES_REQUESTED"));
+                       }
+                       done(result, confirmed ? QString() : unknown());
+                     });
+      };
   reviewVersion(review,
                 [this, review, draft, thread, reply, resolve, stillCurrent, write, done](const QJsonValue& version, const QString& error) {
                   if(!error.isEmpty() || !stillCurrent() || !versionMatches(version.toObject(), draft)) {

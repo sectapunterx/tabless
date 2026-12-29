@@ -670,6 +670,7 @@ qt_add_qml_module(heap_core
         qml/DiscardPrompt.qml
         qml/DesktopKeys.js
         qml/AttachmentMenu.qml
+        qml/AttachmentOpenDialog.qml
         qml/TextEditMenu.qml
         qml/ThemeSettings.qml
         qml/ColorPickerPopup.qml

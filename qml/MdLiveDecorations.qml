@@ -89,7 +89,7 @@ Item {
         function onTextChanged() { Qt.callLater(root._bump); }
     }
     function _rect(pos: int): rect {
-        root._rev;
+        if (root._rev < 0 || !root.editor) return Qt.rect(0, 0, 0, 0);
         // Clamped: while a note is switched the positions of the last one
         // are read once against the new text, and Qt warned for each.
         return root.editor.positionToRectangle(Math.max(0, Math.min(pos, root.editor.length)));

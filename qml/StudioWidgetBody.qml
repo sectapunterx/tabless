@@ -15,6 +15,8 @@ Item {
 
     property string pageId: ""
     property var widget: ({})
+    // Use this revision in the result of each controller query. An unused
+    // read does not reliably subscribe a compiled binding to changes.
     property int rev: 0
     property var suppliedSummary
     readonly property var summary: !["gitStatus","pulse","progressRing"].includes(wType) ? ({})
@@ -100,9 +102,7 @@ Item {
     }
 
     function taskPage(options, offset, limit) {
-        void(root.rev);
-        void(AppController.today);
-        void(AppController.activeProfileId);
+        if (root.rev < 0 || !AppController.activeProfileId || !AppController.today) return {rows: [], total: 0};
         return AppController.widgetTaskPage(options, offset, limit);
     }
 
@@ -613,8 +613,7 @@ Item {
             return !offset ? base : new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset, 12);
         }
         model: {
-            void(root.rev);
-            void(AppController.activeProfileId);
+            if (root.rev < 0 || !AppController.activeProfileId) return [];
             const d = AppController.todayData(day, false);
             const out = [];
             const meetings = root.wCfg.showMeetings !== false;
@@ -774,14 +773,15 @@ Item {
         id: ftCol
         anchors.fill: parent
         spacing: Theme.spSm
-        property int tick: 0
+        property double nowMs: Date.now()
         Timer {
             interval: 1000
             repeat: true
             running: ftCol.visible && ftCol.active && AppController.appActive
-            onTriggered: ftCol.tick++
+            triggeredOnStart: true
+            onTriggered: ftCol.nowMs = Date.now()
         }
-        readonly property var rt: { void(root.rev); void(AppController.appActive); return AppController.runningTimer() || ({}); }
+        readonly property var rt: root.rev >= 0 ? AppController.runningTimer() : ({})
         readonly property var task: active && rt.profileId === AppController.activeProfileId ? root.taskPage({taskId:rt.id},0,1).rows[0] : null
         readonly property bool active: !!rt.id
 
@@ -799,10 +799,8 @@ Item {
         Text {
             visible: ftCol.active
             textFormat: Text.PlainText
-            text: {
-                void(ftCol.tick);
-                return ftCol.active ? I18n.fmtElapsed(I18n.elapsedAt(ftCol.rt, Date.now())) : "";
-            }
+            objectName: "studio-timer-elapsed"
+            text: ftCol.active ? I18n.fmtElapsed(I18n.elapsedAt(ftCol.rt, ftCol.nowMs)) : ""
             color: root.widgetAccent; font.family: Theme.fontMono; font.pixelSize: root.fs(22); font.weight: Theme.fwHeading
         }
         RowLayout {
@@ -838,7 +836,7 @@ Item {
         anchors.fill: parent
         spacing: Theme.sp2xs
         readonly property var weekLoads: {
-            void(root.rev);
+            if (root.rev < 0) return [];
             const t = AppController.today;
             const back = root.wCfg.mondayFirst === true ? (t.getDay()+6)%7 : 0;
             return AppController.dayLoads(new Date(t.getFullYear(),t.getMonth(),t.getDate()-back,12), 7) || [];
@@ -990,7 +988,7 @@ Item {
         id: gsCol
         anchors.fill: parent
         spacing: Theme.spSm
-        readonly property var st: { void(root.rev); return AppController.gitSyncStatus() || ({}); }
+        readonly property var st: root.rev >= 0 ? AppController.gitSyncStatus() : ({})
         readonly property int branchTasks: root.summary.branch || 0
         Text {
             Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight
@@ -1066,14 +1064,13 @@ Item {
         readonly property var owner: Workspace.pinOwner("note", root.wCfg)
         readonly property bool elsewhere: !!owner.profileId && owner.profileId !== AppController.activeProfileId
         readonly property int row: {
-            void(root.rev);
-            return chosenNoteId && owner.profileId === AppController.activeProfileId
+            return root.rev >= 0 && chosenNoteId && owner.profileId === AppController.activeProfileId
                    ? AppController.notes.indexOfId(chosenNoteId) : -1;
         }
         readonly property string title: {
-            void(root.rev);
+            if (root.rev < 0 || row < 0) return "";
             const m = AppController.notes;
-            return row < 0 ? "" : String(m.data(m.index(row,0),m.roleOf("title")) || chosenNoteId);
+            return String(m.data(m.index(row,0),m.roleOf("title")) || chosenNoteId);
         }
         Text {
             visible: noteWidgetCol.row >= 0
@@ -1098,8 +1095,7 @@ Item {
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
                 text: {
-                    void(root.rev);
-                    return noteWidgetCol.row >= 0 ? AppController.noteBody(noteWidgetCol.chosenNoteId)
+                    return root.rev >= 0 && noteWidgetCol.row >= 0 ? AppController.noteBody(noteWidgetCol.chosenNoteId)
                          : noteWidgetCol.elsewhere ? I18n.t("ws.pin.elsewhere").arg(noteWidgetCol.owner.name)
                                                    : I18n.t("ws.widget.missingNote");
                 }
@@ -1199,10 +1195,7 @@ Item {
                 if (kind === "openView") return raw.startsWith("page:") || raw.startsWith("view:") ? raw : "view:" + raw;
                 return "";
             }
-            readonly property var sync: {
-                void(root.rev);
-                return kind === "sync.git" ? AppController.gitSyncStatus() : ({});
-            }
+            readonly property var sync: kind === "sync.git" && root.rev >= 0 ? AppController.gitSyncStatus() : ({})
             readonly property bool valid: ["task.new","dailyNote","theme.toggle","sync.git"].includes(kind)
                                            || !!Workspace.linkInfo(destination)
             primary: root.wCfg.buttonStyle !== "secondary"

@@ -15,6 +15,14 @@ QQC.Dialog {
     PopupArrival { popup: root }
 
     property string attId: ""
+    property var _openPrompt: null
+    Component { id: prompt; AttachmentOpenDialog {} }
+    function openOutside() {
+        const id = root.attId;
+        if (!id || AppController.openAttachment(id, false, true) !== "confirm") return;
+        if (!root._openPrompt) root._openPrompt = prompt.createObject(root);
+        root._openPrompt.ask(id, fileTitle.text || id);
+    }
     property var preview: ({})
     property int sheetIndex: 0
     // The cell picked to be read in full: "" for none.
@@ -41,6 +49,7 @@ QQC.Dialog {
     readonly property int columnPages: Number(root.preview.columnPages || 1)
 
     function release() {
+        if (root._openPrompt) root._openPrompt.close();
         cellMenu.close();
         if (root.session) AppController.closeAttachmentSession(root.session);
         root.session = "";
@@ -352,6 +361,7 @@ QQC.Dialog {
                 attachmentId: root.attId
                 fileName: fileTitle.text
                 external: true
+                onOpenRequested: root.openOutside()
             }
             Layout.fillWidth: true
             Layout.topMargin: Theme.inset
@@ -409,7 +419,7 @@ QQC.Dialog {
             Layout.topMargin: Theme.inset
             text: I18n.t("viewer.openOutside")
             enabled: root.attId.length > 0
-            onClicked: AppController.openAttachmentExternally(root.attId)
+            onClicked: root.openOutside()
         }
         PillButton {
             objectName: "file-viewer-close"
@@ -525,6 +535,7 @@ QQC.Dialog {
                         attachmentId: root.attId
                         fileName: fileTitle.text
                         external: true
+                        onOpenRequested: root.openOutside()
                     }
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton
@@ -637,6 +648,7 @@ QQC.Dialog {
                     attachmentId: root.attId
                     fileName: fileTitle.text
                     external: true
+                    onOpenRequested: root.openOutside()
                     AppMenuSeparator {}
                     AppMenuItem {
                         objectName: "file-cell-menu-copy"

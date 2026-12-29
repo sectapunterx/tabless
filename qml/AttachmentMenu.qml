@@ -18,10 +18,7 @@ AppMenu {
         objectName: "attachment-menu-open"
         text: I18n.t(menu.external ? "viewer.openOutside" : "att.confirm.open")
         enabled: menu.localPath.length > 0
-        onTriggered: {
-            if (menu.external) AppController.openAttachmentExternally(menu.attachmentId);
-            else menu.openRequested();
-        }
+        onTriggered: menu.openRequested()
     }
     AppMenuItem {
         objectName: "attachment-menu-reveal"
