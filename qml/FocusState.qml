@@ -7,11 +7,11 @@ import TodoCpp
 QtObject {
     id: state
     property bool enabled: false
-    property bool includeWaits: false
+    property bool showSessionClock: true
     property int revision: 0
     property int breadcrumbRevision: 0
     readonly property var data: state.enabled && state.revision >= 0
-                                ? AppController.companionData(state.includeWaits) : ({})
+                                ? AppController.companionData() : ({})
     readonly property var task: state.data.activeTask || ({})
     readonly property string profileId: String(state.task.profileId || "")
     readonly property string taskId: String(state.task.id || "")
@@ -67,7 +67,7 @@ QtObject {
     property Timer seconds: Timer {
         interval: 1000
         repeat: true
-        running: state.enabled && (!!state.task.isTiming || (!state.taskId && !state.includeWaits && AppController.immersion)
+        running: state.enabled && (!!state.task.isTiming || (!state.taskId && state.showSessionClock && AppController.immersion)
             || (state.endsAt > 0 && !state.timeboxFinished))
         onTriggered: state.updateClock()
     }
@@ -88,7 +88,7 @@ QtObject {
         // change to an event or the day also refreshes this model.
         interval: 60000
         repeat: true
-        running: state.enabled && (!!state.meeting || state.includeWaits)
+        running: state.enabled && !!state.meeting
         onTriggered: state.refresh()
     }
     property Connections taskChanges: Connections {
@@ -107,7 +107,6 @@ QtObject {
     }
     property Connections controller: Connections {
         target: AppController
-        function onMrThreadsChanged() { if (state.includeWaits) state.changed(); }
         function onFocusedGitChanged() { state.changed(); }
         function onAppActiveChanged() {
             if (state.enabled) state.updateClock();

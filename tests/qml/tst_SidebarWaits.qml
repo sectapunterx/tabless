@@ -196,6 +196,119 @@ TestCase {
         compare(AppController.mrWaitRows().length, 0, "GitLab without its threads says nothing about a review");
     }
 
+    function test_today_and_studio_follow_the_live_review_queue() {
+        const original = AppController.appSettingsJson;
+        const previous = AppController.currentView;
+        AppController.markWelcomeSeen();
+        AppController.currentView = "today";
+        try {
+            Workspace.enterEdit();
+            if (!Workspace.todayWidgetVisible("waits")) Workspace.toggleTodayWidget("waits");
+            verify(Workspace.saveDraft());
+            const today = createTemporaryQmlObject('import TodoCpp; TodayView { width: 1300; height: 800 }', host);
+            const studio = createTemporaryQmlObject('import TodoCpp; StudioWidgetBody { width: 460; height: 370; widget: ({type: "waits", id: "inbox"}) }', host);
+            const section = findChild(today, "today-ws-waits");
+            tryVerify(() => section.visible && !!findChild(section, "sidebar-waits"));
+            const queues = [findChild(section, "sidebar-waits"), findChild(studio, "sidebar-waits")];
+            for (const queue of queues) {
+                verify(queue && queue.visible);
+                const empty = findChild(queue, "sidebar-waits-empty");
+                verify(empty.visible);
+                compare(empty.text, I18n.t("sidebar.waitsEmpty"));
+            }
+            const now = new Date();
+            now.setHours(12, 0, 0, 0);
+            AppController.setWaitsClockForTest(now);
+            verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Refund retry", "fin", [], "fin", tc.answered(2)));
+            for (const queue of queues) {
+                tryVerify(() => queue.liveCount === 1 && row(queue, 0) !== null);
+                verify(!findChild(queue, "sidebar-waits-empty").visible);
+                const action = findChild(row(queue, 0), "sidebar-wait-open");
+                tryVerify(() => action.width > 0 && action.height > 0);
+                action.forceActiveFocus();
+                keyClick(Qt.Key_Return);
+                compare(AppController.lastOpenedThreadUrlForTest(), tc.url482 + "#note_103");
+                AppController.openMrThread(tc.url479);
+            }
+            verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Refund retry", "fin", [], "fin", tc.iReplied(2)));
+            for (const queue of queues) {
+                compare(queue.liveCount, 0);
+                verify(queue.rows[0].leaving);
+            }
+            AppController.setWaitsClockForTest(new Date(now.getTime() + 2000));
+            for (const queue of queues) {
+                compare(queue.rows.length, 0);
+                compare(queue.gone.length, 1);
+                verify(findChild(queue, "sidebar-waits-empty").visible);
+            }
+            verify(AppController.returnMrWait(tc.url482));
+            for (const queue of queues) compare(queue.liveCount, 1);
+            Workspace.enterEdit();
+            Workspace.toggleTodayWidget("waits");
+            verify(Workspace.saveDraft());
+            tryVerify(() => !section.visible && !findChild(section, "sidebar-waits"));
+        } finally {
+            Workspace.cancelDraft();
+            AppController.appSettingsJson = original;
+            AppController.currentView = previous;
+        }
+    }
+
+    function test_companion_keeps_all_requests_and_opens_the_exact_thread() {
+        const tool = createTemporaryQmlObject("import TodoCpp; CompanionWindow {}", tc);
+        tool.summon();
+        try {
+            tryVerify(() => tool.visible);
+            const loader = findChild(tool.contentItem, "companion-reviews");
+            tryVerify(() => !!loader.item);
+            verify(!loader.visible);
+            for (let n = 0; n < 6; n++) {
+                const addr = tc.url482.replace(/482$/, String(810 + n));
+                verify(AppController.setMrThreadsForTest("gitlab", addr, "Review " + n, "fin", [], "fin", tc.answered(n + 1)));
+            }
+            const list = loader.item;
+            tryCompare(list, "liveCount", 6);
+            tryVerify(() => loader.visible && row(list, 0) !== null);
+            compare(list.shownRows.length, 3);
+            compare(findChild(list, "sidebar-waits-count").text, "6");
+            findChild(list, "sidebar-waits-more-btn").activated();
+            tryCompare(list, "showAll", true);
+            compare(list.shownRows.length, 6);
+            tryVerify(() => row(list, 5) !== null);
+            const action = findChild(row(list, 5), "sidebar-wait-open");
+            action.forceActiveFocus();
+            tryCompare(action, "activeFocus", true);
+            keyClick(Qt.Key_Return);
+            compare(AppController.lastOpenedThreadUrlForTest(), tc.url482.replace(/482$/, "810") + "#note_103");
+            tool.activeTab = "scratchpad";
+            tryVerify(() => !loader.item);
+            tool.activeTab = "now";
+            tryVerify(() => loader.item && loader.item.liveCount === 6);
+            tool.hide();
+            tryVerify(() => !loader.item);
+        } finally {
+            tool.hide();
+            tc.Window.window.requestActivate();
+        }
+    }
+
+    function test_preview_does_not_cover_the_action_in_a_narrow_window() {
+        verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Refund retry", "fin", [], "fin", tc.answered(2)));
+        const b = make();
+        tryVerify(() => row(b, 0) !== null);
+        const anchor = row(b, 0);
+        const action = findChild(anchor, "sidebar-wait-open");
+        action.forceActiveFocus();
+        const card = findChild(b, "sidebar-wait-detail");
+        tryCompare(card, "opened", true);
+        const pos = anchor.mapToItem(null, 0, 0);
+        const at = card.contentItem.mapToItem(null, 0, 0);
+        verify(at.y - card.topPadding >= pos.y + anchor.height
+            || at.y - card.topPadding + card.height <= pos.y
+            || at.x - card.leftPadding >= pos.x + anchor.width
+            || at.x - card.leftPadding + card.width <= pos.x);
+    }
+
     function test_setting_off_hides_the_block() {
         verify(AppController.setMrThreadsForTest("gitlab", tc.url482, "Retry webhooks on 5xx", "fin", [], "fin", tc.answered(2)));
         compare(AppController.mrWaitRows().length, 1);

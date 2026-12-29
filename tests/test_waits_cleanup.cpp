@@ -95,6 +95,22 @@ TEST(WaitsCleanup, ARowFadesForTwoSeconds) {
   EXPECT_FALSE(leaving(g, kNow.addSecs(-1))) << "a clock set back shows nothing struck";
 }
 
+TEST(WaitsCleanup, TheNextRefreshHonoursEachResponseAndStopsAfterTheLast) {
+  Day d;
+  const Gone first{rowOf("a", 1, false), "replied", kNow};
+  const Gone second{rowOf("b", 1, false), "closed", kNow.addMSecs(1400)};
+  addGone(d, {second, first}, kNow.date());
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(1400)), 600);
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(1999)), 1);
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(2000)), 1400);
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(3400)), 0);
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(-1)), 0);
+  d.back.insert("a");
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(1400)), 2000);
+  d.back.insert("b");
+  EXPECT_EQ(nextFadeMs(d, kNow.addMSecs(1400)), 0);
+}
+
 TEST(WaitsCleanup, GoneTodayCountsAndResetsAtMidnight) {
   Day d;
   addGone(d, {Gone{rowOf("a", 1, false), "replied", kNow}, Gone{rowOf("b", 1, false), "closed", kNow}}, kNow.date());

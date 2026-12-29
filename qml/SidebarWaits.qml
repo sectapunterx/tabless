@@ -100,7 +100,7 @@ ColumnLayout {
     readonly property bool hasAny: root.rows.length > 0 || root.gone.length > 0
     readonly property var shownRows: root.inPopover && !root.visible ? []
                                     : !root.expandable || root.showAll || root.rows.length <= root.limit ? root.rows : root.rows.slice(0, root.limit)
-    visible: root.hasAny
+    visible: root.inPopover || root.hasAny
 
     // "CI · ответить в 3 тредах · просят твоё ревью" without the ✕ (drawn
     // apart) and without the age (on the title's line).
@@ -195,11 +195,26 @@ ColumnLayout {
     property Item _detailAnchor: null
     // Rows under the pointer or the keyboard right now.
     property int _activeRows: 0
+    // Prefer the side of the list facing the workspace. On a narrow screen
+    // use the space below or above the row, leaving the action under the pointer.
+    function previewPosition(anchor: Item, w: real, h: real): var {
+        if (!anchor || !anchor.Window.window || w <= 0 || h <= 0) return null;
+        const p = anchor.mapToItem(null, 0, 0);
+        const margin = Theme.spSm;
+        const x = root.cardX - anchor.mapToItem(root, 0, 0).x;
+        const right = anchor.Window.width - margin - p.x - w;
+        const left = margin - p.x;
+        if (x >= left && x <= right) return Qt.point(x, 0);
+        if (anchor.width + margin <= right) return Qt.point(anchor.width + margin, 0);
+        if (-w - margin >= left) return Qt.point(-w - margin, 0);
+        const within = Math.max(left, Math.min(0, right));
+        if (p.y + anchor.height + h + 2 * margin <= anchor.Window.height)
+            return Qt.point(within, anchor.height + margin);
+        if (p.y - h >= 2 * margin) return Qt.point(within, -h - margin);
+        return null;
+    }
     function rowActive(index: int, anchor: Item, byKeyboard: bool) {
         root._detailAnchor = anchor;
-        detail.parent = anchor;
-        detail.x = root.cardX - anchor.mapToItem(root, 0, 0).x;
-        detail.y = 0;
         closeTimer.stop();
         if (byKeyboard) {
             openTimer.stop();
@@ -229,8 +244,10 @@ ColumnLayout {
 
     WaitDetailCard {
         id: detail
+        parent: root._detailAnchor || root
         row: root.detailRow
-        visible: root.detailRow !== null && root.visible
+        placement: row ? root.previewPosition(root._detailAnchor, width, height) : null
+        visible: root.visible && !!placement
     }
 
     // The row's menu (right button, the menu key).
@@ -289,6 +306,18 @@ ColumnLayout {
         rowMenu.targetIndex = index;
         rowMenu.anchor = anchor;
         rowMenu.popup(anchor, x, y);
+    }
+
+    Text {
+        objectName: "sidebar-waits-empty"
+        visible: root.inPopover && root.rows.length === 0
+        Layout.fillWidth: true
+        Layout.margins: Theme.spMd
+        text: I18n.t("sidebar.waitsEmpty")
+        wrapMode: Text.Wrap
+        color: Theme.textDim
+        font.family: Theme.fontUi
+        font.pixelSize: Theme.fsSm
     }
 
     // "Ждут меня   5"

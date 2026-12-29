@@ -13407,6 +13407,7 @@ void AppController::resetToFirstRun() {
   m_threadIgnores = {};
   m_waitSnoozes = {};
   m_waitsDay = {};
+  scheduleWaitsExpiry();
   m_pingsRead = {};
   m_waitsKnown.clear();
   m_settingsExtra = {};
@@ -19723,6 +19724,7 @@ void AppController::reloadStateFromDisk() {
   m_threadIgnores = {};
   m_waitSnoozes = {};
   m_waitsDay = {};
+  scheduleWaitsExpiry();
   m_pingsRead = {};
   m_waitsKnown.clear();
   m_settingsExtra = {};
@@ -19934,6 +19936,7 @@ void AppController::loadStateDocument(QJsonObject root, bool viewOnly) {
   {
     const QJsonObject day = root.value(QStringLiteral("mrWaitsDay")).toObject();
     m_waitsDay = heap::waits::dayFromJson(day);
+    scheduleWaitsExpiry();
     m_pingsRead = day.value(QStringLiteral("pingsRead")).toObject();
     m_waitsKnown.clear();
   }

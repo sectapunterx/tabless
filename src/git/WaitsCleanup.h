@@ -113,13 +113,16 @@ inline Result reconcile(const QHash<QString, Row>& known,
   return r;
 }
 
-// Still fading at `now` (it went less than kLeaveMs ago).
-inline bool leaving(const Gone& g, const QDateTime& now) {
+inline int fadeRemainingMs(const Gone& g, const QDateTime& now) {
   if(!g.at.isValid()) {
-    return false;
+    return 0;
   }
   const qint64 ms = g.at.msecsTo(now);
-  return ms >= 0 && ms < kLeaveMs;
+  return ms >= 0 && ms < kLeaveMs ? static_cast<int>(kLeaveMs - ms) : 0;
+}
+
+inline bool leaving(const Gone& g, const QDateTime& now) {
+  return fadeRemainingMs(g, now) > 0;
 }
 
 // ---- "ушло N сегодня" ----
@@ -130,6 +133,21 @@ struct Day {
   QList<Gone> gone;
   QSet<QString> back;  // urls brought back today
 };
+
+// Two syncs can finish a fraction of a second apart. Each row keeps its own
+// deadline, with a single wake-up for all rows that leave together.
+inline int nextFadeMs(const Day& day, const QDateTime& now) {
+  int next = 0;
+  if(day.date == now.date()) {
+    for(const Gone& g : day.gone) {
+      const int ms = fadeRemainingMs(g, now);
+      if(ms > 0 && (next == 0 || ms < next) && !day.back.contains(g.row.url)) {
+        next = ms;
+      }
+    }
+  }
+  return next;
+}
 
 inline void rollDay(Day& d, const QDate& today) {
   if(d.date != today) {

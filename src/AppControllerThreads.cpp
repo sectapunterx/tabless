@@ -501,8 +501,32 @@ QDateTime AppController::waitsNow() const {
 
 void AppController::setWaitsClockForTest(const QDateTime& now) {
   m_waitsClock = now;
+  scheduleWaitsExpiry();
   ++m_mrThreadsRev;
   emit mrThreadsChanged();
+}
+
+void AppController::scheduleWaitsExpiry() {
+  // A fixed test clock advances only via setWaitsClockForTest().
+  const int ms = m_waitsClock.isValid() ? 0 : heap::waits::nextFadeMs(m_waitsDay, waitsNow());
+  if(ms == 0) {
+    if(m_waitsLeaveTimer != nullptr) {
+      m_waitsLeaveTimer->stop();
+    }
+    return;
+  }
+  if(m_waitsLeaveTimer == nullptr) {
+    m_waitsLeaveTimer = new QTimer(this);
+    m_waitsLeaveTimer->setSingleShot(true);
+    // A coarse timer may fire while the row still counts as leaving.
+    m_waitsLeaveTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_waitsLeaveTimer, &QTimer::timeout, this, [this]() {
+      scheduleWaitsExpiry();
+      ++m_mrThreadsRev;
+      emit mrThreadsChanged();
+    });
+  }
+  m_waitsLeaveTimer->start(ms);
 }
 
 QJsonObject AppController::waitsDayJson() const {
@@ -576,18 +600,9 @@ void AppController::reconcileWaits(bool logGone) {
   }
   if(!r.gone.isEmpty()) {
     heap::waits::addGone(m_waitsDay, r.gone, now.date());
-    // The fade ends by itself: the list is read again once it is over.
-    if(m_waitsLeaveTimer == nullptr) {
-      m_waitsLeaveTimer = new QTimer(this);
-      m_waitsLeaveTimer->setSingleShot(true);
-      connect(m_waitsLeaveTimer, &QTimer::timeout, this, [this]() {
-        ++m_mrThreadsRev;
-        emit mrThreadsChanged();
-      });
-    }
-    m_waitsLeaveTimer->start(static_cast<int>(heap::waits::kLeaveMs) + 100);
   }
   if(before != heap::waits::dayToJson(m_waitsDay)) {
+    scheduleWaitsExpiry();
     scheduleSave();
   }
 }
@@ -627,6 +642,7 @@ bool AppController::returnMrWait(const QString& url) {
     return false;
   }
   m_waitsDay.back.insert(url);
+  scheduleWaitsExpiry();
   ++m_mrThreadsRev;
   emit mrThreadsChanged();
   scheduleSave();
@@ -1215,6 +1231,7 @@ void AppController::clearMrThreadsForTest() {
   // Nothing seen, gone, put off or read stays behind either.
   m_waitsKnown.clear();
   m_waitsDay = {};
+  scheduleWaitsExpiry();
   m_pingsRead = {};
   m_waitSnoozes = {};
   m_waitsSyncedAt = {};

@@ -1129,25 +1129,13 @@ Item {
         clip: true
         contentWidth: availableWidth
         QQC.ScrollBar.horizontal.policy: QQC.ScrollBar.AlwaysOff
-        ColumnLayout {
+        SidebarWaits {
             width: waitScroll.availableWidth
-            Text {
-                Layout.fillWidth: true
-                visible: !waits.hasAny
-                text: I18n.t("waits.empty")
-                wrapMode: Text.Wrap
-                color: Theme.textDim
-                font.pixelSize: root.fs(Theme.fsSm)
-            }
-            SidebarWaits {
-                id: waits
-                Layout.fillWidth: true
-                inPopover: true
-                expandable: true
-                showAge: root.wCfg.showAge !== false
-                limit: Math.max(1, Number(root.wCfg.maxItems || 8))
-                onTaskRequested: id => root.openTaskRequested(id)
-            }
+            inPopover: true
+            expandable: true
+            showAge: root.wCfg.showAge !== false
+            limit: Math.max(1, Number(root.wCfg.maxItems || 8))
+            onTaskRequested: id => root.openTaskRequested(id)
         }
     }
 

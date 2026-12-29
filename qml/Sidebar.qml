@@ -1345,17 +1345,6 @@ Rectangle {
                         font.pixelSize: Theme.fsSm
                         font.weight: Theme.fwHeading
                     }
-                    Text {
-                        objectName: "sidebar-waits-empty"
-                        visible: sidebarWaits.visible && sidebarWaits.liveCount === 0
-                        Layout.fillWidth: true
-                        Layout.margins: Theme.spMd
-                        text: I18n.t("sidebar.waitsEmpty")
-                        wrapMode: Text.WordWrap
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsSm
-                    }
                     SidebarWaits {
                         id: sidebarWaits
                         Layout.fillWidth: true

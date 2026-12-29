@@ -1984,27 +1984,15 @@ FocusScope {
                         Layout.fillWidth: true
                         spacing: Theme.spXs
                         SideHead { text: I18n.t("ws.today.w.waits") }
-                        Repeater {
-                            model: (AppController.mrWaitRows() || []).slice(0, 5)
-                            delegate: RowLayout {
-                                id: twWaitRow
-                                required property var modelData
-                                Layout.fillWidth: true
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    text: String(twWaitRow.modelData.title || twWaitRow.modelData.ref || "")
-                                    color: Theme.text
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
-                                }
-                                ClickArea {
-                                    label: String(twWaitRow.modelData.title || "")
-                                    onActivated: {
-                                        if (twWaitRow.modelData.taskId) root.taskClicked(String(twWaitRow.modelData.taskId));
-                                    }
-                                }
+                        Loader {
+                            Layout.fillWidth: true
+                            active: waitsCol.visible
+                            sourceComponent: SidebarWaits {
+                                inPopover: true
+                                expandable: true
+                                limit: 5
+                                cardX: -Theme.px(300) - Theme.sp2xl
+                                onTaskRequested: id => root.taskClicked(id)
                             }
                         }
                     }

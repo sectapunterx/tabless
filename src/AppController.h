@@ -1917,7 +1917,7 @@ class AppController : public QObject {
 
   // Companion mini-panel, smart URL paste, Scratchpad, explicit local repo
   // discovery, Meeting notes, Deep links, and Personal Git sync.
-  Q_INVOKABLE QVariantMap companionData(bool includeWaits = true) const;
+  Q_INVOKABLE QVariantMap companionData() const;
   Q_INVOKABLE void focusTaskAction(const QString& action, const QString& id, const QString& profileId, const QString& itemId = {});
   Q_INVOKABLE QVariantMap findTaskByExternalUrl(const QString& url) const;
   Q_INVOKABLE QString scratchpadNoteId();
@@ -4703,6 +4703,7 @@ class AppController : public QObject {
   QDateTime m_waitsClock;  // tests only
   QTimer* m_waitsLeaveTimer = nullptr;
   QDateTime waitsNow() const;
+  void scheduleWaitsExpiry();
   QJsonObject waitsDayJson() const;
   void setWaitSnoozes(const QJsonObject& next);
   // Judges every request on the list or seen waiting before.

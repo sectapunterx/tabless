@@ -48,13 +48,12 @@ ToolWindow {
     FocusState {
         id: focusState
         enabled: root.visible && root.visibility !== Window.Minimized && root.activeTab === "now"
-        includeWaits: true
+        showSessionClock: false
     }
     readonly property var stateData: focusState.data
     readonly property var activeTask: stateData.activeTask || null
     readonly property var checklist: focusState.nextSteps
     readonly property var nextMeeting: focusState.meeting
-    readonly property var waits: stateData.waits || []
 
     function _syncScratch() { scratchBinding.reload(); }
 
@@ -517,59 +516,17 @@ ToolWindow {
                     }
                 }
 
-                // Waiting on me (top 3)
-                ColumnLayout {
-                    visible: root.waits.length > 0
+                // The same review queue as Today. Hidden windows do no work.
+                Loader {
+                    objectName: "companion-reviews"
                     Layout.fillWidth: true
-                    spacing: Theme.spXs
-                    Text {
-                        textFormat: Text.PlainText
-                        text: I18n.t("companion.waits") + " · " + root.waits.length
-                        color: Theme.textDim
-                        font.family: Theme.fontUi
-                        font.pixelSize: Theme.fsXs
-                    }
-                    Repeater {
-                        model: root.waits.slice(0, 3)
-                        delegate: Rectangle {
-                            id: wRow
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.px(32)
-                            radius: Theme.radiusMd
-                            color: wCA.hovered ? Theme.panel2 : "transparent"
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.spSm; anchors.rightMargin: Theme.spSm
-                                spacing: Theme.spSm
-                                Text {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: String(wRow.modelData.title || "")
-                                    elide: Text.ElideRight
-                                    color: Theme.text
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsSm
-                                }
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: String(wRow.modelData.age || "")
-                                    color: Theme.textDim
-                                    font.family: Theme.fontUi
-                                    font.pixelSize: Theme.fsXs
-                                }
-                            }
-                            ClickArea {
-                                id: wCA
-                                label: String(wRow.modelData.title || "")
-                                onActivated: {
-                                    const tid = String(wRow.modelData.taskId || "");
-                                    const url = String(wRow.modelData.url || "");
-                                    root.hide();
-                                    if (tid.length > 0) root.openTaskRequested(tid);
-                                    else if (url.length > 0) AppController.openExternalLink(url);
-                                }
-                            }
+                    active: focusState.enabled
+                    visible: !!item && (item as SidebarWaits).hasAny
+                    sourceComponent: SidebarWaits {
+                        limit: 3
+                        onTaskRequested: id => {
+                            root.openTaskRequested(id);
+                            root.hide();
                         }
                     }
                 }

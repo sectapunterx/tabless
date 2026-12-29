@@ -79,7 +79,7 @@ void AppController::focusTaskAction(const QString& action, const QString& id, co
   setActiveProfileId(current);
 }
 
-QVariantMap AppController::companionData(bool includeWaits) const {
+QVariantMap AppController::companionData() const {
   QVariantMap out;
   const QDateTime now = QDateTime::currentDateTime();
   const QDate today = now.date();
@@ -173,23 +173,6 @@ QVariantMap AppController::companionData(bool includeWaits) const {
     out[QStringLiteral("nextMeeting")] = nm;
   }
 
-  if(!includeWaits) {
-    return out;
-  }
-  // 3. Top waiting-on-me rows (MR + ticket waits).
-  const QVariantList waits = mrWaitRows();
-  QVariantList topWaits;
-  for(const QVariant& v : waits) {
-    const QVariantMap m = v.toMap();
-    if(m.value(QStringLiteral("leaving")).toBool()) {
-      continue;
-    }
-    topWaits.append(m);
-    if(topWaits.size() >= 5) {
-      break;
-    }
-  }
-  out[QStringLiteral("waits")] = topWaits;
   return out;
 }
 

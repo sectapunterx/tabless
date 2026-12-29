@@ -15,6 +15,9 @@ QQC.Popup {
     objectName: "sidebar-wait-detail"
     // A row of AppController.mrWaitRows(); null hides the card.
     property var row: null
+    required property var placement
+    x: root.placement ? root.placement.x : 0
+    y: root.placement ? root.placement.y : 0
     padding: Theme.spLg
     margins: Theme.spSm
     width: Theme.popupWidth(Theme.px(300), QQC.Overlay.overlay)
