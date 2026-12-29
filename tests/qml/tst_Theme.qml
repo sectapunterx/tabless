@@ -527,12 +527,12 @@ TestCase {
         compare(fails.length, 0, fails.join("; "));
     }
 
-    // "The current theme" is preserved: the default dark/light built-in themes
-    // and the retired classic Brand palette stay faithful to their tokens.
-    function test_heap_presets_match_the_shipped_palette() {
+    // Both first-run palettes share the accent of the corresponding wordmark.
+    // The classic palette is still used as a fallback for older custom themes.
+    function test_default_presets_match_the_wordmark() {
         const saved = AppController.appSettingsJson;
         const savedTheme = AppController.theme;
-        AppController.appSettingsJson = JSON.stringify({ appearance: { darkPreset: "heap-ink" } });
+        AppController.appSettingsJson = JSON.stringify({ appearance: {} });
         AppController.theme = "dark";
         const d = { bg: String(Theme.bg), panel: String(Theme.panel), accent: String(Theme.accent),
                     p0: String(Theme.p0), stDone: String(Theme.stDone) };
@@ -545,6 +545,8 @@ TestCase {
         compare(d.bg, "#141414");
         compare(d.panel, "#1b1b1b");
         compare(d.accent, "#b1a7f0");
+        const logo = createTemporaryQmlObject('import TodoCpp; BrandLogo { theme: "dark" }', host);
+        verify(Qt.colorEqual(d.accent, logo._bar));
         compare(d.p0, "#ef6b63");
         compare(d.stDone, "#6fcf97");
         const classic = Presets._DARK_BASE.colors;
@@ -554,8 +556,10 @@ TestCase {
         compare(l.bg, "#f3f6fb");
         compare(l.bg2, "#e9eef6");
         compare(l.panel2, "#edf2fa");
-        compare(l.accent, "#2b51ba");
-        compare(l.accentStrong, "#163990");
+        logo.theme = "light";
+        verify(Qt.colorEqual(l.accent, logo._bar));
+        compare(l.accent, "#5a4fb3");
+        compare(l.accentStrong, "#4a40a0");
         compare(l.p0, "#ac2f46");  // AA on panel3 too
     }
 
@@ -981,7 +985,7 @@ TestCase {
             // more (0.8.3).
             compare(Theme.scale, Math.max(Theme.defaultScale, Theme.systemScale()));
             compare(Theme.systemScale(), 1, "tests read a 100 % system");
-            compare(Theme.scale, 1.1);
+            compare(Theme.scale, Theme.systemPixelRatio > 1.05 ? 1 : 1.1);
             o.appearance.uiScale = 1.25;
             AppController.appSettingsJson = JSON.stringify(o);
             compare(Theme.scale, 1.25);

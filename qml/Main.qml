@@ -894,49 +894,14 @@ ApplicationWindow {
         }
     }
 
-    PopupArrival { popup: closeAsk }
-    QQC.Dialog {
+    SmallDialog {
         id: closeAsk
         objectName: "close-to-tray-ask"
-        focus: true
         onOpened: trayChoice.forceActiveFocus(Qt.TabFocusReason)
-        modal: true
-        Overlay.modal: ModalScrim {}
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        margins: Theme.spSm
-        width: Theme.popupWidth(440, QQC.Overlay.overlay)
-        padding: Theme.inset
-        topPadding: Theme.spMd
         title: I18n.t("close.ask.title")
-        background: ModalSurface {}
-        // Drawn in the theme like every other dialog title; Basic's own
-        // header was an unstyled bar in the palette's window colour.
-        header: Text {
-            textFormat: Text.PlainText
-            text: closeAsk.title
-            color: Theme.text
-            font.pixelSize: Theme.fsLg
-            font.weight: Theme.fwHeading
-            leftPadding: Theme.inset; rightPadding: Theme.inset; topPadding: Theme.inset
-            wrapMode: Text.Wrap
-        }
-        contentItem: Text {
-            textFormat: Text.PlainText
-            text: I18n.t("close.ask.body")
-            color: Theme.textMuted
-            font.pixelSize: Theme.fsMd
-            wrapMode: Text.Wrap
-        }
-        // Inset from the dialog's edge; the buttons sat flush on the bottom.
-        footer: Item {
-            implicitHeight: closeAskRow.implicitHeight + Theme.inset
-            RowLayout {
-            id: closeAskRow
-            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-            anchors.leftMargin: Theme.inset; anchors.rightMargin: Theme.inset
-            spacing: Theme.spMd
-            Item { Layout.fillWidth: true }
+        fact: I18n.t("close.ask.body")
+        factColor: Theme.textMuted
+        buttons: [
             PillButton {
                 objectName: "close-ask-quit"
                 text: I18n.t("close.ask.quit")
@@ -945,7 +910,7 @@ ApplicationWindow {
                     closeAsk.close();
                     win.requestExit(false);
                 }
-            }
+            },
             PillButton {
                 id: trayChoice
                 objectName: "close-ask-tray"
@@ -959,8 +924,7 @@ ApplicationWindow {
                     } else win.showMinimized();
                 }
             }
-            }
-        }
+        ]
     }
 
     // Open a side-rail popover next to its button — or close it if that same

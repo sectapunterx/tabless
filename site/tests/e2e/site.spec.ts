@@ -336,12 +336,12 @@ test('the release tour and theme comparison use the desktop screenshots in both 
     const slider = page.locator('.compare [role="slider"]');
     await expect(left).toHaveValue('board');
     await expect(right).toHaveValue('board-porcelain');
-    await expect(slider).toHaveAttribute('aria-valuetext', 'Orchid 50%, Porcelain 50%');
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Tabless Default 50%, Porcelain 50%');
     await slider.press('Home');
     await expect(slider).toHaveAttribute('aria-valuenow', '0');
     await left.selectOption({ label: 'Porcelain' });
     await expect(right).toHaveValue('board');
-    await expect(slider).toHaveAttribute('aria-valuetext', 'Porcelain 50%, Orchid 50%');
+    await expect(slider).toHaveAttribute('aria-valuetext', 'Porcelain 50%, Tabless Default 50%');
     await slider.press('ArrowRight');
     await expect(slider).toHaveAttribute('aria-valuenow', '52');
     await slider.press('End');

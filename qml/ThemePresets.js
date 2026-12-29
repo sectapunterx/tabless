@@ -264,12 +264,13 @@ var ORCHID = _palette("orchid", "Orchid", "dark", "high", {
     blue: "#9cbde2", teal: "#82c9c6", violet: "#cfabe0", highlight: "#52bd3a50"
 });
 
-// Crisp cool paper. The writing surface is white, the frame is mineral blue.
+// Cool paper, a mineral blue frame and the light wordmark's lavender bar.
 var PORCELAIN = _palette("porcelain", "Porcelain", "light", "high", {
     bg: "#f3f6fb", nav: "#e9eef6", panel: "#ffffff", panel2: "#edf2fa", panel3: "#e0e8f4",
     card: "#ffffff", hover: "#f9fbff", code: "#ebf0f7", meeting: "#e2ebff",
     border: "#d5ddea", line: "#a8b7ce", text: "#18243b", muted: "#384a63", dim: "#53637b",
-    accent: "#2b51ba", strong: "#163990", red: "#ac2f46", amber: "#87470c", green: "#21633d",
+    accent: _LIGHT_BASE.colors.accent, strong: _LIGHT_BASE.colors.accentStrong,
+    red: "#ac2f46", amber: "#87470c", green: "#21633d",
     blue: "#1e54a5", teal: "#026268", violet: "#773c9f", highlight: "#5fffce58"
 });
 

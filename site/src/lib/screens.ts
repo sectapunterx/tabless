@@ -9,7 +9,7 @@ const images = import.meta.glob<string>(
 );
 
 export const palettes = [
-  ['board', 'Orchid'], ['board-porcelain', 'Porcelain'], ['board-default', 'Tabless Default'],
+  ['board', 'Tabless Default'], ['board-porcelain', 'Porcelain'], ['board-orchid', 'Orchid'],
   ['board-deepwater', 'Deepwater'], ['board-aurora', 'Aurora'], ['board-ember', 'Ember'], ['board-linen', 'Linen'],
 ] as const;
 export type ScreenName = 'today' | 'calendar' | 'capture' | 'task' | 'knowledge' | typeof palettes[number][0];

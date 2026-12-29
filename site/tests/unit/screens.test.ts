@@ -26,6 +26,9 @@ describe('captured desktop screens', () => {
 
   it('keeps the light and dark README boards and its extra images in sync', () => {
     const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
+    expect(palettes.slice(0, 2)).toEqual([['board', 'Tabless Default'], ['board-porcelain', 'Porcelain']]);
+    expect(readme).toContain('**Tabless Default**');
+    expect(readme).toContain('**Porcelain**');
     for (const name of ['board', 'board-porcelain', 'quiet', 'command']) {
       expect(readme).toContain(`docs/assets/img/readme/${name}.png`);
       const img = readFileSync(capture(name));

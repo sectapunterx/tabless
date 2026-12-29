@@ -135,11 +135,48 @@ TestCase {
         verify(Math.abs(x + w / 2 - tc.win.width / 2) < 4, "centre at " + (x + w / 2));
     }
 
-    // UX-19: the close-to-tray dialog title is drawn in the theme.
+    // The safe action must stay visible and focused in both languages.
     function test_close_dialog_is_themed() {
         const d = popup("close-to-tray-ask");
         verify(d !== null);
-        verify(d.header && Qt.colorEqual(d.header.color, Theme.text), "unstyled dialog header");
+        const lang = AppController.language;
+        const oldWidth = tc.win.width;
+        const oldHeight = tc.win.height;
+        try {
+            tc.win.width = 820;
+            tc.win.height = 520;
+            tc.win.requestActivate();
+            for (const locale of ["en", "ru"]) {
+                AppController.language = locale;
+                d.open();
+                tryCompare(d, "opened", true);
+                const title = findChild(d.contentItem, "small-dialog-title");
+                const fact = findChild(d.contentItem, "small-dialog-fact");
+                compare(title.text, I18n.t("close.ask.title"));
+                compare(fact.text, I18n.t("close.ask.body"));
+                verify(Qt.colorEqual(title.color, Theme.text));
+                verify(Qt.colorEqual(fact.color, Theme.textMuted));
+                const tray = findChild(d.contentItem, "close-ask-tray");
+                tryCompare(tray, "activeFocus", true);
+                for (const button of [tray, findChild(d.contentItem, "close-ask-quit")]) {
+                    verify(button.visible && button.enabled && button.width > 0 && button.height > 0);
+                    // A change of language can queue a second layout pass.
+                    tryVerify(() => {
+                        const p = button.mapToItem(d.contentItem, 0, 0);
+                        return p.x >= 0 && p.x + button.width <= d.contentItem.width
+                            && p.y >= 0 && p.y + button.height <= d.contentItem.height;
+                    }, 2000, locale + " " + button.objectName + " clipped");
+                }
+                keyClick(Qt.Key_Escape);
+                tryCompare(d, "visible", false);
+                verify(tc.win.visible);
+            }
+        } finally {
+            d.close();
+            tc.win.width = oldWidth;
+            tc.win.height = oldHeight;
+            AppController.language = lang;
+        }
     }
 
 }

@@ -58,7 +58,8 @@ Use the same tasks and size for each palette so the comparison lines up.
 - The English images live in [docs/assets/img/readme](../docs/assets/img/readme/).
   Russian versions of the site images have the same names under [ru](../docs/assets/img/readme/ru/).
 - The five scenes are `today`, `calendar`, `capture`, `task` and `knowledge`.
-  The Orchid board is `board.png`. See [screens.ts](src/lib/screens.ts) for the other six.
+  The README and the site open with Tabless Default (`board.png`) and Porcelain
+  (`board-porcelain.png`). See [screens.ts](src/lib/screens.ts) for the other five.
 - Check both languages before changing the version in the tour. Before a stable tag is
   available, the tour links to the guide on the default branch. The download page always
   follows the latest verified package list from GitHub.

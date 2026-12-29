@@ -35,7 +35,7 @@ const ru = {
     sub: 'Запланируйте время на задачу из Jira, GitLab или GitHub. Оставьте в ней заметку, чтобы после встречи вспомнить, на чём остановились.',
     try: 'Попробовать на примере',
     facts: ['Бесплатно', 'Открытый код', 'Работает офлайн'],
-    preview: 'Экран «Сегодня» в теме Deepwater. Все данные в примерах вымышлены.',
+    preview: 'Экран «Сегодня» в теме Tabless Default. Все данные в примерах вымышлены.',
     shot: 'Встречи, запланированная работа и ближайшие сроки в профиле Payments',
   },
   changes: {
@@ -254,7 +254,7 @@ const en: typeof ru = {
     sub: 'Plan time for a Jira, GitLab or GitHub issue. Leave a note on the task so you can pick up where you left off after a meeting.',
     try: 'Try a sample task',
     facts: ['Free', 'Open source', 'Works offline'],
-    preview: 'Today in Deepwater. All examples use fictional data.',
+    preview: 'Today in Tabless Default. All examples use fictional data.',
     shot: 'The Payments workspace showing meetings, planned work and upcoming deadlines',
   },
   changes: {

@@ -137,7 +137,12 @@ TestCase {
         const rc = findChild(qc, "reminder-capture");
         tryVerify(() => findChild(rc, "reminder-options").visible);
         verify(findChild(rc, "reminder-opt-hour").visible);
-        verify(findChild(rc, "reminder-opt-nextDay").visible);
+        // Exactly an hour before work, these two times coincide. The
+        // global shortcut uses the real clock, so check the actual choices.
+        for (const option of rc.options) {
+            const chip = findChild(rc, "reminder-opt-" + option.key);
+            verify(chip && chip.visible, "missing " + option.key);
+        }
         keyClick(Qt.Key_Return);
         tryCompare(spy, "count", 1);
         const task = madeTask(spy, 0);
@@ -145,6 +150,26 @@ TestCase {
         verify(task.reminder && valid(task.remindAt));
         tryVerify(() => !cw.visible);
         tc.Window.window.requestActivate();
+    }
+
+    function test_work_start_coinciding_with_one_hour_is_shown_once() {
+        const qc = openCapture();
+        const input = type(qc, "напомни сделать что-то selfrem");
+        const rc = findChild(qc, "reminder-capture");
+        const start = AppController.workdayStart;
+        // Tuesday, one minute before, exactly at, and one minute after the boundary.
+        for (const delta of [-1, 0, 1]) {
+            rc.refresh(new Date(2026, 9, 20, start - 1, delta, 30));
+            const hour = findChild(rc, "reminder-opt-hour");
+            verify(hour && hour.visible);
+            const next = findChild(rc, "reminder-opt-nextDay");
+            compare(!!(next && next.visible), delta !== 0);
+            compare(rc.choiceKey(), delta < 0 ? "nextDay" : "hour");
+            const dates = rc.options.filter(o => o.key !== "none").map(o => o.at.getTime());
+            compare(new Set(dates).size, dates.length);
+        }
+        input.clear();
+        qc.close();
     }
 
     // Digits in the title are the title's: the row takes them only after ↓.

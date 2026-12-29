@@ -79,8 +79,8 @@ Start with Today, Tasks, Notes, Calendar and Docs. Use the pencil beside **Scree
 to rearrange them, or pick **+ → Blank screen** and add the widgets you want.
 An empty screen stays editable.
 
-[Compare all seven themes](https://tabless.dev/#styles) on the same board, including
-the near-black and muted red **Orchid**. Choose yours in **Settings → Appearance**.
+The board above shows **Tabless Default** in dark mode and **Porcelain** in light mode.
+[Compare all seven themes](https://tabless.dev/#styles) and choose yours in **Settings → Appearance**.
 
 <details>
 <summary>See the calendar, notes and search in the desktop app</summary>
