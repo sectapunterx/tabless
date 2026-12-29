@@ -9,18 +9,11 @@ import TodoCpp
 // Companion mini-panel (PLAN 5a + 5b): a compact surface summoned over any app
 // by global hotkey (Ctrl+Alt+Space) or a click on the tray icon. Never raises
 // the main window unless the user asks for something that needs it.
-Window {
+ToolWindow {
     id: root
     objectName: "companion-window"
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    transientParent: null
-    color: "transparent"
-    width: Theme.px(440)
-    height: Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + Theme.sp2xl))
-    visible: false
-    title: Brand.name
-
-    property var hostScreen: null
+    preferredWidth: Theme.px(440)
+    preferredHeight: Math.min(Theme.px(560), Math.max(Theme.px(320), cardCol.implicitHeight + 2 * Theme.spXl))
     property string activeTab: "now" // "now" | "scratchpad"
     property bool _wasActive: false
 
@@ -71,13 +64,7 @@ Window {
             root.hide();
             return;
         }
-        let g = Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height);
-        if (root.hostScreen && root.hostScreen.availableGeometry) {
-            root.screen = root.hostScreen;
-            g = root.hostScreen.availableGeometry;
-        }
-        root.x = g.x + Math.round((g.width - root.width) / 2);
-        root.y = g.y + Math.round(g.height * 0.14);
+        root.positionForHost(0.14, 0);
         root._wasActive = false;
         root.show();
         root.raise();
@@ -138,8 +125,38 @@ Window {
             }
         }
 
+        Flickable {
+            id: cardScroll
+            objectName: "companion-scroll"
+            anchors.fill: parent
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: width
+            contentHeight: cardCol.implicitHeight + 2 * Theme.spXl
+            QQC.ScrollBar.vertical: ThinScrollBar {}
+
+            function reveal() {
+                const child = root.activeFocusItem;
+                if (!child || !root.visible || height <= 0) return;
+                let parentItem = child.parent;
+                while (parentItem && parentItem !== cardCol) parentItem = parentItem.parent;
+                if (!parentItem) return;
+                const y0 = child.mapToItem(cardCol, 0, 0).y + Theme.spXl;
+                const y1 = y0 + child.height;
+                if (y0 < contentY || y1 > contentY + height)
+                    contentY = Math.max(0, Math.min(contentHeight - height, y0 - Theme.spMd, y1 + Theme.spMd - height));
+            }
+            onHeightChanged: Qt.callLater(cardScroll.reveal)
+            onContentHeightChanged: Qt.callLater(cardScroll.reveal)
+            Connections {
+                target: root
+                function onActiveFocusItemChanged() { Qt.callLater(cardScroll.reveal); }
+            }
+        }
+
         ColumnLayout {
             id: cardCol
+            parent: cardScroll.contentItem
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top

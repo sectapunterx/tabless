@@ -78,6 +78,7 @@ struct Request {
   QString stdinOwner;            // exact id of the profile at capture time
   QString stdinAttachment;       // content id computed while reading stdin
   int incidentPage = 1;          // seen --page N counts from one
+  bool newNote = false;          // note --new starts a separate quick-note chain
 };
 
 struct Response {

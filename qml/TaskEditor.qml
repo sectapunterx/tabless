@@ -190,6 +190,11 @@ Popup {
         return rows;
     }
     readonly property string _targetProfileId: root._titleProfileId || root._pickedProfileId || root._profileId
+    TaskColumns {
+        id: workflow
+        profileId: root._targetProfileId
+        watching: root.visible
+    }
     readonly property string _targetProfileName: {
         const p = AppController.profileById(root._targetProfileId);
         return p && p.name ? p.name : "";
@@ -205,6 +210,14 @@ Popup {
             return p.profileId || "";
         }
         return "";
+    }
+    function _chooseProfile(id) {
+        const raw = titleField.text;
+        const read = AppController.captureParse(raw, new Date(), []);
+        if (read.profileStart >= 0 && (read.profileAmbiguous || read.profileId !== id))
+            titleField.remove(read.profileStart, read.profileEnd);
+        root._pickedProfileId = id;
+        root._refreshTitleChips();
     }
     function _backToOwnProfile() {
         if (root._profileId && AppController.activeProfileId !== root._profileId)
@@ -282,7 +295,7 @@ Popup {
             priBox.currentIndex = Math.max(0, ["P0", "P1", "P2", "P3"].indexOf(t.remotePriority));
         if (fields.indexOf("status") >= 0) {
             const at = root.statusList().indexOf(String(t.remoteColumn || ""));
-            if (at >= 0) statusBox.currentIndex = at;
+            if (at >= 0) workflow.choose(workflow.ids[at]);
         }
         AppController.resolveTrackerConflict(root._originalId, true);
         root._conflictResolved = true;
@@ -365,7 +378,6 @@ Popup {
         idField.text = isNew ? "" : (draft.id || "");
         titleField.text = draft.title || "";
         descField.text = draft.desc || "";
-        statusBox.currentIndex = Math.max(0, statusList().indexOf(draft.status));
         priBox.currentIndex = Math.max(0, ["P0", "P1", "P2", "P3"].indexOf(draft.priority || "P2"));
         _priorityPicked = false;
         branchField.text = draft.branch || "";
@@ -395,8 +407,10 @@ Popup {
                 root._priorityPicked = true;
             }
         }
-        _baseline = _snapshot();
         _refreshTitleChips();
+        const initialStatus = root._targetProfileId === root._profileId ? draft.status : "";
+        workflow.reset(options && options.status || initialStatus || "");
+        _baseline = _snapshot();
         open();
         // Keyboard-first: Ctrl+N and type. Nothing had focus, so whatever was
         // typed before reaching for the mouse went nowhere and the task was
@@ -416,7 +430,7 @@ Popup {
         const head = titleField.text.trim();
         const body = descField.text.trim();
         const carry = body.length > 0 ? (head + "\n" + body) : titleField.text;
-        const st = statusList()[statusBox.currentIndex] || "todo";
+        const st = workflow.selected;
         const prof = root._pickedProfileId;
         const options = {choice: remind.choosing ? remind.choiceKey() : "", rejected: remind.rejected,
                          dismissed: remind.dismissed, branch: branchField.text,
@@ -426,8 +440,7 @@ Popup {
     }
 
     function _selectedStatusCategory() {
-        const sts = AppController.statuses || [];
-        const st = sts[statusBox.currentIndex];
+        const st = workflow.columns[statusBox.currentIndex];
         return st && st.category ? String(st.category) : "todo";
     }
 
@@ -446,7 +459,7 @@ Popup {
 
     // Everything the user can change, as one comparable string.
     function _snapshot() {
-        return JSON.stringify([idField.text, titleField.text, descField.text, statusBox.currentIndex,
+        return JSON.stringify([idField.text, titleField.text, descField.text, workflow.owner, workflow.selected,
                                priBox.currentIndex, branchField.text, deadlineField.text, scheduledField.text, sameTime.checked,
                                labelsField.text, estimateField.text, somedayBox.checked, recurBox.currentIndex,
                                // An existing task's files are saved as they are attached.
@@ -482,17 +495,11 @@ Popup {
     }
 
     function statusList() {
-        const out = [];
-        const sts = AppController.statuses;
-        for (let i = 0; i < sts.length; i++) out.push(sts[i].id);
-        return out;
+        return workflow.ids;
     }
 
     function statusNames() {
-        const out = [];
-        const sts = AppController.statuses;
-        for (let i = 0; i < sts.length; i++) out.push(sts[i].name);
-        return out;
+        return workflow.names;
     }
 
     function formatDate(d) {
@@ -778,6 +785,21 @@ Popup {
         }
         // "напомни мне …" in a new task's title (dogfood 2026-10-22).
         if (root.isNew) {
+            const read = root._readTitle(titleField.text);
+            if (read.profileAmbiguous) {
+                root._error = I18n.t("capture.ambiguousProfile");
+                titleField.forceActiveFocus();
+                return false;
+            }
+            // Enter can beat the title preview. Bind the column to the
+            // parsed destination before stripping the +Profile token.
+            root._titleProfileId = String(read.profileId || "");
+            workflow.refresh();
+            if (!workflow.selected) {
+                root._error = I18n.t("column.pick");
+                statusBox.forceActiveFocus(Qt.TabFocusReason);
+                return false;
+            }
             remind.refresh();
             if (remind.active) return root._commitReminder();
         }
@@ -794,8 +816,11 @@ Popup {
         // A new task goes to the profile picked for it ("+Name" in the
         // title wins), and the "+Name" leaves the title.
         if (root.isNew) {
-            const named = root._cutTitleProfile();
-            root._profileId = named || root._pickedProfileId || root._profileId;
+            const target = root._targetProfileId;
+            root._cutTitleProfile();
+            root._profileId = target;
+            root._pickedProfileId = target;
+            root._titleProfileId = "";
         }
         // New tasks: if user left idField blank, fall back to the
         // auto-generated id captured in the draft. Edit: take the
@@ -840,7 +865,7 @@ Popup {
                       : inlineDesc)
                   : descField.text,
             priority: parsed.priority || priBox.currentText,
-            status: root.statusList()[statusBox.currentIndex],
+            status: workflow.selected,
             scheduledAt: scheduledAt,
             dueAt: dueAt,
             dueHasTime: dueHasTime,
@@ -891,7 +916,7 @@ Popup {
         const d = remind.draft();
         root._profileId = String(d._targetProfileId || root._pickedProfileId || root._profileId);
         d._profileId = root._profileId;
-        d.status = root.statusList()[statusBox.currentIndex];
+        d.status = workflow.selected;
         if (descField.text.trim().length > 0)
             d.desc = d.desc ? descField.text.trim() + "\n" + d.desc : descField.text;
         if (root._priorityPicked) d.priority = priBox.currentText;
@@ -1233,7 +1258,7 @@ Popup {
                             if (!item) return;
                             item.marked = Qt.binding(() => id === root._targetProfileId);
                             item.triggered.connect(() => {
-                                root._pickedProfileId = id;
+                                root._chooseProfile(id);
                                 Qt.callLater(() => titleField.forceActiveFocus());
                             });
                         }
@@ -1561,6 +1586,11 @@ Popup {
                                             }
                                         }
                                         model: root.statusNames()
+                                        displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
+                                        Binding on currentIndex {
+                                            value: workflow.ids.indexOf(workflow.selected)
+                                        }
+                                        onActivated: index => workflow.choose(workflow.ids[index])
                                     }
                                 }
                             }
@@ -2463,7 +2493,7 @@ Popup {
                             // that in the status box immediately; saveTask enforces it too.
                             onCheckedChanged: if (checked) {
                                 const bi = root.statusList().indexOf("backlog");
-                                if (bi >= 0) statusBox.currentIndex = bi;
+                                if (bi >= 0) workflow.choose("backlog");
                             }
                             ToolTip.visible: hovered || visualFocus
                             ToolTip.delay: 400

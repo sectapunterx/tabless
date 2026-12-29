@@ -27,6 +27,10 @@ Popup {
     property string seriesId: ""
     property string seriesTitle: ""
     property var records: []
+    Connections {
+        target: AppController
+        function onCalendarTimeZoneChanged() { if (root.visible) root._load(); }
+    }
     readonly property var matches: {
         const words = query.text.trim().toLowerCase().split(/\s+/).filter(Boolean);
         if (!words.length) return root.records;

@@ -29,7 +29,8 @@ tabless focus start APP-12     # run this with Tabless open
 tabless log "Verified the fix" --profile Team   # appends to the active task
 tabless seen "Redis timeout" --profile Team    # searches error signatures and literal text
 tabless seen "Redis timeout" --profile Team --page 2 --json
-tabless note "check staging"   # append to a recent quick note or start a new one
+tabless note "check staging"   # continue a recent note or start one
+tabless note --new "Investigate build 42" --profile Work --json
 tabless help
 ```
 
@@ -71,6 +72,18 @@ in `location`. A page beyond the last result returns exit code 2.
 cards it uses personal notes and leaves the server description unchanged.
 `log --json` returns `logged: true` with the task, profile, section and link.
 For long output, use `note --stdin` to keep a separate file.
+
+## Choose the destination for a quick note
+
+Within an hour of creating an unfiled note or adding a quick entry, `note`
+can continue that note in the same profile, even when a different editor is
+open. The note must still match the quick entry's label. Each new entry
+renews the hour. Use `note --new "text"` to start a separate note and direct
+subsequent entries there. Both commands print the saved title and link.
+With `--json` the fields are `noteId`, `title`, `profile`, `link` and `saved`.
+
+On Windows, run `tabless-cli.exe note --new "text"`. The separate
+`note --stdin` command always creates its own log note and attachment.
 
 ## Capture a terminal log
 

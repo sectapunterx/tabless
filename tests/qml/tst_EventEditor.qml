@@ -596,6 +596,92 @@ TestCase {
         compare(occ.length, 1);
         return { ev: ev, occ: occ[0] };
     }
+    function test_renaming_from_an_old_viewer_zone_never_sends_the_stale_clock_or_other_fields() {
+        const s = tc._series("travelling title", 507);
+        const ed = make('import TodoCpp; EventEditor { }');
+        try {
+            // Simulate the open panel before the system's zone notification.
+            const oldDay = new Date(s.occ.date);
+            oldDay.setDate(oldDay.getDate() - 1);
+            ed.showForOccurrence(Object.assign({}, s.occ, { date: oldDay, start: 23, end: 24 }));
+            verify(AppController.updateEventDetails(s.ev.id, { location: "Room 2", reminderMinutes: 45 }));
+            findChild(ed, "event-title").text = "Updated after sleep";
+            ed.flush();
+            const saved = AppController.eventSeriesMaster(s.ev.id);
+            compare(saved.title, "Updated after sleep");
+            compare(Qt.formatDate(saved.date, "yyyy-MM-dd"), Qt.formatDate(s.ev.date, "yyyy-MM-dd"));
+            compare(saved.start, 9);
+            compare(saved.end, 10);
+            compare(saved.rrule, s.ev.rrule);
+            compare(saved.location, "Room 2");
+            compare(saved.reminderMinutes, 45);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(s.ev.id);
+        }
+    }
+
+    function test_viewer_zone_change_reprojects_the_open_slot_and_keeps_pending_notes() {
+        const d = new Date(2031, 9, 21);
+        const ev = AppController.newEventDraft(14, d);
+        ev.title = "Handoff across zones";
+        ev.tz = "America/New_York";
+        ev.rrule = "FREQ=WEEKLY;COUNT=4";
+        AppController.saveEvent(ev);
+        const ed = make('import TodoCpp; EventEditor { }');
+        try {
+            const saved = AppController.eventSeriesMaster(ev.id);
+            const slot = new Date(saved.date);
+            slot.setDate(slot.getDate() + 7);
+            const current = AppController.resolveEventOccurrence(ev.id, slot);
+            verify(!!current.id);
+            const oldDay = new Date(current.date);
+            oldDay.setDate(oldDay.getDate() - 1);
+            ed.showForOccurrence(Object.assign({}, current, {
+                date: oldDay, endDate: current.date, start: 23.5, end: 0.5
+            }));
+            const agenda = findChild(ed, "event-agenda");
+            agenda.text = "Review deployment";
+            AppController.calendarTimeZoneChanged();
+            compare(Qt.formatDate(ed.pickedDate, "yyyy-MM-dd"), Qt.formatDate(current.date, "yyyy-MM-dd"));
+            compare(ed.startHour, current.start);
+            compare(ed.endHour, current.end);
+            compare(Qt.formatDate(ed.originalDate, "yyyy-MM-dd"), Qt.formatDate(current.occurrenceDate, "yyyy-MM-dd"));
+            compare(agenda.text, "Review deployment");
+            ed.close();
+            const result = AppController.eventSeriesMaster(ev.id);
+            compare(result.notes, "Review deployment");
+            compare(result.date, saved.date);
+            compare(result.start, saved.start);
+            compare(result.end, saved.end);
+            compare(result.tz, saved.tz);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(ev.id);
+        }
+    }
+
+    function test_clock_change_dismisses_an_old_time_proposal_without_losing_the_pending_title() {
+        const s = tc._series("travel during review", 519);
+        const ed = make('import TodoCpp; EventEditor { }');
+        try {
+            ed.showForOccurrence(s.occ);
+            findChild(ed, "event-title").text = "Keep this title";
+            compare(ed.applyWhen("14:30-15:30"), "");
+            verify(ed.scopePrompt.opened);
+            AppController.calendarTimeZoneChanged();
+            tryCompare(ed.scopePrompt, "visible", false);
+            compare(ed.startHour, 9);
+            compare(ed.endHour, 10);
+            const saved = AppController.eventSeriesMaster(s.ev.id);
+            compare(saved.title, "Keep this title");
+            compare(saved.start, 9);
+            compare(saved.end, 10);
+        } finally {
+            ed.close();
+            AppController.deleteEvent(s.ev.id);
+        }
+    }
     function test_zone_change_prompts_and_escape_restores_the_original_clock() {
         const s = tc._series("zone consent", 501);
         const ed = make('import TodoCpp; EventEditor { }');

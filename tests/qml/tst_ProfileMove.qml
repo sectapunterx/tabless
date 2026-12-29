@@ -294,6 +294,131 @@ TestCase {
         AppController.deleteTask(id);
     }
 
+    function distinctBoard() {
+        const p = tc.other("Mobile");
+        AppController.activeProfileId = p;
+        AppController.setStatusCategory("todo", "done");
+        AppController.setStatusCategory("prog", "todo");
+        AppController.renameStatus("prog", "Ready on mobile");
+        AppController.moveStatus("prog", 0);
+        compare(AppController.defaultTaskStatus(), "prog");
+        AppController.activeProfileId = tc.pA;
+        compare(AppController.defaultTaskStatus(), "todo");
+        return p;
+    }
+
+    function test_profile_pick_previews_the_destination_column_and_reports_the_saved_one() {
+        const p = tc.distinctBoard();
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", tc.win.contentItem);
+        qc.open();
+        tryVerify(() => qc.opened);
+        const field = findChild(qc, "qc-input");
+        const chip = findChild(qc, "qc-column");
+        field.text = "Follow up with QA";
+        qc._pickProfile(p);
+        compare(qc._status, "prog");
+        compare(chip.value, "Ready on mobile");
+        compare(AppController.activeProfileId, tc.pA);
+        let receipt = null;
+        qc.captured.connect((title, body, id) => { receipt = {title, id}; });
+        qc._submit();
+        verify(receipt);
+        verify(receipt.title.includes("Ready on mobile"), receipt.title);
+        compare(AppController.activeProfileId, p);
+        compare(AppController.taskById(receipt.id).status, "prog");
+    }
+
+    function test_switching_profile_in_full_editor_keeps_the_chosen_column_by_id() {
+        const p = tc.distinctBoard();
+        tc.win.newTaskFull("");
+        const ed = findChild(tc.win, "task-editor");
+        tryVerify(() => ed.opened);
+        const title = findChild(ed, "te-title");
+        const box = findChild(ed, "te-status");
+        title.text = "Fix login +" + tc.nameOf(p);
+        ed._refreshTitleChips();
+        tryCompare(box, "currentText", "Ready on mobile");
+        compare(AppController.activeProfileId, tc.pA);
+        ed._chooseProfile(tc.pA);
+        compare(title.text.trim(), "Fix login");
+        compare(ed._targetProfileId, tc.pA);
+        ed._chooseProfile(p);
+        tryCompare(box, "currentText", "Ready on mobile");
+        const picked = ed.statusList().indexOf("review");
+        verify(picked >= 0);
+        box.currentIndex = picked;
+        box.activated(picked);
+        const id = ed.draft.id;
+        verify(ed._save(), ed._error);
+        compare(AppController.activeProfileId, p);
+        compare(AppController.taskById(id).status, "review");
+        compare(AppController.taskById(id).title, "Fix login");
+    }
+
+    function test_closed_only_board_needs_an_explicit_destination() {
+        const p = tc.other("Archive");
+        AppController.activeProfileId = p;
+        for (const id of AppController.statuses.map(s => s.id)) AppController.setStatusCategory(id, "done");
+        compare(AppController.defaultTaskStatus(), "");
+        const draft = AppController.newTaskDraft("");
+        draft.title = "Incident notes";
+        const ed = createTemporaryQmlObject("import TodoCpp; TaskEditor {}", tc.win.contentItem);
+        ed.showFor(draft);
+        tryVerify(() => ed.opened);
+        const box = findChild(ed, "te-status");
+        compare(box.currentIndex, -1);
+        compare(box.displayText, I18n.t("column.pick"));
+        verify(!ed._save());
+        verify(ed.opened);
+        compare(ed._error, I18n.t("column.pick"));
+        compare(AppController.tasks.rowCount(), 0);
+        const done = ed.statusList().indexOf("done");
+        verify(done >= 0);
+        box.currentIndex = done;
+        box.activated(done);
+        verify(ed._save(), ed._error);
+        compare(AppController.taskById(draft.id).status, "done");
+
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", tc.win.contentItem);
+        qc.open();
+        tryVerify(() => qc.opened);
+        const field = findChild(qc, "qc-input");
+        field.text = "Follow up";
+        qc._submit();
+        verify(qc.opened);
+        compare(field.text, "Follow up");
+        compare(qc._hint, I18n.t("column.pick"));
+        compare(AppController.tasks.rowCount(), 1);
+        qc.close();
+    }
+
+    function test_a_mixed_paste_does_not_close_a_task_on_another_board() {
+        const p = tc.distinctBoard();
+        const qc = createTemporaryQmlObject("import TodoCpp; QuickCapturePopup {}", tc.win.contentItem);
+        qc.open();
+        tryVerify(() => qc.opened);
+        const field = findChild(qc, "qc-input");
+        field.text = "Review API\nVerify client +" + tc.nameOf(p);
+        qc._pastedLines = true;
+        qc._submit();
+        compare(qc._batchRows.length, 2);
+        compare(qc._batchRows[0].column, "todo");
+        compare(qc._batchRows[1].column, "prog");
+        verify(qc._batchRows[1].label.includes("Ready on mobile"));
+        qc._submitEachLine();
+        tryVerify(() => !qc.opened);
+        compare(AppController.activeProfileId, tc.pA);
+        const last = AppController.tasks.rowCount() - 1;
+        const id = String(AppController.tasks.data(AppController.tasks.index(last, 0), Qt.UserRole + 1));
+        compare(AppController.taskById(id).title, "Review API");
+        compare(AppController.taskById(id).status, "todo");
+        AppController.activeProfileId = p;
+        const other = String(AppController.tasks.data(AppController.tasks.index(0, 0), Qt.UserRole + 1));
+        compare(AppController.taskById(other).status, "prog");
+        AppController.activeProfileId = tc.pA;
+        AppController.deleteTask(id);
+    }
+
     function test_quick_capture_plus_name_saves_into_that_profile() {
         const pB = tc.other("Side project");
         const title = "sigil capture " + Date.now();

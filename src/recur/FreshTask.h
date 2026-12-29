@@ -52,19 +52,44 @@ inline Task freshPlan(const Task& original) {
   return result;
 }
 
+// The rule advances from the deadline, then the plan, then a standalone
+// reminder. Shift each timestamp by the same number of calendar days.
+// Calendar previews use this without copying Markdown or minting checklist ids.
+struct PlanDates {
+  QDateTime due;
+  QDateTime scheduled;
+  QDateTime reminder;
+
+  QDate anchor() const {
+    if(due.isValid()) {
+      return due.date();
+    }
+    return scheduled.isValid() ? scheduled.date() : reminder.date();
+  }
+
+  PlanDates shifted(qint64 days) const {
+    return {due.addDays(days), scheduled.addDays(days), reminder.addDays(days)};
+  }
+};
+
+inline PlanDates planDates(const Task& task) {
+  return {local::effectiveDueAt(task), task.scheduledAt, task.local.reminder ? task.local.remindAt : QDateTime()};
+}
+
 inline Task nextPlan(const Task& original, qint64 days) {
   auto result = freshPlan(original);
   // Calendar days retain wall time and the zone across DST. A missing
   // deadline stays missing. The duration of a reservation is independent
   // of the estimated work.
-  result.dueAt = local::effectiveDueAt(original).addDays(days);
+  const auto dates = planDates(original).shifted(days);
+  result.dueAt = dates.due;
   result.dueHasTime = result.dueAt.isValid() && local::effectiveDueHasTime(original);
-  result.scheduledAt = original.scheduledAt.addDays(days);
+  result.scheduledAt = dates.scheduled;
   result.scheduledHasTime = result.scheduledAt.isValid() && original.scheduledHasTime;
   result.scheduledMinutes = result.scheduledHasTime ? original.scheduledMinutes : 0;
   result.local.reminder = original.local.reminder;
   result.local.remindLead = original.local.remindLead;
-  result.local.remindAt = original.local.remindAt.addDays(days);
+  result.local.remindAt = original.local.reminder ? dates.reminder : original.local.remindAt.addDays(days);
   return result;
 }
 

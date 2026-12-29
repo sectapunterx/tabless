@@ -2773,7 +2773,7 @@ Item {
                 Accessible.name: I18n.t("kanban.confirmDelete.into")
                 Layout.fillWidth: true
                 model: confirmDelete.targets.map(st => st.name)
-                displayText: currentIndex < 0 ? I18n.t("kanban.confirmDelete.pick") : currentText
+                displayText: currentIndex < 0 ? I18n.t("column.pick") : currentText
             }
             Text {
                 objectName: "confirm-delete-reopens"

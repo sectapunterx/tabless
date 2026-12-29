@@ -4,6 +4,8 @@
 
 #include "notes/MdVault.h"
 #include "notes/MeetingNotes.h"
+#include "notes/NoteId.h"
+#include "notes/VaultImportSelection.h"
 #include "storage/Attachments.h"
 
 #include <QCryptographicHash>
@@ -81,10 +83,6 @@ bool collectMarkdown(const QDir& root,
   return true;
 }
 
-QString newNoteId() {
-  return QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-}
-
 }  // namespace
 
 struct heap::notes::VaultWork {
@@ -100,11 +98,16 @@ struct heap::notes::VaultWork {
   std::atomic_bool cancelled{false};
   bool busy = false;
   QByteArray reviewed;
+  VaultImportSelection selection;
   QVariantMap summary;
   QVector<VaultPlanItem> plan;
 
   QString message(const QString& key) const {
     return messages.value(key);
+  }
+
+  bool editable(const QString& preview, const QString& owner) const {
+    return !busy && request == preview && owner == profile && !cancelled.load() && !reviewed.isEmpty() && !summary.contains("error");
   }
 
   QVariantMap scan(bool commit);
@@ -194,7 +197,15 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
   int skipped = 0;
   QVector<heap::notes::VaultSource> sources;
   sources.reserve(relatives.size());
-  int attachmentCount = 0;
+
+  struct FileLinks {
+    QStringList ids;
+    QStringList warnings;
+  };
+
+  QVector<FileLinks> links;
+  links.reserve(relatives.size());
+  const bool reviewedImport = commit && !reviewed.isEmpty();
   qint64 totalBytes = 0;
   QCryptographicHash fingerprint(QCryptographicHash::Sha256);
   const auto include = [&fingerprint](const QByteArray& bytes) {
@@ -204,7 +215,7 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
   include(rootCanonical.toUtf8());
   include(newRoot ? QByteArray{} : source.toUtf8());
   const heap::attachments::Store attachmentStore(attachments);
-  QMap<QString, ::Attachment> linkedFiles;
+  QMap<QString, QPair<QString, ::Attachment>> linkedFiles;
   for(const QString& rel : relatives) {
     if(cancelled.load()) {
       return {};
@@ -244,16 +255,24 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
     // Files the note links (images, PDFs) come in as attachments and the link
     // is rewritten to point at the stored copy. A preview only hashes them.
     const heap::attachments::VaultRefResult refs = heap::attachments::importVaultRefs(text, root, rel, nullptr, ru);
+    FileLinks fileLinks;
+    const bool wanted = !reviewedImport || selection.includes(rel);
     for(qsizetype i = 0; i < refs.attachments.size(); ++i) {
       const auto& file = refs.attachments.at(i);
       include(file.id.toUtf8());
-      if(commit) {
-        linkedFiles.insert(refs.sources.at(i), file);
+      if(wanted) {
+        fileLinks.ids.append(file.id);
+        if(commit) {
+          linkedFiles.insert(file.id, {refs.sources.at(i), file});
+        }
       }
     }
+    for(const auto& warning : refs.warnings) {
+      include(warning.toUtf8());
+    }
+    fileLinks.warnings = refs.warnings;
+    links.append(fileLinks);
     text = refs.text;
-    attachmentCount += static_cast<int>(refs.attachments.size());
-    warnings << refs.warnings;
     sources.append({rel, text});
   }
 
@@ -296,7 +315,7 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
     include(warning.toUtf8());
   }
   const QByteArray current = fingerprint.result();
-  if(commit && !reviewed.isEmpty() && current != reviewed) {
+  if(reviewedImport && current != reviewed) {
     out["error"] = message("notes.vault.changed");
     return out;
   }
@@ -306,8 +325,14 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
   if(cancelled.load()) {
     return {};
   }
-  if(commit && newRoot && !sources.isEmpty()) {
+  const auto chosen = root.absolutePath();
+  const auto chosenKey = heap::notes::chosenRootKey(source);
+  const bool rememberAlias = chosen != rootCanonical && roots.value(chosenKey).toString() != chosen;
+  if(commit && (newRoot || rememberAlias) && !sources.isEmpty()) {
     roots.setValue(source, rootCanonical);
+    if(rememberAlias) {
+      roots.setValue(chosenKey, chosen);
+    }
     roots.sync();
     if(roots.status() != QSettings::NoError) {
       out["error"] = message("notes.vault.localError");
@@ -315,43 +340,27 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
     }
   }
   const QVector<heap::notes::VaultPlanItem> items =
-      heap::notes::planImport(notes, sources, &newNoteId, message("notes.vault.conflictSuffix"), source, relocatedFrom);
-  int imported = 0;
-  int updated = 0;
-  int unchanged = 0;
-  int kept = 0;
-  int conflicts = 0;
-  int checklists = 0;
-  int checklistItems = 0;
-  for(const heap::notes::VaultPlanItem& it : items) {
+      heap::notes::planImport(notes, sources, &heap::notes::newNoteId, message("notes.vault.conflictSuffix"), source, relocatedFrom);
+  // Always plan against the full, verified folder. Filtering first could
+  // reassign an ID claimed by another file since the preview. Only selected
+  // items reach the catalogue, attachment store, checklist creation and Undo.
+  VaultImportSelection result;
+  for(qsizetype i = 0; i < items.size(); ++i) {
     if(cancelled.load()) {
       return {};
     }
-    switch(it.action) {
-      case heap::notes::VaultAction::Create: {
-        imported++;
-        // What "- [ ] → tasks" would make (R2-070): new notes only, so a
-        // re-import never makes the same tasks twice.
-        const qsizetype open = heap::notes::extractActionItems(it.note.body).size();
-        if(open > 0) {
-          checklists++;
-          checklistItems += static_cast<int>(open);
-        }
-        break;
-      }
-      case heap::notes::VaultAction::Update:
-        updated++;
-        break;
-      case heap::notes::VaultAction::Unchanged:
-        unchanged++;
-        break;
-      case heap::notes::VaultAction::KeepLocal:
-        kept++;
-        break;
-      case heap::notes::VaultAction::Conflict:
-        conflicts++;
-        warnings << message("notes.vault.conflict").arg(it.path);
-        break;
+    const auto& it = items.at(i);
+    if(reviewedImport && !selection.includes(it.path)) {
+      continue;
+    }
+    auto& file = links[i];
+    if(it.action == VaultAction::Conflict) {
+      file.warnings << message("notes.vault.conflict").arg(it.path);
+    }
+    const int open = it.action == VaultAction::Create ? static_cast<int>(extractActionItems(it.note.body).size()) : 0;
+    result.append(it.path, it.action, open, file.ids, file.warnings);
+    if(commit) {
+      plan.append(it);
     }
   }
   if(commit) {
@@ -359,27 +368,24 @@ QVariantMap heap::notes::VaultWork::scan(bool commit) {
       if(cancelled.load()) {
         return {};
       }
-      const auto& file = it.value();
-      if(QFileInfo(it.key()).canonicalFilePath() != it.key() ||
-         !attachmentStore.addFile(it.key(), file.name, heap::attachments::kMaxFileBytes, file.id).ok()) {
+      const auto& [sourcePath, file] = it.value();
+      if(QFileInfo(sourcePath).canonicalFilePath() != sourcePath ||
+         !attachmentStore.addFile(sourcePath, file.name, heap::attachments::kMaxFileBytes, file.id).ok()) {
         out["error"] = message("notes.vault.attachmentError").arg(file.name);
         return out;
       }
     }
-    plan = items;
   }
-  out["imported"] = imported;
-  out["updated"] = updated;
-  out["unchanged"] = unchanged;
-  out["kept"] = kept;
-  out["conflicts"] = conflicts;
-  out["checklists"] = checklists;
-  out["checklistItems"] = checklistItems;
+  const auto totals = result.summary();
+  out.insert(totals);
   out["skipped"] = skipped;
   out["excluded"] = excluded;
-  out["files"] = static_cast<int>(sources.size()) + skipped;
-  out["warnings"] = warnings;
-  out["attachments"] = attachmentCount;
+  out["files"] = totals.value("selected").toInt() + skipped;
+  out["folderWarnings"] = warnings;
+  out["warnings"] = warnings + totals.value("warnings").toStringList();
+  if(!commit) {
+    selection = std::move(result);
+  }
   return out;
 }
 
@@ -408,14 +414,31 @@ void AppController::cancelVaultRequest(const QString& id) {
   }
 }
 
+QVariantMap AppController::vaultImportSelection(const QString& preview, const QString& filter, const QString& op, const QString& path) {
+  if(!m_vaultRequest || !m_vaultRequest->editable(preview, m_activeProfileId)) {
+    return {};
+  }
+  auto& work = *m_vaultRequest;
+  work.selection.edit(filter, work.relocatedFrom.isEmpty() ? op : QString(), path);
+  QVariantMap result = work.selection.summary();
+  result["warnings"] = work.summary.value("folderWarnings").toStringList() + result.value("warnings").toStringList();
+  return result;
+}
+
+QVariantMap AppController::vaultImportRow(const QString& preview, int index) const {
+  if(!m_vaultRequest || !m_vaultRequest->editable(preview, m_activeProfileId)) {
+    return {};
+  }
+  return m_vaultRequest->selection.row(index);
+}
+
 QString AppController::confirmVaultImport(const QString& preview, bool checklistTasks) {
-  if(!m_vaultRequest || m_vaultRequest->busy || m_vaultRequest->request != preview || m_vaultRequest->profile != m_activeProfileId ||
-     m_vaultRequest->summary.contains("error")) {
+  if(!m_vaultRequest || !m_vaultRequest->editable(preview, m_activeProfileId) || m_vaultRequest->selection.empty()) {
     return {};
   }
   emit aboutToChangeActiveNote();
   syncActiveNoteBody();
-  if(!m_vaultRequest || m_vaultRequest->request != preview || m_vaultRequest->profile != m_activeProfileId ||
+  if(!m_vaultRequest || !m_vaultRequest->editable(preview, m_activeProfileId) || m_vaultRequest->selection.empty() ||
      m_vaultRequest->notes != m_notes.items()) {
     cancelVaultRequest(preview);
     return {};

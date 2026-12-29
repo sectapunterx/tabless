@@ -2,6 +2,7 @@
 
 #include "cli/CliExecutor.h"
 #include "cli/CliQuery.h"
+#include "markdown/TerminalText.h"
 #include "platform/DeepLink.h"
 #include "text/LocaleFormat.h"
 
@@ -587,20 +588,28 @@ Response noteCmd(AppController& c, const Request& req, const QDateTime& now) {
   if(c.activeProfileId() != before.profiles.at(pi).id) {
     return failure(kExitData, QStringLiteral("could not activate the selected profile"));
   }
-  const QString noteId = c.appendNoteEntry(req.text);
-  if(noteId.isEmpty()) {
+  const QString noteId = c.appendNoteEntryAt(req.text, {}, now, req.newNote);
+  const int row = c.notes()->indexOfId(noteId);
+  if(noteId.isEmpty() || row < 0) {
     return failure(kExitData, QStringLiteral("could not save the note"));
   }
+  const QString title = c.notes()->items().at(row).title;
+  const auto link = heap::platform::noteDeepLink(noteId, c.activeProfileId());
   Response r;
   if(req.json) {
     QJsonObject o;
     o.insert(QStringLiteral("noteId"), noteId);
-    o.insert(QStringLiteral("link"), heap::platform::noteDeepLink(noteId, c.activeProfileId()));
+    o.insert(QStringLiteral("link"), link);
+    o.insert(QStringLiteral("title"), title);
     o.insert(QStringLiteral("profile"), c.activeProfileId());
     o.insert(QStringLiteral("saved"), true);
     r.out = QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented));
   } else {
-    r.out = QStringLiteral("Added to note %1\n").arg(heap::platform::noteDeepLink(noteId, c.activeProfileId()));
+    QString display = title;
+    heap::terminal::stripFormatting(display);
+    static const QRegularExpression controls(QStringLiteral(R"([\x00-\x1f\x7f-\x9f])"));
+    display = display.simplified().remove(controls);
+    r.out = QStringLiteral("Saved to %1  %2\n").arg(display, link);
   }
   return r;
 }

@@ -178,7 +178,7 @@ Item {
         }
         // A2-25: the occurrences ahead of a repeating task, from its rule,
         // faint and read-only after the day's real tasks. Nothing is created.
-        const ghosts = showTimed ? AppController.calendarRepeats(start, last) : [];
+        const ghosts = AppController.calendarRepeats(start, last, root.layers);
         for (let i = 0; i < ghosts.length; i++) {
             const g = ghosts[i];
             if (g.day >= 0 && g.day < n && root.passesFilter(g)) cells[g.day].tasks.push(g);
@@ -323,7 +323,7 @@ Item {
     property var hoverTaskDay: null
     // What a repeat ahead says on hover and to a reader (A2-25).
     function ghostTip(g) {
-        return I18n.t("cal.ghost.tip").arg(g.title).arg(TaskDates.repeatText(g.recurrence));
+        return TaskDates.projectedTip(g);
     }
     function moveKeyTaskByDays(days) {
         const it = root._cursorItem();
@@ -371,7 +371,7 @@ Item {
             // A repeat ahead (A2-25): Return opens the task; nothing moves it.
             const ghost = !!cell.tasks[i].ghost;
             out.push({ kind: ghost ? "ghost" : "task", id: cell.tasks[i].id,
-                       key: (ghost ? "ghost:" : "task:") + cell.tasks[i].id, index: i });
+                       key: ghost ? "ghost:" + cell.tasks[i].ghostKey : "task:" + cell.tasks[i].id, index: i });
         }
         for (let i = 0; i < cell.events.length; i++) {
             const e = cell.events[i];
@@ -457,6 +457,10 @@ Item {
     onCellsChanged: if (root.cursorVisible) Qt.callLater(root._reconcile)
     Connections {
         target: AppController
+        function onCalendarTimeZoneChanged() {
+            if (scopeAsk.visible) scopeAsk.close();
+            eventTick.bump();
+        }
         function onSelectedDateChanged() { if (root.cursorVisible) Qt.callLater(root._reconcile); }
     }
     function _actionCardId() {
@@ -830,7 +834,7 @@ Item {
                                 FocusRing {
                                     objectName: "month-cursor"
                                     visible: root.cursorVisible && dayCell._sel
-                                             && root.cursorKey === (taskChip.ghost ? "ghost:" : "task:") + dayCell.cell.tasks[taskChip.index].id
+                                             && root.cursorKey === (taskChip.ghost ? "ghost:" + taskChip.task.ghostKey : "task:" + taskChip.task.id)
                                 }
                                 // A repeat ahead (A2-25): faint, read-only.
                                 readonly property bool ghost: !!dayCell.cell.tasks[taskChip.index].ghost
@@ -888,6 +892,7 @@ Item {
                                         textFormat: Text.PlainText
                                         text: {
                                             const t = dayCell.cell.tasks[taskChip.index];
+                                            if (t.ghost) return TaskDates.projectedTitle(t, false);
                                             return t.remindChip && t.remindHour >= 0 ? Theme.fmtHour(t.remindHour) + " " + t.title : t.title;
                                         }
                                         color: taskChip.ghost ? Theme.textDim : Theme.textMuted

@@ -14,6 +14,7 @@
 #include "local/Checklist.h"
 #include "local/Effective.h"
 #include "local/Sessions.h"
+#include "notes/NoteId.h"
 #include "platform/DeepLink.h"
 #include "query/TaskQuery.h"
 #include "text/LocaleFormat.h"
@@ -29,7 +30,6 @@
 #include <QRegularExpression>
 #include <QThread>
 #include <QUrl>
-#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
@@ -311,7 +311,7 @@ QString AppController::storeTextNote(const QString& title, const QString& text, 
     return {};
   }
   Note n;
-  n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  n.id = heap::notes::unusedNoteId(m_notes.items());
   n.title = title;
   for(int suffix = 2; noteTitleTaken(n.title, {}, {}); ++suffix) {
     n.title = QStringLiteral("%1 (%2)").arg(title).arg(suffix);

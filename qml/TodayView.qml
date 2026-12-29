@@ -164,6 +164,7 @@ FocusScope {
     Connections {
         target: AppController
         function onTodayChanged() { root.requestRefresh(); }
+        function onCalendarTimeZoneChanged() { root.requestRefresh(); }
         function onProfilesChanged() { if (root.allProfiles) root.requestRefresh(); }
         function onActiveProfileChanged() {
             reminderPicker.close();

@@ -128,13 +128,23 @@ def main() -> int:
         # ("lineNumber" since 6.10) - a rejected file leaves every type unknown.
         print("qmllint_local: could not run Qt 6.9's qmltyperegistrar; linting the build's qmltypes")
         fresh = NEWER_QMLTYPES_KEYS.sub("", saved.decode("utf-8"))
-    qmltypes.write_text(fresh, encoding="utf-8")
+    # The Qt 6.12 generator adds an export directive to TodoCpp. Qt 6.9
+    # instead reads it as a missing QML file called "1.0" on every import.
+    # Reproduce 6.9's qmldir, keeping every actual component declaration.
+    qmldir = qmltypes.with_name("qmldir")
+    original_dir = qmldir.read_bytes()
+    compatible_dir = re.sub(rb"(?m)^export 1\.0\r?\n", b"", original_dir)
     try:
+        qmltypes.write_text(fresh, encoding="utf-8")
+        if compatible_dir != original_dir:
+            qmldir.write_bytes(compatible_dir)
         if report.exists():
             report.unlink()
         # qmllint exits non-zero whenever it has findings; the ratchet decides.
         subprocess.run([str(exe), f"@{rsp69}"], cwd=str(build), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     finally:
+        if compatible_dir != original_dir:
+            qmldir.write_bytes(original_dir)
         qmltypes.write_bytes(saved)
     if not report.exists():
         print("qmllint_local: qmllint wrote no report")

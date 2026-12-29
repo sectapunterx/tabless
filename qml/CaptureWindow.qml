@@ -6,25 +6,11 @@ import TodoCpp
 // capture popups come up in a small window of their own, over whatever the
 // user is doing, and the main window stays where it was — minimized, in the
 // tray or behind other apps. Esc, a save or clicking away puts it away again.
-Window {
+ToolWindow {
     id: cap
     objectName: "capture-window"
-    // Tool: no taskbar button. StaysOnTop: it is summoned over other apps and
-    // must not open behind the one that has focus.
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    // Not the main window's child: declared inside it, it would be its
-    // transient, and on Windows an owned window drags its owner up with it —
-    // the hotkey brought the whole (maximized) main window forward.
-    transientParent: null
-    color: "transparent"
-    width: 680
-    height: 520
-    visible: false
-    title: Brand.name
-
-    // Screen the window opens on; the owner passes its own, which is where the
-    // user last looked at heap.
-    property var hostScreen: null
+    preferredWidth: Theme.px(680)
+    preferredHeight: Theme.px(520)
 
     // Forwarded from either popup: what was just created.
     signal captured(string title, string body, string taskId, var receipt)
@@ -44,15 +30,7 @@ Window {
         const other = mode === "note" ? task : note;
         if (other.opened) other.close();
         if (!cap.visible) {
-            // hostScreen is a QScreen (Window.screen); its geometry is in
-            // virtual-desktop coordinates, which is what x/y take.
-            let g = Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height);
-            if (cap.hostScreen && cap.hostScreen.availableGeometry) {
-                cap.screen = cap.hostScreen;
-                g = cap.hostScreen.availableGeometry;
-            }
-            cap.x = g.x + Math.round((g.width - cap.width) / 2);
-            cap.y = g.y + Math.round(g.height * 0.18);
+            cap.positionForHost(0.18, 0);
             cap._wasActive = false;
             cap.show();
         }

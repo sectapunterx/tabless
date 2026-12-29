@@ -356,6 +356,7 @@ qt_add_library(heap_core STATIC
     src/platform/DeepLink.cpp
     src/notes/MeetingNotes.cpp
     src/DocsCatalog.cpp
+    src/WindowPlacement.cpp
     src/git/RepoDiscovery.cpp
     src/sync/GitSyncEngine.cpp
     # ── audit-know: end ──
@@ -643,6 +644,7 @@ qt_add_qml_module(heap_core
         qml/UndatedTray.qml
         qml/MonthView.qml
         qml/DatePickerPopup.qml
+        qml/TaskColumns.qml
         qml/TaskEditor.qml
         qml/EventEditor.qml
         qml/PersonEditor.qml
@@ -713,6 +715,7 @@ qt_add_qml_module(heap_core
         qml/SplashScreen.qml
         qml/QuickCapturePopup.qml
         qml/ReminderCapture.qml
+        qml/ToolWindow.qml
         qml/CaptureWindow.qml
         qml/CompanionWindow.qml
         qml/ScratchpadBinding.qml
@@ -819,6 +822,7 @@ qt_add_qml_module(heap_core
         src/platform/DeepLink.h
         src/notes/MeetingNotes.h
         src/DocsCatalog.h
+        src/WindowPlacement.h
         src/git/RepoDiscovery.h
         src/update/Updater.h
         src/update/FeatureBuild.h

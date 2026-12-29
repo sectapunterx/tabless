@@ -52,7 +52,12 @@ Popup {
     // input only.
     property var _rejected: []
     // The column the task goes to (APP-266 chip "Column").
-    property string _status: "todo"
+    readonly property string _status: workflow.selected
+    TaskColumns {
+        id: workflow
+        profileId: root._askLines ? (root._pickedProfileId || root._origin) : root._targetId
+        watching: root.visible && !root._submitting
+    }
     // The profile picked in the header's "in … v" menu: where the task goes,
     // the app switching there only on submit, as the Ctrl N editor does. Esc
     // leaves the app where it was (F1-new-7).
@@ -139,6 +144,9 @@ Popup {
     function _useTarget() {
         if (root._parsed.profileAmbiguous) return root._refused(I18n.t("capture.ambiguousProfile"));
         if (!root._targetId || !AppController.profileById(root._targetId).id) return root._refused();
+        const status = root._status;
+        workflow.refresh();
+        if (status !== root._status) return root._refused(I18n.t("capture.reviewChanges"));
         AppController.activeProfileId = root._targetId;
         return AppController.activeProfileId === root._targetId || root._refused();
     }
@@ -271,10 +279,7 @@ Popup {
     function _recurLabel(r) { return TaskDates.recurrenceText(r); }
 
     function _statusName(id) {
-        const sts = AppController.statuses;
-        for (let i = 0; i < sts.length; ++i)
-            if (sts[i].id === id) return sts[i].name;
-        return id;
+        return workflow.nameOf(id);
     }
 
     // The confirmation for what a capture made, written to be read in a
@@ -380,8 +385,8 @@ Popup {
         _refreshPreview();
         // Several pasted lines: one question, then the answer decides.
         if (root._pastedLines && root._lineCount() > 1) {
-            root._prepareBatch();
             root._askLines = true;
+            root._prepareBatch();
             return;
         }
         if (inputField.text.trim().length === 0) {
@@ -401,6 +406,8 @@ Popup {
         // A reminder to self: the line without its phrase, flagged.
         if (remind.active && !remind.confirmPreview())
             return root._refused(I18n.t(remind.info.expired ? "self.expired" : "self.checkTime"));
+        if (!root._asPing && !root._status && !root._parsed.profileAmbiguous)
+            return root._refused(I18n.t(remind.active ? "capture.noOpenColumn" : "column.pick"));
         if (remind.active && !root._asPing) {
             if (!root._useTarget()) return;
             root._submitReminder();
@@ -426,7 +433,7 @@ Popup {
             return;
         }
 
-        // QuickCapture tasks: the "To Do" column, with the id of the ticket the
+        // QuickCapture tasks: the chosen column, with the id of the ticket the
         // text names ("LTE-2398 …") or the profile prefix.
         // Title, "// description", priority, #labels, the parsed date (clock
         // time included, HEAP-115) and recurrence (HEAP-77): built in C++, the
@@ -504,18 +511,25 @@ Popup {
     function _prepareBatch(reference) {
         root._batchAt = reference || new Date();
         const previous = root._batchRows;
+        const boards = new Map();
         root._batchRows = inputField.text.split("\n").filter(l => l.trim().length > 0).map((raw, index) => {
             const fallback = root._pickedProfileId || root._origin;
             const p = AppController.captureParse(raw, root._batchAt, [], fallback);
             const profileId = p.profileId || fallback;
-            const profile = AppController.profileById(profileId);
+            if (!boards.has(profileId)) boards.set(profileId, AppController.profileById(profileId, true));
+            const profile = boards.get(profileId);
             const r = AppController.reminderCapture(raw, root._batchAt, []);
             const ping = !r.found && root._classifyKind(p.cleanInput) === "contact"
                 && AppController.extractTaskMeta(p.cleanInput).handles.length && !remind._valid(p.when) && !remind._valid(p.due);
             const kind = r.found ? "reminder" : ping ? "contact" : "task";
+            // A +Profile on a line can redirect it to a board with different
+            // meanings for the same column ids, including Done.
+            const column = ping ? "" : profileId === workflow.owner && profileId === fallback
+                         ? workflow.selected : String(profile.defaultStatus || "");
+            const destination = (profile.statuses || []).find(s => s.id === column);
             const choice = r.found && r.options.length ? r.options[0].key : "";
             const title = String(r.found ? r.title : p.title).trim();
-            const valid = !!profile.id && !p.profileAmbiguous && title.length > 0 && !r.expired;
+            const valid = !!profile.id && !p.profileAmbiguous && title.length > 0 && !r.expired && (ping || !!destination);
             const at = r.found ? (r.timed ? r.at : r.options[0].at) : p.when;
             const time = r.found ? remind.whenText(at)
                 : remind._valid(p.when) ? root._when(p.when, p.whenHasTime) : "";
@@ -526,10 +540,11 @@ Popup {
             const was = previous[index];
             const book = canBook && (was && was.raw === raw && was.profileId === profileId
                                         ? !!was.book : index === 0 && meetingBox.checked);
-            const label = [profile.name || "?", I18n.t(p.profileAmbiguous ? "capture.ambiguousProfile"
-                           : r.expired ? "self.expired" : valid ? "capture.row." + kind : "capture.row.invalid"),
+            const label = [profile.name || "?", destination && destination.name, I18n.t(p.profileAmbiguous ? "capture.ambiguousProfile"
+                           : r.expired ? "self.expired" : !ping && profile.id && !destination ? "capture.noOpenColumn"
+                : valid ? "capture.row." + kind : "capture.row.invalid"),
                            time, deadline, title || raw].filter(Boolean).join(" · ");
-            return {raw, valid, profileId, kind, choice, label, canBook, book, rule,
+            return {raw, valid, profileId, column, kind, choice, label, canBook, book, rule,
                     at, due: p.due, end: p.whenEnd, reminder: p.remind,
                     past: r.found ? !!r.past : !!p.whenPast || !!p.duePast};
         });
@@ -540,7 +555,7 @@ Popup {
         root._prepareBatch();
         if (shown.length && (shown.length !== root._batchRows.length || shown.some((a, i) => {
             const b = root._batchRows[i];
-            return a.raw !== b.raw || a.profileId !== b.profileId || a.valid !== b.valid || a.kind !== b.kind
+            return a.raw !== b.raw || a.profileId !== b.profileId || a.column !== b.column || a.valid !== b.valid || a.kind !== b.kind
                     || a.choice !== b.choice || a.book !== b.book || a.past !== b.past
                     || remind.differentMoment(a.at, b.at) || remind.differentMoment(a.end, b.end)
                     || remind.differentMoment(a.due, b.due) || remind.differentMoment(a.reminder, b.reminder);
@@ -653,7 +668,7 @@ Popup {
         _preview = {ok: false};
         _parsed = ({});
         _rejected = draft.rejected || [];
-        _status = _openStatus || draft.status || "todo";
+        const preferred = _openStatus || draft.status || "";
         _openStatus = "";
         _pickedProfileId = _openProfileId || draft.picked || "";
         _openProfileId = "";
@@ -677,10 +692,13 @@ Popup {
         root.linkBranch = !!draft.branch && draft.branch === root._branch;
         meetingBox.checked = !!draft.meeting;
         root._refreshPreview();
+        workflow.reset(preferred);
         remind.dismissed = !!draft.dismissed;
         remind.restoreChoice(draft.choice || "");
         if (root._pastedLines && draft.bookings && draft.bookings.length > 1
                 && draft.bookings.length === root._lineCount()) {
+            root._askLines = true;
+            workflow.reset(preferred);
             root._prepareBatch();
             root._batchRows = root._batchRows.map((row, i) => {
                 const choice = draft.bookings[i];
@@ -688,7 +706,6 @@ Popup {
                 if (!same || (choice.book && !row.canBook)) root._hint = I18n.t("capture.reviewChanges");
                 return Object.assign({}, row, {book: same && !!choice.book && row.canBook});
             });
-            root._askLines = true;
         }
         _openText = "";
         inputField.forceActiveFocus();
@@ -1305,18 +1322,21 @@ Popup {
                 objectName: "qc-column"
                 small: false
                 key: I18n.t("capture.column")
-                value: root._statusName(root._status)
+                value: root._status ? root._statusName(root._status) : I18n.t("column.pick")
                 onClicked: columnMenu.popup(columnChip, 0, columnChip.height + Theme.spXs)
                 AppMenu {
                     id: columnMenu
                     Instantiator {
-                        model: AppController.statuses
+                        model: workflow.columns
                         delegate: AppMenuItem {
                             id: colRow
                             required property var modelData
                             text: colRow.modelData.name
                             marked: colRow.modelData.id === root._status
-                            onTriggered: root._status = colRow.modelData.id
+                            onTriggered: {
+                                workflow.choose(colRow.modelData.id);
+                                root._hint = "";
+                            }
                         }
                         onObjectAdded: (idx, obj) => columnMenu.insertItem(idx, obj)
                         onObjectRemoved: (idx, obj) => columnMenu.removeItem(obj)

@@ -23,6 +23,9 @@
 #include "platform/SingleInstance.h"
 #include "platform/Sound.h"
 #include "storage/StateIO.h"
+#ifdef Q_OS_MACOS
+#include "update/UpdateInstall.h"
+#endif
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -298,6 +301,11 @@ int main(int argc, char* argv[]) {
     return heap::cli::run(argc, argv);
   }
 
+#ifdef Q_OS_MACOS
+  if(const int result = heap::update::runMacUpgradeIfRequested(argc, argv); result >= 0) {
+    return result;
+  }
+#endif
   heap::perf::markProcessStart();
   QApplication app(argc, argv);
   // lowkey since 0.8.0 (APP-280); a 0.7.x data folder moves over below.

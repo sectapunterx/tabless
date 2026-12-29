@@ -870,6 +870,7 @@ add_test(NAME heap_integrations_tests COMMAND heap_integrations_tests)
 # std::filesystem, so it is tested on every platform).
 add_executable(heap_update_tests
         test_update.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/platform/Paths.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/update/Updater.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/Network.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/net/NetworkConfig.cpp

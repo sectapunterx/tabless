@@ -8,6 +8,7 @@
 #include "AppController.h"
 #include "Models.h"
 
+#include "cal/Occurrences.h"
 #include "notify/NotificationCenter.h"
 #include "platform/Paths.h"
 
@@ -172,6 +173,78 @@ TEST_F(TimeAudit, EditingAllFromALaterOccurrenceKeepsOneDayEvents) {
     const QVariantMap m = v.toMap();
     EXPECT_FALSE(m.value("endDate").toDate().isValid()) << "every occurrence stays a single-day event";
   }
+}
+
+TEST_F(TimeAudit, TextAutosaveKeepsTheSourceClockAcrossDatesAndDifferentDstTransitions) {
+  CalEvent event;
+  event.id = QStringLiteral("new-york");
+  event.title = QStringLiteral("Handoff");
+  event.profileId = app_->activeProfileId();
+  event.date = QDate(2026, 10, 20);
+  event.start = 23.5;
+  event.end = 0.5;
+  event.endDate = event.date.addDays(1);
+  event.tz = QStringLiteral("America/New_York");
+  event.rrule = QStringLiteral("FREQ=WEEKLY");
+  event.notes = QStringLiteral("Keep the agenda");
+  event.taskId = QStringLiteral("PLAN-1");
+  event.reminderMinutes = 20;
+  app_->events()->reset({event});
+  const QTimeZone berlin("Europe/Berlin");
+  const QTimeZone home("America/Los_Angeles");
+  ASSERT_TRUE(berlin.isValid() && home.isValid());
+  const auto shown = [&](QDate date, const QTimeZone& zone) {
+    const auto items = heap::cal::expandEvents(app_->events()->items(), date, date, nullptr, zone);
+    return items.size() == 1 ? items.first().event.start : -1.0;
+  };
+  EXPECT_DOUBLE_EQ(shown(QDate(2026, 10, 27), home), 20.5);
+
+  // Even a stale set of wall fields cannot move an occurrence via autosave.
+  const QVariantMap changes{{"title", "Renamed"},
+                            {"date", QDate(2026, 10, 27)},
+                            {"start", 20.5},
+                            {"end", 21.5},
+                            {"tz", "America/Los_Angeles"},
+                            {"rrule", ""},
+                            {"allDay", true},
+                            {"expectedProfileId", event.profileId}};
+  ASSERT_TRUE(app_->updateEventDetails(event.id, changes));
+  auto expected = event;
+  expected.title = QStringLiteral("Renamed");
+  EXPECT_EQ(app_->events()->items().first(), expected);
+  EXPECT_DOUBLE_EQ(shown(QDate(2026, 10, 21), berlin), 5.5);
+  EXPECT_DOUBLE_EQ(shown(QDate(2026, 10, 28), berlin), 4.5);
+  EXPECT_DOUBLE_EQ(shown(QDate(2026, 11, 4), berlin), 5.5);
+  app_->undo();
+  EXPECT_EQ(app_->events()->items().first(), event);
+}
+
+TEST_F(TimeAudit, DetailChangesFollowInheritedFieldsWithoutRewritingAnotherSlotOrOwner) {
+  const auto id = seed(QStringLiteral("FREQ=DAILY;COUNT=4"));
+  const auto moved = app_->moveOccurrence(on(kMon.addDays(1)), 1.0, QStringLiteral("this"));
+  ASSERT_FALSE(moved.isEmpty());
+  const auto own = app_->moveOccurrence(on(kMon.addDays(2)), 2.0, QStringLiteral("this"));
+  ASSERT_FALSE(own.isEmpty());
+  ASSERT_TRUE(app_->updateEventDetails(own, {{"title", "Separate"}}));
+  const auto prior = app_->events()->items();
+  ASSERT_TRUE(app_->updateEventDetails(id, {{"title", "Shared"}}));
+  EXPECT_EQ(app_->eventById(moved).value("title").toString(), "Shared");
+  EXPECT_EQ(app_->eventById(moved).value("start").toDouble(), 11);
+  EXPECT_EQ(app_->eventById(own).value("title").toString(), "Separate");
+  EXPECT_EQ(app_->eventById(own).value("start").toDouble(), 12);
+  app_->undo();
+  EXPECT_EQ(app_->events()->items(), prior);
+  EXPECT_FALSE(app_->updateEventDetails(id, {{"expectedProfileId", "another"}, {"notes", "Private"}}));
+  EXPECT_FALSE(app_->updateEventDetails(id, {{"expectedTaskId", "another"}, {"title", "Stale"}}));
+  EXPECT_FALSE(app_->updateEventDetails("deleted", {{"title", "Missing"}}));
+  EXPECT_EQ(app_->events()->items(), prior);
+  CalEvent subscription;
+  subscription.id = QStringLiteral("sub:office:handoff");
+  subscription.title = QStringLiteral("Read-only");
+  subscription.date = kMon;
+  app_->events()->reset({subscription});
+  EXPECT_FALSE(app_->updateEventDetails(subscription.id, {{"title", "Unexpected"}}));
+  EXPECT_EQ(app_->events()->items().first(), subscription);
 }
 
 // ── TIME-3: the rule itself is editable and removable ──

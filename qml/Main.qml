@@ -341,37 +341,15 @@ ApplicationWindow {
         try { return JSON.parse(raw) || ({}); } catch (e) { return ({}); }
     }
 
-    // True when at least a good part of `rect` lands on some screen. A window
-    // restored onto a monitor that is no longer attached would otherwise open
-    // off-screen with no way to drag it back.
-    function _isOnAScreen(rect) {
-        const screens = Qt.application.screens;
-        for (let i = 0; i < screens.length; i++) {
-            const s = screens[i];
-            const ix = Math.max(0, Math.min(rect.x + rect.width,  s.virtualX + s.width)  - Math.max(rect.x, s.virtualX));
-            const iy = Math.max(0, Math.min(rect.y + rect.height, s.virtualY + s.height) - Math.max(rect.y, s.virtualY));
-            // A title bar's worth of overlap is enough to grab the window.
-            if (ix >= 120 && iy >= 40) return true;
-        }
-        return false;
-    }
+    property rect _normalRect: Qt.rect(0, 0, 0, 0)
 
     function _restoreGeometry() {
-        const g = _settingsObject().window;
-        if (!g) { win._geometryRestored = true; return; }
-
-        const w = Math.max(win.minimumWidth,  Number(g.width)  || win.width);
-        const h = Math.max(win.minimumHeight, Number(g.height) || win.height);
-        const x = Number(g.x), y = Number(g.y);
-        if (isFinite(x) && isFinite(y) && _isOnAScreen({ x: x, y: y, width: w, height: h })) {
-            win.x = x;
-            win.y = y;
-        }
-        win.width = w;
-        win.height = h;
+        const g = _settingsObject().window || ({});
+        WindowPlacement.restore(win, g);
+        win._normalRect = Qt.rect(win.x, win.y, win.width, win.height);
         if (g.maximized === true) {
+            win._maximizeOnShow = true;
             if (win.visible) win.visibility = Window.Maximized;
-            else win._maximizeOnShow = true;
         }
         win._geometryRestored = true;
     }
@@ -387,14 +365,11 @@ ApplicationWindow {
     function _saveGeometry() {
         if (!win._geometryRestored) return;
         const maximized = win.visibility === Window.Maximized;
+        if (!maximized && win.visibility !== Window.Windowed) return;
+        if (!maximized) win._normalRect = Qt.rect(win.x, win.y, win.width, win.height);
+        const r = win._normalRect;
         const s = _settingsObject();
-        // While maximised, x/y/width/height describe the maximised frame —
-        // keep the last normal geometry so unmaximising after a restart does
-        // not snap the window to the full screen size.
-        const prev = s.window || ({});
-        s.window = maximized
-            ? { x: prev.x, y: prev.y, width: prev.width, height: prev.height, maximized: true }
-            : { x: win.x, y: win.y, width: win.width, height: win.height, maximized: false };
+        s.window = { x: r.x, y: r.y, width: r.width, height: r.height, maximized: maximized };
         AppController.appSettingsJson = JSON.stringify(s);
     }
 
@@ -410,7 +385,20 @@ ApplicationWindow {
         win.regionShown = "";
         if (win._geometryRestored) geometrySaveTimer.restart();
     }
-    onVisibilityChanged: if (win._geometryRestored) geometrySaveTimer.restart()
+    onVisibilityChanged: {
+        if (!win._geometryRestored) return;
+        if (win.visibility === Window.Maximized) {
+            geometrySaveTimer.stop();
+            win._maximizeOnShow = true;
+            win._saveGeometry();
+        } else if (win.visibility === Window.Windowed) {
+            win._maximizeOnShow = false;
+            geometrySaveTimer.restart();
+        } else {
+            // Minimized coordinates may belong to the taskbar or a maximized frame.
+            geometrySaveTimer.stop();
+        }
+    }
     // Ends with the display name, so the OS title bar does not append it a
     // second time ("heap. — Work, in one place. - heap.").
     // A channel build says so: "Tabless feature" (dogfood 2026-10-20 #10).
@@ -782,6 +770,7 @@ ApplicationWindow {
         if (win._exitApproved) return;
         event.accepted = false;
         if (exitGuard.visible || closeAsk.visible) return;
+        win._saveGeometry();
         win._flushFilters();
         const pref = win._closeToTrayPref();
         if (!AppController.trayAvailable() || pref === false) {
@@ -803,6 +792,7 @@ ApplicationWindow {
         if (win._exitApproved || exitGuard.visible || exitGuard.waiting) return;
         if (Workspace.dirty || win._docsDirty || (win._taskEditor && win._taskEditor.isDirty())) win._summon();
         win.finishLayout(() => win.settleDocs(() => win._settleTaskEditor(() => {
+            win._saveGeometry();
             win._flushFilters();
             exitGuard.start(install);
         })));
@@ -1382,12 +1372,10 @@ ApplicationWindow {
     }
 
     function _summon() {
-        if (win._maximizeOnShow) {
-            win._maximizeOnShow = false;
-            win.showMaximized();
+        if (win.visibility === Window.Minimized || win.visibility === Window.Hidden || !win.visible) {
+            if (win._maximizeOnShow) win.showMaximized();
+            else win.show();
         }
-        if (win.visibility === Window.Minimized || win.visibility === Window.Hidden || !win.visible)
-            win.show();
         win.raise();
         win.requestActivate();
     }
@@ -1604,17 +1592,6 @@ ApplicationWindow {
         // (APP-268, R3-137).
         function onDoneColumnMissing() {
             win._ensureDialog(doneColumnCardLoader).open();
-        }
-        // A newer release was found. When heap can update this copy itself
-        // the action downloads it (APP-125); otherwise it opens the release page.
-        // The sidebar says it in one quiet line (X/N-Ntf-OS, R2-053):
-        // "0.8.1 доступна · обновить · что нового", then "готова ·
-        // перезапустить". No toast; Settings → About has it too.
-        function onUpdateAvailable(version, url) {
-            rail.updateVersion = String(version).replace(/^v/, "");
-        }
-        function onUpdateReadyToInstall(version, sha256) {
-            rail.updateVersion = String(version).replace(/^v/, "");
         }
     }
 
@@ -2555,13 +2532,13 @@ ApplicationWindow {
     function _capture(mode) {
         captureLoader.active = true;
         const cw = captureLoader.item as CaptureWindow;
-        cw.hostScreen = win.screen;
+        cw.hostWindow = win;
         cw.summon(mode);
     }
     function _summonCompanion() {
         companionLoader.active = true;
         const cw = companionLoader.item as CompanionWindow;
-        cw.hostScreen = win.screen;
+        cw.hostWindow = win;
         cw.summon();
     }
     Loader {
@@ -2606,7 +2583,7 @@ ApplicationWindow {
         onLoaded: {
             const fp = focusPillLoader.item as FocusPillWindow;
             if (fp) {
-                fp.hostScreen = win.screen;
+                fp.hostWindow = win;
                 fp.showNearTop();
             }
         }

@@ -28,6 +28,31 @@ function cardText(d, hasTime, today, plan) {
     return I18n.fmtDate(d, "dayMonth") + clock;
 }
 
+// Calendar forecasts have no independent task yet. Name the displayed
+// timestamp, especially when work and its deadline fall on different days.
+function projectedTitle(g, showClock) {
+    if (!g) return "";
+    const clock = showClock && g.hasTime && g.hour >= 0
+        ? I18n.fmtTime(new Date(2000, 0, 1, 0, Math.round(g.hour * 60))) : "";
+    let label = clock;
+    if (g.repeatKind === "due") {
+        label = I18n.t("list.due").arg(clock).trim();
+    } else if (g.repeatKind === "reminder") {
+        label = I18n.t("today.reminder") + (clock ? " " + clock : "");
+    } else if (g.repeatKind === "both") {
+        const deadline = showClock && g.dueHasTime ? I18n.fmtTime(g.dueAt) : "";
+        label = clock === deadline ? I18n.t("list.sameDate").arg(clock).trim()
+              : I18n.t("list.plan").arg(clock).trim() + " · " + I18n.t("list.due").arg(deadline).trim();
+    } else if (g.dueAt && g.dueAt.getTime && !isNaN(g.dueAt.getTime())) {
+        label = I18n.t("list.plan").arg(clock).trim();
+    }
+    return label ? label + " " + g.title : g.title;
+}
+
+function projectedTip(g) {
+    return I18n.t("cal.ghost.tip").arg(projectedTitle(g, true)).arg(repeatText(g.recurrence));
+}
+
 // The list row, right-aligned (H2-List): "сегодня", "9 окт · 15:00" for
 // tomorrow, "сб, 10 окт" further on. Quiet (Q-List, `plain`): a weekday
 // alone while it is this week ("пт", "пт, 15:00"), then "пн, 12 окт".

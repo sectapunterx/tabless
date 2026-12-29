@@ -7,19 +7,12 @@ import TodoCpp
 // Always-on-top slim Focus Pill: stays quietly visible over the developer's IDE
 // while focus mode (Immersion) is active, showing task, timer, checklist progress,
 // and next meeting countdown.
-Window {
+ToolWindow {
     id: root
     objectName: "focus-pill-window"
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    transientParent: null
-    color: "transparent"
-    width: Math.max(Theme.px(360), Math.min(Theme.px(640), pillRow.implicitWidth + 2 * Theme.spLg))
-    height: Theme.px(44) + (pillCkCol.visible ? pillCkCol.implicitHeight + Theme.spMd : 0)
-          + (pillStatus.visible ? pillStatus.implicitHeight + Theme.spSm : 0)
-    visible: false
-    title: Brand.name
-
-    property var hostScreen: null
+    preferredWidth: Math.max(Theme.px(360), Math.min(Theme.px(640), pillRow.implicitWidth + 2 * Theme.spLg))
+    preferredHeight: Theme.px(44) + (pillCkCol.visible ? pillCkCol.implicitHeight + Theme.spMd : 0)
+                     + (pillStatus.visible ? pillStatus.implicitHeight + Theme.spSm : 0)
     // Main supplies the same session as the full view. The default is
     // used when the floating window is created on its own.
     property FocusState session: FocusState {
@@ -43,13 +36,7 @@ Window {
     readonly property int ckDone: root.checklist.filter(x => !!x.done).length
 
     function showNearTop() {
-        let g = Qt.rect(Screen.virtualX, Screen.virtualY, Screen.width, Screen.height);
-        if (root.hostScreen && root.hostScreen.availableGeometry) {
-            root.screen = root.hostScreen;
-            g = root.hostScreen.availableGeometry;
-        }
-        root.x = g.x + Math.round((g.width - root.width) / 2);
-        root.y = g.y + Theme.spXl;
+        root.positionForHost(0, Theme.spXl);
         root.show();
         root.raise();
     }

@@ -29,6 +29,12 @@
 // which side wins when both changed — can be tested without a filesystem.
 namespace heap::notes {
 
+// Kept in the machine-local root registry, outside the source-id keyspace.
+// A picker can return /var while macOS records the source under /private/var.
+inline QString chosenRootKey(const QString& source) {
+  return QStringLiteral("chosen/") + source;
+}
+
 // One file, as it will be written.
 struct VaultFile {
   // Relative to the vault root, with '/' separators: "meetings/2026/standup.md".
@@ -516,6 +522,13 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
   }
 
   QSet<int> claimed;
+  // A copied file may still carry another file's frontmatter ID. When
+  // both paths are present the original retains its note, even if a copy
+  // sorts first and is the only file selected for this import.
+  QSet<QString> incomingPaths;
+  for(const VaultSource& file : files) {
+    incomingPaths.insert(file.path);
+  }
   QSet<QString> usedIds;
   for(const Note& n : existing) {
     usedIds.insert(n.id);
@@ -539,7 +552,10 @@ inline QVector<VaultPlanItem> planImport(const QVector<Note>& existing,
     if(!fromFile.id.isEmpty()) {
       const auto it = byId.constFind(fromFile.id);
       if(it != byId.constEnd() && !claimed.contains(it.value())) {
-        match = it.value();
+        const QString& previousPath = existing.at(it.value()).vaultPath;
+        if(previousPath == src.path || !incomingPaths.contains(previousPath)) {
+          match = it.value();
+        }
       }
     }
     if(match < 0) {

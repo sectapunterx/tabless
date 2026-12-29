@@ -3,16 +3,12 @@
 #include <QDateTime>
 #include <QHash>
 #include <QObject>
-#include <QPointer>
-#include <QSaveFile>
 #include <QString>
 #include <QUrl>
 
 #include <functional>
-#include <memory>
 
 class QNetworkAccessManager;
-class QNetworkReply;
 
 // GitHub-Releases update checker (HEAP-63). Polls the public releases API for
 // the latest published release and reports whether it is newer than the running
@@ -163,6 +159,8 @@ struct CheckGate {
   static qint64 backoffSecs(int failures);
 };
 
+class PackageDownload;
+
 class Updater : public QObject {
   Q_OBJECT
 
@@ -237,15 +235,15 @@ class Updater : public QObject {
     return m_currentPublishedAt;
   }
 
-  // Download `assetName` from the last found release into `dir`, then fetch
-  // the release's SHA256SUMS and check the file against it. Emits
+  // Check SHA256SUMS, then download and verify the named release asset in a
+  // private staging file. Only a verified package gets its final name. Emits
   // downloadProgress while it runs and exactly one of downloadVerified /
   // downloadFailed. A file that does not match is deleted, never handed on.
   void downloadAsset(const QString& assetName, const QString& dir);
   void cancelDownload();
 
   bool isDownloading() const {
-    return m_downloading;
+    return m_download != nullptr;
   }
 
  signals:
@@ -259,9 +257,6 @@ class Updater : public QObject {
   void downloadFailed(int kind, const QString& error);
 
  private:
-  void fetchSums(const QString& path, const QString& assetName);
-  void failDownload(DownloadFailure kind, const QString& error);
-
   void handleRelease(const QByteArray& body);
 
   QString m_currentVersion;
@@ -278,9 +273,7 @@ class Updater : public QObject {
   QString m_latestTag;
   QDateTime m_latestPublishedAt;
   QDateTime m_currentPublishedAt;
-  bool m_downloading = false;
-  QPointer<QNetworkReply> m_download;
-  std::unique_ptr<QSaveFile> m_file;
+  PackageDownload* m_download = nullptr;  // deletes itself after its worker exits
 };
 
 }  // namespace heap::update

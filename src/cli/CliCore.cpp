@@ -108,7 +108,9 @@ QString helpText() {
              "  timer [start <ID>|stop|status] [--json] control or inspect the running timer\n"
              "  focus [start [<ID>]|stop|status] [--json]\n"
              "                                          control or inspect immersion focus mode\n"
-             "  note \"<text>\" [--json]                  append a quick note to Inbox\n"
+             "  note \"<text>\" [--new] [--profile <p>] [--json]\n"
+             "                                          add to the last quick note within one hour\n"
+             "                                          use --new to start a separate note\n"
              "  note --stdin [--title <name>] [--profile <p>] [--json]\n"
              "                                          save stdin as a highlighted log note at EOF\n"
              "  log \"<message>\" [--profile <p>] [--json]\n"
@@ -150,6 +152,7 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption json(QStringLiteral("json"), QString());
   const QCommandLineOption allProfiles(QStringLiteral("all-profiles"), QString());
   const QCommandLineOption fromPipe(QStringLiteral("stdin"), QString());
+  const QCommandLineOption newNote(QStringLiteral("new"), QString());
   const QCommandLineOption title(QStringLiteral("title"), QString(), QStringLiteral("name"));
   const QCommandLineOption page(QStringLiteral("page"), QString(), QStringLiteral("number"));
   // Window-launch switches that may ride along with --help/--version; known
@@ -158,7 +161,7 @@ ParsedArgs parseArgs(const QStringList& args) {
   const QCommandLineOption capture(QStringLiteral("capture"), QString());
   const QCommandLineOption minimized(QStringLiteral("minimized"), QString());
   parser.addOptions(
-      {help, version, dataDir, profile, status, format, json, allProfiles, fromPipe, title, page, perfLog, capture, minimized});
+      {help, version, dataDir, profile, status, format, json, allProfiles, fromPipe, newNote, title, page, perfLog, capture, minimized});
 
   QStringList withProgram = args;
   withProgram.prepend(QLatin1String(heap::brand::kName));
@@ -228,6 +231,15 @@ ParsedArgs parseArgs(const QStringList& args) {
   }
   if(parser.isSet(fromPipe) && r.verb != Verb::Note) {
     return notFor(QStringLiteral("stdin"));
+  }
+  if(parser.isSet(newNote)) {
+    if(r.verb != Verb::Note) {
+      return notFor(QStringLiteral("new"));
+    }
+    if(parser.isSet(fromPipe)) {
+      return fail(QStringLiteral("note --stdin always creates a separate note. Omit --new."));
+    }
+    r.newNote = true;
   }
   if(parser.isSet(title) && !parser.isSet(fromPipe)) {
     return fail(QStringLiteral("--title requires note --stdin"));
@@ -479,6 +491,9 @@ QByteArray encodeRequest(const Request& r) {
     wireVerb = QStringLiteral("note-target");
   } else if(r.stdinLog) {
     wireVerb = QStringLiteral("note-stdin");
+  } else if(r.verb == Verb::Note && r.newNote) {
+    // An older window must decline this request instead of appending to an unrelated note.
+    wireVerb = QStringLiteral("note-new");
   } else if(r.verb == Verb::Seen && r.incidentPage > 1) {
     wireVerb = QStringLiteral("seen-page");
     o.insert(QStringLiteral("page"), r.incidentPage);
@@ -519,10 +534,11 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
   }
   const QString wireVerb = o.value(QStringLiteral("verb")).toString();
   const bool stdinLog = wireVerb == QLatin1String("note-stdin");
+  const bool newNote = wireVerb == QLatin1String("note-new");
   const bool queryNoteTarget = wireVerb == QLatin1String("note-target");
   const bool paged = wireVerb == QLatin1String("seen-page");
   std::optional<Verb> verb;
-  if(stdinLog || queryNoteTarget) {
+  if(stdinLog || queryNoteTarget || newNote) {
     verb = Verb::Note;
   } else {
     verb = paged ? Verb::Seen : verbFromName(wireVerb);
@@ -539,6 +555,7 @@ std::optional<Request> decodeRequest(const QByteArray& line) {
     }
   }
   r.stdinLog = stdinLog;
+  r.newNote = newNote;
   r.queryNoteTarget = queryNoteTarget;
   r.stdinOwner = o.value(QStringLiteral("stdinOwner")).toString();
   r.stdinAttachment = o.value(QStringLiteral("stdinAttachment")).toString();

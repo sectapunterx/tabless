@@ -45,6 +45,10 @@ FocusScope {
     property bool _isDraft: false
     property string masterId: ""
     property var originalDate: undefined
+    // Keep the source calendar day before the system zone changes. A JS
+    // Date captured at midnight can then read as yesterday on this laptop.
+    property string _slotDate: ""
+    onOriginalDateChanged: root._slotDate = root.originalDate ? Qt.formatDate(root.originalDate, "yyyy-MM-dd") : ""
     readonly property string sourceCalendar: root._sourceRevision >= 0 && root.opened
         ? AppController.subscriptionNameOf(root.eventId.length > 0 ? root.eventId : root.masterId) : ""
     readonly property bool readOnly: root.sourceCalendar.length > 0
@@ -124,7 +128,8 @@ FocusScope {
     // fields above stay on the viewer's clock; the zone row says the start
     // there ("10:00 New York", A6-4) and picks another one.
     property string tz: ""
-    readonly property bool _foreignZone: root.tz.length > 0 && !AppController.isLocalZone(root.tz)
+    property string _viewerZone: ""
+    readonly property bool _foreignZone: root.tz.length > 0 && root.tz !== root._viewerZone && !AppController.isLocalZone(root.tz)
     function zoneText() {
         if (root.tz.length === 0) return I18n.t("event.zone.local");
         const city = AppController.zoneName(root.tz);
@@ -201,6 +206,7 @@ FocusScope {
 
     property bool _loading: false
     property bool _savedShown: true
+    property var _savedDetails: ({})
     // The timer is paused while a proposed series change awaits its scope.
     // Keep that proposal separate from the text already typed into the panel.
     property var _scopeDraft: null
@@ -208,6 +214,45 @@ FocusScope {
     property bool _customOpen: false
 
     // ── opening and closing ──
+    function _readClock(src) {
+        root.pickedDate = src.date;
+        root.pickedEndDate = src.endDate && src.endDate.getFullYear ? src.endDate : src.date;
+        root.startHour = Number(src.start) || 0;
+        root.endHour = Number(src.end) || 0;
+        root.allDay = !!src.allDay;
+        root.tz = src.tz || "";
+    }
+    function _refreshViewerClock() {
+        if (!root.opened) return;
+        root._viewerZone = AppController.localZoneId();
+        root.pendingAction = "";
+        if (zonePicker.opened) zonePicker.close();
+        if (root._isDraft) return;
+        if (root._scopeDraft) {
+            root._cancelProposal(root._scopeDraft);
+            scopePrompt.close();
+        }
+        if (root.masterId && root._slotDate) {
+            const p = root._slotDate.split("-");
+            root.originalDate = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+        }
+        const current = root.masterId && root.originalDate
+                ? AppController.resolveEventOccurrence(root.eventId, root.originalDate)
+                : AppController.eventById(root.eventId);
+        if (current.id !== root.eventId) {
+            root._error = I18n.t("calendar.resultChanged");
+            return;
+        }
+        // Keep typed text, its selection and its pending autosave. Reproject
+        // just the clock and the snapshot used by Esc in the scope prompt.
+        root._readClock(current);
+        root._stored = Object.assign({}, root._stored, { date: current.date, endDate: current.endDate,
+            start: current.start, end: current.end, allDay: current.allDay, tz: current.tz });
+        if (whenField.activeFocus && !whenField.typingTime) {
+            whenField.text = root.whenLabel();
+            whenField.selectAll();
+        }
+    }
     function _load(src) {
         root.pendingAction = "";
         root._loading = true;
@@ -216,11 +261,8 @@ FocusScope {
         attSuggest.dismiss();
         titleField.text = src.title || "";
         root.type = root.types.indexOf(src.type) >= 0 ? src.type : "none";
-        root.pickedDate = src.date;
-        root.pickedEndDate = src.endDate && src.endDate.getFullYear ? src.endDate : src.date;
-        root.startHour = Number(src.start) || 0;
-        root.endHour = Number(src.end) || 0;
-        root.allDay = !!src.allDay;
+        root._viewerZone = AppController.localZoneId();
+        root._readClock(src);
         attField.text = src.attendees || "";
         root._confirmedJoin = src.joinUrl || (!src.imported && /^https?:\/\//i.test(src.url || "") ? src.url : "");
         pageField.text = root._separatePage ? src.url || "" : "";
@@ -237,12 +279,12 @@ FocusScope {
         root.taskId = src.taskId || "";
         root.profileId = src.profileId || "";
         root.context = src.context || "";
-        root.tz = src.tz || "";
         root.reminderMinutes = src.reminderMinutes === undefined || src.reminderMinutes === null ? -1 : Number(src.reminderMinutes);
         root._localAlarm = src.id && src.date && AppController.isSubscriptionEvent(src.id)
             ? AppController.localCalendarAlarm(src.id, src.occurrenceDate || src.originalDate || src.date) : -1;
         root._error = "";
         root._customOpen = false;
+        root._savedDetails = root._details();
         root._savedShown = true;
         root._loading = false;
     }
@@ -536,20 +578,11 @@ FocusScope {
     function _cleanAttendees(s) {
         return String(s || "").split(",").map(x => x.trim()).filter(x => x.length > 0).join(", ");
     }
-    function _draft() {
+    function _details() {
         return {
-            id: root.eventId,
             title: titleField.text.trim().length > 0 ? titleField.text.trim() : String(root._stored.title || ""),
             type: root.type,
-            start: root.startHour,
-            end: root.endHour,
             attendees: attField.text === root._stored.attendees ? attField.text : root._cleanAttendees(attField.text),
-            date: root.pickedDate,
-            endDate: root.pickedEndDate,
-            allDay: root.allDay,
-            rrule: root.rule,
-            masterId: root.masterId,
-            originalDate: root.originalDate,
             taskId: root.taskId,
             profileId: root.profileId,
             context: root.context,
@@ -557,9 +590,22 @@ FocusScope {
             url: root._separatePage ? pageField.text.trim() : callField.text.trim(),
             conferenceUrl: root._separatePage ? callField.text.trim() : "",
             notes: agenda.text,
-            reminderMinutes: root.reminderMinutes,
-            tz: root.allDay ? "" : root.tz
+            reminderMinutes: root.reminderMinutes
         };
+    }
+    function _draft() {
+        return Object.assign(root._details(), {
+            id: root.eventId,
+            start: root.startHour,
+            end: root.endHour,
+            date: root.pickedDate,
+            endDate: root.pickedEndDate,
+            allDay: root.allDay,
+            rrule: root.rule,
+            masterId: root.masterId,
+            originalDate: root.originalDate,
+            tz: root.allDay ? "" : root.tz
+        });
     }
     // `kind`: "text" (the words), "time" (when), "rule" (repeat).
     function _save(kind) {
@@ -567,6 +613,20 @@ FocusScope {
         saveTimer.stop();
         const d = root._draft();
         if (d.title.length === 0) return;   // nothing is made without a name
+        if (kind === "text" && !root._isDraft) {
+            const saved = root._savedDetails;
+            const changes = { expectedProfileId: saved.profileId, expectedTaskId: saved.taskId };
+            for (const key of Object.keys(saved))
+                if (d[key] !== saved[key]) changes[key] = d[key];
+            if (!AppController.updateEventDetails(root.eventId, changes)) {
+                root._savedShown = false;
+                root._error = I18n.t("calendar.resultChanged");
+                AppController.showToast(root._error);
+                return;
+            }
+            root._markSaved();
+            return;
+        }
         if (root._generated && (kind === "time" || kind === "rule")) {
             const fromText = root._scopeFact();
             root._scopeDraft = d;
@@ -580,10 +640,7 @@ FocusScope {
             }, () => root._cancelProposal(d), fromText);
             return;
         }
-        if (root._generated) {
-            // The words of a series are the series'.
-            if (!AppController.saveOccurrence(d, "all")) return;
-        } else if (root.masterId.length > 0 && root.originalDate) {
+        if (root.masterId.length > 0 && root.originalDate) {
             if (!AppController.saveOccurrence(d, "this")) return;   // a stored override
         } else {
             AppController.saveEvent(d);
@@ -592,6 +649,7 @@ FocusScope {
         root._markSaved();
     }
     function _markSaved() {
+        root._savedDetails = root._details();
         root._confirmedJoin = AppController.meetingJoinUrl(root.eventId);
         root._savedShown = true;
     }
@@ -630,12 +688,7 @@ FocusScope {
         root._scopeDraft = null;
         const s = root._stored;
         root._loading = true;
-        root.pickedDate = s.date;
-        root.pickedEndDate = s.endDate && s.endDate.getFullYear ? s.endDate : s.date;
-        root.startHour = Number(s.start) || 0;
-        root.endHour = Number(s.end) || 0;
-        root.allDay = !!s.allDay;
-        root.tz = s.tz || "";
+        root._readClock(s);
         const master = root.masterId.length > 0 ? AppController.eventSeriesMaster(root.masterId) : null;
         root.rule = master && master.rrule ? master.rrule : String(s.rrule || "");
         root._loading = false;
@@ -672,6 +725,7 @@ FocusScope {
     Connections {
         target: AppController
         function onFlushEditorsRequested() { root.flush(); }
+        function onCalendarTimeZoneChanged() { root._refreshViewerClock(); }
         function onCalendarSubscriptionsChanged() { if (root.readOnly) root.refreshExternal(); }
         function onActiveProfileChanged() { if (root.readOnly) root.close(); }
     }
@@ -839,10 +893,12 @@ FocusScope {
                 RowLabel { text: I18n.t("event.row.when") }
                 ValueField {
                     id: whenField
+                    property bool typingTime: false
                     objectName: "event-when"
                     Binding on text { when: !whenField.activeFocus; value: root.whenLabel() }
                     Accessible.name: I18n.t("event.row.when")
-                    onActiveFocusChanged: if (activeFocus) { whenField.text = root.whenLabel(); whenField.selectAll(); }
+                    onActiveFocusChanged: if (activeFocus) { whenField.typingTime = false; whenField.text = root.whenLabel(); whenField.selectAll(); }
+                    onTextEdited: whenField.typingTime = true
                     onAccepted: { root._error = root.applyWhen(whenField.text); if (root._error.length === 0) repeatLink.forceActiveFocus(); }
                     onEditingFinished: if (root._error.length === 0) root._error = root.applyWhen(whenField.text)
                 }
@@ -1453,7 +1509,7 @@ FocusScope {
                 PillButton {
                     objectName: "event-meeting-note"
                     visible: String(root.eventId || "").length > 0
-                    readonly property string sourceDay: root.originalDate ? Qt.formatDate(root.originalDate, "yyyy-MM-dd") : ""
+                    readonly property string sourceDay: root._slotDate
                     readonly property bool hasNote: visible && AppController.meetingNoteIdFor(root.eventId, titleField.text, root.pickedDate, sourceDay).length > 0
                     text: I18n.t(hasNote ? "meeting.noteOpen" : "meeting.note")
                     onClicked: {

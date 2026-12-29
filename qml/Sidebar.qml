@@ -78,8 +78,7 @@ Rectangle {
     signal inboxRequested()
     // The update line (R2-053): what's new in the release on offer.
     signal updateNotesRequested()
-    // Set by Main when a check finds a newer release (R2-053).
-    property string updateVersion: ""
+    property string updateVersion: AppController.availableUpdateVersion.replace(/^v/, "")
     property alias profileSwitcher: profile
     property alias profileRoute: profile.profileRoute
 
@@ -1098,7 +1097,7 @@ Rectangle {
             objectName: "sidebar-update"
             readonly property string phase: AppController.updatePhase
             readonly property bool can: AppController.updateCanInstall
-            readonly property bool busy: phase === "downloading" || phase === "verifying"
+            readonly property bool busy: phase === "checking" || phase === "downloading" || phase === "verifying"
             readonly property string released: I18n.fmtDateTime(AppController.latestPublishedAt, "dayMonth")
             visible: root.wide && root.updateVersion.length > 0 && phase !== "installing"
             Layout.fillWidth: true

@@ -9,6 +9,7 @@
 #include "integrations/IntegrationTypes.h"
 #include "integrations/SecretStore.h"
 #include "notify/EventLog.h"
+#include "update/Updater.h"
 
 #include <QApplication>
 #include <QFile>
@@ -270,6 +271,22 @@ TEST_F(SyncVisibility, ErrorsRefusalsAndUndoableActionsAreLogged) {
     app_->logEvent(QStringLiteral("error"), QStringLiteral("e%1").arg(i));
   }
   EXPECT_EQ(app_->eventLog().size(), 100);
+}
+
+TEST_F(SyncVisibility, TheUpdateOfferCanBeReadAfterNavigationAndClearsWhenWithdrawn) {
+  auto* feed = app_->findChild<heap::update::Updater*>(QString(), Qt::FindDirectChildrenOnly);
+  ASSERT_NE(feed, nullptr);
+  const auto tag = QStringLiteral("v9.0.1");
+  EXPECT_TRUE(app_->availableUpdateVersion().isEmpty());
+  emit feed->updateAvailable(tag, QStringLiteral("https://example.invalid/r"));
+  EXPECT_EQ(app_->property("availableUpdateVersion").toString(), tag);
+  EXPECT_EQ(app_->availableUpdateVersion(), tag);
+  emit feed->upToDate(QStringLiteral("v9.0.0"));
+  EXPECT_TRUE(app_->availableUpdateVersion().isEmpty());
+  emit feed->updateAvailable(tag, QStringLiteral("https://example.invalid/r"));
+  emit feed->checkFailed(static_cast<int>(heap::update::CheckFailure::Offline), QStringLiteral("offline"));
+  EXPECT_TRUE(app_->availableUpdateVersion().isEmpty());
+  EXPECT_FALSE(app_->updateCanInstall());
 }
 
 // APP-225: a toast with an action is gone in seconds; what it said stays in

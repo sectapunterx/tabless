@@ -364,6 +364,12 @@ Item {
     Connections {
         target: AppController
 
+        function onCalendarTimeZoneChanged() {
+            if (scopeAsk.visible) scopeAsk.close();
+            if (eventMenu.visible) eventMenu.close();
+            root.now = new Date();
+            eventTick.bump();
+        }
         function onSelectedTaskIdsChanged() {
             if (AppController.selectionCount === 0) {
                 root.shiftAnchorId = "";
@@ -758,8 +764,7 @@ Item {
         // A2-25: the occurrences ahead of a repeating task, worked out from
         // its rule, faint and read-only after the day's real chips. Shown,
         // never created; Return on one opens the task itself.
-        // They go with the tasks layer.
-        const ghosts = showTimed ? AppController.calendarRepeats(start, end) : [];
+        const ghosts = AppController.calendarRepeats(start, end, root.layers);
         for (let i = 0; i < ghosts.length; i++) {
             const g = ghosts[i];
             const col = g.day >= 0 && g.day < colOf.length ? colOf[g.day] : -1;
@@ -804,12 +809,10 @@ Item {
     // A repeat ahead (A2-25): its clock time when the task has one, then the
     // title — "09:00 Проверить бэкапы". What the tip and a reader say.
     function ghostTitle(g) {
-        if (!g || !g.hasTime || !(g.hour >= 0)) return g ? g.title : "";
-        const h = Math.floor(g.hour);
-        return I18n.fmtTime(new Date(2000, 0, 1, h, Math.round((g.hour - h) * 60))) + " " + g.title;
+        return TaskDates.projectedTitle(g, true);
     }
     function ghostTip(g) {
-        return I18n.t("cal.ghost.tip").arg(g.title).arg(TaskDates.repeatText(g.recurrence));
+        return TaskDates.projectedTip(g);
     }
 
     // The day zoom's header line (DG-051, X-Oth-DayMonth): "2 встречи ·
@@ -1045,7 +1048,7 @@ Item {
             // A repeat ahead (A2-25) is its own stop: Return opens the task,
             // nothing moves, selects or archives it.
             if (chips[i].ghost)
-                out.push({ kind: "ghost", id: chips[i].id, key: "ghost:" + chips[i].id + "@" + d, start: -1 });
+                out.push({ kind: "ghost", id: chips[i].id, key: "ghost:" + chips[i].ghostKey + "@" + d, start: -1 });
             else
                 out.push({ kind: "task", id: chips[i].id, key: "task:" + chips[i].id, start: -1 });
         }
@@ -1764,7 +1767,7 @@ Item {
                                         FocusRing {
                                             objectName: "week-cursor"
                                             visible: root.cursorVisible && root.cursorDay === headCol.index
-                                                     && root.cursorKey === (dueChip.ghost ? "ghost:" + dueChip.modelData.id + "@" + headCol.index
+                                                     && root.cursorKey === (dueChip.ghost ? "ghost:" + dueChip.modelData.ghostKey + "@" + headCol.index
                                                                                           : "task:" + dueChip.modelData.id)
                                         }
                                         // The keyboard's way in (design audit

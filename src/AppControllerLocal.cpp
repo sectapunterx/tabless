@@ -15,6 +15,7 @@
 #include "local/IssueIndex.h"
 #include "local/SessionLog.h"
 #include "local/Sessions.h"
+#include "notes/NoteId.h"
 #include "query/TaskQuery.h"
 #include "recur/FreshTask.h"
 
@@ -162,7 +163,7 @@ QString AppController::copyTaskNotesToNote(const QString& id) {
   }
   const UndoScope scope(this, tr_("task.editUndone").arg(id));
   Note n;
-  n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  n.id = heap::notes::unusedNoteId(m_notes.items());
   n.title = title;
   n.created = QDateTime::currentDateTime();
   n.updated = n.created;
@@ -351,16 +352,9 @@ QString AppController::repeatPersonalTask(const QString& profileId, const QStrin
   if(options.value(QStringLiteral("estimate")).toBool()) {
     draft[QStringLiteral("estimateMinutes")] = fresh.estimateMinutes;
   }
-  // An old default column can be absent, or its role changed to Done.
-  const auto status = draft.value(QStringLiteral("status")).toString();
-  if(statusIndexOf(status) < 0 || statusCategory(status) == QStringLiteral("done")) {
-    for(const auto& item : std::as_const(m_statuses)) {
-      const auto candidate = item.toMap().value(QStringLiteral("id")).toString();
-      if(statusCategory(candidate) != QStringLiteral("done")) {
-        draft[QStringLiteral("status")] = candidate;
-        break;
-      }
-    }
+  if(draft.value(QStringLiteral("status")).toString().isEmpty()) {
+    emit toast(tr_("task.noOpenColumn"), QStringLiteral("warning"));
+    return {};
   }
   const UndoScope scope(this, tr_("task.createUndone").arg(newId));
   if(!saveTask(draft)) {
@@ -405,8 +399,9 @@ QString AppController::checklistItemToCard(const QString& id, const QString& ite
   card.title = items.at(i).text;
   card.priority = draft.value(QStringLiteral("priority")).toString();
   card.status = draft.value(QStringLiteral("status")).toString();
-  if(statusIndexOf(card.status) < 0) {
-    card.status = m_statuses.isEmpty() ? QStringLiteral("todo") : m_statuses.constFirst().toMap().value("id").toString();
+  if(statusIndexOf(card.status) < 0 || statusCategory(card.status) == QLatin1String("done")) {
+    emit toast(tr_("task.noOpenColumn"), QStringLiteral("warning"));
+    return {};
   }
   card.statusChangedAt = QDateTime::currentDateTime();
   const QVector<::Task> ordered = columnTasks(card.status, card.id);

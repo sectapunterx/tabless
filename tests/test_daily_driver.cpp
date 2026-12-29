@@ -8,6 +8,7 @@
 
 #include "AppController.h"
 #include "Models.h"
+#include "WindowPlacement.h"
 
 #include "cli/CliCore.h"
 #include "cli/CliExecutor.h"
@@ -42,6 +43,38 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+
+TEST(WindowPlacement, KeepsNegativeCoordinatesAndDeliberateSpansButNotMissingDisplays) {
+  const QRect primary(0, 25, 1440, 835);
+  const QRect left(-1600, 0, 1600, 900);
+  const QMargins frame(5, 28, 5, 5);
+  const QList<QRect> both{primary, left};
+  const QRect onLeft(-1520, 64, 900, 600);
+  EXPECT_EQ(WindowPlacement::fit(onLeft, frame, both, true), onLeft);
+  const QRect across(-360, 80, 1200, 720);
+  EXPECT_EQ(WindowPlacement::fit(across, frame, both, true), across);
+  const auto moved = WindowPlacement::fit(onLeft, frame, {primary}, true);
+  EXPECT_TRUE(primary.contains(moved.marginsAdded(frame)));
+  EXPECT_EQ(moved.size(), onLeft.size());
+  EXPECT_NEAR(moved.center().x(), primary.center().x(), 1);
+  // A virtual desktop bounding box includes the dead zone between displays.
+  const QRect separated(-1800, 0, 1600, 900);
+  EXPECT_TRUE(primary.contains(WindowPlacement::fit(across, frame, {primary, separated}, true).marginsAdded(frame)));
+}
+
+TEST(WindowPlacement, AccountsForTheTitleBarAndForDocksOnEveryEdge) {
+  const QMargins frame(5, 28, 5, 5);
+  const QRect screen(60, 25, 1300, 710);
+  const auto fit = [&](const QRect& rect) {
+    return WindowPlacement::fit(rect, frame, {screen}, true);
+  };
+  const auto partial = fit(QRect(90, -400, 900, 560));
+  EXPECT_EQ(partial, QRect(90, 53, 900, 560));
+  EXPECT_EQ(fit(QRect(-50, -780, 2200, 1010)).marginsAdded(frame), screen);
+  const auto firstLaunch = WindowPlacement::fit(QRect(0, 0, 1440, 900), frame, {screen}, false);
+  EXPECT_EQ(firstLaunch.marginsAdded(frame), screen);
+  EXPECT_EQ(fit(firstLaunch), firstLaunch);
+}
 
 // ── 1. Deep links ──────────────────────────────────────────────────────
 

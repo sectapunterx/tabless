@@ -6,6 +6,7 @@
 #include "FakeHttpServer.h"
 
 #include "update/FeatureBuild.h"
+#include "update/MacUpgrade.h"
 #include "update/UpdateInstall.h"
 #include "update/Updater.h"
 #include "updater/BundleSwap.h"
@@ -17,6 +18,7 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimeZone>
 
 #include <gtest/gtest.h>
@@ -176,6 +178,51 @@ TEST(UpdatePackage, ReadsTheOutcomeAHelperLeft) {
   EXPECT_EQ(bad.error, QStringLiteral("the administrator prompt was declined"));
 }
 
+TEST(UpdatePackage, StagingAnAppImageIsReversibleBeforeTheWorkspaceSave) {
+  const QTemporaryDir folder;
+  ASSERT_TRUE(folder.isValid());
+  const auto current = folder.filePath(QStringLiteral("Current.AppImage"));
+  const auto download = folder.filePath(QStringLiteral("Update.AppImage"));
+  QFile installed(current);
+  QFile package(download);
+  ASSERT_TRUE(installed.open(QIODevice::WriteOnly));
+  ASSERT_EQ(installed.write("working"), 7);
+  installed.close();
+  ASSERT_TRUE(package.open(QIODevice::WriteOnly));
+  ASSERT_EQ(package.write("replacement"), 11);
+  package.close();
+  const auto sha = hexSha256("replacement");
+  using heap::update::PackageKind;
+  using heap::update::prepareInstall;
+  const auto mismatch = prepareInstall(PackageKind::LinuxAppImage, download, hexSha256("different"), current);
+  EXPECT_TRUE(mismatch.mismatch);
+  EXPECT_FALSE(mismatch.start);
+  const QDir root(folder.path());
+  const auto areas = [&] {
+    return root.entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+  };
+  EXPECT_TRUE(areas().isEmpty());
+  {
+    const auto plan = prepareInstall(PackageKind::LinuxAppImage, download, sha, current);
+    ASSERT_TRUE(plan.start) << qPrintable(plan.error);
+    ASSERT_EQ(areas().size(), 1);
+    EXPECT_EQ(heap::update::sha256OfFile(current), hexSha256("working"));
+    EXPECT_EQ(heap::update::sha256OfFile(root.filePath(areas().first() + "/Tabless.AppImage")), sha);
+  }
+  EXPECT_TRUE(areas().isEmpty());
+  EXPECT_EQ(heap::update::sha256OfFile(current), hexSha256("working"));
+
+  const auto plan = prepareInstall(PackageKind::LinuxAppImage, download, sha, current);
+  ASSERT_TRUE(plan.start) << qPrintable(plan.error);
+  ASSERT_TRUE(installed.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  ASSERT_EQ(installed.write("other install"), 13);
+  installed.close();
+  QString error;
+  EXPECT_FALSE(plan.start(error));
+  EXPECT_TRUE(error.contains("changed"));
+  EXPECT_EQ(heap::update::sha256OfFile(current), hexSha256("other install"));
+}
+
 class UpdateDownload : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -264,6 +311,62 @@ TEST_F(UpdateDownload, AReleaseUnderAnOlderNameIsStillFound) {
   int failure = -1;
   ASSERT_EQ(run(u, path, sha, failure, QStringLiteral("tabless-v9.0.0-windows-portable.zip")), QStringLiteral("verified"));
   EXPECT_EQ(sha, hexSha256(package));
+}
+
+TEST_F(UpdateDownload, CancelAndRetryOwnTheirBytesAndReportOnlyTheCurrentResult) {
+  const QByteArray package(2LL * 1024 * 1024, 'x');
+  const auto name = QStringLiteral("heap-v9.0.0-windows-portable.zip");
+  publish(package, hexSha256(package).toLatin1() + "  " + name.toLatin1() + "\n");
+  heap::update::Updater u(QStringLiteral("0.5.7"));
+  u.setLatestReleaseUrl(m_server->base() + QStringLiteral("/latest"));
+  ASSERT_TRUE(u.checkForUpdates());
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !u.isChecking();
+  }));
+  int successes = 0;
+  int failures = 0;
+  QObject::connect(&u, &heap::update::Updater::downloadFailed, [&] {
+    ++failures;
+  });
+  QObject::connect(&u, &heap::update::Updater::downloadVerified, [&](const QString& path, const QString& digest) {
+    ++successes;
+    EXPECT_EQ(QThread::currentThread(), u.thread());
+    EXPECT_EQ(digest, hexSha256(package));
+    EXPECT_EQ(heap::update::sha256OfFile(path), digest);
+  });
+  const QTemporaryDir retry;
+  ASSERT_TRUE(retry.isValid());
+  u.downloadAsset(name, m_dir.path());
+  ASSERT_TRUE(u.isDownloading());
+  ASSERT_FALSE(u.wouldCheck(true));
+  u.cancelDownload();
+  ASSERT_FALSE(u.isDownloading());
+  u.downloadAsset(name, retry.path());
+  ASSERT_TRUE(heap::testing::waitUntil([&] {
+    return !u.isDownloading();
+  }));
+  EXPECT_EQ(successes, 1);
+  EXPECT_EQ(failures, 0);
+  EXPECT_FALSE(QFileInfo::exists(m_dir.filePath(name)));
+  EXPECT_TRUE(QFileInfo::exists(retry.filePath(name)));
+}
+
+TEST_F(UpdateDownload, FailedReplacementKeepsTheLastGoodPackage) {
+  const auto name = QStringLiteral("heap-v9.0.0-windows-portable.zip");
+  QFile prior(m_dir.filePath(name));
+  ASSERT_TRUE(prior.open(QIODevice::WriteOnly));
+  ASSERT_EQ(prior.write("previous"), 8);
+  prior.close();
+  publish("incomplete", hexSha256("full").toLatin1() + "  " + name.toLatin1() + "\n");
+  heap::update::Updater u(QStringLiteral("0.5.7"));
+  QString path;
+  QString digest;
+  int failure = -1;
+  ASSERT_EQ(run(u, path, digest, failure), QStringLiteral("failed"));
+  EXPECT_EQ(failure, static_cast<int>(heap::update::DownloadFailure::ChecksumMismatch));
+  ASSERT_TRUE(prior.open(QIODevice::ReadOnly));
+  EXPECT_EQ(prior.readAll(), "previous");
+  EXPECT_EQ(QDir(m_dir.path()).entryList(QDir::Files | QDir::Hidden), QStringList{name});
 }
 
 TEST_F(UpdateDownload, AFileThatDoesNotMatchIsDeleted) {
@@ -385,6 +488,188 @@ TEST(UpdateInstall, TheWorkFolderIsPrivate) {
   EXPECT_FALSE(QDir::cleanPath(dir).startsWith(QDir::cleanPath(QDir::tempPath()) + QLatin1Char('/')));
   EXPECT_TRUE(QDir::cleanPath(dir).startsWith(QDir::cleanPath(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))));
 }
+
+namespace {
+
+namespace mac = heap::update::mac;
+
+// Two fake .apps entirely below a throwaway folder. No DMG, installer,
+// executable or user data directory is opened. On Mac exercise the same
+// atomic exchange as a real install, elsewhere simulate the filesystem.
+class MacUpdate : public ::testing::Test {
+ protected:
+  QTemporaryDir tmp;
+  QString installed;
+  QString staged;
+  int exchanges = 0;
+  int launches = 0;
+  mac::Operations ops;
+
+  static QString binary(const QString& path) {
+    return QDir(path).filePath(QStringLiteral("Contents/MacOS/Tabless"));
+  }
+
+  static void makeApp(const QString& path, const QByteArray& id) {
+    const auto name = binary(path);
+    ASSERT_TRUE(QDir().mkpath(QFileInfo(name).absolutePath()));
+    QFile file(name);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(id), id.size());
+  }
+
+  static QString identity(const QString& path) {
+    QFile file(binary(path));
+    return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+  }
+
+  void SetUp() override {
+    ASSERT_TRUE(tmp.isValid());
+    installed = tmp.filePath(QStringLiteral("Applications for work/Tabless.app"));
+    staged = tmp.filePath(QStringLiteral("Applications for work/.new/Tabless.app"));
+    makeApp(installed, "previous");
+    makeApp(staged, "candidate");
+    ops.identity = identity;
+    ops.exchange = [this](const QString& left, const QString& right) {
+      ++exchanges;
+#ifdef Q_OS_MACOS
+      return mac::exchangeBundles(left, right);
+#else
+      const auto step = tmp.filePath(QStringLiteral("exchange"));
+      return QDir().rename(left, step) && QDir().rename(right, left) && QDir().rename(step, right);
+#endif
+    };
+    ops.launch = [this](const QString& path, const QString& id) {
+      ++launches;
+      EXPECT_EQ(path, installed);
+      EXPECT_EQ(identity(path), id);
+      EXPECT_EQ(identity(staged), "previous");
+      return mac::Launch::Ready;
+    };
+  }
+};
+
+TEST_F(MacUpdate, OnlyTheRunningCandidateCanConfirmAndOnlyOnce) {
+  const auto neighbor = tmp.filePath(QStringLiteral("Applications for work/.heap-update-old.app"));
+  makeApp(neighbor, "other");
+  const auto launch = ops.launch;
+  ops.launch = [&](const QString& path, const QString& id) {
+    QFile pending(tmp.filePath(QStringLiteral("launch-candidate")));
+    EXPECT_TRUE(pending.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    pending.close();
+    EXPECT_FALSE(mac::confirmLaunch(tmp.path(), identity(staged), identity(path)));
+    EXPECT_FALSE(mac::confirmLaunch(tmp.path(), identity(neighbor), identity(neighbor)));
+    EXPECT_FALSE(mac::confirmLaunch(tmp.path(), id, identity(neighbor)));
+    EXPECT_TRUE(mac::confirmLaunch(tmp.path(), id, identity(path)));
+    EXPECT_FALSE(mac::confirmLaunch(tmp.path(), id, identity(path)));
+    EXPECT_TRUE(QFileInfo::exists(pending.fileName() + ".ok"));
+    EXPECT_EQ(launch(path, id), mac::Launch::Ready);
+    // The new UI could have quit between confirming and this check.
+    const auto result = mac::finishLaunch(tmp.path(), id, false);
+    EXPECT_EQ(mac::finishLaunch(tmp.path(), id, false), mac::Launch::Pending);
+    return result;
+  };
+  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  EXPECT_EQ(identity(installed), "candidate");
+  EXPECT_FALSE(QFileInfo::exists(staged));
+  EXPECT_EQ(identity(neighbor), "other");
+  EXPECT_EQ(exchanges, 1);
+  EXPECT_EQ(launches, 1);
+}
+
+TEST_F(MacUpdate, CancelledOrEarlyExitRestoresTheWorkingCopy) {
+  ops.launch = [&](const QString&, const QString& id) {
+    EXPECT_EQ(identity(installed), "candidate");
+    EXPECT_EQ(identity(staged), "previous");
+    QFile pending(tmp.filePath(QStringLiteral("launch-candidate")));
+    EXPECT_TRUE(pending.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    pending.close();
+    return mac::finishLaunch(tmp.path(), id, false);
+  };
+  EXPECT_FALSE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  EXPECT_EQ(identity(installed), "previous");
+  EXPECT_FALSE(QFileInfo::exists(staged));
+  EXPECT_EQ(exchanges, 2);
+}
+
+TEST_F(MacUpdate, ApplicationStillStartingKeepsBothBundles) {
+  ops.launch = [&](const QString&, const QString& id) {
+    QFile pending(tmp.filePath(QStringLiteral("launch-candidate")));
+    EXPECT_TRUE(pending.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    pending.close();
+    return mac::finishLaunch(tmp.path(), id, true);
+  };
+  const auto error = mac::replace(installed, staged, "previous", ops);
+  EXPECT_TRUE(error.contains(staged));
+  EXPECT_FALSE(mac::confirmLaunch(tmp.path(), identity(installed), identity(installed)));
+  EXPECT_EQ(identity(installed), "candidate");
+  EXPECT_EQ(identity(staged), "previous");
+  EXPECT_EQ(exchanges, 1);
+}
+
+TEST_F(MacUpdate, FailedRollbackNeverDeletesTheOriginal) {
+  const auto exchange = ops.exchange;
+  ops.exchange = [&](const QString& left, const QString& right) {
+    return exchanges == 0 && exchange(left, right);
+  };
+  ops.launch = [](const QString&, const QString&) {
+    return mac::Launch::Exited;
+  };
+  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).contains(staged));
+  EXPECT_EQ(identity(installed), "candidate");
+  EXPECT_EQ(identity(staged), "previous");
+}
+
+TEST_F(MacUpdate, AReplacementDuringLaunchIsNeverRemovedOrOverwritten) {
+  ops.launch = [&](const QString&, const QString&) {
+    makeApp(installed, "another");
+    return mac::Launch::Exited;
+  };
+  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).contains(staged));
+  EXPECT_EQ(identity(installed), "another");
+  EXPECT_EQ(identity(staged), "previous");
+  EXPECT_EQ(exchanges, 1);
+}
+
+TEST_F(MacUpdate, AReplacementBeforeStagingNeverLaunches) {
+  makeApp(installed, "another");
+  EXPECT_FALSE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  EXPECT_EQ(identity(installed), "another");
+  EXPECT_EQ(exchanges, 0);
+  EXPECT_EQ(launches, 0);
+}
+
+TEST_F(MacUpdate, DeniedExchangeNeverLaunchesOrTouchesTheWorkingCopy) {
+  ops.exchange = [](const QString&, const QString&) {
+    return false;
+  };
+  EXPECT_FALSE(mac::replace(installed, staged, "previous", ops).isEmpty());
+  EXPECT_EQ(identity(installed), "previous");
+  EXPECT_FALSE(QFileInfo::exists(staged));
+  EXPECT_EQ(launches, 0);
+}
+
+TEST_F(MacUpdate, ForeignBackupIsNotRemovedEvenAfterConfirmation) {
+  ops.launch = [&](const QString&, const QString&) {
+    makeApp(staged, "another");
+    return mac::Launch::Ready;
+  };
+  EXPECT_TRUE(mac::replace(installed, staged, "previous", ops).contains(staged));
+  EXPECT_EQ(identity(installed), "candidate");
+  EXPECT_EQ(identity(staged), "another");
+  EXPECT_EQ(exchanges, 1);
+}
+
+TEST_F(MacUpdate, RestartsOnlyWithTheSameLocalProfileAndUpdatePreference) {
+  const auto profile = tmp.filePath(QStringLiteral("Work folder & reports"));
+  const QStringList plain{"-n", "-W", installed};
+  const QStringList restarted{"-n", "-W", installed, "--args", "--data-dir", profile, "--no-update-check"};
+  const QStringList restored{"-n", installed, "--args", "--data-dir", profile};
+  EXPECT_EQ(mac::launchArguments(installed, {}, false, true), plain);
+  EXPECT_EQ(mac::launchArguments(installed, profile, true, true), restarted);
+  EXPECT_EQ(mac::launchArguments(installed, profile, false, false), restored);
+}
+
+}  // namespace
 
 // ── heap-updater's folder swap ──
 

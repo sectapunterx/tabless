@@ -12,6 +12,7 @@
 #include "markdown/TerminalText.h"
 #include "markdown/Xlsx.h"
 #include "notes/FindMatches.h"
+#include "notes/NoteId.h"
 #include "notify/NotificationCenter.h"
 #include "storage/AttachmentPages.h"
 #include "storage/Attachments.h"
@@ -375,7 +376,7 @@ QString AppController::saveTerminalLog(const QString& profileId, const QString& 
     return {};
   }
   Note note;
-  note.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  note.id = heap::notes::unusedNoteId(profileId == m_activeProfileId ? m_notes.items() : m_profiles.at(index).notes);
   note.created = note.updated = now;
   note.title = title;
   note.body = body;

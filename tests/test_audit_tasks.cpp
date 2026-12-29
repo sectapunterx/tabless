@@ -344,6 +344,124 @@ TEST_F(AuditTasksTest, TheNextOccurrenceResetsItsChecklistAndFindsAColumn) {
   EXPECT_EQ(task(QStringLiteral("R-1-r1")).desc, QStringLiteral("- [ ] one\n- [ ] two\n- [ ] three\nnot [x] a list"));
 }
 
+TEST_F(AuditTasksTest, RecurringWorkAvoidsIdsUsedInOtherWorkspaces) {
+  const auto original = app_->activeProfileId();
+  const auto second = app_->createProfile(QStringLiteral("Other"));
+  ASSERT_FALSE(second.isEmpty());
+  app_->setActiveProfileId(second);
+  app_->tasks()->reset({makeTask(QStringLiteral("R-4-r1"), QStringLiteral("todo"))});
+  app_->setActiveProfileId(original);
+  Task t = makeTask(QStringLiteral("R-4"), QStringLiteral("prog"));
+  t.recurrence = QStringLiteral("every:day");
+  t.scheduledAt = QDateTime(QDate::currentDate(), QTime(10, 0));
+  app_->tasks()->reset({t});
+  app_->moveTask(t.id, QStringLiteral("done"));
+  EXPECT_EQ(task(t.id).local.nextOccurrenceId, QStringLiteral("R-4-r2"));
+  EXPECT_TRUE(has(QStringLiteral("R-4-r2")));
+  EXPECT_FALSE(has(QStringLiteral("R-4-r1")));
+  app_->setActiveProfileId(second);
+  EXPECT_TRUE(has(QStringLiteral("R-4-r1")));
+  EXPECT_FALSE(has(QStringLiteral("R-4-r2")));
+}
+
+TEST_F(AuditTasksTest, RecurringWorkDoesNotLandInAReorderedDoneColumn) {
+  app_->tasks()->reset({});
+  app_->moveStatus(QStringLiteral("done"), 0);
+  app_->setStatusCategory(QStringLiteral("todo"), QStringLiteral("done"));
+  app_->addStatus(QStringLiteral("Ready"), QString());
+  app_->setStatusCategory(QStringLiteral("ready"), QStringLiteral("todo"));
+  ASSERT_EQ(app_->statusCategory(QStringLiteral("todo")), QStringLiteral("done"));
+  ASSERT_GE(statusIdx(QStringLiteral("ready")), 0);
+  Task t = makeTask(QStringLiteral("R-4"), QStringLiteral("prog"));
+  t.recurrence = QStringLiteral("every:day");
+  t.scheduledAt = QDateTime(QDate::currentDate(), QTime(10, 0));
+  app_->tasks()->reset({t});
+  app_->moveTask(t.id, QStringLiteral("done"));
+  const QString next = task(t.id).local.nextOccurrenceId;
+  ASSERT_TRUE(has(next));
+  EXPECT_EQ(task(next).status, QStringLiteral("ready"));
+  EXPECT_EQ(app_->newTaskDraft({}).value("status").toString(), task(next).status);
+  auto draft = app_->newQuickTaskDraft();
+  EXPECT_EQ(draft.value("status").toString(), task(next).status);
+  draft["status"] = QStringLiteral("removed-column");
+  draft["title"] = QStringLiteral("Stay open");
+  ASSERT_TRUE(app_->saveTask(draft));
+  EXPECT_EQ(task(draft.value("id").toString()).status, task(next).status);
+  EXPECT_EQ(app_->newTaskDraft(QStringLiteral("done")).value("status").toString(), QStringLiteral("done"));
+  app_->deleteStatus(QStringLiteral("todo"));
+  app_->moveTask(next, QStringLiteral("done"));
+  const QString again = task(next).local.nextOccurrenceId;
+  ASSERT_TRUE(has(again));
+  EXPECT_EQ(task(again).status, QStringLiteral("ready"));
+  EXPECT_EQ(task(again).scheduledAt, t.scheduledAt.addDays(2));
+}
+
+TEST_F(AuditTasksTest, PreviewAndCompletionAgreeWhenWorkPrecedesAPersonalDeadline) {
+  const QDate today = QDate::currentDate();
+  Task t = makeTask(QStringLiteral("R-5"), QStringLiteral("todo"));
+  t.recurrence = QStringLiteral("every:week");
+  t.scheduledAt = QDateTime(today.addDays(1), QTime(10, 15));
+  t.scheduledHasTime = true;
+  t.dueAt = t.scheduledAt.addDays(4);
+  t.local.myDueAt = QDateTime(today.addDays(3), QTime(18, 30));
+  t.local.myDueHasTime = true;
+  app_->tasks()->reset({t});
+  const QDate plan = today.addDays(8);
+  const QDate due = today.addDays(10);
+  const auto blocks = app_->calendarRepeats(plan, plan);
+  const auto deadlines = app_->calendarRepeats(due, due);
+  ASSERT_EQ(blocks.size(), 1);
+  ASSERT_EQ(deadlines.size(), 1);
+  const auto block = blocks.first().toMap();
+  const auto limit = deadlines.first().toMap();
+  EXPECT_EQ(block.value("date").toDate(), plan);
+  EXPECT_EQ(block.value("repeatKind").toString(), QStringLiteral("plan"));
+  EXPECT_DOUBLE_EQ(block.value("hour").toDouble(), 10.25);
+  EXPECT_EQ(limit.value("date").toDate(), due);
+  EXPECT_EQ(limit.value("repeatKind").toString(), QStringLiteral("due"));
+  EXPECT_DOUBLE_EQ(limit.value("hour").toDouble(), 18.5);
+  EXPECT_TRUE(app_->calendarRepeats(plan, plan, {{"timed", false}}).isEmpty());
+  EXPECT_TRUE(app_->calendarRepeats(due, due, {{"deadlines", false}}).isEmpty());
+  app_->moveTask(t.id, QStringLiteral("done"));
+  const QString next = task(t.id).local.nextOccurrenceId;
+  ASSERT_TRUE(has(next));
+  EXPECT_EQ(task(next).scheduledAt, block.value("scheduledAt").toDateTime());
+  EXPECT_EQ(task(next).dueAt, limit.value("dueAt").toDateTime());
+  EXPECT_EQ(block.value("dueAt"), limit.value("dueAt"));
+  app_->moveTask(t.id, QStringLiteral("prog"));
+  EXPECT_TRUE(app_->calendarRepeats(plan, due).isEmpty());
+  EXPECT_EQ(app_->calendarRepeats(plan.addDays(7), due.addDays(7)).size(), 2);
+}
+
+TEST_F(AuditTasksTest, ASharedDayIsOneForecastAndAStandaloneReminderUsesItsOwnClock) {
+  const QDate today = QDate::currentDate();
+  Task t = makeTask(QStringLiteral("R-6"), QStringLiteral("todo"));
+  t.recurrence = QStringLiteral("every:week");
+  t.scheduledAt = QDateTime(today, QTime(10, 0));
+  t.scheduledHasTime = true;
+  t.dueAt = QDateTime(today, QTime(17, 0));
+  t.dueHasTime = true;
+  Task r = makeTask(QStringLiteral("R-7"), QStringLiteral("todo"));
+  r.recurrence = QStringLiteral("every:week");
+  r.local.reminder = true;
+  r.local.remindAt = QDateTime(today, QTime(11, 45));
+  app_->tasks()->reset({t, r});
+  const QDate next = today.addDays(7);
+  const auto both = app_->calendarRepeats(next, next, {{"reminders", false}});
+  ASSERT_EQ(both.size(), 1);
+  EXPECT_EQ(both.first().toMap().value("repeatKind").toString(), QStringLiteral("both"));
+  const auto limits = app_->calendarRepeats(next, next, {{"reminders", false}, {"timed", false}});
+  ASSERT_EQ(limits.size(), 1);
+  EXPECT_DOUBLE_EQ(limits.first().toMap().value("hour").toDouble(), 17.0);
+  const auto alerts = app_->calendarRepeats(next, next, {{"deadlines", false}, {"timed", false}});
+  ASSERT_EQ(alerts.size(), 1);
+  EXPECT_DOUBLE_EQ(alerts.first().toMap().value("hour").toDouble(), 11.75);
+  app_->moveTask(r.id, QStringLiteral("done"));
+  const QString copy = task(r.id).local.nextOccurrenceId;
+  ASSERT_TRUE(has(copy));
+  EXPECT_EQ(task(copy).local.remindAt, alerts.first().toMap().value("remindAt").toDateTime());
+}
+
 TEST_F(AuditTasksTest, RepeatedPlanHasIndependentStepsAndNoTicketState) {
   Task t = makeTask(QStringLiteral("R-1"), QStringLiteral("todo"));
   t.recurrence = QStringLiteral("every:week");

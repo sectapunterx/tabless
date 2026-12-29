@@ -250,6 +250,7 @@ class AppController : public QObject {
   // Human-readable result of the last update check, shown in Settings → About:
   // "" (idle), a "checking" string, "up to date", or "update available: vX".
   Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateStatusChanged)
+  Q_PROPERTY(QString availableUpdateVersion READ availableUpdateVersion NOTIFY updateStatusChanged)
   // In-app update (APP-125). canInstall: this copy is one heap can update
   // itself (installer, portable zip, heap.app, AppImage) and the release has
   // its package; otherwise "Download" opens the release page as before.
@@ -597,6 +598,10 @@ class AppController : public QObject {
   // The same summary without changing anything, for a confirm step.
   Q_INVOKABLE QVariantMap previewNotesFolder(const QUrl& folderUrl, const QString& relocatedFrom = {});
   Q_INVOKABLE QString requestVaultPreview(const QUrl& folderUrl, const QString& relocatedFrom);
+  // Edits apply only to the current reviewed manifest. The view requests
+  // visible paths by filtered index, then acts on a specific relative path.
+  Q_INVOKABLE QVariantMap vaultImportSelection(const QString& preview, const QString& filter, const QString& op, const QString& path);
+  Q_INVOKABLE QVariantMap vaultImportRow(const QString& preview, int index) const;
   Q_INVOKABLE QString confirmVaultImport(const QString& preview, bool checklistTasks);
   Q_INVOKABLE void cancelVaultRequest(const QString& id);
   Q_INVOKABLE void requestNotesExport(const QUrl& url, const QString& subfolder, const QString& noteId);
@@ -917,7 +922,9 @@ class AppController : public QObject {
   // another.
   Q_INVOKABLE void moveSelectedTasksTo(const QString& statusId, const QString& beforeTaskId);
   Q_INVOKABLE QVariantMap newTaskDraft(const QString& statusId) const;
-  // The draft QuickCapture saves: newTaskDraft in the To Do column, with the
+  // Resolve a saved preference against the current board without minting an id.
+  Q_INVOKABLE QString defaultTaskStatus(const QString& preferred = QString()) const;
+  // The draft QuickCapture saves: newTaskDraft in the default open column, with the
   // profile's id prefix like any other task. \p ticketKey, when the text named
   // a tracker ticket ("LTE-2398 fix login") and no task has that id yet, is
   // the id instead.
@@ -1438,6 +1445,10 @@ class AppController : public QObject {
   QDateTime currentReleasedAt() const;
   QDateTime latestPublishedAt() const;
 
+  QString availableUpdateVersion() const {
+    return m_availableVersion;
+  }
+
   // Built from a key at read time, so a language switch repaints it (it
   // used to be the English sentence stored when the check finished).
   QString updateStatus() const {
@@ -1874,6 +1885,9 @@ class AppController : public QObject {
   static QString mintEventId();
   Q_INVOKABLE QVariantMap newEventDraft(double startHour, const QDate& date) const;
   Q_INVOKABLE void saveEvent(const QVariantMap& draft);
+  // Existing local event only. A text autosave must never resubmit a clock
+  // read in a different time zone or turn an occurrence into a new series.
+  Q_INVOKABLE bool updateEventDetails(const QString& id, const QVariantMap& changes);
   Q_INVOKABLE void updateEvent(const QString& id, double start, double end, const QDate& date);
   Q_INVOKABLE QVariantMap eventTaskTarget(const QString& address, const QString& profileId, bool stored) const;
   Q_INVOKABLE void deleteEvent(const QString& id);
@@ -2149,7 +2163,7 @@ class AppController : public QObject {
   // to] (A2-25), worked out from its rule and drawn faintly by Week and
   // Month: [{id, title, priority, date, day, hasTime, hour, recurrence}],
   // `day` the offset from `from`. Display only: nothing is created ahead.
-  Q_INVOKABLE QVariantList calendarRepeats(const QDate& from, const QDate& to) const;
+  Q_INVOKABLE QVariantList calendarRepeats(const QDate& from, const QDate& to, const QVariantMap& layers = {}) const;
   // A repeat said in words, as the editors' "Custom" row takes it (B7):
   // "every 3 weeks", "каждые 2 дня", "mon, wed", "пн, ср", "2 weeks". The
   // engine's token ("every:3:week"), or "" when the words are not a repeat.
@@ -2429,7 +2443,7 @@ class AppController : public QObject {
   Q_INVOKABLE void setProfileColor(const QString& id, const QString& color);
   Q_INVOKABLE void deleteProfile(const QString& id);
   Q_INVOKABLE QString duplicateProfile(const QString& id, const QString& newName);
-  Q_INVOKABLE QVariantMap profileById(const QString& id) const;
+  Q_INVOKABLE QVariantMap profileById(const QString& id, bool withColumns = false) const;
   // Moves tasks of the active profile to `profileId` (A5-14): history,
   // checklist, local layer and timer sessions with them; a local id the
   // target holds is renumbered and what pointed at it follows. A tracker card
@@ -2990,6 +3004,7 @@ class AppController : public QObject {
   void keychainProblemChanged();
   void selectedDateChanged();
   void todayChanged();
+  void calendarTimeZoneChanged();
   void themeChanged();
   void densityChanged();
   void languageChanged();
@@ -3368,6 +3383,7 @@ class AppController : public QObject {
   QVariantList m_statuses;
   QDate m_today;
   QDate m_selectedDate;
+  QString m_calendarZoneId;
   QString m_theme = "dark";
   QString m_density = "comfy";
   QString m_language = "en";
@@ -3789,6 +3805,7 @@ class AppController : public QObject {
   // saveEvent's second half: normalizes the span, checks the rule and stores.
   // Series edits build a CalEvent themselves and come in here.
   void storeEvent(CalEvent e);
+  void commitEvent(CalEvent e);
   QString splitEditedSeries(
       const CalEvent& master, CalEvent tail, const QDate& original, const QString& draftRule, const QStringList& following);
   void moveSeriesNotes(const CalEvent& master,
@@ -4113,6 +4130,8 @@ class AppController : public QObject {
   QString m_updateStatus;                                // a tr_() key, "" before the first check
   QString m_updateStatusArg;
   QString m_latestReleaseUrl;
+  QString m_availableVersion;
+  std::function<bool(QString&)> m_startInstall;
   int m_packageKind = 0;            // a heap::update::PackageKind, read once at startup
   const bool m_manualUpdatesOnly = qEnvironmentVariableIntValue("TABLESS_NO_UPDATE_CHECK") == 1;
   bool m_updatesFromStore = false;  // running in a Flatpak, read once at startup

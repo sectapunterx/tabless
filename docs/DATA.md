@@ -374,10 +374,24 @@ left as written.
 
 ## Watch a Markdown file
 
-Import a Markdown folder in Notes, review the file list and select the notes
-to bring in. You can import the folder separately or locate a previously moved
-folder. A scan covers up to 12 directory levels, 20,000 files, 4 MiB per
-Markdown file and 256 MiB of Markdown in total. Check skipped files in the result.
+Import a Markdown folder in Notes and review the relative paths. All readable
+Markdown files are selected initially. Search by file name or subfolder
+(for example, `Work/API/`). Searching only filters the list. Use **Only matches**
+to replace your selection, **Add matches** or **Remove matches** to change it,
+or toggle individual rows with a click or Space. **Select all** and **Clear all**
+apply to the whole folder. Check the selected count on **Import** before confirming.
+
+Tabless imports the checked notes and their linked attachments. Files shared
+by several notes count once. Unchecked files stay on disk and previously
+imported notes keep their edits. If you ask for checklist tasks, only new
+notes contribute tasks. The folder is checked again before import, so changes
+on disk can require another review. Undo reverses the import in one step.
+
+If you moved a previously imported folder, choose its old location in the
+preview to relink all matching files together. For a separate copy or a subset,
+leave **Import as a separate folder** selected. A scan covers up to 12 directory
+levels, 20,000 files, 4 MiB per Markdown file and 256 MiB of Markdown in total.
+Check the skipped files in the preview.
 
 Open **Linked .md** on an imported note. **Watch file** lets Tabless reload
 changes from disk. If file notifications are unavailable, it checks again after

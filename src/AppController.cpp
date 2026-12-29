@@ -69,6 +69,7 @@
 #include "notes/MeetingNotes.h"
 #include "notes/NoteChain.h"
 #include "notes/NoteGraph.h"
+#include "notes/NoteId.h"
 #include "notes/NoteLinks.h"
 #include "notify/NotificationCenter.h"
 #include "people/AttendeeMatch.h"
@@ -307,6 +308,7 @@ const QHash<QString, I18nEntry>& i18nTable() {
       {"update.channel.upToDate", {"This is the latest %1 build", "Это последняя %1-сборка"}},
       {"update.failed", {"Update check failed", "Не удалось проверить обновления"}},
       {"task.recurs", {"next one %1", "следующая — %1"}},
+      {"task.noOpenColumn", {"Add an open column before creating a task.", "Сначала добавьте колонку для незавершённых задач."}},
       {"timer.switched", {"Timer on %1 stopped · %2", "Таймер на %1 остановлен · %2"}},
       {"dur.hm", {"%1 h %2 min", "%1 ч %2 мин"}},
       {"dur.m", {"%1 min", "%1 мин"}},
@@ -1329,6 +1331,7 @@ AppController::AppController(QObject* parent) :
     QObject(parent),
     m_today(QDate::currentDate()),
     m_selectedDate(m_today),
+    m_calendarZoneId(localZoneId()),
     m_automationTimer(new QTimer(this)),
     m_saveTimer(new QTimer(this)),
     m_chrono(std::make_unique<heap::chrono::ChronoParser>(QLocale())) {
@@ -1806,6 +1809,8 @@ AppController::AppController(QObject* parent) :
   }
   connect(m_updater.get(), &heap::update::Updater::updateAvailable, this, [this](const QString& version, const QString& url) {
     m_latestReleaseUrl = url;
+    m_availableVersion = version;
+    m_updatePhase.clear();
     if(heap::brand::isChannelBuild()) {
       m_updateStatus = QStringLiteral("update.channel.available");
       m_updateStatusArg = heap::update::channelShaOf(version).left(7);
@@ -1817,12 +1822,18 @@ AppController::AppController(QObject* parent) :
     emit updateAvailable(version, url);
   });
   connect(m_updater.get(), &heap::update::Updater::upToDate, this, [this](const QString&) {
+    m_latestReleaseUrl.clear();
+    m_availableVersion.clear();
+    m_updatePhase.clear();
     m_updateStatus = heap::brand::isChannelBuild() ? QStringLiteral("update.channel.upToDate") : QStringLiteral("update.upToDate");
     m_updateStatusArg.clear();
     emit updateStatusChanged();
   });
   connect(m_updater.get(), &heap::update::Updater::checkFailed, this, [this](int kind, const QString& error) {
     qWarning() << "update check failed:" << kind << error;
+    m_updatePhase.clear();
+    m_availableVersion.clear();
+    m_latestReleaseUrl.clear();
     // No network, or GitHub's rate limit, is not the check failing: say it
     // could not check, and why (PLAT-27). Stored as keys so a language
     // switch repaints it.
@@ -2253,7 +2264,20 @@ void AppController::setSelectedDate(const QDate& d) {
 }
 
 void AppController::refreshToday(const QDate& current) {
+  // Reuse activation and the existing minute tick. A trip can change the
+  // viewer's clock without changing today's date.
+  const auto zone = localZoneId();
+  const bool zoneChanged = m_calendarZoneId != zone;
+  if(zoneChanged) {
+    m_calendarZoneId = zone;
+    emit calendarTimeZoneChanged();
+  }
   if(!current.isValid() || current == m_today) {
+    if(zoneChanged) {
+      // QML represents a calendar date as a local midnight. Recreate that
+      // value even when the civil date itself has not changed.
+      emit selectedDateChanged();
+    }
     return;
   }
   const QDate was = m_today;
@@ -2262,6 +2286,8 @@ void AppController::refreshToday(const QDate& current) {
   // stays where they put it.
   if(m_selectedDate == was) {
     m_selectedDate = current;
+    emit selectedDateChanged();
+  } else if(zoneChanged) {
     emit selectedDateChanged();
   }
   emit todayChanged();
@@ -2603,7 +2629,7 @@ void AppController::setNotesState(const QString& v) {
 
 QString AppController::createActiveNote(const QString& title) {
   Note n;
-  n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  n.id = heap::notes::unusedNoteId(m_notes.items());
   const QString fromText = titleFromBody(m_notesState);
   n.title = !title.trimmed().isEmpty() ? title.trimmed() : (!fromText.isEmpty() ? fromText : tr_("notes.untitled"));
   n.created = QDateTime::currentDateTime();
@@ -2829,7 +2855,7 @@ void AppController::leaveFreshNote() {
 
 QString AppController::makeBlankNote(bool chain) {
   Note n;
-  n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  n.id = heap::notes::unusedNoteId(m_notes.items());
   n.title = tr_("notes.untitled");
   n.created = QDateTime::currentDateTime();
   n.updated = n.created;
@@ -2856,7 +2882,7 @@ QString AppController::newNote(const QString& title, const QString& folder) {
     return makeBlankNote(true);
   }
   Note n;
-  n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+  n.id = heap::notes::unusedNoteId(m_notes.items());
   n.title = title.trimmed().isEmpty() ? tr_("notes.untitled") : title.trimmed();
   n.folder = folder;
   n.created = QDateTime::currentDateTime();
@@ -3426,7 +3452,7 @@ QString AppController::appendNoteEntryAt(const QString& text, const QString& lab
   QString targetId = forceNew || quickNoteTargetAt(tag, now).isEmpty() ? QString() : chain.value(QStringLiteral("id")).toString();
   if(targetId.isEmpty()) {
     Note n;
-    n.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    n.id = heap::notes::unusedNoteId(m_notes.items());
     QString title = heap::notes::titleFromEntry(body);
     if(title.isEmpty()) {
       title = tr_("notes.untitled");
@@ -3856,18 +3882,7 @@ QVariantMap AppController::toggleDone(const QStringList& ids) {
   }
   // Where a task goes back to when it has no column of its own to return
   // to: the first "to do" stage, else the first column that is not done.
-  QString backTo;
-  for(const QVariant& v : m_statuses) {
-    const QString id = v.toMap().value(QStringLiteral("id")).toString();
-    const QString cat = statusCategory(id);
-    if(cat == QStringLiteral("todo")) {
-      backTo = id;
-      break;
-    }
-    if(backTo.isEmpty() && cat != QStringLiteral("done")) {
-      backTo = id;
-    }
-  }
+  const QString backTo = heap::board::firstOpenColumn(m_statuses);
 
   int moved = 0;
   int unchecked = 0;
@@ -4018,12 +4033,7 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
   const UndoScope scope(this, tr_("task.moveUndone").arg(taskId));
   // Capture before any upsert can invalidate the `t` reference (HEAP-77).
   const QString recurrence = t.recurrence;
-  const QDateTime recurDue = heap::local::effectiveDueAt(t);
-  // A reminder to self has no plan or deadline: it repeats from its own time.
-  const QDate recurBase = recurDue.isValid()        ? recurDue.date()
-                          : t.scheduledAt.isValid() ? t.scheduledAt.date()
-                          : t.local.reminder        ? t.local.remindAt.date()
-                                                    : QDate();
+  const QDate recurBase = heap::recur::planDates(t).anchor();
   m_tasks.setStatus(id, newStatus, {}, rank);
   completionSoundOnMove_(prevStatus, newStatus);
 
@@ -4105,19 +4115,29 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
         break;
       }
     }
-    if(next.isValid() && srcRow >= 0 && !alreadySpawned) {
+    const QString nextColumn = heap::board::firstOpenColumn(m_statuses);
+    if(next.isValid() && srcRow >= 0 && !alreadySpawned && !nextColumn.isEmpty()) {
       Task copy = heap::recur::nextPlan(m_tasks.items().at(srcRow), base.daysTo(next));
+      // A completed copy may have been moved to another workspace. Reserve
+      // its id there too, as we do for ordinary new tasks.
+      const QString prefix = stem + QStringLiteral("-r");
+      QSet<QString> reserved;
+      for(const auto& profile : std::as_const(m_profiles)) {
+        if(profile.id != m_activeProfileId) {
+          for(const auto& existing : profile.tasks) {
+            if(existing.id.startsWith(prefix)) {
+              reserved.insert(existing.id);
+            }
+          }
+        }
+      }
       QString newId;
       int n = 1;
       do {
-        newId = stem + QStringLiteral("-r") + QString::number(n++);
-      } while(m_tasks.indexOfId(newId) >= 0);
+        newId = prefix + QString::number(n++);
+      } while(m_tasks.indexOfId(newId) >= 0 || reserved.contains(newId));
       copy.id = newId;
-      // The next one starts at the head of the board. With the To Do column
-      // deleted, a "todo" copy was drawn by no column at all.
-      copy.status = statusIndexOf(QStringLiteral("todo")) >= 0 || m_statuses.isEmpty()
-                        ? QStringLiteral("todo")
-                        : m_statuses.constFirst().toMap().value("id").toString();
+      copy.status = nextColumn;
       const QVector<::Task> column = columnTasks(copy.status, QString());
       copy.rank = heap::board::between(column.isEmpty() ? 0.0 : column.last().rank, 0.0, !column.isEmpty(), false);
       copy.statusChangedAt = QDateTime::currentDateTime();
@@ -4128,7 +4148,7 @@ void AppController::moveTaskRanked(const QString& id, const QString& newStatus, 
       m_tasks.upsert(copy);
       // The day as everywhere else ("tomorrow, Tue, Oct 13"), not an ISO
       // date and the copy's "-r1" id (A2-19); the copy is planned, not due.
-      recursNote = tr_("task.recurs").arg(dayWords_(next));
+      recursNote = tr_("task.recurs").arg(dayWords_(copy.scheduledAt.isValid() ? copy.scheduledAt.date() : next));
     }
   }
 
@@ -5435,11 +5455,16 @@ QString AppController::taskIdPrefix() const {
   return kPrefix.match(prefix).hasMatch() ? prefix : QStringLiteral("TASK");
 }
 
+QString AppController::defaultTaskStatus(const QString& preferred) const {
+  const QString id = preferred.isEmpty() ? settingsMap().value("tasks").toMap().value("defaultStatus").toString() : preferred;
+  return heap::board::firstOpenColumn(m_statuses, id);
+}
+
 QVariantMap AppController::newTaskDraft(const QString& statusId) const {
   const QVariantMap tasksCfg = settingsMap().value("tasks").toMap();
   const QString prefix = taskIdPrefix();
   const QString priorityDefault = tasksCfg.value("defaultPriority", QStringLiteral("P2")).toString();
-  const QString statusDefault = tasksCfg.value("defaultStatus", QStringLiteral("todo")).toString();
+  const QString statusDefault = tasksCfg.value("defaultStatus").toString();
 
   // saveTask upserts, and upsert on a taken id replaces that row outright —
   // proposing a colliding id is proposing to destroy a task. mintTaskId walks
@@ -5452,7 +5477,8 @@ QVariantMap AppController::newTaskDraft(const QString& statusId) const {
   m["title"] = QString();
   m["desc"] = QString();
   m["priority"] = priorityDefault.isEmpty() ? QStringLiteral("P2") : priorityDefault;
-  m["status"] = statusId.isEmpty() ? (statusDefault.isEmpty() ? QStringLiteral("todo") : statusDefault) : statusId;
+  // An explicit choice from a column (including Done) always wins.
+  m["status"] = statusIndexOf(statusId) >= 0 ? statusId : defaultTaskStatus(statusDefault);
   m["scheduledAt"] = QDateTime();
   m["dueAt"] = QDateTime();
   m["scheduledHasTime"] = false;
@@ -5529,7 +5555,7 @@ void AppController::noteTaskIdUsed(const QString& id) {
 }
 
 QVariantMap AppController::newQuickTaskDraft(const QString& ticketKey) const {
-  QVariantMap m = newTaskDraft(QStringLiteral("todo"));
+  QVariantMap m = newTaskDraft({});
   // A captured task used to get a "TODO-N" placeholder, which then showed up
   // as the task's name in the notification and on the card. It gets a real id
   // now: the ticket the text names, or the profile prefix. A taken key must not
@@ -5995,10 +6021,13 @@ QVariantMap AppController::saveCaptureBatch(const QVariantList& lines,
       auto draft =
           reminder ? reminderDraft(raw, reference, request.value("choice").toString(), rejected) : quickTaskDraft(raw, reference, rejected);
       draft["_profileId"] = profile;
-      if(statusIndexOf(status) >= 0) {
-        draft["status"] = status;
-      } else if(!m_statuses.isEmpty()) {
-        draft["status"] = m_statuses.first().toMap().value("id");
+      const auto column = request.value("column", status).toString();
+      if(!column.isEmpty() && statusIndexOf(column) < 0 && request.contains("column")) {
+        remaining.append(raw);
+        continue;
+      }
+      if(statusIndexOf(column) >= 0) {
+        draft["status"] = column;
       }
       const auto title = draft.value("title").toString().trimmed();
       if(title.size() > 200) {
@@ -6191,15 +6220,18 @@ void AppController::createTaskFromTemplate(const QString& name) {
   if(it == templates.cend()) {
     return;
   }
-  const QVariantMap draft = newTaskDraft(QStringLiteral("todo"));
+  const QVariantMap draft = newTaskDraft({});
   Task t;
   t.id = draft.value("id").toString();
   const UndoScope scope(this, tr_("task.createUndone").arg(t.id));
   t.title = it->title;
   t.desc = it->desc;
   t.priority = it->priority;
-  t.status = statusIndexOf(QStringLiteral("todo")) >= 0 || m_statuses.isEmpty() ? QStringLiteral("todo")
-                                                                                : m_statuses.constFirst().toMap().value("id").toString();
+  t.status = draft.value("status").toString();
+  if(t.status.isEmpty()) {
+    emit toast(tr_("task.noOpenColumn"), QStringLiteral("warning"));
+    return;
+  }
   t.statusChangedAt = QDateTime::currentDateTime();
   const QVector<::Task> ordered = columnTasks(t.status, t.id);
   t.rank = heap::board::beforeFirst(ordered.isEmpty() ? 0.0 : ordered.first().rank, !ordered.isEmpty());
@@ -6432,12 +6464,16 @@ bool AppController::saveTask(const QVariantMap& draft) {
   const Task* prior = priorRow >= 0 ? &m_tasks.items().at(priorRow) : nullptr;
   // A status no column has, or a priority outside P0..P3, hides the card: no
   // column draws it and no filter matches it. Keep what the task had, or fall
-  // back to the board's first column and the default priority.
+  // back to an open column and the default priority.
   if(statusIndexOf(t.status) < 0) {
     if(prior != nullptr && statusIndexOf(prior->status) >= 0) {
       t.status = prior->status;
     } else {
-      t.status = m_statuses.isEmpty() ? QStringLiteral("todo") : m_statuses.constFirst().toMap().value("id").toString();
+      t.status = defaultTaskStatus();
+      if(t.status.isEmpty()) {
+        emit toast(tr_("task.noOpenColumn"), QStringLiteral("warning"));
+        return false;
+      }
     }
   }
   if(heap::local::priorityRank(t.priority) > 3) {
@@ -6951,6 +6987,10 @@ void AppController::storeEvent(CalEvent e) {
   e.endDate = (span.endDate == span.date) ? QDate() : span.endDate;
   e.start = span.start;
   e.end = span.end;
+  commitEvent(std::move(e));
+}
+
+void AppController::commitEvent(CalEvent e) {
   const int prevRow = m_events.indexOfId(e.id);
   const std::optional<CalEvent> before = prevRow >= 0 ? std::optional<CalEvent>(m_events.items().at(prevRow)) : std::nullopt;
   if(before && (before->taskId != e.taskId || before->profileId != e.profileId)) {
@@ -7997,6 +8037,111 @@ QVariantMap AppController::calendarChangePreview(const QVariantMap& event, const
   return info;
 }
 
+namespace {
+
+// Only fields owned by the details panel. Neither the displayed wall clock
+// nor recurrence metadata can arrive here, including on an old delayed save.
+void applyEventDetails(CalEvent& event, const QVariantMap& changes) {
+  const auto set = [&](const char* key, QString& value) {
+    const auto it = changes.constFind(QLatin1String(key));
+    if(it != changes.cend()) {
+      value = it.value().toString();
+    }
+  };
+  set("title", event.title);
+  set("type", event.type);
+  set("attendees", event.attendees);
+  set("context", event.context);
+  set("taskId", event.taskId);
+  set("profileId", event.profileId);
+  set("location", event.location);
+  set("notes", event.notes);
+  set("url", event.url);
+  if(changes.contains("conferenceUrl") && changes.value("conferenceUrl").toString() != event.conferenceUrl) {
+    event.conferenceUrl = changes.value("conferenceUrl").toString().trimmed();
+    event.invitation.remove("conference");
+  }
+  if(changes.contains("reminderMinutes") && changes.value("reminderMinutes").isValid()) {
+    event.reminderMinutes = changes.value("reminderMinutes").toInt();
+  }
+}
+
+void inheritEventDetails(CalEvent& item, const CalEvent& before, const CalEvent& after) {
+  // An exception keeps its own values. Never carry new private details to
+  // an exception that belongs to a different profile.
+  if(item.profileId != after.profileId) {
+    return;
+  }
+  const auto follow = [](QString& own, const QString& was, const QString& now) {
+    if(now != was && own == was) {
+      own = now;
+    }
+  };
+  follow(item.title, before.title, after.title);
+  follow(item.type, before.type, after.type);
+  follow(item.attendees, before.attendees, after.attendees);
+  follow(item.context, before.context, after.context);
+  follow(item.location, before.location, after.location);
+  follow(item.notes, before.notes, after.notes);
+  follow(item.url, before.url, after.url);
+  if(after.conferenceUrl != before.conferenceUrl && item.conferenceUrl == before.conferenceUrl) {
+    item.conferenceUrl = after.conferenceUrl;
+    item.invitation.remove("conference");
+  }
+  if(after.reminderMinutes != before.reminderMinutes && item.reminderMinutes == before.reminderMinutes) {
+    item.reminderMinutes = after.reminderMinutes;
+  }
+}
+
+}  // namespace
+
+bool AppController::updateEventDetails(const QString& id, const QVariantMap& changes) {
+  const int row = m_events.indexOfId(id);
+  if(id.isEmpty() || row < 0) {
+    return false;
+  }
+  const CalEvent before = m_events.items().at(row);
+  if(refuseSubscriptionEdit(id, before.masterId) ||
+     (changes.contains("expectedProfileId") && changes.value("expectedProfileId").toString() != before.profileId) ||
+     (changes.contains("expectedTaskId") && changes.value("expectedTaskId").toString() != before.taskId)) {
+    return false;
+  }
+  CalEvent updated = before;
+  applyEventDetails(updated, changes);
+  if(updated == before) {
+    return true;
+  }
+  const bool relink = updated.profileId != before.profileId || updated.taskId != before.taskId;
+  if(relink && !updated.profileId.isEmpty() && profileIndexOf(updated.profileId) < 0) {
+    return false;
+  }
+  if(relink && !updated.taskId.isEmpty() && !eventTaskTarget(updated.taskId, updated.profileId, true).contains("id")) {
+    return false;
+  }
+  const UndoScope edit(this, tr_("event.editUndone").arg(updated.title));
+  if(!before.rrule.isEmpty()) {
+    // A generated instance edits its master. A stored exception has its
+    // own id and no rule, so editing that exception affects only itself.
+    QVector<CalEvent> inherited;
+    for(const auto& item : m_events.items()) {
+      if(item.masterId == id) {
+        auto copy = item;
+        inheritEventDetails(copy, before, updated);
+        if(copy != item) {
+          inherited.append(std::move(copy));
+        }
+      }
+    }
+    for(const auto& item : std::as_const(inherited)) {
+      m_events.upsert(item);
+    }
+  }
+  // An already stored interval may predate the current grid size or sit
+  // on either side of a DST fold. Keep its exact source clock.
+  commitEvent(std::move(updated));
+  return true;
+}
+
 QString AppController::saveOccurrence(const QVariantMap& draft, const QString& scope) {
   if(refuseSubscriptionEdit(draft.value("id").toString(), draft.value("masterId").toString())) {
     return {};
@@ -8071,38 +8216,10 @@ QString AppController::saveOccurrence(const QVariantMap& draft, const QString& s
 
   const auto applyDraftFields = [&](CalEvent& e) {
     e.tz = targetTz;
-    e.title = draft.value("title").toString();
-    e.type = draft.value("type").toString();
-    e.attendees = draft.value("attendees").toString();
-    e.context = draft.value("context").toString();
-    if(draft.contains("taskId")) {
-      e.taskId = draft.value("taskId").toString();
-    }
-    if(draft.contains("profileId")) {
-      e.profileId = draft.value("profileId").toString();
-    }
+    applyEventDetails(e, draft);
     e.allDay = allDay;
     e.start = newStart;
     e.end = newEnd;
-    if(draft.contains("conferenceUrl") && draft.value("conferenceUrl").toString() != e.conferenceUrl) {
-      e.conferenceUrl = draft.value("conferenceUrl").toString().trimmed();
-      e.invitation.remove("conference");
-    }
-    for(const char* key : {"location", "notes", "url"}) {
-      if(draft.contains(QLatin1String(key))) {
-        const QString v = draft.value(QLatin1String(key)).toString();
-        if(qstrcmp(key, "location") == 0) {
-          e.location = v;
-        } else if(qstrcmp(key, "notes") == 0) {
-          e.notes = v;
-        } else {
-          e.url = v;
-        }
-      }
-    }
-    if(draft.contains("reminderMinutes") && draft.value("reminderMinutes").isValid()) {
-      e.reminderMinutes = draft.value("reminderMinutes").toInt();
-    }
   };
   // Every override of this master whose occurrence is on or after `from`.
   const auto overridesFrom = [&](const QDate& from) {
@@ -8226,11 +8343,6 @@ QString AppController::saveOccurrence(const QVariantMap& draft, const QString& s
       for(QDate& d : m.exdates) {
         d = movedDay(d);
       }
-      const auto follow = [](QString& own, const QString& was, const QString& now) {
-        if(now != was && own == was) {
-          own = now;
-        }
-      };
       for(const QString& id : overridesFrom(QDate(1, 1, 1))) {
         const CalEvent before = m_events.items().at(m_events.indexOfId(id));
         CalEvent ov = before;
@@ -8244,20 +8356,7 @@ QString AppController::saveOccurrence(const QVariantMap& draft, const QString& s
             ov.endDate = ov.endDate.addDays(slotShift);
           }
         }
-        follow(ov.title, master.title, m.title);
-        follow(ov.type, master.type, m.type);
-        follow(ov.attendees, master.attendees, m.attendees);
-        follow(ov.context, master.context, m.context);
-        follow(ov.location, master.location, m.location);
-        follow(ov.notes, master.notes, m.notes);
-        follow(ov.url, master.url, m.url);
-        follow(ov.conferenceUrl, master.conferenceUrl, m.conferenceUrl);
-        if(ov.conferenceUrl != before.conferenceUrl) {
-          ov.invitation.remove("conference");
-        }
-        if(m.reminderMinutes != master.reminderMinutes && ov.reminderMinutes == master.reminderMinutes) {
-          ov.reminderMinutes = m.reminderMinutes;
-        }
+        inheritEventDetails(ov, master, m);
         if(ov != before) {
           m_events.upsert(ov);
         }
@@ -9952,50 +10051,81 @@ QVariantList AppController::calendarTasks(const QDate& from, const QDate& to, bo
   return out;
 }
 
-QVariantList AppController::calendarRepeats(const QDate& from, const QDate& to) const {
+QVariantList AppController::calendarRepeats(const QDate& from, const QDate& to, const QVariantMap& layers) const {
   QVariantList out;
   if(!from.isValid() || !to.isValid() || to < from) {
     return out;
   }
+  const bool showPlans = layers.value("timed", true).toBool();
+  const bool showDue = layers.value("deadlines", true).toBool();
+  const bool showReminders = layers.value("reminders", true).toBool();
   const QDate today = QDate::currentDate();
   const auto& items = m_tasks.items();
   for(int i = 0; i < items.size(); ++i) {
     const Task& t = items.at(i);
-    // An archived or finished one brings nothing more: its open copy, when
-    // there is one, carries the series on.
-    if(t.recurrence.isEmpty() || t.archived || statusCategory(t.status) == QStringLiteral("done")) {
+    // Reopening an older occurrence does not restart the same series.
+    if(t.recurrence.isEmpty() || t.archived || statusCategory(t.status) == QStringLiteral("done") ||
+       (!t.local.nextOccurrenceId.isEmpty() && m_tasks.indexOfId(t.local.nextOccurrenceId) >= 0)) {
       continue;
     }
-    // The date completing it rolls from, as toggleDone takes it.
-    const QDateTime dueAt = heap::local::effectiveDueAt(t);
-    const QDate anchor = dueAt.isValid() ? dueAt.date() : t.scheduledAt.date();
-    const QVector<QDate> dates = heap::recur::occurrencesBetween(t.recurrence, anchor, today, from, to);
-    if(dates.isEmpty()) {
+    const auto source = heap::recur::planDates(t);
+    const QDate anchor = source.anchor();
+    if(!anchor.isValid()) {
       continue;
     }
-    // The copy keeps the clock time of the date it rolls (HEAP-77).
-    const bool timed = t.scheduledAt.isValid() ? t.scheduledHasTime : heap::local::effectiveDueHasTime(t);
-    const QTime clock = t.scheduledAt.isValid() ? t.scheduledAt.time() : dueAt.time();
-    const QModelIndex idx = m_tasks.index(i, 0);
-    for(const QDate& d : dates) {
-      QVariantMap m;
-      m["id"] = t.id;
-      m["title"] = t.title;
-      m["desc"] = t.desc;
-      m["priority"] = heap::local::effectivePriority(t);
-      m["status"] = t.status;
-      m["recurrence"] = t.recurrence;
-      m["date"] = d;
-      m["day"] = static_cast<int>(from.daysTo(d));
-      m["hasTime"] = timed;
-      m["hour"] = timed ? clock.hour() + (clock.minute() / 60.0) : -1.0;
-      // What the views' search reads, as calendarTasks hands it.
-      m["searchText"] = m_tasks.data(idx, TaskModel::SearchTextRole);
-      m["ticket"] = m_tasks.data(idx, TaskModel::TicketRole);
-      m["dueAt"] = dueAt;
-      m["scheduledAt"] = t.scheduledAt;
-      m["ghost"] = true;
-      out.append(m);
+    const bool plan = showPlans && source.scheduled.isValid();
+    const bool due = showDue && source.due.isValid();
+    const bool sameDay = plan && due && source.scheduled.date() == source.due.date();
+    const bool dueTimed = heap::local::effectiveDueHasTime(t);
+
+    // Query the rule in its own date range. A Wednesday block with a
+    // Friday deadline must still be found when only Wednesday is visible.
+    const auto append = [&](auto field, const QString& kind, bool timed) {
+      const auto& initial = source.*field;
+      const auto offset = initial.date().daysTo(anchor);
+      const auto dates = heap::recur::occurrencesBetween(t.recurrence, anchor, today, from.addDays(offset), to.addDays(offset));
+      if(dates.isEmpty()) {
+        return;
+      }
+      const QModelIndex idx = m_tasks.index(i, 0);
+      QVariantMap m{{"id", t.id},
+                    {"title", t.title},
+                    {"desc", t.desc},
+                    {"priority", heap::local::effectivePriority(t)},
+                    {"status", t.status},
+                    {"recurrence", t.recurrence},
+                    {"hasTime", timed},
+                    {"dueHasTime", dueTimed},
+                    {"scheduledHasTime", t.scheduledHasTime},
+                    {"searchText", m_tasks.data(idx, TaskModel::SearchTextRole)},
+                    {"ticket", m_tasks.data(idx, TaskModel::TicketRole)},
+                    {"ghost", true},
+                    {"repeatKind", kind},
+                    {"ghostKey", t.id + "@" + kind}};
+      for(const auto& date : dates) {
+        const auto rolled = source.shifted(anchor.daysTo(date));
+        const auto& stamp = rolled.*field;
+        const QDate day = stamp.date();
+        if(!stamp.isValid() || day <= today || day < from || day > to) {
+          continue;
+        }
+        m["date"] = day;
+        m["day"] = static_cast<int>(from.daysTo(day));
+        m["hour"] = timed ? stamp.time().hour() + (stamp.time().minute() / 60.0) : -1.0;
+        m["dueAt"] = rolled.due;
+        m["scheduledAt"] = rolled.scheduled;
+        m["remindAt"] = rolled.reminder;
+        out.append(m);
+      }
+    };
+    if(plan) {
+      append(&heap::recur::PlanDates::scheduled, sameDay ? QStringLiteral("both") : QStringLiteral("plan"), t.scheduledHasTime);
+    }
+    if(due && !sameDay) {
+      append(&heap::recur::PlanDates::due, QStringLiteral("due"), dueTimed);
+    }
+    if(showReminders && t.local.reminder && source.reminder.isValid() && !source.scheduled.isValid() && !source.due.isValid()) {
+      append(&heap::recur::PlanDates::reminder, QStringLiteral("reminder"), true);
     }
   }
   return out;
@@ -14278,18 +14408,16 @@ bool AppController::openIssueReport(const QString& body) const {
 }
 
 void AppController::checkForUpdates() {
-  if(!m_updater || m_updater->isChecking() || m_updatesFromStore || m_updatePhase == QLatin1String("downloading") ||
-     m_updatePhase == QLatin1String("verifying") || m_updatePhase == QLatin1String("installing")) {
+  if(!m_updater || m_updater->isChecking() || m_updatesFromStore || (!m_updatePhase.isEmpty() && m_updatePhase != QLatin1String("error"))) {
     return;
   }
   // A press within half a minute of the last check keeps what it said.
   if(!m_updater->wouldCheck(true)) {
     return;
   }
-  m_updateStatus = QStringLiteral("update.checking");
-  m_updateStatusArg.clear();
-  emit updateStatusChanged();
-  m_updater->checkForUpdates(true);
+  if(m_updater->checkForUpdates(true)) {
+    setUpdatePhase(QStringLiteral("checking"), QStringLiteral("update.checking"));
+  }
 }
 
 void AppController::autoCheckForUpdates() {
@@ -14297,7 +14425,10 @@ void AppController::autoCheckForUpdates() {
      !settingsMap().value("updates").toMap().value("autoCheck", true).toBool()) {
     return;
   }
-  m_updater->checkForUpdates(false);
+  if(m_updater->checkForUpdates(false)) {
+    m_updatePhase = QStringLiteral("checking");
+    emit updateStatusChanged();
+  }
 }
 
 void AppController::openLatestRelease() const {
@@ -14308,7 +14439,7 @@ void AppController::openLatestRelease() const {
 
 bool AppController::updateCanInstall() const {
   const auto kind = static_cast<heap::update::PackageKind>(m_packageKind);
-  return m_updater && kind != heap::update::PackageKind::None &&
+  return m_updater && !m_availableVersion.isEmpty() && kind != heap::update::PackageKind::None &&
          m_updater->latestAssets().contains(heap::update::assetNameFor(kind, m_updater->latestTag()));
 }
 
@@ -14320,7 +14451,7 @@ void AppController::setUpdatePhase(const QString& phase, const QString& statusKe
 }
 
 void AppController::downloadUpdate() {
-  if(m_updatesFromStore) {
+  if(m_updatesFromStore || !m_updater || m_updater->isChecking() || m_availableVersion.isEmpty()) {
     return;
   }
   if(!updateCanInstall()) {
@@ -14377,6 +14508,7 @@ void AppController::prepareExit(bool install) {
 }
 
 void AppController::reportExitResult(bool ready, bool unsaved) {
+  m_startInstall = {};
   m_exitStage = ExitStage::Idle;
   emit exitPrepared(ready, unsaved);
 }
@@ -14422,7 +14554,7 @@ void AppController::finishExitSave(const heap::storage::SaveOutcome& outcome) {
   }
   if(install) {
     QString error;
-    if(!heap::update::startInstall(static_cast<heap::update::PackageKind>(m_packageKind), m_updatePackage, m_updateSha256, error)) {
+    if(!m_startInstall || !m_startInstall(error)) {
       qWarning() << "update install failed:" << error;
       setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.installFailed"), error);
       emit toast(updateStatus(), QStringLiteral("warning"));
@@ -14441,24 +14573,31 @@ void AppController::installUpdate() {
   }
   const QString path = m_updatePackage;
   const auto expected = m_updateSha256;
-  auto matches = std::make_shared<bool>(false);
+  const auto kind = static_cast<heap::update::PackageKind>(m_packageKind);
+  const auto target = qEnvironmentVariable("APPIMAGE");
+  const auto plan = std::make_shared<heap::update::InstallPlan>();
   setUpdatePhase(QStringLiteral("verifying"), QStringLiteral("update.verifying"));
-  auto* worker = QThread::create([path, expected, matches] {
-    *matches = !expected.isEmpty() && heap::update::sha256OfFile(path) == expected;
+  auto* worker = QThread::create([kind, path, expected, target, plan] {
+    *plan = heap::update::prepareInstall(kind, path, expected, target);
   });
-  connect(worker, &QThread::finished, this, [this, path, expected, matches] {
+  connect(worker, &QThread::finished, this, [this, path, expected, plan] {
     if(m_updatePhase != QLatin1String("verifying") || path != m_updatePackage || expected != m_updateSha256) {
       reportExitResult(false);
       return;
     }
-    if(!(*matches)) {
-      QFile::remove(m_updatePackage);
-      m_updatePackage.clear();
-      setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
+    if(!plan->start) {
+      if(plan->mismatch) {
+        QFile::remove(m_updatePackage);
+        m_updatePackage.clear();
+        setUpdatePhase(QStringLiteral("error"), QStringLiteral("update.mismatch"));
+      } else {
+        setUpdatePhase(QStringLiteral("ready"), QStringLiteral("update.installFailed"), plan->error);
+      }
       emit toast(updateStatus(), QStringLiteral("warning"));
       reportExitResult(false);
       return;
     }
+    m_startInstall = std::move(plan->start);
     beginExitSave(true);
   });
   connect(worker, &QThread::finished, worker, &QObject::deleteLater);
@@ -20338,7 +20477,7 @@ void AppController::deleteProfile(const QString& id) {
   scheduleSave();
 }
 
-QVariantMap AppController::profileById(const QString& id) const {
+QVariantMap AppController::profileById(const QString& id, bool withColumns) const {
   const int i = profileIndexOf(id);
   if(i < 0) {
     return {};
@@ -20348,6 +20487,14 @@ QVariantMap AppController::profileById(const QString& id) const {
   m["id"] = p.id;
   m["name"] = p.name;
   m["color"] = p.color;
+  if(withColumns) {
+    // Capture can point at a different board before Enter. Use its own
+    // workflow without switching the live profile or its undo history.
+    const auto& columns = id == m_activeProfileId ? m_statuses : p.statuses;
+    const auto preferred = settingsMap().value("tasks").toMap().value("defaultStatus").toString();
+    m["statuses"] = columns;
+    m["defaultStatus"] = heap::board::firstOpenColumn(columns, preferred);
+  }
   return m;
 }
 

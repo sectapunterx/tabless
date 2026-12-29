@@ -584,6 +584,58 @@ TEST(CliStdin, OnlyNoteAcceptsAStreamAndTitle) {
   EXPECT_FALSE(parseArgs({"note", "hello"}).request.stdinLog);
 }
 
+TEST_F(CliHeadlessTest, QuickNotesNameTheActualDestinationAndCanStartASeparateChain) {
+  EXPECT_FALSE(parseArgs({"add", "--new", "task"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "--new"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "--new", "--stdin"}).ok);
+  EXPECT_FALSE(parseArgs({"note", "--new", "--title", "Test", "body"}).ok);
+  AppController c;
+  const QString original = c.newNote(QStringLiteral("Original"));
+  const QString editing = c.newNote(QStringLiteral("Keep open"), QStringLiteral("API"));
+  const auto now = QDateTime::currentDateTime().addSecs(1);
+  const auto existing = execute(c, parseArgs({"note", "First update", "--json"}).request, now);
+  ASSERT_EQ(existing.exitCode, kExitOk) << qPrintable(existing.err);
+  const auto saved = QJsonDocument::fromJson(existing.out.toUtf8()).object();
+  EXPECT_EQ(saved.value("noteId").toString(), original);
+  EXPECT_EQ(saved.value("title").toString(), QStringLiteral("Original"));
+  EXPECT_EQ(saved.value("profile").toString(), c.activeProfileId());
+  EXPECT_TRUE(c.noteBody(original).contains("First update"));
+
+  const auto parsed = parseArgs({"note", "--new", "Separate investigation", "--json"});
+  ASSERT_TRUE(parsed.ok);
+  const auto encoded = encodeRequest(parsed.request);
+  EXPECT_TRUE(encoded.contains("note-new"));
+  const auto decoded = decodeRequest(encoded);
+  if(!decoded) {
+    FAIL() << "The separate note command must survive an IPC round trip";
+  }
+  EXPECT_TRUE(decoded->newNote);
+  EXPECT_FALSE(decoded->stdinLog);
+  const auto created = execute(c, *decoded, now.addSecs(1));
+  ASSERT_EQ(created.exitCode, kExitOk) << qPrintable(created.err);
+  const auto result = QJsonDocument::fromJson(created.out.toUtf8()).object();
+  const auto id = result.value("noteId").toString();
+  EXPECT_FALSE(id.isEmpty());
+  EXPECT_NE(id, original);
+  EXPECT_NE(id, editing);
+  EXPECT_TRUE(result.value("link").toString().contains(id));
+  EXPECT_TRUE(result.value("saved").toBool());
+  EXPECT_EQ(result.value("title").toString(), QStringLiteral("Separate investigation"));
+  const auto follow = execute(c, parseArgs({"note", "Second update"}).request, now.addSecs(2));
+  ASSERT_EQ(follow.exitCode, kExitOk);
+  EXPECT_TRUE(follow.out.contains("Separate investigation"));
+  EXPECT_FALSE(follow.out.contains("Second update"));
+  EXPECT_TRUE(c.noteBody(id).contains("Second update"));
+  EXPECT_FALSE(c.noteBody(original).contains("Second update"));
+  EXPECT_FALSE(c.noteBody(editing).contains("update"));
+  EXPECT_EQ(c.activeNoteId(), editing);
+
+  const auto gap = execute(c, parseArgs({"note", "Later entry", "--json"}).request, now.addSecs(3603));
+  ASSERT_EQ(gap.exitCode, kExitOk);
+  EXPECT_NE(QJsonDocument::fromJson(gap.out.toUtf8()).object().value("noteId").toString(), id);
+  EXPECT_FALSE(c.noteBody(id).contains("Later entry"));
+}
+
 TEST_F(CliHeadlessTest, TerminalLogPersistsWithoutTakingOverAnOpenNote) {
   const QTemporaryDir spool(QDir(heap::paths::dataDir()).filePath(QStringLiteral(".stdin-XXXXXX")));
   ASSERT_TRUE(spool.isValid());

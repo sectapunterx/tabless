@@ -32,6 +32,7 @@
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QUrl>
+#include <QUuid>
 
 #include <gtest/gtest.h>
 
@@ -256,6 +257,24 @@ TEST_F(KnowAuditTest, ExportIsAnIndependentCopyAndMetadataOnlyChangesRoundTrip) 
   writeFile(QStringLiteral("work/R.md"), "body");
   EXPECT_EQ(app_->importNotesFolder(src).value("updated").toInt(), 1);
   EXPECT_TRUE(app_->notes()->items().constFirst().frontmatter.isEmpty());
+}
+
+TEST_F(KnowAuditTest, ExistingShortIdsKeepTheirTextWhenNewFullLengthIdsAreCreated) {
+  Note legacy;
+  legacy.id = QStringLiteral("note-01234567");
+  legacy.title = QStringLiteral("Legacy");
+  legacy.body = QStringLiteral("old work");
+  app_->notes()->reset({legacy});
+  const auto titled = app_->newNote(QStringLiteral("Design"));
+  const auto quick = app_->appendNoteEntryAt(QStringLiteral("Follow-up"), {}, QDateTime::currentDateTime(), true);
+  const auto blank = app_->newNote({});
+  for(const auto& id : {titled, quick, blank}) {
+    EXPECT_TRUE(id.startsWith("note-"));
+    EXPECT_FALSE(QUuid(id.mid(5)).isNull());
+    EXPECT_GE(app_->notes()->indexOfId(id), 0);
+  }
+  EXPECT_EQ(app_->notes()->rowCount(), 4);
+  EXPECT_EQ(app_->noteBody(legacy.id), legacy.body);
 }
 
 TEST_F(KnowAuditTest, Know2_DuplicateTitlesSurviveExportAndReimport) {
@@ -1294,6 +1313,35 @@ TEST_F(KnowAuditTest, FolderReimportRetargetsLocalLinksAndPreservesIncomingFileT
   EXPECT_EQ(app_->notesState(), "See [[Spec#FAQ]]");
 }
 
+TEST_F(KnowAuditTest, RetargetingUsesTheChosenRootAliasButNeverItsSiblings) {
+  writeFile(QStringLiteral("real/tree/guide.md"), "one");
+  writeFile(QStringLiteral("real/other/guide.md"), "unrelated");
+  const auto alias = path(QStringLiteral("chosen"));
+  const auto target = path(QStringLiteral("real"));
+#ifdef Q_OS_WIN
+  const auto status = QProcess::execute(QStringLiteral("cmd"),
+                                        {QStringLiteral("/c"),
+                                         QStringLiteral("mklink"),
+                                         QStringLiteral("/J"),
+                                         QDir::toNativeSeparators(alias),
+                                         QDir::toNativeSeparators(target)});
+  ASSERT_EQ(status, 0);
+#else
+  ASSERT_TRUE(QFile::link(target, alias));
+#endif
+  const auto result = app_->importNotesFolder(url(QStringLiteral("chosen/tree")));
+  ASSERT_EQ(result.value("imported").toInt(), 1);
+  const auto id = app_->activeNoteId();
+  ASSERT_TRUE(QFile::rename(path(QStringLiteral("real/tree/guide.md")), path(QStringLiteral("real/tree/new.md"))));
+  const auto outside = url(QStringLiteral("chosen/other/guide.md"));
+  EXPECT_TRUE(app_->requestVaultFile(id, QStringLiteral("inspect"), {}, outside).isEmpty());
+  const auto info = review(id, QStringLiteral("inspect"), {}, url(QStringLiteral("chosen/tree/new.md")));
+  ASSERT_EQ(info.value("state").toString(), QStringLiteral("disk"));
+  ASSERT_EQ(review(id, QStringLiteral("pull"), info.value("token").toString()).value("state").toString(), QStringLiteral("pulled"));
+  EXPECT_EQ(app_->notes()->items().first().vaultPath, QStringLiteral("new.md"));
+  EXPECT_EQ(app_->noteBody(id), QStringLiteral("one"));
+}
+
 TEST_F(KnowAuditTest, WatchingReceivesEditsAndRenamedFilesRequireAnExplicitLocation) {
   const QString md = QStringLiteral("tree/guide.md");
   writeFile(md, "one");
@@ -1365,6 +1413,119 @@ TEST_F(KnowAuditTest, ReviewedImportRejectsAChangedChecklistOrAttachmentAndCommi
   app_->undo();
   EXPECT_EQ(app_->notes()->rowCount(), 0);
   EXPECT_EQ(app_->tasks()->rowCount(), before);
+}
+
+TEST_F(KnowAuditTest, OnlyCheckedMarkdownItsTasksAndDistinctAttachmentsReachTheImport) {
+  const QUrl folder = url("company");
+  writeFile("company/Work/Run.md", "- [ ] run [trace](trace.log)\n");
+  writeFile("company/Work/Notes.md", "also [trace](trace.log)\n");
+  writeFile("company/Work/trace.log", "public");
+  const QString privateBody = QStringLiteral("- [ ] review [trace](trace.log)\n");
+  writeFile("company/Private/Run.md", privateBody.toUtf8());
+  writeFile("company/Private/trace.log", dir_.path().toUtf8());
+  const auto refs = heap::attachments::importVaultRefs(privateBody, QDir(folder.toLocalFile()), "Private/Run.md", nullptr, false);
+  ASSERT_EQ(refs.attachments.size(), 1);
+  const auto privateFile = QDir(app_->attachmentsDir()).filePath(refs.attachments.first().id);
+  ASSERT_FALSE(QFileInfo::exists(privateFile));
+  const auto before = app_->tasks()->rowCount();
+  QSignalSpy ready(app_.get(), &AppController::vaultRequestReady);
+  const auto preview = app_->requestVaultPreview(folder, {});
+  ASSERT_TRUE(ready.wait(10000));
+  const auto all = ready.takeFirst().at(1).toMap();
+  ASSERT_EQ(all.value("selected").toInt(), 3);
+  EXPECT_EQ(all.value("attachments").toInt(), 2);
+  EXPECT_EQ(all.value("checklistItems").toInt(), 2);
+  EXPECT_TRUE(app_->vaultImportSelection("expired", {}, "none", {}).isEmpty());
+  EXPECT_TRUE(app_->vaultImportRow("expired", 0).isEmpty());
+  EXPECT_EQ(app_->vaultImportSelection(preview, {}, "none", {}).value("selected").toInt(), 0);
+  EXPECT_TRUE(app_->confirmVaultImport(preview, true).isEmpty());
+  EXPECT_EQ(app_->vaultImportSelection(preview, {}, "check", "../Run.md").value("selected").toInt(), 0);
+  const auto work = app_->vaultImportSelection(preview, "work\\", "only", {});
+  EXPECT_EQ(work.value("selected").toInt(), 2);
+  EXPECT_EQ(work.value("imported").toInt(), 2);
+  EXPECT_EQ(work.value("attachments").toInt(), 1);
+  EXPECT_EQ(work.value("checklistItems").toInt(), 1);
+  EXPECT_EQ(app_->vaultImportRow(preview, 1).value("path").toString(), "Work/Run.md");
+  EXPECT_TRUE(app_->vaultImportRow(preview, 1).value("checked").toBool());
+  EXPECT_EQ(app_->vaultImportSelection(preview, {}, "uncheck", "Work/Run.md").value("checklistItems").toInt(), 0);
+  EXPECT_EQ(app_->vaultImportSelection(preview, {}, "check", "Work/Run.md").value("selected").toInt(), 2);
+  const auto confirm = app_->confirmVaultImport(preview, true);
+  ASSERT_FALSE(confirm.isEmpty());
+  EXPECT_TRUE(app_->vaultImportSelection(preview, {}, "all", {}).isEmpty());
+  EXPECT_TRUE(app_->vaultImportSelection(confirm, {}, "all", {}).isEmpty());
+  ASSERT_TRUE(ready.wait(10000));
+  const auto result = ready.takeFirst().at(1).toMap();
+  ASSERT_FALSE(result.contains("error"));
+  EXPECT_EQ(result.value("files").toInt(), 2);
+  EXPECT_EQ(result.value("attachments").toInt(), 1);
+  EXPECT_EQ(result.value("tasksMade").toInt(), 1);
+  EXPECT_EQ(app_->tasks()->rowCount(), before + 1);
+  ASSERT_EQ(app_->notes()->rowCount(), 2);
+  for(const auto& note : app_->notes()->items()) {
+    EXPECT_TRUE(note.vaultPath.startsWith("Work/"));
+    EXPECT_TRUE(note.body.contains("attachments/"));
+  }
+  EXPECT_FALSE(QFileInfo::exists(privateFile));
+  app_->undo();
+  EXPECT_EQ(app_->tasks()->rowCount(), before);
+  EXPECT_EQ(app_->notes()->rowCount(), 0);
+}
+
+TEST_F(KnowAuditTest, PartialRefreshRetainsUncheckedLocalAndDiskVersionsAndWholeFolderRelocationCannotBeSplit) {
+  const auto folder = url("tree");
+  writeFile("tree/A.md", "A");
+  writeFile("tree/B.md", "B");
+  ASSERT_EQ(app_->importNotesFolder(folder).value("imported").toInt(), 2);
+  ASSERT_NE(byTitle("B"), nullptr);
+  const auto id = byTitle("B")->id;
+  const auto source = byTitle("B")->vaultSource;
+  app_->setNoteBody(id, "local edit");
+  const auto original = *byTitle("B");
+  writeFile("tree/A.md", "A2");
+  writeFile("tree/B.md", "B2");
+  QSignalSpy ready(app_.get(), &AppController::vaultRequestReady);
+  for(int attempt = 0; attempt < 2; ++attempt) {
+    const auto preview = app_->requestVaultPreview(folder, {});
+    ASSERT_TRUE(ready.wait(10000));
+    ASSERT_EQ(ready.takeFirst().at(1).toMap().value("conflicts").toInt(), 1);
+    const auto checked = app_->vaultImportSelection(preview, "A.md", "only", {});
+    EXPECT_EQ(checked.value("conflicts").toInt(), 0);
+    EXPECT_TRUE(checked.value("warnings").toStringList().isEmpty());
+    EXPECT_EQ(checked.value("updated").toInt(), 1);
+    if(attempt == 0) {
+      writeFile("tree/A.md", "A3");
+    }
+    ASSERT_FALSE(app_->confirmVaultImport(preview, false).isEmpty());
+    ASSERT_TRUE(ready.wait(10000));
+    const auto result = ready.takeFirst().at(1).toMap();
+    ASSERT_EQ(result.contains("error"), attempt == 0);
+    ASSERT_EQ(app_->notes()->rowCount(), 2);
+    ASSERT_NE(byTitle("A"), nullptr);
+    EXPECT_EQ(byTitle("A")->body, attempt == 0 ? "A" : "A3");
+    ASSERT_NE(byTitle("B"), nullptr);
+    EXPECT_TRUE(*byTitle("B") == original);
+  }
+  const auto full = app_->importNotesFolder(folder);
+  EXPECT_EQ(full.value("conflicts").toInt(), 1);
+  EXPECT_EQ(full.value("unchanged").toInt(), 1);
+  EXPECT_EQ(app_->notes()->rowCount(), 3);
+  ASSERT_TRUE(QDir().rename(path("tree"), path("moved")));
+  const auto moved = app_->requestVaultPreview(url("moved"), source);
+  ASSERT_TRUE(ready.wait(10000));
+  ASSERT_FALSE(ready.takeFirst().at(1).toMap().contains("error"));
+  const auto locked = app_->vaultImportSelection(moved, "A.md", "only", {});
+  EXPECT_EQ(locked.value("matches").toInt(), 1);
+  EXPECT_EQ(locked.value("selected").toInt(), 2);
+  EXPECT_EQ(app_->vaultImportSelection(moved, {}, "none", {}).value("selected").toInt(), 2);
+  ASSERT_FALSE(app_->confirmVaultImport(moved, false).isEmpty());
+  ASSERT_TRUE(ready.wait(10000));
+  ASSERT_FALSE(ready.takeFirst().at(1).toMap().contains("error"));
+  EXPECT_EQ(app_->notes()->rowCount(), 3);
+  ASSERT_NE(byTitle("A"), nullptr);
+  ASSERT_NE(byTitle("B"), nullptr);
+  EXPECT_NE(byTitle("B")->vaultSource, source);
+  EXPECT_EQ(byTitle("B")->vaultSource, byTitle("A")->vaultSource);
+  EXPECT_EQ(app_->noteBody(id), "local edit");
 }
 
 TEST_F(KnowAuditTest, AbandonedOrLocallyStaleVaultPreviewCannotBeCommitted) {

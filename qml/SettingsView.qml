@@ -3205,10 +3205,14 @@ Item {
                     label: I18n.t("settings.tasks.defaultColumn")
                     hint: I18n.t("settings.tasks.defaultColumn.hint")
                     ValueMenu {
+                        id: defaultColumnMenu
                         name: "settings-default-column"
                         accessibleName: I18n.t("settings.tasks.defaultColumn")
-                        options: AppController.statuses.map((s) => ({ value: String(s.id), label: String(s.name), keepCase: true }))
-                        value: (root.settings.tasks && root.settings.tasks.defaultStatus) || "todo"
+                        options: AppController.statuses.filter(s => AppController.statusCategory(s.id) !== "done")
+                            .map(s => ({ value: String(s.id), label: String(s.name), keepCase: true }))
+                        value: defaultColumnMenu.options.length > 0
+                            ? AppController.defaultTaskStatus((root.settings.tasks && root.settings.tasks.defaultStatus) || "")
+                            : ""
                         onPicked: (v) => root.set("tasks", "defaultStatus", v)
                     }
                 }
@@ -6900,11 +6904,7 @@ Item {
         ColumnLayout {
             id: aboutRoot
             spacing: root.groupGap
-            property bool updateReady: false
-            Connections {
-                target: AppController
-                function onUpdateAvailable(version, url) { aboutRoot.updateReady = true }
-            }
+            readonly property bool canCheck: AppController.updatePhase === "" || AppController.updatePhase === "error"
             readonly property string licensesUrl: "https://github.com/sectapunterx/tabless/blob/master/THIRD_PARTY_NOTICES.md"
             // Who made this and where it lives (copy deck §7): the wordmark,
             // the tagline (English in every language), one paragraph of
@@ -6992,14 +6992,13 @@ Item {
                           : root.updatesHint(AppController.updateStatus, !AppController.manualUpdatesOnly && root._get("updates", "autoCheck", true) !== false)
                     LinkText {
                         objectName: "settings-check-updates"
-                        visible: !AppController.updatesFromStore && AppController.updatePhase !== "downloading" && AppController.updatePhase !== "installing"
+                        visible: !AppController.updatesFromStore && aboutRoot.canCheck
                         text: I18n.t("settings.about.checkUpdates")
                         onActivated: AppController.checkForUpdates()
                     }
                     ActionButton {
                         objectName: "settings-download-update"
-                        visible: !AppController.updatesFromStore && (aboutRoot.updateReady && AppController.updatePhase === ""
-                            || AppController.updatePhase === "error")
+                        visible: !AppController.updatesFromStore && aboutRoot.canCheck && AppController.availableUpdateVersion.length > 0
                         text: AppController.updateCanInstall ? I18n.t("settings.about.install") : I18n.t("settings.about.download")
                         onActivated: AppController.updateCanInstall ? AppController.downloadUpdate() : AppController.openLatestRelease()
                     }

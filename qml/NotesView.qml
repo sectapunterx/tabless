@@ -578,6 +578,7 @@ Item {
     Connections {
         target: AppController
         function onVaultFileChanged() { root._refreshSource(); }
+        function onCalendarTimeZoneChanged() { meetingTick.bump(); }
         // A newly created note becomes active before its link is registered.
         function onOpenNoteRequested(id) { if (id === root._loadedNoteId) meetingTick.bump(); }
         function onActiveNoteChanged() {

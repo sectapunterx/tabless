@@ -4,6 +4,7 @@
 #include "AppController.h"
 
 #include "notes/MdVault.h"
+#include "notes/NoteId.h"
 #include "notes/VaultReview.h"
 #include "storage/Attachments.h"
 
@@ -106,6 +107,7 @@ struct FileReview {
   QString profile;
   Note local;
   QString root;
+  QString chosenRoot;
   QString relative;
   QString storePath;
   QString backupDir;
@@ -154,7 +156,9 @@ struct FileReview {
 
   void run() {
     state = QStringLiteral("missing");
-    if(!accessible(root, relative)) {
+    // Resolve only the alias the user chose at import, never links below
+    // the root. Recheck it on the worker both for review and for apply.
+    if((!chosenRoot.isEmpty() && QFileInfo(chosenRoot).canonicalFilePath() != root) || !accessible(root, relative)) {
       return;
     }
     bool ok = false;
@@ -461,7 +465,7 @@ class VaultLinks final : public QObject {
           QSet<QString> replacedBodies{id};
           if(job->state == QLatin1String("copied")) {
             Note copy = job->local;
-            copy.id = QStringLiteral("note-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+            copy.id = heap::notes::unusedNoteId(app->m_notes.items());
             copy.title += job->ru ? QStringLiteral(" (локальная копия)") : QStringLiteral(" (local copy)");
             copy.vaultPath.clear();
             copy.vaultSource.clear();
@@ -641,9 +645,17 @@ class VaultLinks final : public QObject {
         if(!picked.isLocalFile()) {
           return {};
         }
-        job->relative = QDir(job->root).relativeFilePath(picked.toLocalFile());
+        const auto file = picked.toLocalFile();
+        job->relative = QDir(job->root).relativeFilePath(file);
         if(!safeRelative(job->relative)) {
-          return {};
+          job->chosenRoot = roots.value(chosenRootKey(job->local.vaultSource)).toString();
+          if(job->chosenRoot.isEmpty()) {
+            return {};
+          }
+          job->relative = QDir(job->chosenRoot).relativeFilePath(file);
+          if(!safeRelative(job->relative)) {
+            return {};
+          }
         }
         for(const auto& other : app->m_notes.items()) {
           if(other.id != id && other.vaultSource == job->local.vaultSource && other.vaultPath == job->relative) {
@@ -669,6 +681,7 @@ class VaultLinks final : public QObject {
       }
       job->expected = review->digest;
       job->relative = review->relative;
+      job->chosenRoot = review->chosenRoot;
       review.reset();
     }
     job->request = QUuid::createUuid().toString(QUuid::WithoutBraces);

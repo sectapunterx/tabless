@@ -64,6 +64,32 @@ inline ColumnStage stageFor(const QHash<QString, ColumnStage>& stages, const QSt
   return {defaultCategoryFor(id), id == QLatin1String("prog")};
 }
 
+// Reopening and repeating both need an open destination. The built-in
+// "todo" id can be removed or reassigned, and Done can be the first column.
+inline QString firstOpenColumn(const QVariantList& statuses, const QString& preferred = {}) {
+  QString first;
+  QString todo;
+  for(const auto& item : statuses) {
+    const auto column = item.toMap();
+    const auto id = column.value(QStringLiteral("id")).toString();
+    const auto stored = column.value(QStringLiteral("category")).toString();
+    const auto category = isColumnCategory(stored) ? stored : defaultCategoryFor(id);
+    if(id.isEmpty() || category == QLatin1String("done")) {
+      continue;
+    }
+    if(id == preferred) {
+      return id;
+    }
+    if(todo.isEmpty() && category == QLatin1String("todo")) {
+      todo = id;
+    }
+    if(first.isEmpty()) {
+      first = id;
+    }
+  }
+  return todo.isEmpty() ? first : todo;
+}
+
 // The ids of a board's columns of the Done kind ([{id, category}]). "done"
 // counts unless the board gives that id another stage, so a task left on a
 // deleted Done column, or a board that names no columns, still reads as
