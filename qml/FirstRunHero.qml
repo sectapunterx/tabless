@@ -33,7 +33,7 @@ Item {
     onVisibleChanged: if (!visible) input.focus = false
 
     function _keys(id) {
-        return AppController.shortcuts.length >= 0 ? AppController.shortcutText(id) : "";
+        return I18n.shortcut(id);
     }
     readonly property string helpKey: root._keys("hotkeys.open.alt") || root._keys("hotkeys.open")
     readonly property string paletteKey: root._keys("palette.open")
@@ -172,8 +172,7 @@ Item {
         // the keymap (Settings → Hotkeys can rebind or clear it).
         Text {
             objectName: "first-run-sub"
-            readonly property string captureKey: AppController.shortcuts.length >= 0
-                                                 ? AppController.shortcutText("quick-capture") : ""
+            readonly property string captureKey: I18n.shortcut("quick-capture")
             Layout.fillWidth: true
             Layout.topMargin: Theme.spSm
             text: captureKey.length > 0 ? I18n.t("first.sub").arg(captureKey) : I18n.t("first.subNoKey")

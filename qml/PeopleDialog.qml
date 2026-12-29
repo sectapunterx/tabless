@@ -283,7 +283,8 @@ Dialog {
                 Text {
                     objectName: "people-dialog-add"
                     textFormat: Text.PlainText
-                    text: I18n.t("people.dialog.add") + (Style.keyHints ? " · " + AppController.shortcutText("person.new") : "")
+                    readonly property string addKey: Style.keyHints ? I18n.shortcut("person.new") : ""
+                    text: I18n.t("people.dialog.add") + (addKey ? " · " + addKey : "")
                     color: Theme.textMuted
                     font.pixelSize: Theme.fsSm
                     ClickArea {

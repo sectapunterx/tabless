@@ -54,7 +54,7 @@ QQC.Popup {
         if (root.row === null) return out;
         if (root.hasCard) out.push(["Enter", I18n.t("waits.detail.keyTask")]);
         if (root.ciFailed && root.hasCard) {
-            const k = AppController.shortcuts.length >= 0 ? AppController.shortcutText("board.ciPopover") : "";
+            const k = I18n.shortcut("board.ciPopover");
             if (k.length > 0) out.push([k, I18n.t("waits.detail.keyCi")]);
         }
         if (root.threads.length > 0) {
@@ -64,7 +64,7 @@ QQC.Popup {
             out.push(["Enter", I18n.t("waits.detail.keyThread").arg(root.forge)]);
         }
         if (root.row && !root.row.leaving) {
-            const s = AppController.shortcuts.length >= 0 ? AppController.shortcutText("task.schedule") : "";
+            const s = I18n.shortcut("task.schedule");
             if (s.length > 0) out.push([s, I18n.t("waits.detail.keySnooze")]);
         }
         out.push(["", I18n.t("waits.detail.keyMenu")]);

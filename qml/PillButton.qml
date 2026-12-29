@@ -46,7 +46,7 @@ Button {
     }
     Accessible.role: Accessible.Button
     property string actionHint: ""
-    readonly property string shortcutHint: root.keyHint || (root.shortcutId ? AppController.shortcutText(root.shortcutId) : "")
+    readonly property string shortcutHint: root.keyHint || (root.shortcutId ? I18n.shortcut(root.shortcutId) : "")
     Accessible.name: root.actionHint || root.text
     ToolTip.visible: root.visible && (root.hovered || root.visualFocus)
                      && (root.actionHint.length > 0 || (root.shortcutId.length > 0 && root.shortcutHint.length > 0))

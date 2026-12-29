@@ -13,7 +13,6 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import TodoCpp
 import "Search.js" as Search
-import "QueryWords.js" as QueryWords
 import "Reschedule.js" as Resched
 import "TaskDates.js" as TaskDates
 
@@ -24,6 +23,8 @@ Item {
     property bool activeView: true
     property string searchText: ""
     property string sourceWarning: ""
+    property string emptyAction: ""
+    signal emptyActionRequested(bool showLayers)
     property var prioritiesFilter: ({})
     property bool showArchived: false
     // The Calendar's layers (dogfood 2026-10-22), as WeekView reads them.
@@ -1054,9 +1055,7 @@ Item {
         }
     }
 
-    // A grid with nothing dated in it (APP-191): one line and its key
-    // (R3-133). Backed by the page colour, no frame, so the cell borders do
-    // not cut the text. Non-interactive: a click beside it selects the day.
+    // Only the action intercepts clicks. The surrounding cells stay selectable.
     Rectangle {
         objectName: "month-empty"
         visible: root.monthEmpty
@@ -1065,24 +1064,19 @@ Item {
         height: monthEmptyState.implicitHeight + 2 * Theme.sp2xl
         radius: Theme.radiusXl
         color: Theme.bg
-        EmptyState {
+        CalendarEmptyState {
             id: monthEmptyState
             objectName: "month-empty-state"
-            // The default "не готово" (is:open) is not a search (DG-020).
-            readonly property bool searching: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
             anchors.centerIn: parent
             width: Math.min(root.width - 2 * Theme.sp3xl - 96, 360)
-            // A search that finds nothing reads as on the board (N/X-Err-Empty, R4-100).
-            readonly property bool hiddenLayers: ["meetings", "timed", "deadlines", "reminders"].some(k => root.layers[k] === false)
-        title: hiddenLayers ? I18n.t("calendar.empty.filtered")
-            : root.sourceWarning ? I18n.t("calendar.empty.incomplete")
-            : searching ? I18n.t("view.empty.noMatchFor").arg(QueryWords.label(root.searchText, []))
-                             : I18n.t("month.empty.title")
-            line: hiddenLayers ? I18n.t("calendar.empty.layers")
-            : root.sourceWarning || (searching ? I18n.t("view.empty.resetFilter")
-                            : I18n.t("calendar.empty.hint").arg(AppController.shortcutText("task.schedule")))
-            lineLink: searching && !hiddenLayers && !root.sourceWarning
-            onLineActivated: root.resetFilterRequested()
+            periodTitle: I18n.t("month.empty.title")
+            layers: root.layers
+            sourceWarning: root.sourceWarning
+            searchText: root.searchText
+            priorities: root.prioritiesFilter
+            action: root.emptyAction
+            onClearRequested: root.resetFilterRequested()
+            onActionRequested: showLayers => root.emptyActionRequested(showLayers)
         }
     }
 

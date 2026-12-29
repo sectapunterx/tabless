@@ -19,7 +19,7 @@ CoachMark {
     signal openTimeMachine()
 
     title: I18n.t("coach.timeMachine.title")
-    body: I18n.t("coach.timeMachine.body").arg(AppController.shortcutText("undo") || I18n.t("textmenu.undo"))
+    body: I18n.t("coach.timeMachine.body").arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
     secondaryText: I18n.t("coach.timeMachine.open")
     onPrimaryClicked: root.finish()
     onSecondaryClicked: root.finish(function () { root.openTimeMachine(); })

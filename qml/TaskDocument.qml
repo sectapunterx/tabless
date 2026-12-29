@@ -153,8 +153,8 @@ FocusScope {
     readonly property alias assigneePicker: assigneePicker
     readonly property string _provider: root._isTicket ? String(root._ticket.provider || "") : ""
     readonly property string _trackerName: String(root._badge.name || root._provider || "")
-    readonly property var _connection: root._isTicket && root._rev >= 0
-        ? (AppController.appSettingsJson, AppController.taskTrackerConnection(root.taskId)) : ({})
+    readonly property var _connection: root._isTicket && root._rev >= 0 && AppController.appSettingsJson.length >= 0
+        ? AppController.taskTrackerConnection(root.taskId) : ({})
     // A switched-off tracker (owner item 7): its cards are read only.
     readonly property bool _trackerOff: root._isTicket && (root.trackerApi.disabledTrackers || []).indexOf(root._provider) >= 0
     readonly property bool _canEdit: root._isTicket && !root._trackerOff && root._rev >= 0
@@ -935,7 +935,7 @@ FocusScope {
     }
     // A single-letter key reads as the keymap writes it ("d", "t").
     function _keyOf(id) {
-        const k = AppController.shortcutText(id);
+        const k = I18n.shortcut(id);
         return k.length === 1 ? k.toLowerCase() : k;
     }
     readonly property bool _done: AppController.statusCategory(root.task.status || "") === "done"
@@ -984,8 +984,8 @@ FocusScope {
     // CI of the request: the reading the card's dot and chip show too
     // (dogfood 2026-10-22). The raw prChecks was whichever of the watcher
     // and the tracker wrote last, and said "failed" beside a green card.
-    readonly property var _ci: root._rev >= 0 && root._exists
-        ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
+    readonly property var _ci: root._rev >= 0 && root._exists && AppController.mrRevision >= 0
+        ? AppController.ciOf(root.taskId) : ({})
     readonly property string _ciState: String(root._ci.state || "")
     // GitLab's "!341" is a merge request, GitHub's "#341" a pull request.
     readonly property string _prWord: String(root._ci.ref || "").indexOf("!") === 0
@@ -3503,7 +3503,7 @@ FocusScope {
                 objectName: "task-doc-add-" + modelData
                 visible: modelData === "plan" ? !(root._plan && root._plan.visible)
                        : modelData === "waiting" ? waitingQuestion.available && !waitingQuestion.link
-                       : modelData === "ticket" ? (AppController.mrRevision, AppController.ticketSources(root.taskId).length > 0)
+                       : modelData === "ticket" ? AppController.mrRevision >= 0 && AppController.ticketSources(root.taskId).length > 0
                        : modelData === "link" ? true : !root._visible(modelData)
                 height: visible ? implicitHeight : 0
                 text: modelData === "waiting" ? I18n.t("waiting.pick") : I18n.t("taskdoc.add." + modelData)

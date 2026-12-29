@@ -17,6 +17,7 @@ Item {
     property string zoom: "week"
     property string searchText: ""
     readonly property bool filteringTasks: searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
+        || Object.keys(root.prioritiesFilter).some(k => root.prioritiesFilter[k])
     CalendarCoverage {
         id: coverage
         active: root.activeView
@@ -104,6 +105,21 @@ Item {
         if (!show) tray.armedId = "";
     }
 
+    readonly property string emptyAction: tray.count === 0
+        ? I18n.keyHint("cal.newEvent", "calendar.empty.new", "calendar.empty.newNoKey")
+        : root.trayOpen ? "" : I18n.t("calendar.empty.undated").arg(tray.count)
+    function useEmptyAction(showLayers: bool): void {
+        if (showLayers) {
+            layerMenu.open();
+        } else if (tray.count === 0) {
+            root.newMeetingRequested();
+        } else {
+            root.setTrayOpen(true);
+            Qt.callLater(() => {
+                if (tray.visible && tray.count > 0) tray.focusRow(0);
+            });
+        }
+    }
     // The event model invalidates the calendar on the next change tick.
     // Use the same highlight and scroll path as keyboard navigation.
     function revealEvent(id, day) {
@@ -180,7 +196,7 @@ Item {
                 objectName: "calendar-new-event"
                 small: true
                 text: "+ " + I18n.t("calendar.meeting")
-                shortcutId: "event.new"
+                shortcutId: "cal.newEvent"
                 onClicked: root.newMeetingRequested()
             }
         }
@@ -255,6 +271,7 @@ Item {
             compact: root.trayCompact
             visible: root.trayOpen && tray.count > 0
             searchText: root.searchText
+            prioritiesFilter: root.prioritiesFilter
             onTaskOpened: (id) => root.taskClicked(id)
             onScheduleRequested: (id) => root.scheduleRequested(id)
         }
@@ -277,6 +294,8 @@ Item {
             showArchived: root.showArchived
             layers: Theme.calendarLayers
             sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
+            emptyAction: root.emptyAction
+            onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
             armedTaskId: tray.armedId
             onArmedUsed: tray.armedId = ""
             onTaskClicked: (id) => root.taskClicked(id)
@@ -299,6 +318,8 @@ Item {
             showArchived: root.showArchived
             layers: Theme.calendarLayers
             sourceWarning: root.sourceNotice ? root.sourceNotice.text : ""
+            emptyAction: root.emptyAction
+            onEmptyActionRequested: showLayers => root.useEmptyAction(showLayers)
             armedTaskId: tray.armedId
             onArmedUsed: tray.armedId = ""
             onTaskClicked: (id) => root.taskClicked(id)

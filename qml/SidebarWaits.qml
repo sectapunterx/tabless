@@ -263,7 +263,7 @@ ColumnLayout {
             visible: rowMenu.ci
             height: visible ? implicitHeight : 0
             text: I18n.t("waits.menu.ci")
-            keyText: AppController.shortcuts.length >= 0 ? AppController.shortcutText("board.ciPopover") : ""
+            keyText: I18n.shortcut("board.ciPopover")
             onTriggered: root.openCi(rowMenu.target, rowMenu.anchor)
         }
         AppMenuSeparator { visible: rowMenu.thread; height: visible ? implicitHeight : 0 }
@@ -280,7 +280,7 @@ ColumnLayout {
             visible: rowMenu.snoozable
             height: visible ? implicitHeight : 0
             text: I18n.t("waits.menu.snooze")
-            keyText: AppController.shortcuts.length >= 0 ? AppController.shortcutText("task.schedule") : ""
+            keyText: I18n.shortcut("task.schedule")
             onTriggered: root.snoozeRow(rowMenu.target, rowMenu.targetIndex, false)
         }
     }

@@ -587,6 +587,29 @@ TestCase {
         verify(Math.abs(sched.y - (rp.y + row.height)) < Theme.px(12) || sched.y + sched.height <= rp.y + 1,
                "under (or over) the row: popup y " + sched.y + ", row y " + rp.y);
         keyClick(Qt.Key_Escape); wait(100);
+        const saved = AppController.shortcutFor("task.schedule");
+        const spy = createTemporaryQmlObject('import QtTest; SignalSpy { signalName: "scheduleRequested" }', tray);
+        spy.target = tray;
+        try {
+            verify(AppController.setShortcut("task.schedule", "Ctrl+Alt+F9"));
+            verify(tray.focusRow(1));
+            tryVerify(() => at() === "undated-key-" + ids[1]);
+            keyClick(Qt.Key_F9, Qt.ControlModifier | Qt.AltModifier);
+            tryCompare(spy, "count", 1);
+            compare(spy.signalArguments[0][0], ids[1]);
+            tryVerify(() => sched.opened);
+            keyClick(Qt.Key_Escape);
+            tryVerify(() => !sched.visible);
+            verify(AppController.setShortcut("task.schedule", ""));
+            verify(tray.focusRow(1));
+            tryVerify(() => at() === "undated-key-" + ids[1]);
+            keyClick(Qt.Key_S);
+            compare(spy.count, 1, "an unbound S must not schedule a tray task");
+            verify(!sched.visible);
+        } finally {
+            AppController.setShortcut("task.schedule", saved);
+            closeAll();
+        }
         AppController.currentView = "board";
         tryVerify(function () { return tc.win.activeViewItem() && tc.win.activeViewItem().moveCursor; }, 3000);
     }

@@ -470,8 +470,8 @@ Rectangle {
     // ciOf: the failed job's name, n/m, an old push's word. Only under the
     // cursor or with the popover open.
     readonly property var _ciMore: card._ciDot.length > 0 && card.taskId.length > 0
-        && (card.detailsOpen || (ciPopLoader.item !== null && ciPopLoader.item.visible))
-        ? (AppController.mrRevision, AppController.ciOf(card.taskId)) : ({})
+        && (card.detailsOpen || (ciPopLoader.item !== null && ciPopLoader.item.visible)) && AppController.mrRevision >= 0
+        ? AppController.ciOf(card.taskId) : ({})
     readonly property string _ciChipText: {
         const d = card._ciDot, c = card._ciMore;
         const word = (s) => s === "failed" ? "CI" + (String(c.firstFailed || "").length > 0 ? " · " + c.firstFailed : "")
@@ -868,9 +868,9 @@ Rectangle {
                     id: schedT
                     objectName: "tc-scheduled"
                     width: schedBox.width
-                    readonly property string label: (AppController.today, I18n.lang, card._schedLabel())
+                    readonly property string label: card._schedLabel()
                     // Without the clock when the line is short of room (b-20).
-                    readonly property string bare: (AppController.today, I18n.lang, card._schedLabel(true))
+                    readonly property string bare: card._schedLabel(true)
                     readonly property string caption: label.length ? I18n.t("list.plan").arg(label) : ""
                     TextMetrics { id: schedFull; font: schedT.font; text: schedT.caption }
                     TextMetrics { id: schedShort; font: schedT.font; text: schedT.label }
@@ -1212,7 +1212,8 @@ Rectangle {
                             objectName: "tc-ci-open"
                             id: ciCA
                             label: card._ciDot.length > 0 ? I18n.t(card._ciDot === "canceled" ? "ci.state.canceled" : "mr.ci." + card._ciDot) : ""
-                            tip: I18n.t("ci.chip.tip").arg((AppController.shortcuts, AppController.shortcutText("board.ciPopover")))
+                            readonly property string shortcut: card._ciDot.length > 0 ? I18n.shortcut("board.ciPopover") : ""
+                            tip: ciCA.shortcut ? I18n.t("ci.chip.tip").arg(ciCA.shortcut) : I18n.t("ci.chip.open")
                             activeFocusOnTab: false
                             onActivated: card.openCi()
                         }
@@ -1251,8 +1252,8 @@ Rectangle {
                     // under the cursor, from what was already read.
                     Text {
                         objectName: "tc-mr-threads"
-                        readonly property var brief: card.detailsOpen && mrDots.visible
-                            ? (AppController.mrThreadsRevision, AppController.mrThreadsBrief(card.taskId)) : ({})
+                        readonly property var brief: card.detailsOpen && mrDots.visible && AppController.mrThreadsRevision >= 0
+                            ? AppController.mrThreadsBrief(card.taskId) : ({})
                         visible: (brief.count || 0) > 0
                         text: visible ? I18n.count(brief.count, "waits.card")
                                         + (String(brief.ago || "").length > 0 ? " · " + brief.ago : "") : ""
@@ -1270,8 +1271,7 @@ Rectangle {
                     // list (task.pingReviewers), whichever it is bound to.
                     Text {
                         objectName: "tc-mr-ping-hint"
-                        readonly property string key: card._mrWaiting.length > 0
-                            ? (AppController.shortcuts, AppController.shortcutText("task.pingReviewers")) : ""
+                        readonly property string key: card._mrWaiting.length > 0 ? I18n.shortcut("task.pingReviewers") : ""
                         visible: mrWho.visible && card._mrWaiting.length > 0 && key.length > 0
                         text: I18n.t("mr.pingHint").arg(key)
                         textFormat: Text.PlainText
@@ -1663,7 +1663,7 @@ Rectangle {
             spotlight: true
             title: I18n.t("coach.ciRed.title")
             body: I18n.t("coach.ciRed.body")
-            keys: AppController.shortcuts.length >= 0 ? AppController.shortcutText("board.ciPopover") : ""
+            keys: I18n.shortcut("board.ciPopover")
             keysCaption: I18n.t("coach.ciRed.caption")
             secondaryText: I18n.t("coach.later")
             onSecondaryClicked: {

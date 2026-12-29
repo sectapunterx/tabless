@@ -327,7 +327,7 @@ FocusScope {
                     }
                 }
             }
-            KeyHint { keys: AppController.shortcutText("task.timer"); always: true }
+            KeyHint { keys: I18n.shortcut("task.timer"); always: true }
         }
             ClickArea {
                 label: root.task.isTiming ? I18n.t("taskdoc.pause") : I18n.t("taskcard.startTimer")
@@ -364,7 +364,7 @@ FocusScope {
             Text {
                 // The keymap's Done key, as the scheme writes it.
                 textFormat: Text.PlainText
-                text: AppController.shortcutText("task.done")
+                text: I18n.shortcut("task.done")
                 color: Theme.textMuted
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsMd

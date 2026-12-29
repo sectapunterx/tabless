@@ -496,7 +496,8 @@ Popup {
                 objectName: "key-sheet-footer"
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: "· " + I18n.t("keys.sheet.footer").arg(AppController.shortcuts.length >= 0 ? AppController.shortcutText("hotkeys.open") : "")
+                visible: !!I18n.shortcut("hotkeys.open")
+                text: "· " + I18n.t("keys.sheet.footer").arg(I18n.shortcut("hotkeys.open"))
                 color: Theme.textDim
                 font.family: Theme.fontUi
                 font.pixelSize: Theme.fsXs

@@ -833,7 +833,7 @@ FocusScope {
                         objectName: "today-back"
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !root.isToday
-                        readonly property string keys: AppController.shortcuts.length >= 0 ? AppController.shortcutText("cal.today") : ""
+                        readonly property string keys: I18n.shortcut("cal.today")
                         textFormat: Text.StyledText
                         text: I18n.t("common.today") + (keys.length > 0 ? "&nbsp;&nbsp;<font face=\"" + Theme.fontMono + "\">" + keys + "</font>" : "")
                         color: Theme.textMuted

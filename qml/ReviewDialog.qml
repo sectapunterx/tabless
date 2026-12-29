@@ -45,12 +45,14 @@ QQC.Popup {
     property var draftRows: []
     property string jumpToDraft: ""
     readonly property var saved: root.draftRows[draftBox.currentIndex] || ({})
-    readonly property var target: root.visible && root.taskId ? (AppController.mrRevision, AppController.reviewTarget(root.taskId)) : ({})
+    readonly property var target: root.visible && root.taskId && AppController.mrRevision >= 0
+        ? AppController.reviewTarget(root.taskId) : ({})
     readonly property bool busy: root.loading || root.target.reviewBusy === true
     readonly property string head: String(root.version.head || "")
     readonly property bool moved: !!root.head && (root.target.head !== root.head || !!root.target.moved)
     readonly property bool oldDraft: draft.text.length > 0 && root.head !== root.draftHead
-    readonly property var discussions: root.visible ? (AppController.mrThreadsRevision, AppController.reviewConversations(root.taskId)) : []
+    readonly property var discussions: root.visible && AppController.mrThreadsRevision >= 0
+        ? AppController.reviewConversations(root.taskId) : []
     readonly property var thread: root.discussions.find(t => t.id === root.threadId) || ({})
     property var earlier: ({})
     readonly property string historyKey: JSON.stringify([root.targetKey, root.head, root.threadId, root.thread.last, root.thread.before])
@@ -66,7 +68,8 @@ QQC.Popup {
     readonly property var file: root.files[filesCombo.currentIndex] || ({})
     readonly property bool line: !!root.selection.side
     readonly property bool inThread: root.section === "conversation"
-    readonly property var ci: root.visible && root.taskId ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
+    readonly property var ci: root.visible && root.taskId && AppController.mrRevision >= 0
+        ? AppController.ciOf(root.taskId) : ({})
     readonly property bool canSend: !root.ciOpen && !root.draftsOpen && !root.localOnly && !!root.head && !root.busy
                                     && !root.moved && !root.oldDraft && !root.needsCheck && root.target.key === root.targetKey
     readonly property string place: root.line ? root.selection.path + ":" + root.selection.line :

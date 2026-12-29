@@ -76,6 +76,11 @@ ApplicationWindow {
         }
     }
 
+    // Load standalone pages and dialogs by local URL so they have their own
+    // compilation unit. With inline Components Qt 6.9 reserves JS stack space
+    // for the whole window even for an inactive form. Nested deferred dialog
+    // content could then exhaust the stack on first opening Notes.
+    //
     // Builds the current view's loader synchronously on visit, and keeps all
     // main workspace views alive once built so switching tabs costs < 2 ms.
     // Unvisited main views are quietly pre-warmed synchronously one per idle
@@ -1575,13 +1580,13 @@ ApplicationWindow {
             const serial = AppController.undoSerialForToast();
             toast.showUndo(msg, I18n.t("undo.action"), secs, function () {
                 AppController.undoEntry(serial)
-            }, "success", AppController.shortcutText("undo"));
+            }, "success", I18n.shortcut("undo"));
         }
         // Ctrl+Z went past a note's own history to the app's (dogfood
         // 2026-10-30): what came back, and the way to take it back again.
         function onUndonePastDocument(label) {
             toast.showWithAction(label.length > 0 ? label : I18n.t("undo.returned"), I18n.t("undo.redoAction"), 0,
-                                 function () { AppController.redo(); }, "success", AppController.shortcutText("redo"));
+                                 function () { AppController.redo(); }, "success", I18n.shortcut("redo"));
         }
         // No history left behind an Undo toast: it stops offering the button
         // (IDIOT-SHELL-4).
@@ -1993,7 +1998,7 @@ ApplicationWindow {
                             visible: win._activeCanvasPageId.length === 0 && AppController.currentView === "settings"
                             enabled: visible
                             active: false
-                            sourceComponent: settingsComp
+                            source: "SettingsView.qml"
                             onVisibleChanged: if (visible) win.fadeInView(settingsLoader)
                         }
                         Binding {
@@ -2055,7 +2060,7 @@ ApplicationWindow {
                             active: win._activeCanvasPageId.length > 0
                             visible: active
                             enabled: visible
-                            sourceComponent: customPageComp
+                            source: "CustomDashboardView.qml"
                             onVisibleChanged: if (visible) win.fadeInView(customPageLoader)
                         }
                         Connections {
@@ -2310,6 +2315,7 @@ ApplicationWindow {
                         coveredWidth: taskDoc.locatingParent ? taskDoc.width : 0
                         onTaskClicked: (id) => win.showTask(AppController.taskById(id))
                         onCreateInStatus: (s) => win.newTask(s)
+                        onArchiveRequested: win.openArchive()
                         onResetFilterRequested: win.resetTaskFilter()
                     }
                 }
@@ -2320,13 +2326,11 @@ ApplicationWindow {
                     }
                 }
                 Component {
-                    id: customPageComp
-                    CustomDashboardView {}
-                }
-                Component {
                     id: listComp
                     TaskListView {
                         activeView: listLoader.visible
+                        onCreateRequested: win.newTask("")
+                        onArchiveRequested: win.openArchive()
                         onResetFilterRequested: win.resetTaskFilter()
                     }
                 }
@@ -2384,10 +2388,6 @@ ApplicationWindow {
                         keysLive: !win._panelOpen && !win._modalOpen
                     }
                 }
-                Component {
-                    id: settingsComp
-                    SettingsView {}
-                }
             }
         }
     }
@@ -2412,7 +2412,7 @@ ApplicationWindow {
     Loader {
         id: peopleDialogLoader
         active: false
-        sourceComponent: PeopleDialog {}
+        source: "PeopleDialog.qml"
     }
     Connections {
         target: peopleDialogLoader.item
@@ -2544,7 +2544,7 @@ ApplicationWindow {
     Loader {
         id: companionLoader
         active: false
-        sourceComponent: CompanionWindow {}
+        source: "CompanionWindow.qml"
     }
     function _summonDevTools() {
         AppController.noteFeatureUsed("devUtils");
@@ -3591,7 +3591,7 @@ ApplicationWindow {
         fact: (bulkDeleteDialog.tracked > 0 ? I18n.t("bulkDelete.bodyTracked") + " " : "")
               + (preview.events ? I18n.count(preview.events, "bulkDelete.events") + " " : "")
               + (preview.detached ? I18n.t("bulkDelete.detached") + " " : "")
-              + I18n.t("bulkDelete.bodyUndo").arg(AppController.shortcutText("undo"))
+              + I18n.t("bulkDelete.bodyUndo").arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
         // Enter = delete (the focused, main button), Esc = cancel.
         onOpened: bulkDeleteConfirm.forceActiveFocus(Qt.TabFocusReason)
         onAccepted: bulkDeleteConfirm.clicked()
@@ -4593,7 +4593,7 @@ ApplicationWindow {
     Loader {
         id: contextBreadcrumbLoader
         active: false
-        sourceComponent: ContextBreadcrumbPopup {}
+        source: "ContextBreadcrumbPopup.qml"
     }
     // The recap opens by itself only where it can be seen (APP-211): the
     // window on screen and in front, nothing open over it. A week that
@@ -4621,11 +4621,11 @@ ApplicationWindow {
     TrackerStatusQueue { objectName: "tracker-status-queue" }
     // Errors & sync (0.8.1): the damaged-file card at launch, the keychain
     // card, the report form, the sync sources, what's new (R2-037…054).
-    Loader { id: damagedFileLoader; active: false; sourceComponent: DamagedFileDialog {} }
+    Loader { id: damagedFileLoader; active: false; source: "DamagedFileDialog.qml" }
     Loader {
         id: keychainCardLoader
         active: false
-        sourceComponent: KeychainDialog {}
+        source: "KeychainDialog.qml"
         function showProblem() {
             const p = AppController.keychainProblem;
             if (!p || !p.name || p.dismissed) {
@@ -4646,7 +4646,7 @@ ApplicationWindow {
     Loader {
         id: doneColumnCardLoader
         active: false
-        sourceComponent: DoneColumnDialog {}
+        source: "DoneColumnDialog.qml"
     }
     Connections {
         target: doneColumnCardLoader.item
@@ -4656,7 +4656,7 @@ ApplicationWindow {
     Loader {
         id: reportIssueLoader
         active: false
-        sourceComponent: ReportIssueDialog {}
+        source: "ReportIssueDialog.qml"
     }
     Connections {
         target: reportIssueLoader.item
@@ -5070,7 +5070,7 @@ ApplicationWindow {
         // A preview first, nothing is written before its button (R3-080).
         onAccepted: win._ensureDialog(profileImportLoader).openFor(selectedFile)
     }
-    Loader { id: profileImportLoader; active: false; sourceComponent: ProfileImportDialog {} }
+    Loader { id: profileImportLoader; active: false; source: "ProfileImportDialog.qml" }
 
     // ── Calendar import / export via .ics ──────────────────────────────
     FileDialog {
@@ -5237,7 +5237,7 @@ ApplicationWindow {
     Loader {
         id: vaultImportLoader
         active: false
-        sourceComponent: VaultImportDialog {}
+        source: "VaultImportDialog.qml"
     }
     Connections {
         target: vaultImportLoader.item

@@ -18,8 +18,8 @@ ColumnLayout {
     property bool _open: false
     // The session being edited ("" = none, "new" = adding one).
     property string _editId: ""
-    readonly property var sources: root._open && root.taskId
-        ? (root.rev, AppController.mrRevision, AppController.worklogSources(root.taskId)) : []
+    readonly property var sources: root._open && root.taskId && root.rev >= 0 && AppController.mrRevision >= 0
+        ? AppController.worklogSources(root.taskId) : []
     onTaskIdChanged: {
         worklog.close();
         root._open = false;

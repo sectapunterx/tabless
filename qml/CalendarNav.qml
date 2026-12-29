@@ -106,8 +106,7 @@ Row {
     // The key of a button as bound now: the letter (p / t / n) first, the
     // other key when the letter was taken off.
     function _keyOf(alt: string, main: string): string {
-        if (AppController.shortcuts.length < 0) return "";
-        return AppController.shortcutText(alt) || AppController.shortcutText(main);
+        return I18n.shortcut(alt) || I18n.shortcut(main);
     }
     readonly property string prevKeys: root._keyOf("cal.prev.alt", "cal.prev")
     readonly property string todayKeys: root._keyOf("cal.today.alt", "cal.today")

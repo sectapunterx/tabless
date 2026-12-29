@@ -32,7 +32,7 @@ FocusScope {
     function tr2(en, ru) { return I18n.lang === "ru" ? ru : en; }
     // A key chip shows the live binding, so a rebind cannot leave the guide
     // naming the wrong keys.
-    function kbd(id) { return AppController.shortcutText(id); }
+    function kbd(id) { return I18n.shortcut(id); }
 
     // ── The parts ────────────────────────────────────────────────────
     // keys: {id} — a catalogue shortcut as bound now; {k} — a literal key.

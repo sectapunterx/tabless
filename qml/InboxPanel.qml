@@ -23,8 +23,10 @@ ColumnLayout {
     readonly property bool reviewing: root.filter === "reviews"
     property string reviewRole: "all"
     readonly property var reviews: root.reviewing && root.visible
-        ? (AppController.activeProfileId, AppController.mrRevision, AppController.mrThreadsRevision,
-           AppController.reviewPollingRevision, AppController.appSettingsJson, AppController.inboxReviews()) : ({rows:[], sources:[]})
+        && AppController.mrRevision >= 0 && AppController.mrThreadsRevision >= 0
+        && AppController.reviewPollingRevision >= 0 && AppController.activeProfileId.length >= 0
+        && AppController.appSettingsJson.length >= 0
+        ? AppController.inboxReviews() : ({rows:[], sources:[]})
     property var items: AppController.inboxItems
     readonly property string query: reviewSearch.text.trim().toLowerCase()
     readonly property var terms: root.query ? root.query.split(/\s+/) : []

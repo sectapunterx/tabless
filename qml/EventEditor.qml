@@ -1383,8 +1383,8 @@ FocusScope {
                     objectName: "event-task"
                     visible: !taskInput.visible
                     activeFocusOnTab: true
-                    readonly property var task: root.taskId.length > 0
-                        ? (AppController.profiles, AppController.eventTaskTarget(root.taskId, root.profileId, true)) : ({})
+                    readonly property var task: root.taskId.length > 0 && AppController.profiles.length >= 0
+                        ? AppController.eventTaskTarget(root.taskId, root.profileId, true) : ({})
                     add: root.taskId.length === 0
                     text: root.taskId.length === 0 ? "+ " + I18n.t("event.task.link")
                         : taskLink.task.ambiguous ? I18n.t("event.task.ambiguous").arg(root.taskId)

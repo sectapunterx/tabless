@@ -81,7 +81,16 @@ TestCase {
         let closed = 0;
         menu.closed.connect(() => ++closed);
         tryCompare(grid, "count", 3);
-        mouseClick(grid, 20, Math.round(2.5 * Theme.rowH), Qt.RightButton);
+        // The asynchronous preview can publish the model before ListView
+        // has positioned its rows. Hit the visible cell, including on Qt 6.9.
+        tryCompare(viewer, "opacity", 1);
+        tryVerify(() => {
+            const row = grid.itemAtIndex(2);
+            return row && row.visible && row.height > 0 && row.y > 0
+                && grid.indexAt(20, row.y + row.height / 2) === 2;
+        });
+        const row = grid.itemAtIndex(2);
+        mouseClick(row, 20, Math.round(row.height / 2), Qt.RightButton);
         tryCompare(menu, "opened", true);
         compare(viewer.cellText, "Bob");
         verify(findChild(menu, "attachment-menu-reveal").enabled);
@@ -127,8 +136,9 @@ TestCase {
         verify(chips.openLink(link[0]));
         tryCompare(viewer, "opened", true);
         tryCompare(viewer, "reading", false);
-        tryCompare(body, "selectionStart", at);
-        verify(body.selectedText.startsWith("ERROR src/a.cc:12"));
+        // The caret reaches the source before the deferred line selection.
+        tryVerify(() => body.selectedText.startsWith("ERROR src/a.cc:12"));
+        compare(body.selectionStart, at);
         viewer.close();
         AppController.undo();
     }

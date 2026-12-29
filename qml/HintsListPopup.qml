@@ -45,7 +45,7 @@ Popup {
     }
     onOpened: Qt.callLater(root._focusFirst)
 
-    function _key(id) { return AppController.shortcuts.length >= 0 ? AppController.shortcutText(id) : ""; }
+    function _key(id) { return I18n.shortcut(id); }
     // id → its title, its text, and the view it lives in ("" = everywhere:
     // the sidebar, a toast, a dialog). Placeholders read as an example.
     function info(id) {

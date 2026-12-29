@@ -43,6 +43,8 @@ Item {
         root._layout();
     }
     signal taskClicked(string id)
+    signal createRequested()
+    signal archiveRequested()
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
     // "show them" under "all done": the default "not done" lets go (EYE-27).
@@ -79,6 +81,7 @@ Item {
     property var _fresh: ({})
     readonly property var _seen: ({})
     property int taskCount: 0
+    property bool _archivedOnly: false
 
     // Folded groups by groupId; "No date" is folded until opened. Kept in
     // the UI settings, so a group stays the way it was left.
@@ -156,6 +159,8 @@ Item {
 
     function refresh() {
         root._all = AppController.taskListRows(root.searchText, root.activePriorities, root.showArchived, root.groupBy);
+        root._archivedOnly = !root._all.length && !root.showArchived && AppController.tasks.rowCount() > 0
+            && !AppController.statusCounts["_total"];
         root._layout();
     }
     function _layout() {
@@ -952,15 +957,22 @@ Item {
             Layout.preferredWidth: Math.min(root.width - 96, 360)
             visible: root.taskCount === 0
             title: root.nothingFound ? I18n.t("view.empty.noMatchFor").arg(root.filterLabel)
-                 : root.hiddenByDefault > 0 ? I18n.t("list.empty.allDone") : I18n.t("list.empty")
+                 : root.hiddenByDefault > 0 ? I18n.t("list.empty.allDone")
+                 : root._archivedOnly ? I18n.t("board.empty.archivedTitle") : I18n.t("list.empty")
             // Where the filter would find something (A3-13).
             hint: root.nothingFound ? AppController.matchesElsewhere(root.searchText)
                 : root.hiddenByDefault > 0 ? I18n.count(root.hiddenByDefault, "list.empty.hiddenDone") : ""
             line: root.nothingFound ? I18n.t("view.empty.resetFilter")
                 : root.hiddenByDefault > 0 ? I18n.t("list.empty.showDone")
-                : I18n.t("tasks.empty.line").arg(AppController.shortcutText("task.new"))
-            lineLink: root.nothingFound || root.hiddenByDefault > 0
-            onLineActivated: root.hiddenByDefault > 0 ? root.showDoneRequested() : root.resetFilterRequested()
+                : root._archivedOnly ? I18n.keyHint("view.archive", "board.empty.archivedHint", "filter.showArchived")
+                : I18n.keyHint("task.new", "tasks.empty.line", "keys.row.newTask")
+            lineLink: true
+            onLineActivated: {
+                if (root.nothingFound) root.resetFilterRequested();
+                else if (root.hiddenByDefault > 0) root.showDoneRequested();
+                else if (root._archivedOnly) root.archiveRequested();
+                else root.createRequested();
+            }
         }
         Item { visible: root.taskCount === 0; Layout.fillHeight: true }
 

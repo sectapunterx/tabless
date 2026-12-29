@@ -180,6 +180,29 @@ TestCase {
         return card;
     }
 
+    function test_mattermost_retry_keeps_only_the_login_and_success_clears_the_form() {
+        const card = _card(make(), "mattermost", ({}));
+        const login = findChild(card, "int-login-mattermost-loginId-field");
+        const password = findChild(card, "int-login-mattermost-password-field");
+        const code = findChild(card, "int-login-mattermost-mfaToken-field");
+        verify(login && password && code);
+        login.text = "test-user";
+        password.text = "synthetic-password";
+        code.text = "102030";
+        AppController.integrationLoginFinished("jira", false);
+        compare(password.text, "synthetic-password");
+        AppController.integrationLoginFinished("mattermost", false);
+        compare(login.text, "test-user");
+        compare(password.text, "");
+        compare(code.text, "");
+        password.text = "retry";
+        code.text = "405060";
+        AppController.integrationLoginFinished("mattermost", true);
+        compare(login.text, "");
+        compare(password.text, "");
+        compare(code.text, "");
+    }
+
     function test_new_account_gets_empty_fields_and_removal_restores_read_only() {
         const sv = make();
         const card = _card(sv, "jira", {connected:true, enabled:false, baseUrl:"https://jira.invalid",

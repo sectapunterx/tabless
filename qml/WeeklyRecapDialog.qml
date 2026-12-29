@@ -80,13 +80,13 @@ Popup {
     readonly property bool autoShow: root._notif.weeklyRecap !== false
     // Whether last week moved anything. Read again when the day turns or the
     // profile changes (the log is per profile).
-    readonly property bool hasContent: (AppController.today, AppController.activeProfileId,
-                                        root._hasGroups(AppController.weeklyRecap()))
+    readonly property bool hasContent: AppController.activeProfileId.length > 0
+        && !!AppController.today && root._hasGroups(AppController.weeklyRecap())
     // This week's recap has something in it and was not seen yet: the dot on
     // the board's button. Nothing to read is nothing to flag, and with the
     // recap switched off there is no dot either.
     readonly property bool unseen: root.autoShow
-        && (AppController.today, root.isUnseen(new Date(), root.seenWeek, root.hasContent))
+        && root.isUnseen(AppController.today, root.seenWeek, root.hasContent)
 
     function _hasGroups(recap: var): bool {
         return !!recap && (recap["groups"] || []).length > 0;

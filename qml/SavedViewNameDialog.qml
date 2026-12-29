@@ -25,8 +25,8 @@ SmallDialog {
     // g 1… for all nine, as bound now. Alt 1… are free since 0.8.
     fact: {
         if (root.slot < 1 || root.slot > 9) return I18n.t("savedview.dialog.factNoKey");
-        const keys = [AppController.shortcutText("savedView." + root.slot),
-                      AppController.shortcutText("savedView." + root.slot + ".alt")].filter(k => k.length > 0);
+        const keys = [I18n.shortcut("savedView." + root.slot),
+                      I18n.shortcut("savedView." + root.slot + ".alt")].filter(k => k.length > 0);
         if (keys.length === 0) return I18n.t("savedview.dialog.factNoKey");
         return keys.length === 1 ? I18n.t("savedview.dialog.fact").arg(keys[0])
                                  : I18n.t("savedview.dialog.fact2").arg(keys[0]).arg(keys[1]);

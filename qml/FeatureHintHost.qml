@@ -27,7 +27,7 @@ Item {
     property var win: null
 
     function _key(id) {
-        return AppController.shortcuts.length > 0 ? AppController.shortcutText(id) : "";
+        return I18n.shortcut(id);
     }
     // A user binding takes precedence over the path through the command line.
     function _viaPalette(id, cmdKey) {

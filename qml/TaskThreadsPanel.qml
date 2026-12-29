@@ -52,7 +52,8 @@ ColumnLayout {
     function groupOf(t) { return !t ? "" : t.ignored ? "ignored" : t.wait === "me" ? "me" : "them"; }
     readonly property string forge: root.all.length > 0 && String(root.all[0].url || "").indexOf("/-/merge_requests/") >= 0
                                     ? "GitLab" : "GitHub"
-    readonly property var target: root.taskId ? (AppController.mrRevision, AppController.reviewTarget(root.taskId)) : ({})
+    readonly property var target: root.taskId && AppController.mrRevision >= 0
+        ? AppController.reviewTarget(root.taskId) : ({})
     readonly property bool liveReview: root.target.connected === true && root.target.open === true
     readonly property bool canInspect: root.liveReview || root.target.draftCount > 0
     visible: root.all.length > 0 || root.canInspect

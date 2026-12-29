@@ -28,6 +28,7 @@ Item {
     property string hoveredTaskId: ""
     signal taskClicked(string id)
     signal createInStatus(string statusId)
+    signal archiveRequested()
     // "сбросить фильтр · Esc" under a filter that found nothing (DG-160).
     signal resetFilterRequested()
 
@@ -1085,7 +1086,7 @@ Item {
                     // done-stage column, and whether it is folded (APP-262).
                     property var board: null
                     property bool isDone: false
-                    readonly property string category: (AppController.statuses, AppController.statusCategory(col.statusId))
+                    readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(col.statusId) : ""
                     property bool folded: false
                     // Folded by the narrow board (BoardFit), not by its own
                     // fold; a Done folded so is a strip too, not the wide
@@ -1808,7 +1809,7 @@ Item {
                                     objectName: "col-menu-archive"
                                     text: I18n.t("kanban.archive.set")
                                     note: {
-                                        const days = (AppController.statuses, AppController.statusArchiveDays(col.statusId));
+                                        const days = AppController.statuses.length > 0 ? AppController.statusArchiveDays(col.statusId) : 0;
                                         return days > 0 ? days + " " + I18n.t("common.days")
                                                         : I18n.t("settings.tasks.archiveNever").toLowerCase();
                                     }
@@ -2630,11 +2631,9 @@ Item {
     }
 
     // ── Board-level empty state ──
-    // Shown when the profile has no tasks at all (e.g. right after "Start
-    // fresh"). Non-interactive so the column "+" affordances stay reachable.
-    // Live tasks: a board whose every card is archived is empty too, and
-    // says where they went (TASKS-33).
-    readonly property int _boardTotal: AppController.statusCounts["_total"] || 0
+    // Keep the column controls reachable. Only the next action is clickable.
+    // Archived cards count when the user has asked the board to show them.
+    readonly property int _boardTotal: root.showArchived ? root._allRows : (AppController.statusCounts["_total"] || 0)
     // A search or a priority filter that hides every card is not an empty
     // board: it says the search found nothing, once, like the other views
     // (FUNC-1). It used to be "Nothing here yet" in every column.
@@ -2651,7 +2650,7 @@ Item {
         priorities: root.activePriorities
         today: AppController.today
     }
-    readonly property bool _nothingFound: root._filtering && root._boardTotal > 0 && boardFilter.count === 0
+    readonly property bool _nothingFound: root._filtering && boardFilter.count === 0
     readonly property bool nothingFound: root._nothingFound
     // The filter as words for "Ничего под «…»" (DG-160).
     readonly property string filterLabel: QueryWords.label(root.searchText, root.activePriorities)
@@ -2675,13 +2674,16 @@ Item {
              : root._allRows > 0 ? I18n.t("board.empty.archivedTitle") : I18n.t("board.empty.title")
         // Where the filter would find something (A3-13).
         hint: root._nothingFound ? AppController.matchesElsewhere(root.searchText) : ""
-        // The keys as bound now, not as they shipped (design audit DES-15).
-        lineLink: root._nothingFound
-        onLineActivated: root.resetFilterRequested()
+        lineLink: true
         line: root._nothingFound ? I18n.t("view.empty.resetFilter")
             : root._allRows > 0
-              ? I18n.t("board.empty.archivedHint").arg(AppController.shortcutText("task.new"))
-              : I18n.t("tasks.empty.line").arg(AppController.shortcutText("task.new"))
+            ? I18n.keyHint("view.archive", "board.empty.archivedHint", "filter.showArchived")
+            : I18n.keyHint("task.new", "tasks.empty.line", "keys.row.newTask")
+        onLineActivated: {
+            if (root._nothingFound) root.resetFilterRequested();
+            else if (root._allRows > 0) root.archiveRequested();
+            else root.createInStatus("");
+        }
     }
     // ── Column delete: confirm when it is not empty ───────────────────
     // Deleting a column re-homes every card in it. That is undoable, but a
@@ -2725,7 +2727,7 @@ Item {
         // column's dialog moved every finished task to Backlog as open work.
         // The last done-stage column has none, so the person picks one and
         // is told the tasks reopen (IDIOT-TASKS-12).
-        readonly property string category: (AppController.statuses, AppController.statusCategory(confirmDelete.statusId))
+        readonly property string category: AppController.statuses.length > 0 ? AppController.statusCategory(confirmDelete.statusId) : ""
         function defaultTarget() {
             for (let i = 0; i < confirmDelete.targets.length; i++)
                 if (AppController.statusCategory(confirmDelete.targets[i].id) === confirmDelete.category) return i;
@@ -2739,7 +2741,7 @@ Item {
         title: I18n.t("kanban.confirmDelete.title").arg(confirmDelete.statusName)
         fact: I18n.t("kanban.confirmDelete.fact")
                 .arg(I18n.count(confirmDelete.cardCount, "query.n.tasks"))
-                .arg(AppController.shortcutText("undo").replace(/\+/g, " "))
+                .arg(I18n.shortcut("undo") || I18n.t("textmenu.undo"))
         // Enter is the main button, as in every small dialog (X-Dlg-Small);
         // Tab reaches the column field.
         onOpened: { targetBox.currentIndex = confirmDelete.defaultTarget(); deleteKeys.forceActiveFocus(); }

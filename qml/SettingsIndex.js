@@ -355,7 +355,8 @@ function build(i18n, lang, catalog, shortcuts) {
     const providers = catalog || [];
     for (let p = 0; p < providers.length; p++) {
         const prov = providers[p];
-        const host = (prov.fields || []).find(f => f.key === "baseUrl" || f.key === "host");
+        const fields = prov.fields || [];
+        const host = fields.find(f => f.key === "baseUrl" || f.key === "host");
         const aliases = host ? [prov.name + " " + host.label, prov.name + " server", prov.name + " сервер"] : [];
         if (prov.id === "jira") aliases.push("джира", "джира сервер", "Jira Data Center", "Jira Server", "Jira DC");
         if (prov.id === "gitlab") aliases.push("гитлаб", "GitLab self-hosted", "GitLab self-managed");
@@ -369,14 +370,16 @@ function build(i18n, lang, catalog, shortcuts) {
             aliases: aliases, also: aliases.join(" "),
             title: String(prov.name), titleEn: "", hint: "", hintEn: ""
         });
-        const fields = prov.archiveOnly ? [] : (prov.fields || []);
+        if (prov.archiveOnly) continue;
         for (let f = 0; f < fields.length; f++) {
+            // Qt 6.9 can wrap the same QVariantMap anew on each fields[i] read.
+            const field = fields[f];
+            const terms = host && host.key === field.key ? serverAliases(prov) : [];
             out.push({
-                id: "integrations:" + prov.id + ":" + fields[f].key, section: "integrations", kind: "card",
-                key: "", objectName: "int-card-" + prov.id, provider: prov.id, fieldKey: fields[f].key,
-                aliases: host === fields[f] ? serverAliases(prov) : [],
-                also: host === fields[f] ? serverAliases(prov).join(" ") : "",
-                title: String(prov.name) + ": " + String(fields[f].label), titleEn: "", hint: "", hintEn: ""
+                id: "integrations:" + prov.id + ":" + field.key, section: "integrations", kind: "card",
+                key: "", objectName: "int-card-" + prov.id, provider: prov.id, fieldKey: field.key,
+                aliases: terms, also: terms.join(" "),
+                title: String(prov.name) + ": " + String(field.label), titleEn: "", hint: "", hintEn: ""
             });
         }
     }

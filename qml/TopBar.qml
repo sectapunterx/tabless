@@ -29,9 +29,9 @@ Rectangle {
                                   : section === "settings" ? I18n.t("sidebar.settings")
                                   : section === "calendar" ? calendarNav.title
                                   : I18n.t("sidebar.tasks")
-    readonly property var lenses: section === "tasks" && AppController.shortcuts.length >= 0
-        ? [{ id: "board", label: I18n.t("lens.board"), keys: AppController.shortcutText("view.board") },
-           { id: "list", label: I18n.t("lens.list"), keys: AppController.shortcutText("view.timeline") }]
+    readonly property var lenses: section === "tasks"
+        ? [{ id: "board", label: I18n.t("lens.board"), keys: I18n.shortcut("view.board") },
+           { id: "list", label: I18n.t("lens.list"), keys: I18n.shortcut("view.timeline") }]
         : []
     readonly property string lens: view === "timeline" ? "list"
                                  : (view === "day" || view === "week" || view === "month") ? "calendar"
@@ -43,11 +43,11 @@ Rectangle {
     // The calendar's zoom (APP-264): day / week / month, keys z d / z w / z m
     // as bound now.
     signal zoomSelected(string id)
-    readonly property var zooms: AppController.shortcuts.length >= 0
-        ? [{ id: "day", label: I18n.t("calzoom.day"), keys: AppController.shortcutText("cal.zoomDay") },
-           { id: "week", label: I18n.t("calzoom.week"), keys: AppController.shortcutText("view.week") },
-           { id: "month", label: I18n.t("calzoom.month"), keys: AppController.shortcutText("view.month") }]
-        : []
+    readonly property var zooms: [
+        { id: "day", label: I18n.t("calzoom.day"), keys: I18n.shortcut("cal.zoomDay") },
+        { id: "week", label: I18n.t("calzoom.week"), keys: I18n.shortcut("view.week") },
+        { id: "month", label: I18n.t("calzoom.month"), keys: I18n.shortcut("view.month") }
+    ]
     // The task search belongs to the views that list tasks.
     // The calendar sheets draw no query row (H2/Q-Calendar): there it shows
     // only while a query holds something or is being typed (Ctrl F, type

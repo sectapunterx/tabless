@@ -14,8 +14,8 @@ ColumnLayout {
     signal recordDecision(string key, string note)
     spacing: Theme.spSm
 
-    readonly property var target: root.revision >= 0 && root.taskId
-        ? (AppController.mrRevision, AppController.sentryTarget(root.taskId)) : ({})
+    readonly property var target: root.revision >= 0 && root.taskId && AppController.mrRevision >= 0
+        ? AppController.sentryTarget(root.taskId) : ({})
     readonly property string targetKey: String(root.target.key || "")
     readonly property string group: String(root.target.shortId || root.target.groupId || "")
     readonly property bool busy: root.target.busy === true

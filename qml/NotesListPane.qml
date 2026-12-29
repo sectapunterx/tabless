@@ -1178,7 +1178,9 @@ Rectangle {
                                      : root.docTab === "contact" ? "docs.noContacts" : "docs.noSnippets")
                  : I18n.t(root.filter.length ? "notes.noMatches" : "notes.empty")
             line: root.docs ? "" : root.filter.length > 0 ? I18n.t("notes.noMatches.hint")
-                : I18n.t("notes.empty.line").arg(AppController.shortcutText("notes.new"))
+                : I18n.keyHint("notes.new", "notes.empty.line", "notes.newNote")
+            lineLink: !root.docs
+            onLineActivated: root.filter.length > 0 ? root.setFilter("") : newMA.activated()
             // An action, not words in a sentence (A4-25).
             Text {
                 id: importLink
@@ -1610,8 +1612,8 @@ Rectangle {
                                 objectName: "note-step-hint"
                                 always: true
                                 keys: !root.stepHints || !row.note.id ? ""
-                                      : row.note.id === root._stepNeighbours.prev ? AppController.shortcutText("notes.prev.alt")
-                                      : row.note.id === root._stepNeighbours.next ? AppController.shortcutText("notes.next.alt") : ""
+                                      : row.note.id === root._stepNeighbours.prev ? I18n.shortcut("notes.prev.alt")
+                                      : row.note.id === root._stepNeighbours.next ? I18n.shortcut("notes.next.alt") : ""
                             }
                             // A pin is only worth drawing where it is not
                             // already implied by the section it is under.

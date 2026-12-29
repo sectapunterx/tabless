@@ -171,7 +171,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.rowAbove")
-        keyText: AppController.shortcutText("notes.table.rowAbove")
+        keyText: I18n.shortcut("notes.table.rowAbove")
         danger: false
         onTriggered: menu.tableAction("rowAbove")
     }
@@ -180,7 +180,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.rowBelow")
-        keyText: AppController.shortcutText("notes.table.rowBelow")
+        keyText: I18n.shortcut("notes.table.rowBelow")
         danger: false
         onTriggered: menu.tableAction("rowBelow")
     }
@@ -189,7 +189,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.columnLeft")
-        keyText: AppController.shortcutText("notes.table.columnLeft")
+        keyText: I18n.shortcut("notes.table.columnLeft")
         danger: false
         onTriggered: menu.tableAction("columnLeft")
     }
@@ -198,7 +198,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.columnRight")
-        keyText: AppController.shortcutText("notes.table.columnRight")
+        keyText: I18n.shortcut("notes.table.columnRight")
         danger: false
         onTriggered: menu.tableAction("columnRight")
     }
@@ -207,7 +207,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.deleteRow")
-        keyText: AppController.shortcutText("notes.table.deleteRow")
+        keyText: I18n.shortcut("notes.table.deleteRow")
         danger: true
         onTriggered: menu.tableAction("deleteRow")
     }
@@ -216,7 +216,7 @@ AppMenu {
         visible: menu._inTable
         height: visible ? implicitHeight : 0
         text: I18n.t("notes.table.deleteColumn")
-        keyText: AppController.shortcutText("notes.table.deleteColumn")
+        keyText: I18n.shortcut("notes.table.deleteColumn")
         danger: true
         onTriggered: menu.tableAction("deleteColumn")
     }

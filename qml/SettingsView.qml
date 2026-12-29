@@ -62,7 +62,7 @@ Item {
     readonly property bool _hasArchivedAccess: {
         const c = (root.settings.integrations || {}).bitbucket || {};
         return c.connected === true || !!(c.heldSecrets || []).length
-            || (root._secretsRev, AppController.hasIntegrationSecret("bitbucket", "token"));
+            || (root._secretsRev >= 0 && AppController.hasIntegrationSecret("bitbucket", "token"));
     }
     readonly property var visibleProviders: Idx.visibleProviders(AppController.integrationCatalog(), _hasArchivedAccess)
     Connections {
@@ -1695,6 +1695,8 @@ Item {
         signal picked(var value)
         function _valueAt(i) {
             const o = vm.options[i];
+            // During a list shrink a delegate can outlive its option for a binding pass.
+            if (o === undefined || o === null) return undefined;
             return typeof o === "string" ? o : o.value;
         }
         function _labelAt(i) {
@@ -1777,11 +1779,12 @@ Item {
                 delegate: AppMenuItem {
                     id: vmItem
                     required property int index
-                    objectName: vm.name.length > 0 ? vm.name + "-" + String(vm._valueAt(vmItem.index)) : ""
+                    readonly property var choice: vm._valueAt(vmItem.index)
+                    objectName: vm.name.length > 0 && vmItem.choice !== undefined ? vm.name + "-" + String(vmItem.choice) : ""
                     text: vm._labelAt(vmItem.index)
                     checkable: true
                     checked: vmItem.index === vm.current
-                    onTriggered: vm.picked(vm._valueAt(vmItem.index))
+                    onTriggered: if (vmItem.choice !== undefined) vm.picked(vmItem.choice)
                 }
                 // In index order whatever order they arrive in.
                 onObjectAdded: (index, object) => {
@@ -2231,6 +2234,17 @@ Item {
         }
     }
 
+    // The configuration form and the one-time login form use the same
+    // descriptor, including masking and accessible field names.
+    component ProviderField: SettingsTextRow {
+        required property var modelData
+        readonly property string fieldKey: modelData.key
+        label: modelData.label + (modelData.required ? " *" : "")
+        placeholder: modelData.placeholder
+        mono: !!modelData.mono
+        secret: !!modelData.secret
+        alwaysMasked: !!modelData.secret
+    }
     // How long a done task stays on the board (Основное, Задачи).
     component ArchiveCombo: ValueMenu {
         id: archCombo
@@ -2852,9 +2866,9 @@ Item {
                               ? I18n.t("settings.appearance.scale.system")
                               : I18n.t("settings.appearance.scale.hint"))
                               + " " + I18n.t("settings.appearance.scale.default").arg(Math.round(AppController.defaultUiScale(Theme.scaleSteps) * 100))
-                              + " " + I18n.t("settings.appearance.scale.keys")
-                                  .arg(AppController.keyText(AppController.shortcutFor("zoom.in")))
-                                  .arg(AppController.keyText(AppController.shortcutFor("zoom.out")))
+                            + (I18n.shortcut("zoom.in") && I18n.shortcut("zoom.out")
+                               ? " " + I18n.t("settings.appearance.scale.keys").arg(I18n.shortcut("zoom.in")).arg(I18n.shortcut("zoom.out"))
+                               : "")
                         value: String(Math.round(Theme.scale * 100))
                         options: Theme.scaleSteps.map((s) => ({ value: String(Math.round(s * 100)), label: Math.round(s * 100) + "%" }))
                         onSelected: (value) => root.set("appearance", "uiScale", Number(value) / 100)
@@ -3189,7 +3203,8 @@ Item {
                     // A letter, then letters and digits (SHELL-10). Upper case.
                     validator: RegularExpressionValidator { regularExpression: /^([A-Za-z][A-Za-z0-9]{0,15})?$/ }
                     upperCase: true
-                    status: (AppController.statusCounts, I18n.t("settings.tasks.idPrefix.hint").arg(AppController.nextTaskIdFor((root.settings.tasks && root.settings.tasks.idPrefix) || "TASK")))
+                        status: AppController.statusCounts ? I18n.t("settings.tasks.idPrefix.hint")
+                            .arg(AppController.nextTaskIdFor((root.settings.tasks && root.settings.tasks.idPrefix) || "TASK")) : ""
                     value: (root.settings.tasks && root.settings.tasks.idPrefix) || ""
                     onCommitted: (text) => {
                         const next = (text || "").toUpperCase().trim();
@@ -3786,7 +3801,7 @@ Item {
                 SegRow {
                     objectName: "settings-safety-immersion"
                     label: I18n.t("settings.safety.immersion")
-                    hint: I18n.t("settings.safety.immersion.hint").arg(AppController.shortcutText("focus.immersion"))
+                    hint: I18n.keyHint("focus.immersion", "settings.safety.immersion.hint", "settings.safety.immersion.noKey")
                     value: AppController.safety.immersion === true ? "on" : "off"
                     options: [ ({ value: "on", label: I18n.t("settings.on") }), ({ value: "off", label: I18n.t("settings.off") }) ]
                     onSelected: (value) => AppController.setSafetySetting("immersion", value === "on")
@@ -3868,7 +3883,7 @@ Item {
                 SwitchRow {
                     objectName: "settings-dev-utils"
                     label: I18n.t("settings.dev.utils")
-                    hint: I18n.t("settings.dev.utils.hint").arg(AppController.shortcutText("devtools.open"))
+                    hint: I18n.keyHint("devtools.open", "settings.dev.utils.hint", "settings.dev.utils.noKey")
                     checked: AppController.devTools.devUtils !== false
                     onToggled: (checked) => AppController.setDevToolSetting("devUtils", checked)
                 }
@@ -4472,7 +4487,7 @@ Item {
             Timer { interval: 60000; running: intSection.visible && AppController.appActive; repeat: true; onTriggered: intSection._tick++ }
             readonly property var health: {
                 const out = {};
-                const rows = (intSection._tick, intSection.secretsRev, AppController.integrationHealth());
+                const rows = intSection._tick >= 0 && intSection.connectionsRev >= 0 ? AppController.integrationHealth() : [];
                 for (let i = 0; i < rows.length; i++) out[rows[i].id] = rows[i];
                 return out;
             }
@@ -4481,19 +4496,13 @@ Item {
             property string dcProvider: ""
             property string dcCode: ""
             property string dcUri: ""
-            // Bumped on every keychain change: secrets are read through an
-            // invokable, so the bindings reference this counter.
-            property int secretsRev: 0
-            property int statusMapRev: 0
-            Connections {
-                target: AppController
-                function onAppSettingsJsonChanged() { intSection.statusMapRev++; }
-            }
+            // Invokables have no NOTIFY signal. Keep one revision for everything
+            // that can change the set of connections, including an unlocked
+            // keychain. Qt's AOT compiler can drop unused comma expressions.
+            property int configRev: 0
+            readonly property int connectionsRev: intSection.configRev + root._secretsRev
             // A sign-in that still needs a scope field: id → empty labels.
             property var pendingFields: ({})
-            // Bumped after every credential sign-in; the login fields bind to
-            // it so a finished attempt never leaves a password on screen.
-            property int loginRev: 0
             Connections {
                 target: AppController
                 function onOauthDeviceCode(provider, code, uri) {
@@ -4501,8 +4510,9 @@ Item {
                     intSection.dcCode = code
                     intSection.dcUri = uri
                 }
-                function onIntegrationSecretsChanged() { intSection.secretsRev++ }
-                function onIntegrationLoginFinished(provider, ok) { intSection.loginRev++ }
+                function onActiveProfileChanged() { intSection.configRev++ }
+                function onAppSettingsJsonChanged() { intSection.configRev++ }
+                function onIntegrationActionFinished() { intSection._tick++ }
                 function onIntegrationNeedsFields(provider, labels) {
                     const next = Object.assign({}, intSection.pendingFields)
                     next[provider] = labels
@@ -4751,8 +4761,8 @@ Item {
                                 if (isConn && filterField && key === filterField.key) return filterRow;
                                 if (isConn || canOneClick) advanced = true;
                                 for (let i = 0; i < fieldsRep.count; ++i) {
-                                    const row = fieldsRep.itemAt(i);
-                                    if (row && row.modelData.key === key) return row;
+                                    const row = fieldsRep.itemAt(i) as ProviderField;
+                                    if (row && row.fieldKey === key) return row;
                                 }
                                 return null;
                             }
@@ -4772,11 +4782,11 @@ Item {
                             readonly property var missingFields: intSection.pendingFields[intCard.intKey] || []
                             onMissingFieldsChanged: if (intCard.missingFields.length > 0) intCard.advanced = true
                             readonly property string account: String(intCard.conf.account || intCard.conf.email || intCard.conf.login || intCard.conf.username || "")
-                            readonly property var accounts: (AppController.appSettingsJson, AppController.activeProfileId, intSection.secretsRev,
-                                AppController.trackerConnections(intCard.intKey))
-                            readonly property bool choosing: (intSection.secretsRev, AppController.trackerConnectionBusy(intCard.intKey))
-                            readonly property var unavailable: (AppController.appSettingsJson, AppController.activeProfileId, intSection.secretsRev,
-                                AppController.trackerConnectionChange(intCard.intKey, "recover", ""))
+                            readonly property var accounts: intSection.connectionsRev >= 0
+                                ? AppController.trackerConnections(intCard.intKey) : []
+                            readonly property bool choosing: root._secretsRev >= 0 && AppController.trackerConnectionBusy(intCard.intKey)
+                            readonly property var unavailable: intSection.connectionsRev >= 0
+                                ? AppController.trackerConnectionChange(intCard.intKey, "recover", "") : ({})
                             function askForAccount(destination: string) {
                                 if (choosing || accountDialog.visible) return;
                                 intCard.commitFields();
@@ -4792,8 +4802,8 @@ Item {
                             function commitFields() {
                                 const pending = []
                                 for (let i = 0; i < fieldsRep.count; ++i) {
-                                    const row = fieldsRep.itemAt(i)
-                                    if (!row || !row.pendingText) continue
+                                    const row = fieldsRep.itemAt(i) as ProviderField
+                                    if (!row) continue
                                     const text = row.pendingText()
                                     if (text !== null) pending.push({ row: row, text: text })
                                 }
@@ -4837,7 +4847,9 @@ Item {
                                 }
                                 LinkText {
                                     objectName: "int-disconnect-" + intCard.intKey
-                                    visible: intCard.conf.connected === true || (intSection.secretsRev, AppController.hasIntegrationSecret(intCard.intKey, "token")) || !!(intCard.conf.heldSecrets || []).length
+                                    visible: intCard.conf.connected === true
+                                        || (root._secretsRev >= 0 && AppController.hasIntegrationSecret(intCard.intKey, "token"))
+                                        || !!(intCard.conf.heldSecrets || []).length
                                     text: I18n.t(intCard.isConn ? "settings.trk.signOut" : "trackerGrant.forget")
                                     onActivated: accessDialog.open()
                                 }
@@ -5153,21 +5165,15 @@ Item {
                                 Repeater {
                                     id: fieldsRep
                                     model: intCard.modelData.fields
-                                    delegate: SettingsTextRow {
-                                        required property var modelData
-                                        visible: intCard.filterField === null || modelData.key !== intCard.filterField.key || !intCard.isConn
-                                        objectName: "int-field-" + intCard.intKey + "-" + modelData.key
-                                        label: modelData.label + (modelData.required ? " *" : "")
-                                        placeholder: modelData.placeholder
-                                        mono: !!modelData.mono
-                                        secret: !!modelData.secret
-                                        alwaysMasked: !!modelData.secret
-                                        value: modelData.secret
-                                               ? (intSection.secretsRev, AppController.integrationSecret(intCard.intKey, modelData.key))
-                                               : ((intCard.conf && intCard.conf[modelData.key]) || "")
-                                        onCommitted: (txt) => modelData.secret
-                                            ? AppController.setIntegrationSecret(intCard.intKey, modelData.key, txt)
-                                            : root.setNested("integrations", intCard.intKey, modelData.key, txt)
+                                    delegate: ProviderField {
+                                        visible: intCard.filterField === null || fieldKey !== intCard.filterField.key || !intCard.isConn
+                                        objectName: "int-field-" + intCard.intKey + "-" + fieldKey
+                                        value: secret && root._secretsRev >= 0
+                                               ? AppController.integrationSecret(intCard.intKey, fieldKey)
+                                               : ((intCard.conf && intCard.conf[fieldKey]) || "")
+                                        onCommitted: (txt) => secret
+                                            ? AppController.setIntegrationSecret(intCard.intKey, fieldKey, txt)
+                                            : root.setNested("integrations", intCard.intKey, fieldKey, txt)
                                     }
                                 }
                             }
@@ -5180,23 +5186,29 @@ Item {
                                 function credentials() {
                                     const out = ({})
                                     for (let i = 0; i < loginRep.count; ++i) {
-                                        const row = loginRep.itemAt(i)
+                                        const row = loginRep.itemAt(i) as ProviderField
                                         if (row && row.fieldKey) out[row.fieldKey] = row.currentText()
                                     }
                                     return out
                                 }
+                                Connections {
+                                    target: AppController
+                                    function onIntegrationLoginFinished(provider, ok) {
+                                        if (provider !== intCard.intKey) return;
+                                        // A password or one-time code is never reused. Keep
+                                        // the username after a failed attempt for an easy retry.
+                                        for (let i = 0; i < loginRep.count; ++i) {
+                                            const row = loginRep.itemAt(i) as ProviderField;
+                                            if (row && (ok || row.fieldKey !== "loginId")) row.clear();
+                                        }
+                                    }
+                                }
                                 Repeater {
                                     id: loginRep
                                     model: intCard.modelData.loginFields
-                                    delegate: SettingsTextRow {
-                                        required property var modelData
-                                        readonly property string fieldKey: modelData.key
-                                        label: modelData.label
-                                        placeholder: modelData.placeholder
-                                        mono: !!modelData.mono
-                                        secret: !!modelData.secret
-                                        alwaysMasked: !!modelData.secret
-                                        value: (intSection.loginRev, "")
+                                    delegate: ProviderField {
+                                        objectName: "int-login-" + intCard.intKey + "-" + fieldKey
+                                        enabled: !intCard.busy.signin
                                     }
                                 }
                                 ActionButton {
@@ -5623,7 +5635,7 @@ Item {
                                     // when several are synced (dogfood 2026-10-20),
                                     // statuses of no known project last.
                                     model: {
-                                        const rows = (intSection.statusMapRev, AppController.statusMappingFor(intCard.intKey));
+                                        const rows = intSection.configRev >= 0 ? AppController.statusMappingFor(intCard.intKey) : [];
                                         const order = {};
                                         const cols = AppController.statuses;
                                         for (let i = 0; i < cols.length; i++) order[String(cols[i].id)] = i;
@@ -5700,7 +5712,7 @@ Item {
                                                 value: mapRow.modelData.column
                                                 onChosen: (v) => {
                                                     AppController.setStatusMapping(intCard.intKey, mapRow.modelData.status, v)
-                                                    intSection.statusMapRev++
+                                                    intSection.configRev++
                                                 }
                                             }
                                             Text {

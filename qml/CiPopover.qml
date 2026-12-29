@@ -24,8 +24,8 @@ QQC.Popup {
     PopupArrival { popup: root; dialog: false }
 
     property string taskId: ""
-    readonly property var ci: root.taskId.length > 0 && root.visible
-        ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
+    readonly property var ci: root.taskId.length > 0 && root.visible && AppController.mrRevision >= 0
+        ? AppController.ciOf(root.taskId) : ({})
     readonly property string ciState: String(root.ci.state || "")
     readonly property string runKey: String(root.ci.key || "")
     onRunKeyChanged: {

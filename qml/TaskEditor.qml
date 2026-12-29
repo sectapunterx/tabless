@@ -305,7 +305,8 @@ Popup {
     // controller says this task gained an event; never written from here.
     property bool historyOpen: false
     property int _historyRev: 0
-    readonly property var _history: (root._historyRev, root._originalId ? AppController.taskHistory(root._originalId) : [])
+    readonly property var _history: root._originalId && root._historyRev >= 0
+        ? AppController.taskHistory(root._originalId) : []
     // The list as the fold shows it: worked out here, so the delegates only
     // read their own row.
     readonly property var _historyRows: root._history.map(e => ({ when: root._historyWhen(e.at), text: root._historyText(e) }))

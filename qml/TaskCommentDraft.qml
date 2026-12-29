@@ -22,7 +22,8 @@ ColumnLayout {
     property var preview: ({})
     property string lastError: ""
     readonly property bool writable: root.rev >= 0 && !!AppController.appSettings.integrations
-        && root.taskId.length > 0 && (AppController.mrRevision, AppController.pausedFeatures, AppController.canPostTicketComment(root.taskId))
+        && root.taskId.length > 0 && AppController.mrRevision >= 0 && AppController.pausedFeatures.length >= 0
+        && AppController.canPostTicketComment(root.taskId)
     readonly property bool configurable: ["gitlab", "github", "jira"].indexOf(root.providerId) >= 0
     onWritableChanged: confirming = false
 

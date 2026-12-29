@@ -107,14 +107,16 @@ QVariantList AppController::undatedTasks(const QString& search) const {
   // The same rule as the query "is:undated" (no plan, no deadline, not parked
   // for someday), narrowed by the section's query, so the tray, the list and
   // Today count the same tasks.
-  const QString text = QStringLiteral("is:undated ") + search;
-  const heap::query::TaskQuery q = heap::query::TaskQuery::compile(text, m_today, m_statuses, syncNewTaskIds(), isStrictQuery_(search));
+  // Scope the entire user's query. Prefixing its text only constrained the
+  // first branch of an OR and skipped the shared blocked-dependency lookup.
+  const auto undated = heap::query::TaskQuery::compile(QStringLiteral("is:undated"), m_today, m_statuses);
+  const auto q = compileTaskQuery_(search);
   QVariantList out;
   for(int row = 0; row < m_tasks.rowCount(); ++row) {
-    if(!passesFilter_(row, q, {}, false, true)) {
+    const Task& t = m_tasks.items().at(row);
+    if(!undated.matches(t) || !passesFilter_(row, q, {}, false, false)) {
       continue;
     }
-    const Task& t = m_tasks.items().at(row);
     out.append(QVariantMap{{QStringLiteral("id"), t.id},
                            {QStringLiteral("title"), t.title},
                            {QStringLiteral("status"), t.status},

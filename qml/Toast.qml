@@ -583,7 +583,7 @@ Item {
                         visible: logBox.visible && text.length > 0
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: AppController.shortcuts.length >= 0 ? AppController.shortcutText("log.open") : ""
+                        text: I18n.shortcut("log.open")
                         color: Theme.textDim
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fsXs

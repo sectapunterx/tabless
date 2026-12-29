@@ -190,8 +190,8 @@ Item {
             objectName: "tc-menu-edit"
             text: I18n.t("taskmenu.open"); onTriggered: host.openRequested()
             // Return as the sheets write it: ↵.
-            keyText: taskMenu.editKey.length > 0 && AppController.shortcuts.length >= 0
-                ? AppController.shortcutText(taskMenu.editKey).replace(/^(Return|Enter)$/, "↵") : ""
+            keyText: taskMenu.editKey.length > 0
+                ? I18n.shortcut(taskMenu.editKey).replace(/^(Return|Enter)$/, "↵") : ""
         }
         // A tracker's task: "Открыть в GitHub" right under "Открыть"
         // (X-Menus-Task, R3-046).

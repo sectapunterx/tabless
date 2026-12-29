@@ -38,6 +38,141 @@ TestCase {
         verify(item.title.indexOf(".") !== 0 && item.title.indexOf("empty.") < 0, what + ": raw key " + item.title);
     }
 
+    function activate(state, byMouse) {
+        verify(state.lineLink, state.line);
+        const link = findChild(state, "empty-state-link");
+        tryVerify(() => link && link.visible && link.width > 0 && link.height > 0);
+        if (byMouse) {
+            tryVerify(() => state.opacity > 0.9);
+            mouseClick(link, link.width / 2, link.height / 2, Qt.LeftButton);
+            return;
+        }
+        link.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => link.activeFocus);
+        keyClick(Qt.Key_Return);
+    }
+
+    function task(id, priority) {
+        const d = AppController.newTaskDraft("todo");
+        d._isNew = true;
+        d.id = id;
+        d.title = "Handle " + id;
+        d.priority = priority;
+        verify(AppController.saveTask(d));
+    }
+
+    function test_board_and_list_distinguish_new_profile_from_archived_work() {
+        const prev = AppController.activeProfileId;
+        const pid = AppController.createProfile("empty-tasks", "#5cc2dd");
+        verify(pid !== "");
+        const saved = AppController.shortcutFor("task.new");
+        try {
+            const b = make('import TodoCpp; KanbanBoard { anchors.fill: parent }');
+            const board = findChild(b, "board-empty-state");
+            verifyState(board, "board");
+            verify(AppController.setShortcut("task.new", ""));
+            compare(board.line, I18n.t("keys.row.newTask"));
+            let created = [];
+            let archived = 0;
+            b.createInStatus.connect(status => created.push("board-" + status));
+            b.archiveRequested.connect(() => ++archived);
+            activate(board, true);
+            b.visible = false;
+            const l = make('import TodoCpp; TaskListView { anchors.fill: parent }');
+            const list = findChild(l, "list-empty");
+            verifyState(list, "list");
+            compare(list.line, I18n.t("keys.row.newTask"));
+            l.createRequested.connect(() => created.push("list"));
+            l.archiveRequested.connect(() => ++archived);
+            activate(list);
+            compare(created.join(","), "board-,list");
+            task("EMPTY-A", "P1");
+            tryVerify(() => !list.visible && l.taskCount === 1);
+            AppController.setArchived("EMPTY-A", true);
+            verifyState(list, "archived list");
+            compare(list.title, I18n.t("board.empty.archivedTitle"));
+            activate(list, true);
+            l.visible = false;
+            b.visible = true;
+            verifyState(board, "archived board");
+            compare(board.title, list.title);
+            activate(board);
+            compare(archived, 2);
+            compare(created.length, 2);
+            b.showArchived = true;
+            tryVerify(() => !board.visible, 2000, "archive overlay obscures a visible card");
+            b.searchText = "is:archived";
+            tryVerify(() => !board.visible);
+            l.showArchived = true;
+            l.searchText = "is:archived";
+            l.visible = true;
+            tryVerify(() => !list.visible && l.taskCount === 1);
+        } finally {
+            AppController.setShortcut("task.new", saved);
+            AppController.clearPendingUndo();
+            AppController.deleteProfile(pid);
+            AppController.activeProfileId = prev;
+        }
+    }
+
+    function test_calendar_acts_on_the_empty_period_and_the_whole_task_filter() {
+        const prev = AppController.activeProfileId;
+        const pid = AppController.createProfile("empty-period", "#5cc2dd");
+        verify(pid !== "");
+        const settings = AppController.appSettingsJson;
+        const saved = AppController.shortcutFor("cal.newEvent");
+        try {
+            AppController.selectedDate = new Date(2099, 5, 15);
+            const cal = make('import TodoCpp; CalendarView { anchors.fill: parent }');
+            cal.setTrayOpen(false);
+            let meetings = 0;
+            let cleared = 0;
+            cal.newMeetingRequested.connect(() => ++meetings);
+            cal.resetFilterRequested.connect(() => ++cleared);
+            tryVerify(() => !!findChild(cal, "week-empty"));
+            const state = findChild(cal, "week-empty");
+            const tray = findChild(cal, "undated-tray");
+            verifyState(state, "new calendar");
+            const plus = findChild(cal, "calendar-new-event");
+            compare(plus.shortcutHint, AppController.shortcutText("cal.newEvent"));
+            compare(state.line, I18n.t("calendar.empty.new").arg(plus.shortcutHint));
+            verify(AppController.setShortcut("cal.newEvent", ""));
+            tryCompare(state, "line", I18n.t("calendar.empty.newNoKey"));
+            activate(state, true);
+            compare(meetings, 1);
+            task("EMPTY-PLANNED", "P2");
+            task("EMPTY-LATER", "P1");
+            tryCompare(tray, "count", 2);
+            const day = new Date(2099, 6, 12, 12, 30);
+            AppController.rescheduleTask("EMPTY-PLANNED", "scheduled", day, true);
+            tryCompare(tray, "count", 1);
+            cal.searchText = "priority:p1 OR priority:p2";
+            compare(tray.count, 1, "an OR branch cannot bring scheduled tasks into the tray");
+            compare(tray.items[0].id, "EMPTY-LATER");
+            cal.searchText = "";
+            cal.prioritiesFilter = { P2: true };
+            tryCompare(tray, "count", 0);
+            tryCompare(state, "line", I18n.t("view.empty.resetFilter"));
+            activate(state);
+            compare(cleared, 1);
+            cal.prioritiesFilter = {};
+            tryCompare(state, "line", I18n.t("calendar.empty.undated").arg(1));
+            activate(state);
+            tryVerify(() => tray.visible && cal.trayOpen);
+            tryVerify(() => {
+                const key = findChild(tray, "undated-key-EMPTY-LATER");
+                return key && key.activeFocus;
+            }, 2000, "opening from the calendar puts the keyboard on the first task");
+            compare(meetings, 1);
+        } finally {
+            AppController.setShortcut("cal.newEvent", saved);
+            AppController.appSettingsJson = settings;
+            AppController.clearPendingUndo();
+            AppController.deleteProfile(pid);
+            AppController.activeProfileId = prev;
+        }
+    }
+
     function test_board() {
         const b = make('import TodoCpp; KanbanBoard { anchors.fill: parent }');
         const s = findChild(b, "board-empty-state");
@@ -152,7 +287,11 @@ TestCase {
     function test_notes_list() {
         const p = make('import TodoCpp; NotesListPane { width: 240; height: 600 }');
         p.filter = tc.nothing;
-        verifyState(findChild(p, "notes-empty"), "notes");
+        const state = findChild(p, "notes-empty");
+        verifyState(state, "notes");
+        compare(state.line, I18n.t("notes.noMatches.hint"));
+        activate(state, true);
+        compare(p.filter, "");
     }
 
     function test_docs_page_pane() {

@@ -276,14 +276,14 @@ Popup {
         // A new event at 9:00 of the selected day; the catalog's key for a
         // new event (at the next free slot) is the nearest thing to a hint.
         out.push({ kind: "command", commandId: "event.new", label: I18n.t("palette.cmd.newEvent"), keywords: root._enOf("palette.cmd.newEvent"),
-                   sub: AppController.shortcutText("cal.newEvent") });
+                   sub: I18n.shortcut("cal.newEvent") });
         // Saved views: one command per view, by name, plus saving the current
         // filters as one.
         const views = AppController.savedViews;
         for (let v = 0; v < views.length; v++) {
             out.push({ kind: "command", commandId: "savedview:" + views[v].id,
                        label: I18n.t("palette.cmd.savedView").arg(views[v].name),
-                       sub: v < 9 ? AppController.shortcutText("savedView." + (v + 1)) : "",
+                       sub: v < 9 ? I18n.shortcut("savedView." + (v + 1)) : "",
                        body: views[v].query, viewName: views[v].name });
         }
         out.push({ kind: "command", commandId: "savedview.save", label: I18n.t("palette.cmd.saveView"), sub: "",
@@ -748,7 +748,7 @@ Popup {
     }
     function _taskAction(action, ids, labelKey, keyId, extra) {
         return Object.assign({ kind: "action", action: action, ids: ids, label: I18n.t(labelKey),
-                               keys: keyId ? AppController.shortcutText(keyId) : "", sub: "" }, extra || {});
+                               keys: keyId ? I18n.shortcut(keyId) : "", sub: "" }, extra || {});
     }
     function _contextActions(filter) {
         const ids = root._context || [];
@@ -783,7 +783,7 @@ Popup {
             const c = list[i];
             if (c.id.indexOf("task.") !== 0 || c.id === "task.new" || /\.alt\d*$/.test(c.id)) continue;
             if (String(c.label).toLowerCase() !== query) continue;
-            out.push({ kind: "action", action: "none", ids: [], label: c.label, keys: AppController.shortcutText(c.id),
+            out.push({ kind: "action", action: "none", ids: [], label: c.label, keys: I18n.shortcut(c.id),
                        sub: "", off: true, note: I18n.t("cmd.why.noTask") });
         }
         return out;
@@ -1031,7 +1031,7 @@ Popup {
                                 keys: AppController.keyText("Ctrl+Return"), sub: "" });
                 else
                     rows.push({ kind: "action", action: "openBoard", query: q, label: I18n.t("cmd.openBoard"),
-                                keys: AppController.shortcutText("view.board"), sub: "" });
+                                keys: I18n.shortcut("view.board"), sub: "" });
             }
             // The task the line opened on, then the commands, then the rest.
             const ctx = p.expression ? [] : root._contextActions(words);

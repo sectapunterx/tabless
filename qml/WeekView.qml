@@ -6,7 +6,6 @@ import TodoCpp
 import "Overlap.js" as Overlap
 import "Segments.js" as Seg
 import "Search.js" as Search
-import "QueryWords.js" as QueryWords
 import "Reschedule.js" as Resched
 import "EventRule.js" as EventRule
 import "TaskDates.js" as TaskDates
@@ -17,6 +16,8 @@ Item {
     property bool activeView: true
     property string searchText: ""
     property string sourceWarning: ""
+    property string emptyAction: ""
+    signal emptyActionRequested(bool showLayers)
     property var prioritiesFilter: ({})
     property bool showArchived: false
     // The Calendar's layers (dogfood 2026-10-22): meetings, tasks with a
@@ -1422,7 +1423,7 @@ Item {
                     Accessible.name: I18n.t("miniweek.prevWeek")
                     ToolTip.visible: prevWeekBtn.hovered || prevWeekBtn.visualFocus
                     ToolTip.delay: 500
-                    ToolTip.text: I18n.t("miniweek.prevWeek") + "  " + AppController.shortcutFor("cal.prev")
+                    ToolTip.text: I18n.t("miniweek.prevWeek") + "  " + I18n.shortcut("cal.prev")
                     onClicked: root.step(-1)
                 }
                 ColumnLayout {
@@ -1468,7 +1469,7 @@ Item {
                     text: I18n.t("common.today")
                     ToolTip.visible: todayBtn.hovered || todayBtn.visualFocus
                     ToolTip.delay: 500
-                    ToolTip.text: I18n.t("common.today") + "  " + AppController.shortcutFor("cal.today")
+                    ToolTip.text: I18n.t("common.today") + "  " + I18n.shortcut("cal.today")
                     onClicked: AppController.selectedDate = AppController.today
                 }
                 PillButton {
@@ -1478,7 +1479,7 @@ Item {
                     Accessible.name: I18n.t("miniweek.nextWeek")
                     ToolTip.visible: nextWeekBtn.hovered || nextWeekBtn.visualFocus
                     ToolTip.delay: 500
-                    ToolTip.text: I18n.t("miniweek.nextWeek") + "  " + AppController.shortcutFor("cal.next")
+                    ToolTip.text: I18n.t("miniweek.nextWeek") + "  " + I18n.shortcut("cal.next")
                     onClicked: root.step(1)
                 }
             }
@@ -3116,27 +3117,19 @@ Item {
         ClickArea { label: ec.fullText; onActivated: ec.activated(ec.first) }
     }
 
-    // Empty-week hint — shown only when the week has no tasks and no events, so
-    // the grid does not read as blank. Non-interactive: a click goes through
-    // to the slot under it, which is what the hint says to do.
-    EmptyState {
+    CalendarEmptyState {
         objectName: "week-empty"
         anchors.centerIn: parent
         width: Math.min(parent.width - 2 * Theme.sp3xl, 420)
         visible: root.weekEmpty
-        // The default "не готово" (is:open) is not a search (DG-020).
-        readonly property bool searching: root.searchText.replace(/(^|\s)is:open(?=\s|$)/gi, " ").trim().length > 0
-        // A search that finds nothing reads as on the board (N/X-Err-Empty, R4-100).
-        readonly property bool hiddenLayers: ["meetings", "timed", "deadlines", "reminders"].some(k => root.layers[k] === false)
-        title: hiddenLayers ? I18n.t("calendar.empty.filtered")
-            : root.sourceWarning ? I18n.t("calendar.empty.incomplete")
-            : searching ? I18n.t("view.empty.noMatchFor").arg(QueryWords.label(root.searchText, []))
-                         : I18n.t(root.dayZoom ? "day.empty.title" : "week.empty.title")
-        line: hiddenLayers ? I18n.t("calendar.empty.layers")
-            : root.sourceWarning || (searching ? I18n.t("view.empty.resetFilter")
-                        : I18n.t("calendar.empty.hint").arg(AppController.shortcutText("task.schedule")))
-        lineLink: searching && !hiddenLayers && !root.sourceWarning
-        onLineActivated: root.resetFilterRequested()
+        periodTitle: I18n.t(root.dayZoom ? "day.empty.title" : "week.empty.title")
+        layers: root.layers
+        sourceWarning: root.sourceWarning
+        searchText: root.searchText
+        priorities: root.prioritiesFilter
+        action: root.emptyAction
+        onClearRequested: root.resetFilterRequested()
+        onActionRequested: showLayers => root.emptyActionRequested(showLayers)
     }
 
     // A sweep to create or a meeting being moved: Esc puts everything back,

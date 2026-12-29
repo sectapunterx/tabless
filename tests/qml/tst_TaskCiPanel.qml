@@ -176,6 +176,12 @@ TestCase {
             compare(findChild(p, "task-ci-polling").text, I18n.t("ci.offlineReading"));
             verify(p.runKey.length > 0);
             verify(p.runKey !== AppController.ciOf(ids.two).key);
+            const pop = createTemporaryQmlObject('import TodoCpp; CiPopover {}', host);
+            const anchor = createTemporaryQmlObject('import QtQuick; Item { width: 200; height: 80 }', host);
+            pop.openAt(anchor, ids.one);
+            tryCompare(pop, "opened", true);
+            const first = p.runKey;
+            compare(pop.runKey, first);
             AppController.ciJobsLoaded(ids.one, [{id:"55",name:"test",hasLog:true}], "");
             p.logJob = "55";
             AppController.ciLogLoaded(ids.one, "55", "ERROR old attempt", "");
@@ -183,12 +189,23 @@ TestCase {
             const target = profile.tasks[0].externalUrl;
             AppController.setGitInfoForTest(ids.one, {prUrl:target, prState:"open", prNumber:8,
                                              prChecks:"failing", prChecksHead:"bca", prHeadSha:"bca", prSeenAt:new Date()});
-            p.rev++;
+            // A watcher update must reach both open surfaces without navigation
+            // or an artificial refresh of the surrounding task document.
+            // This git observation names the new head but has no GitLab run
+            // id. It must not reuse a log address from the previous head.
+            tryVerify(() => p.runKey !== first && p.ci.sha === "bca");
+            tryCompare(pop, "runKey", p.runKey);
+            compare(pop.ci.sha, "bca");
             tryCompare(p, "logText", "");
             compare(p.ciState, "failed");
             compare(p.jobs.length, 0);
             AppController.ciLogLoaded(ids.one, "55", "ERROR late reply", "");
             compare(p.logText, "");
+            AppController.setGitInfoForTest(ids.one, {prUrl:target, prState:"open", prNumber:8,
+                prChecks:"passing", prChecksHead:"bca", prHeadSha:"bca", prSeenAt:new Date()});
+            tryCompare(p, "ciState", "success");
+            tryCompare(pop, "ciState", "success");
+            pop.close();
         } finally {
             AppController.activeProfileId = previous;
             AppController.deleteProfile(imported);

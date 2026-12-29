@@ -18,7 +18,7 @@ CoachMark {
     side: "below"
 
     // The keys as bound now (Settings → Keys may have moved them).
-    function _key(id) { return AppController.shortcuts.length > 0 ? AppController.shortcutText(id) : ""; }
+    function _key(id) { return I18n.shortcut(id); }
     readonly property string _back: _key("cal.prev.alt") || _key("cal.prev")
     readonly property string _forward: _key("cal.next.alt") || _key("cal.next")
     readonly property string _today: _key("cal.today.alt") || _key("cal.today")

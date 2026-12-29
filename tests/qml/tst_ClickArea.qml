@@ -69,6 +69,27 @@ TestCase {
         compare(area._tipText, "Delete column  " + keys);
     }
 
+    function test_live_controls_follow_rebinding_and_unbinding_without_reopening() {
+        const pill = createTemporaryQmlObject('import TodoCpp; PillButton { shortcutId: "task.done" }', tc);
+        const menuItem = createTemporaryQmlObject('import TodoCpp; AppMenuItem { shortcutId: "task.done" }', tc);
+        const previous = AppController.shortcutFor("task.done");
+        area.shortcutId = "task.done";
+        try {
+            verify(AppController.setShortcut("task.done", "Ctrl+Alt+F9"));
+            const text = AppController.keyText("Ctrl+Alt+F9");
+            compare(area._tipText, area.label + "  " + text);
+            compare(pill.shortcutHint, text);
+            compare(menuItem.hint, text);
+            verify(AppController.setShortcut("task.done", ""));
+            compare(area._tipText, area.label);
+            compare(pill.shortcutHint, "");
+            compare(menuItem.hint, "");
+        } finally {
+            AppController.setShortcut("task.done", previous);
+            area.shortcutId = "undo";
+        }
+    }
+
     function test_disabled_ignores_clicks() {
         mouseClick(off.parent, 15, 15);
         compare(tc.fired, 0);

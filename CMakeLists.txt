@@ -637,6 +637,7 @@ qt_add_qml_module(heap_core
         qml/SelectionBar.qml
         qml/WeekView.qml
         qml/CalendarView.qml
+        qml/CalendarEmptyState.qml
         qml/CalendarCoverage.qml
         qml/CalendarMeetings.qml
         qml/CalendarExportOptions.qml

@@ -20,16 +20,17 @@ ColumnLayout {
     property string taskId: ""
     property int rev: 0
 
-    readonly property var ci: root.rev >= 0 && root.taskId.length > 0
-        ? (AppController.mrRevision, AppController.ciOf(root.taskId)) : ({})
+    readonly property var ci: root.rev >= 0 && root.taskId.length > 0 && AppController.mrRevision >= 0
+        ? AppController.ciOf(root.taskId) : ({})
     readonly property string ciState: String(root.ci.state || "")
     readonly property string runKey: String(root.ci.key || "")
-    readonly property var target: root.taskId ? (AppController.mrRevision, AppController.reviewPollingRevision,
-        AppController.pausedFeatures, AppController.reviewTarget(root.taskId)) : ({})
+    readonly property var target: root.taskId && AppController.mrRevision >= 0
+        && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
+        ? AppController.reviewTarget(root.taskId) : ({})
     readonly property string targetKey: String(root.target.key || "")
-    readonly property var polling: root.visible && root.targetKey
-        ? (AppController.reviewPollingRevision, AppController.mrRevision, AppController.pausedFeatures,
-           AppController.ciPolling(root.taskId)) : ({})
+    readonly property var polling: root.visible && root.targetKey && AppController.mrRevision >= 0
+        && AppController.reviewPollingRevision >= 0 && AppController.pausedFeatures.length >= 0
+        ? AppController.ciPolling(root.taskId) : ({})
     function validTime(value) {
         return !!value && !isNaN(new Date(value).getTime());
     }
@@ -70,8 +71,8 @@ ColumnLayout {
     property string feedback: ""
     property bool commandError: false
     property bool historyOpen: false
-    readonly property var history: root.taskId && root.visible
-        ? (AppController.mrRevision, AppController.ciHistory(root.taskId)) : []
+    readonly property var history: root.taskId && root.visible && AppController.mrRevision >= 0
+        ? AppController.ciHistory(root.taskId) : []
     visible: root.ciState.length > 0 || (root.target.open === true && root.target.canReadCi === true)
     onTargetKeyChanged: {
         root.feedback = "";
