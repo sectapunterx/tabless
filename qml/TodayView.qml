@@ -762,6 +762,8 @@ FocusScope {
             id: dayHeader
             objectName: "today-header"
             Layout.fillWidth: true
+            // Leave spare height to the day or the first task's scroll area.
+            Layout.fillHeight: false
             Layout.bottomMargin: root.plain && !root.stacked ? Theme.sp3xl + Theme.spXl : Theme.sp2xl
             spacing: Theme.spXs
             readonly property bool twoRows: todayMainCol.width < Theme.px(490)
